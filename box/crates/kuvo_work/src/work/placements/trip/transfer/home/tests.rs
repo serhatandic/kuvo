@@ -31,7 +31,7 @@ impl Trip {
         let at = root(h, BACK)?;
         files::create_private_dirs(&base)?;
         files::create_private_dirs(&at)?;
-        files::write_new(&at.join("visitor"), origin.trip.as_bytes())?;
+
         let cache = base.join("base");
         let before = capture(&folder, &cache, &Disk::default())?;
         sending::retain_base(&folder, &cache, &before, None)?;
@@ -63,6 +63,11 @@ impl Trip {
         }
         let incoming = capture(&folder, &cache, &Disk::default())?;
         write(&at.join("base.json"), &incoming)?;
+        seal(
+            &at,
+            &base.join("base.json"),
+            &row.origin.as_ref().unwrap().trip,
+        )?;
         fs::write(folder.join("page"), "before")?;
         if tracked {
             git(&folder, &["rm", "--cached", "staged"]);
@@ -77,7 +82,7 @@ impl Trip {
             Action::Land,
             "Lab",
         )?;
-        places.show_trip(BACK, SESSION, &row)?;
+        places.show_trip(BACK, SESSION)?;
         Ok(Self {
             temp,
             places,
@@ -214,5 +219,75 @@ fn a_removed_start_or_a_different_project_never_authorizes_a_return() -> io::Res
         assert_eq!(t.run("arrive")?["state"], "waits");
         assert_eq!(fs::read(t.folder.join("page"))?, b"before");
     }
+    Ok(())
+}
+
+#[test]
+fn a_lost_input_releases_the_family_before_checkout() -> io::Result<()> {
+    for name in ["visitor", "base.json", "corrupt"] {
+        let t = Trip::new(false)?;
+        if name == "corrupt" {
+            fs::write(
+                t.at.join("base.json"),
+                serde_json::to_vec(&Snapshot::default())?,
+            )?;
+        } else {
+            fs::remove_file(t.at.join(name))?;
+        }
+        let _ = t.run("arrive");
+        assert!(!t.places.landing_held(SESSION), "{name}");
+        assert_eq!(fs::read(t.folder.join("page"))?, b"before");
+        previous(t.temp.path(), &record(&t.base)?, "mov_next")?;
+    }
+    Ok(())
+}
+#[test]
+fn accepted_does_not_depend_on_the_latest_undo_marker() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    t.run("arrive")?;
+    files::write_atomic(&marker(t.temp.path(), &record(&t.base)?), b"mov_next")?;
+    assert!(t.run("arrive").is_ok());
+    assert!(t.run("undo").is_err());
+    Ok(())
+}
+#[tokio::test]
+async fn a_reserved_separate_folder_survives_a_remount() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    let target = t.temp.path().join("empty");
+    fs::create_dir(&target)?;
+    let kept = record(&t.base)?;
+    files::write_atomic(&marker(t.temp.path(), &kept), BACK.as_bytes())?;
+    resolve(
+        &t.at,
+        Resolution::Separate {
+            folder: target.clone(),
+            identity: "staged".into(),
+            ready: false,
+        },
+    )?;
+    // No engine in this harness. The folder must be ready before switching sessions.
+    let _ = t.places.separate(BACK, &record(&t.at)?).await;
+    assert_eq!(fs::read(target.join("page"))?, b"away");
+    assert_eq!(fs::read(t.folder.join("page"))?, b"before");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_admitted_family_waits_together_and_damage_releases_every_member() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    let family = [SESSION.to_owned(), "ses_side".into()];
+    let row = record(&t.at)?;
+    fs::rename(&t.folder, t.temp.path().join("disk"))?;
+    t.places.admit(&row.peer, BACK, &t.at, &family).await?;
+    for s in &family {
+        assert!(t.places.landing_held(s));
+    }
+    fs::remove_file(t.at.join("visitor"))?;
+    t.places.admit(&row.peer, BACK, &t.at, &family).await?;
+    for s in &family {
+        assert!(!t.places.landing_held(s));
+    }
+    fs::remove_file(t.at.with_extension("json"))?;
+    t.places.admit(&row.peer, BACK, &t.at, &family).await?;
     Ok(())
 }

@@ -107,12 +107,21 @@ pub(super) enum Resolution {
     #[default]
     Pending,
     Wait(String),
+    Released,
     Accepted,
     Separate {
         folder: PathBuf,
         identity: String,
         ready: bool,
     },
+}
+impl Resolution {
+    pub(super) fn complete(&self) -> bool {
+        matches!(
+            self,
+            Self::Accepted | Self::Released | Self::Separate { ready: true, .. }
+        )
+    }
 }
 impl State {
     pub fn read(journal: &Path) -> io::Result<Option<Self>> {

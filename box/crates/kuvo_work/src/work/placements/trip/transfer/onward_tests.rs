@@ -61,6 +61,11 @@ fn onward_passes_keep_arrival_entries_or_fail_closed_without_the_record() {
             home: false,
         };
         write(&at.with_extension("json"), &row).unwrap();
+        write(
+            &at.join("visitor"),
+            &home::Point::Departure(Origin::example().trip),
+        )
+        .unwrap();
         if tracked {
             git(&b, &["rm", "--cached", ".env"]);
             fs::write(b.join(".env"), "private").unwrap();

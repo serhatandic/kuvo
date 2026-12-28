@@ -6473,12 +6473,19 @@ for(const tracked of [false,true]){
     }
     write(path.join(directory,".env"),"private");
     write(path.join(here.home,"box/projects.json"),JSON.stringify({version:1,projects:[{directory,name:"website",id:"prj_web"}]}));
+    const old=path.join(there.env.HOME,"old");
+    write(path.join(old,"page"),"other work");
+    write(path.join(there.home,"box/placements.json"),JSON.stringify({formatVersion:1,placements:[
+      {id:"plc_old",from:main.key,source:directory,sourceId:"prj_web",name:"website",directory:old,how:"copy",state:"ready",placed:{files:{}},sessions:["ses_beta"]}
+    ]}));
     there.agents.seed("ses_readyStart",{directory:there.env.HOME});
     const src=here.start(),dst=there.start();
     const [home,away]=await Promise.all([src.ready(),dst.ready()]);
     await readyToMove(away,"ses_readyStart",main);
     const start=await request(away,"POST","kuvo/projects/place",{from:main.key,source:directory});
     assert.equal(start.status,202,start.text);
+    assert.notEqual(start.json.placement.id,"plc_old");
+    assert.equal(fs.readFileSync(path.join(old,"page"),"utf8"),"other work");
     let placement;
     await until(async()=>{
       const answer=await request(away,"GET","kuvo/projects/placements");
@@ -6551,7 +6558,7 @@ test("a returning project with a missing disk can continue in a separate folder"
   assert.ok(!fs.existsSync(directory));
 });
 
-test("two visiting folders of one departure do not undo each other", {timeout:150000}, async t=>{
+for (const splitAfter of [false,true]) test("two visiting folders of one departure do not undo each other "+(splitAfter?"after Undo":"before returning"), {timeout:150000}, async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("home"),there=await computer("second"),extra=await computer("third");
   for(const pc of [here,there,extra])pc.env.KUVO_TEST_PROJECT_MOVES="1";
@@ -6567,8 +6574,29 @@ test("two visiting folders of one departure do not undo each other", {timeout:15
   assert.equal(move.status,202,move.text);
   await openTrip(away,id,"home");
   await openTrip(away,next,"home");
+  if (splitAfter) {
+    write(path.join(atTrip(there,id),"page"),"night");
+    write(path.join(atTrip(there,id),"recording"),randomBytes(256*1024));
+    await tripLeg(there,away,id,main,true);
+    const first=await openTrip(home,id,"landing");
+    const undo=await request(home,"POST","kuvo/landings/"+first.id+"/action",{action:"undo"});
+    assert.equal(undo.status,200,undo.text);
+    assert.equal(fs.readFileSync(path.join(directory,"page"),"utf8"),"original");
+  }
   await tripLeg(there,away,next,spare);
   await openTrip(other,next,"home");
+  if (splitAfter) {
+    write(path.join(atTrip(extra,next),"third"),"from third");
+    await tripLeg(extra,other,next,main,true);
+    const result=await openTrip(home,next,"landing");
+    assert.equal(fs.readFileSync(path.join(directory,"page"),"utf8"),"original");
+    assert.ok(!fs.existsSync(path.join(directory,"recording")));
+    assert.equal(fs.readFileSync(path.join(directory,"third"),"utf8"),"from third");
+    assert.equal(result.files,1);
+    const first=readJSON(path.join(extra.home,"run/trips",result.id,"pass-0.json"));
+    assert.ok(first.pack.size<1024,"sent the recording again: "+first.pack.size);
+    return;
+  }
   write(path.join(atTrip(there,id),"second"),"from second");
   write(path.join(atTrip(extra,next),"third"),"from third");
   await tripLeg(there,away,id,main,true);
@@ -6577,4 +6605,93 @@ test("two visiting folders of one departure do not undo each other", {timeout:15
   await openTrip(home,next,"landing");
   assert.equal(fs.readFileSync(path.join(directory,"second"),"utf8"),"from second");
   assert.equal(fs.readFileSync(path.join(directory,"third"),"utf8"),"from third");
+});
+
+for (const visiting of [true,false]) test("a replacement folder cannot supply "+(visiting?"a return":"settings under the same names"), {timeout:80000}, async t=>{
+  const {computer,relay}=await agentBench(t);
+  const here=await computer("stamp-home"), there=await computer("stamp-away");
+  here.env.KUVO_TEST_PROJECT_MOVES=there.env.KUVO_TEST_PROJECT_MOVES="1";
+  const {main,member}=seedPeerSetup(here.home,relay.url);
+  seedPeerSetup(there.home,relay.url,2);
+  const id="ses_stamp", directory=path.join(here.env.HOME,"site");
+  write(path.join(directory,"page"),"before");
+  write(path.join(directory,"api/.env"),"before");
+  here.agents.seed(id,{directory});
+  const [home,away]=await Promise.all([here.start().ready(),there.start().ready()]);
+  if (visiting) {
+    await tripLeg(here,home,id,member);
+    await openTrip(away,id,"home");
+  }
+  const [source,to,folder]=visiting?[away,main,atTrip(there,id)]:[home,member,directory];
+  await readyToMove(source,id,to);
+  const places=await request(source,"GET","kuvo/moves/places?kind=chat&id="+id);
+  fs.renameSync(folder,folder+"-original");
+  write(path.join(folder,"api/.env"),"replacement");
+  write(path.join(folder,"unrelated"),"other project");
+  const answer=await request(source,"POST","kuvo/moves",{kind:"chat",id,to:to.key,project:true,receipt:true,
+    ...(visiting?{}:{env:true,envFiles:places.json.project.env.files,envIdentity:places.json.project.env.identity})});
+  assert.equal(answer.status,409,answer.text);
+  if (!visiting) assert.equal(answer.json.reason,"settings",answer.text);
+  else {
+    assert.equal(fs.readFileSync(path.join(directory,"page"),"utf8"),"before");
+    assert.match(answer.json.message,/folder/i);
+    assert.ok(!fs.existsSync(path.join(directory,"unrelated")));
+  }
+});
+
+test("a failed first copy holds its first message through cancellation and a restart", { timeout: 110000 }, async t => {
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("reservation-source"), there = await computer("reservation-visitor");
+  here.env.KUVO_TEST_PROJECT_MOVES = there.env.KUVO_TEST_PROJECT_MOVES = "1";
+  const { main, member } = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  const folder = path.join(here.env.HOME, "website");
+  write(path.join(folder, "page"), "keep");
+  const git = spawnSync("git", ["init", "-q"], { cwd:folder, env:here.env });
+  assert.equal(git.status, 0);
+  const busy = path.join(folder, ".git/MERGE_HEAD");
+  write(busy, "merging");
+  write(path.join(here.home, "box/projects.json"), JSON.stringify({version:1, projects:[{directory:folder, id:"prj_web"}]}));
+  there.agents.seed("ses_online", {directory:there.env.HOME});
+  const source = here.start(), destination = there.start();
+  await source.ready();
+  let resident = await destination.ready();
+  await readyToMove(resident, "ses_online", main);
+  const started = await request(resident, "POST", "kuvo/sessions", {
+    project:{from:main.key, source:folder}, model:{providerID:"antigravity", id:"acp-test"}
+  }, {"x-kuvo-from":"app"});
+  assert.equal(started.status, 200, started.text);
+  const placements = "kuvo/projects/placements";
+  let p;
+  async function waitFor(state) {
+    await until(async () => {
+      p = (await request(resident, "GET", placements)).json.placements.find(row => row.source === folder);
+      return p?.state === state;
+    }, () => JSON.stringify(p), 24000);
+  }
+  await waitFor("failed");
+  const session = "kuvo/sessions/" + started.json.session;
+  const message = {id:"msg_onArrival",text:"First turn after the files arrive"};
+  const first = await request(resident, "POST", session + "/queue/add", message);
+  assert.equal(first.status, 200, first.text);
+  assert.equal(first.json.waits, true, first.text);
+  const key = "mov_" + p.id.slice(4);
+  const trip = path.join(here.home, "run/trips", key);
+  assert.ok(fs.existsSync(trip + ".json"));
+  const cancel = await request(resident, "POST", placements + "/" + p.id + "/action", {computer:member.key, action:"cancel"});
+  assert.equal(cancel.status, 200, cancel.text);
+  await until(() => fs.existsSync(path.join(trip, "aborted")) && !fs.existsSync(trip + ".json"), "Source kept the cancelled copy");
+  await destination.stop();
+  fs.unlinkSync(busy);
+  resident = await there.start().ready();
+  await readyToMove(resident, "ses_online", main);
+  const queued = await request(resident, "GET", session + "/queue?items=1");
+  assert.ok(queued.json.waiting?.some(item => item.id === message.id), queued.text);
+  assert.ok(!there.agents.prompts().some(text => text.includes(message.text)));
+  const retry = await request(resident, "POST", placements + "/" + p.id + "/retry", {});
+  assert.equal(retry.status, 200, retry.text);
+  await waitFor("ready");
+  assert.equal(fs.readFileSync(path.join(started.json.folder, "page"), "utf8"), "keep");
+  await until(() => there.agents.prompts().some(text => text.includes(message.text)), "First message never resumed");
+  assert.equal(there.agents.prompts().filter(text => text.includes(message.text)).length,1);
 });

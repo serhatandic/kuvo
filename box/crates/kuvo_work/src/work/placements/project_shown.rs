@@ -94,6 +94,7 @@ pub fn shown(placement: &Placement, changes: Option<&Changes>, brought_current: 
         State::Failed => {
             let error = placement.error.as_ref();
             let why = match error.map(|e| e.code) {
+                Some(FailCode::CopyFailed) if placement.reservation() => reason(error.map(|e| e.message.as_str())).unwrap_or_else(|| format!("the copy from {from} stopped")),
                 Some(FailCode::CopyFailed) => format!("the copy from {from} stopped"),
                 Some(FailCode::ProjectGone) => format!("{from} no longer has it"),
                 _ => reason(error.map(|e| e.message.as_str())).unwrap_or_else(|| format!("{here} couldn’t clone it")),

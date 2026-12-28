@@ -57,7 +57,7 @@ struct Outcome {
 }
 const WEEK: u64 = 7 * 86400;
 
-fn same_folder(folder: &Path, stamp: &str) -> io::Result<bool> {
+pub(super) fn same_folder(folder: &Path, stamp: &str) -> io::Result<bool> {
     Ok(fs::symlink_metadata(folder)?.is_dir() && identity(folder)? == stamp)
 }
 pub(super) fn identity(folder: &Path) -> io::Result<String> {
@@ -72,12 +72,7 @@ pub(super) fn original(home: &Path, origin: &Origin) -> io::Result<(PathBuf, Rec
     Ok((at, kept))
 }
 
-pub(super) fn receive_return(
-    home: &Path,
-    offer: &Offer,
-    from: &str,
-    archive: &Path,
-) -> io::Result<()> {
+pub(super) fn receive_return(home: &Path, offer: &Offer, from: &str, archive: &Path) -> io::Result<()> {
     let origin = offer.origin.as_ref().ok_or_else(damaged)?;
     let (base, kept) = original(home, origin)?;
     start::check(&base, &kept)?;
@@ -91,11 +86,9 @@ pub(super) fn receive_return(
     if !same_folder(&kept.folder, &kept.identity)? {
         return Err(changed_home());
     }
-    let start = if offer.pass > 0 {
-        at.join(format!("first-{}.json", offer.pass - 1))
-    } else {
-        base.join("base.json")
-    };
+    let point = offer.basis.as_deref().unwrap_or(&origin.trip);
+    let comparison = comparison_path(&base, point)?;
+    let start = if offer.pass > 0 { at.join(format!("first-{}.json", offer.pass - 1)) } else { comparison.clone() };
     let prior: Snapshot = read(&start)?;
     let cache = base.join("base");
     let incoming = landing::import(&kept.folder, &cache, &prior, archive)?;
@@ -104,22 +97,15 @@ pub(super) fn receive_return(
         return Err(changed_home());
     }
     if offer.last {
-        let visitor = offer.visitor.as_deref().unwrap_or(&origin.trip);
-        root(home, visitor)?;
-        files::write_atomic(&at.join("visitor"), visitor.as_bytes())?;
-        let before = comparison_base(&base, &at)?;
+        let before = read(&comparison)?;
         let landing = Landing::new(&kept.folder, &cache, &at.join("landing"));
         landing.prepare(&before, &here, &incoming, Action::Land, from)?;
         landing.preflight()?;
+        write(&at.join("base.json"), &incoming)?;
+        seal(&at, &comparison, point)?;
+    } else {
+        write(&at.join(format!("first-{}.json", offer.pass)), &incoming)?;
     }
-    write(
-        &if offer.last {
-            at.join("base.json")
-        } else {
-            at.join(format!("first-{}.json", offer.pass))
-        },
-        &incoming,
-    )?;
     Ok(())
 }
 
@@ -133,32 +119,33 @@ fn outcome(at: &Path) -> io::Result<Outcome> {
     let s = journal(at)?;
     let (state, why) = match s.result {
         Resolution::Pending => ("landing", None),
+        Resolution::Released => return Err(damaged()),
         Resolution::Wait(why) => ("waits", Some(why)),
         Resolution::Accepted if s.action == Action::Undo => ("undone", None),
         Resolution::Accepted => ("landed", None),
         Resolution::Separate { ready: true, .. } => ("separate", None),
-        Resolution::Separate { .. } => (
-            "waits",
-            Some("Finish putting the session in its new folder.".into()),
-        ),
+        Resolution::Separate { .. } => ("waits", Some("Finish putting the session in its new folder.".into())),
     };
-    Ok(Outcome {
-        at: s.at,
-        state,
-        why,
-    })
+    Ok(Outcome { at: s.at, state, why })
 }
 fn resolve(at: &Path, result: Resolution) -> io::Result<()> {
     let mut s = journal(at)?;
-    if matches!(result, Resolution::Accepted) && s.at == 0 {
+    if matches!(result, Resolution::Accepted | Resolution::Released) && s.at == 0 {
         s.at = now();
     }
     s.result = result;
     s.write(&at.join("landing"))
 }
-// Two sessions can split into independent copies on different computers.
-// Their shared departure is a transport seed, never proof that one accepted
-// the other's later edits.
+pub(super) fn stamp(home: &Path, folder: &Path) -> io::Result<String> {
+    let stamp = identity(folder)?;
+    if folder.starts_with(home.join("run/trips")) && visit(home, folder).is_none() {
+        return Err(io::Error::other(format!(
+            "The project folder is no longer at {}. Check where it was moved.",
+            folder.display()
+        )));
+    }
+    Ok(stamp)
+}
 pub(super) fn visit(home: &Path, folder: &Path) -> Option<(String, Origin)> {
     let relative = folder.strip_prefix(home.join("run/trips")).ok()?;
     let id = relative.iter().next()?.to_str()?.to_owned();
@@ -167,7 +154,7 @@ pub(super) fn visit(home: &Path, folder: &Path) -> Option<(String, Origin)> {
         return None;
     }
     let r = record(&at).ok()?;
-    if r.home || !r.ready || r.source || r.folder != folder {
+    if r.home || !r.ready || r.source || r.folder != folder || !same_folder(folder, &r.identity).unwrap_or(false) {
         return None;
     }
     Some((id, r.origin?))
@@ -184,19 +171,50 @@ pub(super) fn remember(at: &Path, accepted: &Path) -> io::Result<()> {
 pub(super) fn returned(at: &Path, id: &str) -> PathBuf {
     at.join(format!("accepted-{id}.json"))
 }
-fn accepted(base: &Path, at: &Path) -> io::Result<PathBuf> {
-    let bytes = files::read(&at.join("visitor"))?.ok_or_else(damaged)?;
-    let visitor = utf8(&bytes)?;
-    root(base, visitor)?;
-    Ok(returned(base, visitor))
+// Pin the comparison point for both passes. A child inherits it at
+// departure and later returns from either folder advance independently.
+#[derive(Serialize, Deserialize)]
+pub(super) enum Point {
+    Departure(String),
+    Inherited(String),
+    Returned(String),
 }
-fn comparison_base(base: &Path, at: &Path) -> io::Result<Snapshot> {
-    let file = accepted(base, at)?;
-    read(&if file.try_exists()? {
-        file
-    } else {
-        base.join("base.json")
-    })
+impl Point {
+    pub(super) fn id(&self) -> &str {
+        match self {
+            Self::Departure(s) | Self::Inherited(s) | Self::Returned(s) => s,
+        }
+    }
+    pub(super) fn at(at: &Path, origin: &Origin) -> io::Result<Self> {
+        let point: Self = read(&at.join("visitor"))?;
+        if matches!(&point, Self::Departure(id) if id != &origin.trip) {
+            return Err(damaged());
+        }
+        root(at, point.id())?;
+        Ok(point)
+    }
+    pub(super) fn snapshot(&self, at: &Path, carry: bool) -> io::Result<Snapshot> {
+        read(&match self {
+            Self::Returned(id) => returned(at, id),
+            Self::Inherited(_) if !carry => at.join("original.json"),
+            _ => at.join("base.json"),
+        })
+    }
+}
+fn comparison_path(base: &Path, point: &str) -> io::Result<PathBuf> {
+    root(base, point)?;
+    Ok(if base.ends_with(point) { base.join("base.json") } else { returned(base, point) })
+}
+fn seal(at: &Path, comparison: &Path, point: &str) -> io::Result<()> {
+    write(&at.join("visitor"), &(point, pack::digest_of(comparison)?, pack::digest_of(&at.join("base.json"))?))
+}
+fn inputs(base: &Path, at: &Path) -> io::Result<PathBuf> {
+    let (point, before, after): (String, String, String) = read(&at.join("visitor"))?;
+    let file = comparison_path(base, &point)?;
+    if pack::digest_of(&file)? != before || pack::digest_of(&at.join("base.json"))? != after {
+        return Err(damaged());
+    }
+    Ok(file)
 }
 fn job(home: &Path, id: &str) -> io::Result<(PathBuf, PathBuf, Record, Landing)> {
     let at = root(home, id)?;
@@ -212,6 +230,35 @@ fn job(home: &Path, id: &str) -> io::Result<(PathBuf, PathBuf, Record, Landing)>
     let landing = Landing::new(&kept.folder, &base.join("base"), &at.join("landing"));
     Ok((at, base, kept, landing))
 }
+pub(super) fn preflight(home: &Path, id: &str) -> io::Result<()> {
+    let (at, base, kept, landing) = job(home, id)?;
+    let _guard = guard(home, &kept)?;
+    previous(home, &kept, id)?;
+    inputs(&base, &at)?;
+    landing.preflight()
+}
+pub(super) fn transient(e: &io::Error) -> bool {
+    !matches!(
+        e.kind(),
+        io::ErrorKind::NotFound
+            | io::ErrorKind::InvalidData
+            | io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::InvalidInput
+    ) && (e.kind() != io::ErrorKind::Other || e.raw_os_error().is_some())
+}
+// The decision has already been made. Only a failure to save the
+// outcome can delay acknowledgement. Missing evidence cannot authorize
+// a checkout, or keep a conversation waiting on a repair that can't run.
+pub(super) fn interrupted(at: &Path, e: io::Error) -> io::Result<Value> {
+    match journal(at) {
+        Ok(s) if matches!(s.result, Resolution::Pending | Resolution::Wait(_)) => {
+            resolve(at, if transient(&e) { Resolution::Wait(e.to_string()) } else { Resolution::Released })?;
+        }
+        Err(err) if transient(&err) => return Err(err),
+        _ => {}
+    }
+    Ok(Value::Null)
+}
 fn marker(home: &Path, kept: &Record) -> PathBuf {
     home.join("run/trips")
         .join(format!("latest-{}", kept.identity))
@@ -222,26 +269,21 @@ fn guard(home: &Path, kept: &Record) -> io::Result<kuvo_store::locks::FileLock> 
     }
     try_file_lock(&marker(home, kept).with_extension("lock"))
 }
-fn previous(home: &Path, kept: &Record, id: &str) -> io::Result<()> {
-    let Some(bytes) = files::read(&marker(home, kept))? else {
-        return Ok(());
-    };
-    if bytes == id.as_bytes() {
-        return Ok(());
+fn pending(home: &Path, id: &str) -> io::Result<bool> {
+    let (at, _, kept, landing) = job(home, id)?;
+    let s = journal(&at)?;
+    if s.result.complete() || !at.join("admitted").is_file() {
+        return Ok(false);
     }
-    if let Ok(other) = utf8(&bytes)
-        && let Ok((path, _, row, landing)) = job(home, other)
-        && row.identity == kept.identity
-        && let Ok(status) = journal(&path)
-        && landing.verify(status.action, &row.identity).is_ok()
-        && !matches!(
-            status.result,
-            Resolution::Accepted | Resolution::Separate { ready: true, .. }
-        )
+    landing.verify(s.action, &kept.identity)?;
+    Ok(true)
+}
+fn previous(home: &Path, kept: &Record, id: &str) -> io::Result<()> {
+    if let Some(other) = files::read_text(&marker(home, kept))?
+        && other != id
+        && pending(home, &other).unwrap_or_else(|e| transient(&e))
     {
-        return Err(io::Error::other(
-            "Another session is bringing changes home here.",
-        ));
+        return Err(io::Error::other("Another session is bringing changes home here."));
     }
     Ok(())
 }
@@ -249,12 +291,17 @@ fn previous(home: &Path, kept: &Record, id: &str) -> io::Result<()> {
 /// Re-enter the durable step, including the interval between a completed
 /// checkout and accepting its comparison point. Never replay a completed edit.
 fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
+    let state = journal(&root(home, id)?)?;
+    if matches!(action, "arrive" | "resume") && state.result.complete() {
+        return Ok(Value::Null);
+    }
     let (at, base, kept, landing) = job(home, id)?;
     let _guard = guard(home, &kept)?;
     let marker = marker(home, &kept);
     let current = files::read(&marker)?;
-    let state = journal(&at)?;
-    landing.verify(state.action, &kept.identity)?;
+    if matches!(state.result, Resolution::Released) {
+        return Err(damaged());
+    }
     if !at.join("admitted").is_file() {
         return Err(damaged());
     }
@@ -263,26 +310,25 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
         return shown(home, id);
     }
     if current.as_deref() != Some(id.as_bytes()) {
-        if action != "arrive" || done || state.phase != Phase::Prepared {
+        if !matches!(action, "arrive" | "resume" | "retry") || done || state.phase != Phase::Prepared {
             return Err(io::Error::other("More changes have come home since then."));
         }
         previous(home, &kept, id)?;
         files::write_atomic(&marker, id.as_bytes())?;
     }
+    let comparison = match landing.verify(state.action, &kept.identity).and_then(|_| inputs(&base, &at)) {
+        Ok(path) => path,
+        Err(e) if !done => return interrupted(&at, e),
+        Err(e) => return Err(e),
+    };
     if matches!(action, "undo" | "putBack") {
         if !done {
             return Err(damaged());
         }
         if now().saturating_sub(state.at) >= WEEK {
-            return Err(io::Error::other(
-                "Undo is available for seven days after the session comes home.",
-            ));
+            return Err(io::Error::other("Undo is available for seven days after the session comes home."));
         }
-        let how = if action == "undo" {
-            Action::Undo
-        } else {
-            Action::PutBack
-        };
+        let how = if action == "undo" { Action::Undo } else { Action::PutBack };
         if let Err(e) = landing.action(how) {
             if journal(&at)?.phase == Phase::Writing {
                 resolve(&at, Resolution::Wait(e.to_string()))?;
@@ -292,28 +338,22 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
         }
         resolve(&at, Resolution::Accepted)?;
     } else if !done && matches!(action, "retry" | "arrive" | "resume") {
-        if !same_folder(&kept.folder, &kept.identity).unwrap_or(false)
-            || start::check(&base, &kept).is_err()
-        {
+        if !same_folder(&kept.folder, &kept.identity).unwrap_or(false) || start::check(&base, &kept).is_err() {
             resolve(&at, Resolution::Wait(changed_home().to_string()))?;
             return shown(home, id);
         }
         let finish = || -> io::Result<Resolution> {
             if state.phase == Phase::Prepared {
-                let before = comparison_base(&base, &at)?;
+                let before = read(&comparison)?;
                 let here = capture(&kept.folder, &base.join("base"), &Disk::default())?;
                 let incoming = read(&at.join("base.json"))?;
                 landing.prepare(&before, &here, &incoming, Action::Land, from)?;
             }
             let report = landing.finish()?;
             if state.action == Action::Land {
-                // Immutable transport base and accepted comparison have
-                // different lifetimes. Undo never rewinds the latter.
-                remember(&at, &accepted(&base, &at)?)?;
+                remember(&at, &returned(&base, id))?;
                 if !report.conflicts.is_empty() {
-                    return Ok(Resolution::Wait(
-                        "You both changed the same lines. Both versions are safe.".into(),
-                    ));
+                    return Ok(Resolution::Wait("You both changed the same lines. Both versions are safe.".into()));
                 }
             }
             Ok(Resolution::Accepted)
@@ -335,65 +375,33 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
     let counted = report.is_some();
     let report = report.unwrap_or_default();
     let current = files::read(&marker(home, &kept))?;
-    if current.as_deref() != Some(id.as_bytes()) {
+    if state.state != "waits" && current.as_deref() != Some(id.as_bytes()) {
         return Err(damaged());
     }
-    let name = kept
-        .folder
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("the project");
+    let name = kept.folder.file_name().and_then(|n| n.to_str()).unwrap_or("the project");
     let count = report.files;
     let files = if count == 1 { "file" } else { "files" };
     let (title, words, action, label) = match state.state {
-        "undone" => (
-            "Changes taken out.".into(),
-            format!("Taken out of {name} again."),
-            "putBack",
-            "Put Back",
-        ),
-        "waits" => (
-            "Your changes are safe.".into(),
-            "Kuvo couldn’t bring them together yet.".into(),
-            "retry",
-            "Try Again",
-        ),
-        "separate" => (
-            "Files saved separately.".into(),
-            "The session is in its new folder.".into(),
-            "",
-            "",
-        ),
-        "landing" => (
-            "Bringing the session home…".into(),
-            format!("Updating {name}."),
-            "",
-            "",
-        ),
+        "undone" => ("Changes taken out.".into(), format!("Taken out of {name} again."), "putBack", "Put Back"),
+        "waits" => {
+            ("Your changes are safe.".into(), "Kuvo couldn’t bring them together yet.".into(), "retry", "Try Again")
+        }
+        "separate" => ("Files saved separately.".into(), "The session is in its new folder.".into(), "", ""),
+        "landing" => ("Bringing the session home…".into(), format!("Updating {name}."), "", ""),
         "landed" => {
             let words = if report.kept_index && report.uncommitted {
-                format!(
-                    "{count} {files} changed in {name}. Your branch and staged files stayed as they were."
-                )
+                format!("{count} {files} changed in {name}. Your branch and staged files stayed as they were.")
             } else if report.kept_index {
                 format!("{count} {files} changed in {name}. Your staged files stayed as they were.")
             } else if report.uncommitted {
                 format!("{count} {files} changed in {name}. Your branch stayed as it was.")
             } else if report.commits > 0 {
-                format!(
-                    "{} commits and {count} changed {files} in {name}.",
-                    report.commits
-                )
+                format!("{} commits and {count} changed {files} in {name}.", report.commits)
             } else {
                 format!("{count} {files} changed in {name}.")
             };
             (
-                if cfg!(target_os = "macos") {
-                    "Back on This Mac."
-                } else {
-                    "Back on This PC."
-                }
-                .to_string(),
+                if cfg!(target_os = "macos") { "Back on This Mac." } else { "Back on This PC." }.to_string(),
                 words,
                 "undo",
                 "Undo",
@@ -419,22 +427,15 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
             obj["stays"] = json!({"files":stays.left,"count":stays.left_count});
         }
     }
-    if !action.is_empty() {
+    if state.state == "waits" {
+        obj["actions"] =
+            json!([{"id":"retry","label":"Try Again"},{"id":"separateFolder","label":"Use a Separate Folder"}]);
+    } else if !action.is_empty() {
         obj["actions"] = json!([{"id":action,"label":label}]);
-    }
-    if state.state == "waits" && !same_folder(&kept.folder, &kept.identity).unwrap_or(false) {
-        obj["actions"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"id":"separateFolder","label":"Use a Separate Folder"}));
     }
     if let Some(first) = report.staged.first() {
         let other = report.staged.len() - 1;
-        let more = if other > 0 {
-            format!(" and {other} more")
-        } else {
-            String::new()
-        };
+        let more = if other > 0 { format!(" and {other} more") } else { String::new() };
         obj["words"] = format!(
             "{words} Kuvo saved the staged version of {first}{more} in {}.",
             at.join("landing/staged").display()
@@ -444,26 +445,12 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
     if let Some(why) = state.why {
         obj["why"] = why.into();
     }
-    for (key, names) in [
-        ("left", report.left),
-        ("combined", report.combined),
-        ("beside", report.beside),
-    ] {
+    for (key, names) in [("left", report.left), ("combined", report.combined), ("beside", report.beside)] {
         obj[key] = json!(names.into_iter().take(20).collect::<Vec<_>>());
-        while serde_json::to_vec(&obj)?.len() > 1000 {
-            if obj[key].as_array_mut().and_then(Vec::pop).is_none() {
-                break;
-            }
-        }
     }
     for field in ["/stays/files", "/left", "/beside", "/combined"] {
         while serde_json::to_vec(&obj)?.len() >= 1024 {
-            if obj
-                .pointer_mut(field)
-                .and_then(Value::as_array_mut)
-                .and_then(Vec::pop)
-                .is_none()
-            {
+            if obj.pointer_mut(field).and_then(Value::as_array_mut).and_then(Vec::pop).is_none() {
                 break;
             }
         }
@@ -494,10 +481,7 @@ impl Placements {
         }
         Ok(Some((id, row)))
     }
-    pub(super) fn show_trip(&self, id: &str, session: &str, row: &Record) -> io::Result<()> {
-        if !row.sessions.iter().any(|s| s == session) {
-            return Err(damaged());
-        }
+    pub(super) fn show_trip(&self, id: &str, session: &str) -> io::Result<()> {
         {
             let path = self.pointer(session);
             let _guard = try_file_lock(&path.with_extension("lock"))?;
@@ -542,25 +526,11 @@ impl Placements {
     pub(super) fn trip_at(&self, folder: &Path) -> Option<(String, Origin)> {
         visit(&self.home, folder)
     }
-    pub(super) fn origin_at(&self, folder: &Path) -> Option<Origin> {
-        self.trip_at(folder).map(|(_, o)| o)
-    }
     pub(super) fn departure(&self, t: &ProjectTrip) -> io::Result<Origin> {
-        if let Some(origin) = self.origin_at(&t.folder) {
-            Ok(origin)
-        } else {
-            Origin::here(self, t)
+        if t.folder.starts_with(self.home.join("run/trips")) {
+            return self.trip_at(&t.folder).map(|(_, o)| o).ok_or_else(damaged);
         }
-    }
-    pub(super) fn comparison(&self, folder: &Path) -> io::Result<Snapshot> {
-        let (id, _) = self.trip_at(folder).ok_or_else(damaged)?;
-        let at = root(&self.home, &id)?;
-        let original = at.join("original.json");
-        read(&if original.try_exists()? {
-            original
-        } else {
-            at.join("base.json")
-        })
+        Origin::here(self, t)
     }
     pub(in crate::work::placements) fn trip_view(&self, session: &str) -> Option<Value> {
         let broken = |folder: Option<&Path>| json!({"computer":"here","directory":folder,"landing":{"id":"","state":"waits","title":"Check the project folder.","words":format!("Kuvo couldn’t read the return record. The session is free to continue. Its saved copies are in {}.",self.home.join("run/trips").display()),"actions":[],"left":[],"beside":[],"combined":[]}});
@@ -569,41 +539,22 @@ impl Placements {
             Err(_) => return Some(broken(None)),
         };
         let origin = kept.origin?;
-        let here = link(self)
-            .ok()?
-            .reader()
-            .view()
-            .roster
-            .here
-            .map(|k| encode(&k))?;
+        let here = link(self).ok()?.reader().view().roster.here.map(|k| encode(&k))?;
         let mut project = json!({"computer":here,"directory":kept.folder});
         if kept.home {
             let at = root(&self.home, &id).ok()?;
             let Ok(state) = outcome(&at) else {
                 return Some(broken(Some(&kept.folder)));
             };
-            if let Ok(State {
-                result:
-                    Resolution::Separate {
-                        folder,
-                        ready: true,
-                        ..
-                    },
-                ..
-            }) = journal(&at)
-            {
+            if let Resolution::Separate { folder, ready: true, .. } = journal(&at).ok()?.result {
                 project["directory"] = json!(folder);
             }
-            if matches!(state.state, "landed" | "undone") && now().saturating_sub(state.at) >= WEEK
-            {
+            if matches!(state.state, "landed" | "undone") && now().saturating_sub(state.at) >= WEEK {
                 return None;
             }
-            if let Ok((_, _, original, _)) = job(&self.home, &id)
-                && files::read(&marker(&self.home, &original))
-                    .ok()
-                    .flatten()
-                    .as_deref()
-                    != Some(id.as_bytes())
+            if state.state != "waits"
+                && let Ok((_, _, original, _)) = job(&self.home, &id)
+                && files::read_text(&marker(&self.home, &original)).ok().flatten().as_ref() != Some(&id)
             {
                 return None;
             }
@@ -611,50 +562,40 @@ impl Placements {
                 Ok(v) => v,
                 Err(_) => return Some(broken(Some(&kept.folder))),
             };
+        } else if !same_folder(&kept.folder, &kept.identity).unwrap_or(false) {
+            project["shown"] = json!({"tone":"quiet","card":false,"words":format!("The project folder is no longer at {}.",kept.folder.display())});
         } else {
             project["home"] = origin.public();
+            if let Some(left) = kept.stays.filter(|s| s.left_count > 0) {
+                project["shown"] = json!({"tone":"quiet","card":true,"words":format!("Kuvo saved {} separately in {}.",left.left.join(", "),root(&self.home,&id).ok()?.join("settings").display())});
+            }
         }
         Some(project)
     }
 
-    pub(in crate::work::placements) async fn home_action(
-        &self,
-        id: &str,
-        action: &str,
-    ) -> io::Result<Value> {
-        let row = record(&root(&self.home, id)?)?;
+    pub(in crate::work::placements) async fn home_action(&self, id: &str, action: &str) -> io::Result<Value> {
         let at = root(&self.home, id)?;
+        let row = record(&at)?;
         let state = journal(&at)?;
         let reply = if action == "separateFolder"
-            || (action == "retry"
+            || (matches!(action, "retry" | "resume")
                 && matches!(state.result, Resolution::Separate { ready: false, .. }))
         {
             self.separate(id, &row).await?
         } else {
-            let engine = self.engine.get().ok_or_else(unavailable)?;
-            let _folder = if row.folder.is_dir() {
-                Some(engine.folders().enter(&row.folder).await?)
+            let _folder = if row.folder.is_dir() && (!state.result.complete() || matches!(action, "undo" | "putBack")) {
+                Some(self.engine.get().ok_or_else(unavailable)?.folders().enter(&row.folder).await?)
             } else {
                 None
             };
-            let (home, key, how, from) = (
-                self.home.clone(),
-                id.to_owned(),
-                action.to_owned(),
-                row.from.clone(),
-            );
+            let (home, key, how, from) = (self.home.clone(), id.to_owned(), action.to_owned(), row.from.clone());
             blocking(move || land(&home, &key, &how, &from)).await?
         };
         self.told.send_modify(|n| *n = n.wrapping_add(1));
         if matches!(action, "undo" | "putBack" | "resume" | "retry") {
             self.notify_sessions(id, &row).await;
         }
-        if action != "arrive"
-            && matches!(
-                reply["state"].as_str(),
-                Some("landed" | "undone" | "separate")
-            )
-        {
+        if action != "arrive" && journal(&at).is_ok_and(|s| s.result.complete()) {
             self.release(row.sessions);
         }
         Ok(reply)
@@ -668,36 +609,45 @@ impl Placements {
         };
         let at = root(&self.home, &id)?;
         let folder = folder.to_owned();
-        blocking(move||{
-            let stage=tempfile::Builder::new().prefix("trip-").tempdir_in(&at)?;
-            let last = returned(&at,&id);
-            let path=at.join("original.json");
-            let before:Snapshot=read(&if last.try_exists()?{last}else if path.try_exists()?{path}else{at.join("base.json")})?;
-            let after=capture(&folder,stage.path(),&Disk::default())?;
-            let mut changed=BTreeSet::new();
-            let mut compare=|old:&BTreeMap<String,File>,now:&BTreeMap<String,File>|{
-                for path in old.keys().chain(now.keys()){
-                    if old.get(path)!=now.get(path){changed.insert(path.clone());}
-                }
-            };
-            match (&before.git,&after.git){
-                (Some(a),Some(b))=>{
-                    let prior = at.join("base");
-                    let git=Git::scratch(&folder,&prior)?;
-                    let current=Git::scratch(&folder,stage.path())?;
-                    for (old,now) in [(&a.work,&b.work),(&a.index,&b.index)]{
-                        if old!=now{compare(&git.tree(old)?,&current.tree(now)?);}
+        blocking(move || {
+            let stage = tempfile::Builder::new().prefix("trip-").tempdir_in(&at)?;
+            let before = Point::at(&at, &origin)?.snapshot(&at, false)?;
+            let after = capture(&folder, stage.path(), &Disk::default())?;
+            let mut changed = BTreeSet::new();
+            let mut compare = |old: &BTreeMap<String, File>, now: &BTreeMap<String, File>| {
+                for path in old.keys().chain(now.keys()) {
+                    if old.get(path) != now.get(path) {
+                        changed.insert(path.clone());
                     }
                 }
-                (None,None)=>compare(&before.files,&after.files),
-                _=>return Err(changed_home()),
+            };
+            match (&before.git, &after.git) {
+                (Some(a), Some(b)) => {
+                    let prior = at.join("base");
+                    let git = Git::scratch(&folder, &prior)?;
+                    let current = Git::scratch(&folder, stage.path())?;
+                    for (old, now) in [(&a.work, &b.work), (&a.index, &b.index)] {
+                        if old != now {
+                            compare(&git.tree(old)?, &current.tree(now)?);
+                        }
+                    }
+                }
+                (None, None) => compare(&before.files, &after.files),
+                _ => return Err(changed_home()),
             }
-            changed.extend(after.left_behind(&folder,stage.path())?.0);
-            let mut names=changed.iter().take(2).map(|s|format!("“{s}”")).collect::<Vec<_>>().join(", ");
-            if changed.len()>2{names.push_str(&format!(" and {} more",changed.len()-2));}
-            let detail=if names.is_empty(){String::new()}else{format!(" Changes to {names} haven’t gone back to {}.",origin.name)};
+            changed.extend(after.left_behind(&folder, stage.path())?.0);
+            let mut names = changed.iter().take(2).map(|s| format!("“{s}”")).collect::<Vec<_>>().join(", ");
+            if changed.len() > 2 {
+                names.push_str(&format!(" and {} more", changed.len() - 2));
+            }
+            let detail = if names.is_empty() {
+                String::new()
+            } else {
+                format!(" Changes to {names} haven’t gone back to {}.", origin.name)
+            };
             Ok(Some(format!("{detail} When its last session leaves, this copy stays in the trash for seven days.")))
-        }).await
+        })
+        .await
     }
 
     pub(super) async fn trip_retired(
@@ -759,27 +709,7 @@ impl Placements {
         Ok(())
     }
     pub(in crate::work::placements) fn landing_held(&self, session: &str) -> bool {
-        let Ok(Some((id, row))) = self.current_trip(session) else {
-            return false;
-        };
-        if !row.home {
-            return false;
-        }
-        let Ok((at, _, kept, job)) = job(&self.home, &id) else {
-            return false;
-        };
-        at.join("admitted").is_file()
-            && files::read(&marker(&self.home, &kept))
-                .ok()
-                .flatten()
-                .as_deref()
-                == Some(id.as_bytes())
-            && journal(&at).is_ok_and(|s| {
-                !matches!(
-                    s.result,
-                    Resolution::Accepted | Resolution::Separate { ready: true, .. }
-                ) && job.verify(s.action, &kept.identity).is_ok()
-            })
+        matches!(self.current_trip(session),Ok(Some((id,row))) if row.home && pending(&self.home,&id).unwrap_or_else(|e|transient(&e)))
     }
 }
 
@@ -815,9 +745,3 @@ fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
 }
 #[cfg(test)]
 mod tests;
-
-pub(super) fn resumable(home: &Path, id: &str, at: &Path) -> bool {
-    job(home, id).is_ok_and(|(_, _, kept, landing)| {
-        journal(at).is_ok_and(|s| landing.verify(s.action, &kept.identity).is_ok())
-    })
-}

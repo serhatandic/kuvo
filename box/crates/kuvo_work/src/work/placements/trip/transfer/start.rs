@@ -7,6 +7,8 @@ use crate::work::placements::model::{How, Placed, Placement, State};
 struct Start {
     id: String,
     directory: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retry: bool,
     disk: Disk,
 }
 
@@ -33,12 +35,11 @@ impl Placements {
             .as_deref()
             .is_some_and(|s| Path::new(s).starts_with(self.home.join("run/trips")))
     }
+    pub(in crate::work::placements) fn live_visit(&self, p: &Placement) -> bool {
+        p.directory.as_deref().is_some_and(|d| self.trip_at(Path::new(d)).is_some())
+    }
     pub(super) fn initial_offer(&self, from: ComputerKey, ask: Value) -> io::Result<Value> {
-        let Start {
-            id,
-            directory,
-            disk,
-        } = serde_json::from_value(ask)?;
+        let Start { id, directory, disk, retry } = serde_json::from_value(ask)?;
         let at = root(&self.home, &id)?;
         let (folder, entry) = source::listed(&self.home, &directory).ok_or_else(changed)?;
         let trip = ProjectTrip {
@@ -51,6 +52,19 @@ impl Placements {
         };
         files::create_private_dirs(&at)?;
         let _request = try_file_lock(&at.join(".start"))?;
+        if let Some(aborted) = files::read(&at.join("aborted"))? {
+            if !retry || aborted != trip.peer.as_bytes() {
+                return Err(changed());
+            }
+            files::remove_file_synced(&at.join("aborted"))?;
+        }
+        let listed = at.join("listed.json");
+        if !listed.try_exists()? {
+            write(&listed, &entry.get("id"))?;
+        }
+        if read::<Option<Value>>(&listed)?.as_ref() != entry.get("id") {
+            return Err(changed());
+        }
         if at.with_extension("json").exists() {
             let old = record(&at)?;
             if !old.source
@@ -72,11 +86,39 @@ impl Placements {
             return Err(changed());
         }
         if !kept.ready {
-            write(&at.join("listed.json"), &entry.get("id"))?;
             kept.ready = true;
             write(&at.with_extension("json"), &kept)?;
         }
         Ok(json!({"origin":kept.origin,"pack":sent.pack,"space":sent.space}))
+    }
+    pub(super) fn abort_start(&self, peer: &str, id: &str) -> io::Result<Value> {
+        let at = root(&self.home, id)?;
+        files::create_private_dirs(&at)?;
+        let _start = try_file_lock(&at.join(".start"))?;
+        if at.with_extension("json").try_exists()? {
+            let row = record(&at)?;
+            if !row.source || row.peer != peer || !row.sessions.is_empty() {
+                return Err(damaged());
+            }
+            if at.join("admitted").try_exists()? {
+                return self.close_child(peer, id);
+            }
+        }
+        self.settle(peer, id, false, None)?;
+        Ok(json!(true))
+    }
+    pub(in crate::work::placements) fn cancel_visit(&self, p: &Placement) -> io::Result<()> {
+        let id = p.id.replacen("plc_", "mov_", 1);
+        let at = root(&self.home, &id)?;
+        if !p.reservation() || at.join("closed").try_exists()? {
+            return Ok(());
+        }
+        files::create_private_dirs(&at)?;
+        let _start = try_file_lock(&at.join(".start"))?;
+        if !at.join("aborted").try_exists()? || at.with_extension("json").try_exists()? {
+            self.settle(&p.from, &id, false, None)?;
+        }
+        self.close_source(&id, &p.from, true)
     }
     pub(super) fn admit_start(&self, peer: &str, id: &str) -> io::Result<Value> {
         let at = root(&self.home, id)?;
@@ -108,15 +150,28 @@ impl Placements {
         if !path.exists() || !record(&at)?.ready {
             self.step(&p.id, |p| p.state = State::Copying);
             let disk = Disk::here(&at)?;
-            let request = Start {
-                id: id.clone(),
-                directory: p.source.clone(),
-                disk,
+            let retry = at.join("aborted").try_exists()?;
+            // Settle a previous Stop before allowing an explicit retry
+            // to reuse this session's reserved folder.
+            let _closing = if retry {
+                let lock = at.join(".closing");
+                let guard = blocking(move || kuvo_store::locks::file_lock(&lock)).await?;
+                if !at.join("closed").try_exists()?
+                    && link.ask(key, json!({"tripAbort":id}), Duration::from_secs(15)).await.map_err(refused)? != true
+                {
+                    return Err(damaged());
+                }
+                Some(guard)
+            } else {
+                None
             };
-            let answer = link
-                .ask(key, json!({"tripStart":request}), Duration::from_secs(600))
-                .await
-                .map_err(refused)?;
+            let request = Start { retry, id: id.clone(), directory: p.source.clone(), disk };
+            let answer =
+                link.ask(key, json!({"tripStart":request}), Duration::from_secs(600)).await.map_err(refused)?;
+            if retry {
+                files::remove_file_synced(&at.join("closed"))?;
+                files::remove_file_synced(&at.join("aborted"))?;
+            }
             let pack: pack::Built = serde_json::from_value(answer["pack"].clone())?;
             if !pack::valid_id(&pack.id)
                 || answer["space"].as_u64().ok_or_else(damaged)?
@@ -144,25 +199,16 @@ impl Placements {
             };
             if path.exists() {
                 let old = record(&at)?;
-                if old.origin != row.origin
-                    || old.source
-                    || old.folder != dest
-                    || old.peer != row.peer
-                {
+                if old.origin != row.origin || old.source || old.folder != dest || old.peer != row.peer {
                     return Err(damaged());
                 }
             } else {
                 files::write_new(&path, &serde_json::to_vec(&row)?)?;
             }
             let archive = self
-                .pull_into(
-                    link,
-                    key,
-                    &at.join("pull"),
-                    &pack,
-                    pack::Budget::Copy,
-                    |n, total| self.progress(&p.id, n, total),
-                )
+                .pull_into(link, key, &at.join("pull"), &pack, pack::Budget::Copy, |n, total| {
+                    self.progress(&p.id, n, total)
+                })
                 .await
                 .map_err(|e| match e {
                     Pull::Failed(s) => io::Error::other(s),
@@ -172,7 +218,7 @@ impl Placements {
                 return Err(unavailable());
             }
             let offer = Offer {
-                visitor: None,
+                basis: None,
                 origin: Some(origin),
                 id: id.clone(),
                 pack,
@@ -194,29 +240,17 @@ impl Placements {
             .await?;
         }
         let row = record(&at)?;
-        if row.folder != dest
-            || row.source
-            || row.peer != p.from
-            || row.identity != home::identity(&dest)?
-        {
+        if row.folder != dest || row.source || row.peer != p.from || row.identity != home::identity(&dest)? {
             return Err(damaged());
         }
         if !at.join("admitted").exists() {
-            if link
-                .ask(key, json!({"tripStarted":id}), Duration::from_secs(15))
-                .await
-                .map_err(refused)?
-                != true
-            {
+            if link.ask(key, json!({"tripStarted":id}), Duration::from_secs(15)).await.map_err(refused)? != true {
                 return Err(damaged());
             }
             files::write_new(&at.join("admitted"), &[])?;
         }
         let shot: Snapshot = read(&at.join("base.json"))?;
-        let placed = Placed {
-            head: shot.git.and_then(|g| g.head),
-            ..Default::default()
-        };
+        let placed = Placed { head: shot.git.and_then(|g| g.head), ..Default::default() };
         self.git_finished(&p.id, placed, false, Some(How::Copy));
         Ok(())
     }
@@ -247,21 +281,18 @@ mod tests {
     #[test]
     fn only_the_two_participants_exchange_the_start() {
         let id = format!("mov_{}", "a".repeat(16));
-        let start = json!({"tripStart":Start{id:id.clone(),directory:"/Users/example/Projects/website".into(),disk:Disk::default()}});
-        let offer = json!({"origin":Origin::example(),"pack":{"id":"a".repeat(64),"size":1073741824u64},"space":6500000000u64});
-        let sizes = [
-            start,
-            offer,
-            json!({"tripStarted":id}),
-            json!({"tripClosed":id}),
-            json!(true),
-        ]
-        .map(|v| serde_json::to_vec(&v).unwrap().len());
+        let start = json!({"tripStart":Start{retry:false,id:id.clone(),directory:"/Users/example/Projects/website".into(),disk:Disk::default()}});
+        let mut retry = start.clone();
+        retry["tripStart"]["retry"] = true.into();
+        assert_eq!(serde_json::to_vec(&retry).unwrap().len(), 178);
+        let offer =
+            json!({"origin":Origin::example(),"pack":{"id":"a".repeat(64),"size":1073741824u64},"space":6500000000u64});
+        let sizes =
+            [start, offer, json!({"tripStarted":id}), json!({"tripClosed":id}), json!({"tripAbort":id}), json!(true)]
+                .map(|v| serde_json::to_vec(&v).unwrap().len());
         eprintln!(
-            "Start on another computer (2500 files, 1001 commits), offer, admitted, retired, ack: {sizes:?}"
+            "Start on another computer (2500 files, 1001 commits), offer, admitted, retired, cancelled, ack: {sizes:?}"
         );
-        assert!(
-            sizes[0] < 250 && sizes[1] < 520 && sizes[2] < 48 && sizes[3] < 48 && sizes[4] == 4
-        );
+        assert!(sizes[0] < 250 && sizes[1] < 520 && sizes[2] < 48 && sizes[3] < 48 && sizes[4] < 48 && sizes[5] == 4);
     }
 }

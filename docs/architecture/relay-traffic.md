@@ -38,8 +38,13 @@ name fits. The project link tests count JSON payloads before framing. A disk pro
 takes 17 bytes and its answer 110. Naming the selected source folder
 takes 28 bytes and the reply offering a previously copied commit takes 198. A final offer for one conversation
 with a 4 GB pack takes 433 bytes, its receipt 79. The home pointer
-takes 112 bytes, a return probe 57. A return offer naming 20 of 2,500
-files left away takes 1,049 bytes. Reuse names one
+takes 112 bytes, a return probe 17. A return offer with the accepted
+snapshot ID and 20 names out of 2,500 files left away takes 1,086 bytes.
+An onward copy inherits that same ID. After Undo, its next return with one
+new file keeps a 256 KiB recording out of the pack and stays below 1 KiB.
+A new placement asks for a copy in 165 bytes, or 178 on retry after
+cancellation. The offer takes 332 bytes,
+admission 38, retirement 37, cancellation 36 and acknowledgement 4. Reuse names one
 placement and commit. Approved settings travel once inside the conversation bundle. A sparse checkout with
 2,500 protected paths and 30 edits names 20 of those edits in 242 bytes
 including the count. Only the local base keeps all the protected names.

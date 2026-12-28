@@ -265,14 +265,14 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/trips/latest-*` | one each | 1 KB | Through the latest landing’s Undo week |
 | `run/trips/*/listed.json` | one each | 4 KB | While the new placement is away |
 | `run/trips/*/retired` | one each | 1 KB | A week in the trash |
-| `run/trips/*/visitor` | one each | 1 KB | One returning copy through Undo |
-| `run/trips/*/accepted-*.json` | one each | 256 MB | One comparison per visiting folder until the trip ends |
+| `run/trips/*/visitor` | one each | 1 KB | A comparison point while away or through Undo |
+| `run/trips/*/accepted-*.json` | one each | 256 MB | One link per accepted return until the last copy retires and Undo ends |
 | `run/trips/*/{first,base,original}.json` | one each | 256 MB | While away and one week for Undo |
 | `run/trips/*/{sending,sent,pending,choice}.json` | one each | 4 KB | Through the transfer decision |
 | `run/trips/*/first-*.json` | one each | 256 MB | At most six snapshots until the handoff |
 | `run/trips/*/pass-*.json` | one each | 32 KB | At most six receipts until handoff |
 | `run/trips/*/{admitted,aborted}` | one each | 1 KB | Until the trip is retired |
-| `run/trips/*/settings/*` | one each | 1 MB | At most twenty files until the transfer decision |
+| `run/trips/*/settings/*` | one each | 1 MB | Up to twenty until the decision, any that no longer fit until the copy retires and its trash week ends |
 | `run/trips/parts/` | by others | — | One day since receiving bytes |
 | `run/trips/*/` | by others | — | Unfinished for a day, while away, or the Undo week |
 | `run/trips/*/landing/state.json` | one each | 16 KB | A week after landing or the next landing here |

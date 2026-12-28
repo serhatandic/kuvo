@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Moving a session checks that the folder is still the one you chose. If a new project copy stops, the first message waits for the files before it runs.
+
 - When a project comes home in stages, each session brings only the changes since the last return. If the original disk is missing, you can use a separate folder.
 - Keeping a large Work Queue open takes less memory, especially with several windows.
 

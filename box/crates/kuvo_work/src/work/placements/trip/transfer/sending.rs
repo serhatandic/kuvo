@@ -78,12 +78,7 @@ impl Placements {
             }
         }
         loop {
-            let (disk, room, seed) = disk(
-                link,
-                key,
-                (pass == 0 && !t.home).then_some(t.folder.as_path()),
-            )
-            .await?;
+            let (disk, room, seed) = disk(link, key, (pass == 0 && !t.home).then_some(t.folder.as_path())).await?;
             let (places, trip) = (self.clone(), t.clone());
             let sent = blocking(move || places.build_pass(&trip, last, pass, &disk, seed)).await?;
             if sent.space > room {
@@ -95,12 +90,7 @@ impl Placements {
             }
             let mut kept = record(&at)?;
             let offer = Offer {
-                visitor: if last && t.home {
-                    let (id, origin) = self.trip_at(&t.folder).ok_or_else(damaged)?;
-                    (id != origin.trip).then_some(id)
-                } else {
-                    None
-                },
+                basis: sent.basis,
                 origin: kept.origin.clone(),
                 stays: (last && t.home && sent.left.left_count > 0).then(|| sent.left.clone()),
                 seed: sent.seed,
@@ -110,10 +100,7 @@ impl Placements {
                 pack: sent.pack,
                 last,
             };
-            let answer = link
-                .ask(key, json!({"tripPack":offer}), Duration::from_secs(600))
-                .await
-                .map_err(refused)?;
+            let answer = link.ask(key, json!({"tripPack":offer}), Duration::from_secs(600)).await.map_err(refused)?;
             if answer["received"] != offer.pack.id {
                 return Err(damaged());
             }
@@ -148,9 +135,7 @@ impl Placements {
         let _guard = try_file_lock(&at.join(".transfer"))?;
         let choice = settings::Choice::check(&at, &t.folder)?;
         if !Disk::here(&at)?.git {
-            return Err(io::Error::other(
-                "This computer needs Git to take the project along.",
-            ));
+            return Err(io::Error::other("This computer needs Git to take the project along."));
         }
         disk.check(choice.files.iter().map(String::as_str))?;
         let path = at.with_extension("json");
@@ -185,31 +170,52 @@ impl Placements {
         if receipt.try_exists()? {
             let pass: Pass = read(&receipt)?;
             if pack::valid_id(&pass.pack.id)
-                && pack::verified(&pack::pack_path(&self.home, &pass.pack.id), &pass.pack.id)
-                    .unwrap_or(false)
+                && pack::verified(&pack::pack_path(&self.home, &pass.pack.id), &pass.pack.id).unwrap_or(false)
             {
                 files::write_atomic(&pack::recipient(&self.home, &pass.pack.id, &t.peer), &[])?;
                 return Ok(pass);
             }
         }
-        // A shared copy can send more than one return. Keep sent objects in
-        // its own store so the next return can still carry omitted entries.
-        let cache = if t.home {
-            let (id, _) = self.trip_at(&t.folder).ok_or_else(damaged)?;
-            root(&self.home, &id)?.join("base")
+        // A missing visitor must never become a fresh local departure.
+        let visit = self.trip_at(&t.folder);
+        if visit.is_none() && (t.home || t.folder.starts_with(self.home.join("run/trips"))) {
+            return Err(damaged());
+        }
+        let mut cache = at.join("base");
+        let mut basis = None;
+        let mut comparison = None;
+        let visiting = visit.is_some();
+        let shot = if let Some((id, origin)) = visit {
+            let local = root(&self.home, &id)?;
+            let pinned = at.join("visitor");
+            let point: home::Point = if pinned.try_exists()? {
+                read(&pinned)?
+            } else {
+                let point = home::Point::at(&local, &origin)?;
+                write(&pinned, &point)?;
+                point
+            };
+            root(&self.home, point.id())?;
+            if point.id() != origin.trip {
+                basis = Some(point.id().to_owned());
+            }
+            cache = local.join("base");
+            let mut shot = capture(&t.folder, &cache, disk)?;
+            shot.carry(&t.folder, &cache, &point.snapshot(&local, true)?, &cache)?;
+            if (pass == 0 && t.home) || (last && !t.home) {
+                comparison = Some(point.snapshot(&local, false)?);
+            }
+            shot
         } else {
-            at.join("base")
+            capture(&t.folder, &cache, disk)?
         };
         if pass != 0 {
             seed = None;
         }
-        let shot = self.sendable(&t.folder, &cache, disk)?;
         let prior = if pass > 0 {
-            Some(read::<Snapshot>(
-                &at.join(format!("first-{}.json", pass - 1)),
-            )?)
+            Some(read::<Snapshot>(&at.join(format!("first-{}.json", pass - 1)))?)
         } else if t.home {
-            Some(self.comparison(&t.folder)?)
+            comparison.take()
         } else if let Some(candidate) = &seed
             && shot.git.is_some()
         {
@@ -222,61 +228,26 @@ impl Placements {
         }
         let making = at.join("packing");
         files::remove_file_synced(&making)?;
-        let materialized = if t.home {
-            0
-        } else {
-            needed(
-                &t.folder,
-                &cache,
-                &shot,
-                if pass == 0 { None } else { prior.as_ref() },
-            )?
-        };
+        let materialized =
+            if t.home { 0 } else { needed(&t.folder, &cache, &shot, if pass == 0 { None } else { prior.as_ref() })? };
         // The transport seed is not evidence that home still has any object.
         // Keep one complete private history, extending it by each pass.
-        let visiting = self.trip_at(&t.folder).is_some();
         if !visiting {
-            retain_base(
-                &t.folder,
-                &cache,
-                &shot,
-                prior.as_ref().filter(|_| pass > 0),
-            )?;
+            retain_base(&t.folder, &cache, &shot, prior.as_ref().filter(|_| pass > 0))?;
         }
-        let onward = if last && visiting && !t.home {
-            Some(self.comparison(&t.folder)?)
-        } else {
-            None
-        };
-        let built = shot.pack_from(&t.folder, &cache, prior.as_ref(), &making, onward.as_ref())?;
+        let built = shot.pack_from(&t.folder, &cache, prior.as_ref(), &making, comparison.as_ref())?;
         let dest = pack::pack_path(&self.home, &built.id);
         files::create_private_dirs(dest.parent().ok_or_else(damaged)?)?;
         files::replace_synced(&making, &dest)?;
         files::write_atomic(&pack::recipient(&self.home, &built.id, &t.peer), &[])?;
         settings::Choice::check(&at, &t.folder)?;
-        let left = if last {
-            choice.left(&at, &t.folder, &shot)?
-        } else {
-            LeftBehind::default()
-        };
+        let left = if last { choice.left(&at, &t.folder, &shot, &cache)? } else { LeftBehind::default() };
         let space = materialized
             .saturating_mul(2)
             .saturating_add(3 * built.size)
             .saturating_add((choice.files.len() as u64) << 20);
-        let sent = Pass {
-            seed,
-            pack: built,
-            left,
-            space,
-        };
-        write(
-            &if last {
-                at.join("base.json")
-            } else {
-                at.join(format!("first-{pass}.json"))
-            },
-            &shot,
-        )?;
+        let sent = Pass { basis, seed, pack: built, left, space };
+        write(&if last { at.join("base.json") } else { at.join(format!("first-{pass}.json")) }, &shot)?;
         write(&receipt, &sent)?;
         Ok(sent)
     }

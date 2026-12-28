@@ -26,41 +26,34 @@ impl Placements {
         let _lock = guard(&self.home, &kept)?;
         let state = journal(&at)?;
         landing.verify(state.action, &kept.identity)?;
-        if !at.join("admitted").is_file()
-            || files::read(&marker(&self.home, &kept))?.as_deref() != Some(id.as_bytes())
+        inputs(&base, &at)?;
+        if !at.join("admitted").is_file() || files::read(&marker(&self.home, &kept))?.as_deref() != Some(id.as_bytes())
         {
             return Err(damaged());
         }
+        let cache = base.join("base");
         let folder = match state.result {
             Resolution::Separate { ready: true, .. } => return shown(&self.home, id),
-            Resolution::Separate {
-                folder,
-                identity: stamp,
-                ..
-            } if same_folder(&folder, &stamp).unwrap_or(false) => folder,
-            Resolution::Wait(_) | Resolution::Separate { .. }
-                if !same_folder(&row.folder, &kept.identity).unwrap_or(false) =>
-            {
-                let name = row.origin.as_ref().ok_or_else(damaged)?.project.clone();
-                let target = self.new_folder(&name)?;
-                let stage = tempfile::Builder::new()
-                    .prefix(".kuvo-")
-                    .tempdir_in(target.parent().ok_or_else(damaged)?)?;
+            Resolution::Separate { folder, identity: stamp, .. } if same_folder(&folder, &stamp).unwrap_or(false) => {
+                folder
+            }
+            Resolution::Wait(_) | Resolution::Separate { .. } => {
+                let target = match state.result {
+                    Resolution::Separate { folder, .. }
+                        if fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir()) && Self::empty(&folder) =>
+                    {
+                        folder
+                    }
+                    _ => self.new_folder(&row.origin.as_ref().ok_or_else(damaged)?.project)?,
+                };
+                let stage =
+                    tempfile::Builder::new().prefix(".kuvo-").tempdir_in(target.parent().ok_or_else(damaged)?)?;
                 let path = stage.path().join("project");
                 let (source, dest) = (at.clone(), path.clone());
-                blocking(move || materialize(&source, &base.join("base"), &dest)).await?;
+                blocking(move || materialize(&source, &cache, &dest)).await?;
                 let stamp = identity(&path)?;
-                resolve(
-                    &at,
-                    Resolution::Separate {
-                        folder: target.clone(),
-                        identity: stamp.clone(),
-                        ready: false,
-                    },
-                )?;
-                Self::place_staged(&path, &target)
-                    .await
-                    .map_err(io::Error::other)?;
+                resolve(&at, Resolution::Separate { folder: target.clone(), identity: stamp.clone(), ready: false })?;
+                Self::place_staged(&path, &target).await.map_err(io::Error::other)?;
                 if !same_folder(&target, &stamp)? {
                     return Err(changed_home());
                 }
@@ -68,75 +61,32 @@ impl Placements {
             }
             _ => return Err(changed_home()),
         };
-        let source = self
-            .engine
-            .get()
-            .and_then(|e| e.agent_source())
-            .ok_or_else(unavailable)?;
+        let source = self.engine.get().and_then(|e| e.agent_source()).ok_or_else(unavailable)?;
         let rows = source.inventory().await?;
-        let mut family: BTreeSet<_> = row.sessions.iter().cloned().collect();
-        loop {
-            let count = family.len();
-            for item in &rows {
-                let h = &item.header;
-                if let Some(child) = h.get("id").and_then(Value::as_str)
-                    && [
-                        h.get("parentID"),
-                        h.get("metadata").and_then(|m| m.pointer("/kuvo/sideOf")),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .any(|p| family.contains(p))
-                {
-                    family.insert(child.to_owned());
-                }
-            }
-            if family.len() == count {
-                break;
-            }
-        }
         for item in &rows {
             let h = &item.header;
-            let Some(session) = h
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|s| family.contains(*s))
+            let Some(session) = h.get("id").and_then(Value::as_str).filter(|s| row.sessions.iter().any(|id| id == *s))
             else {
                 continue;
             };
-            let dir = Path::new(
-                h.get("location")
-                    .and_then(|v| v["directory"].as_str())
-                    .ok_or_else(damaged)?,
-            );
+            let dir = Path::new(h.get("location").and_then(|v| v["directory"].as_str()).ok_or_else(damaged)?);
             if dir.starts_with(&folder) {
                 continue;
             }
             let suffix = dir.strip_prefix(&kept.folder).map_err(|_| changed_home())?;
-            if !suffix
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_)))
-            {
+            if !suffix.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
                 return Err(damaged());
             }
-            let dest = if suffix.as_os_str().is_empty() {
-                folder.clone()
-            } else {
-                folder.join(suffix)
-            };
+            let dest = if suffix.as_os_str().is_empty() { folder.clone() } else { folder.join(suffix) };
             source
-                .recover_project(
-                    session,
-                    dir.to_str().ok_or_else(damaged)?,
-                    dest.to_str().ok_or_else(damaged)?,
-                )
+                .recover_project(session, dir.to_str().ok_or_else(damaged)?, dest.to_str().ok_or_else(damaged)?)
                 .await?;
         }
         let mut state = journal(&at)?;
         let Resolution::Separate { ready, .. } = &mut state.result else {
             return Err(damaged());
         };
+        remember(&at, &returned(&base, id))?;
         *ready = true;
         state.at = now();
         state.write(&at.join("landing"))?;
@@ -148,13 +98,7 @@ impl Placements {
             let Ok(at) = root(&self.home, &id) else {
                 continue;
             };
-            if !at.join("admitted").is_file()
-                || self
-                    .home
-                    .join("run/moves")
-                    .join(format!("{id}.json"))
-                    .exists()
-            {
+            if !at.join("admitted").is_file() || self.home.join("run/moves").join(format!("{id}.json")).exists() {
                 continue;
             }
             let Ok(state) = journal(&at) else {
@@ -163,8 +107,11 @@ impl Placements {
             };
             let places = self.clone();
             tokio::spawn(async move {
-                if matches!(state.result, Resolution::Pending) {
-                    let _ = places.home_action(&id, "resume").await;
+                if matches!(state.result, Resolution::Pending | Resolution::Separate { ready: false, .. }) {
+                    if let Err(e) = places.home_action(&id, "resume").await {
+                        let _ = interrupted(&at, e);
+                        places.release(row.sessions);
+                    }
                 } else {
                     if state.notify {
                         places.notify_sessions(&id, &row).await;
