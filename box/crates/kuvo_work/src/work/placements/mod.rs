@@ -517,7 +517,9 @@ impl Placements {
         let placement = self.all().into_iter().find(|p| p.sessions.iter().any(|s| s == session))?;
         if self.visiting(&placement) && placement.state==State::Ready {
             let folder=placement.directory.as_deref()?;
-            let (_,origin)=kuvo_engine::ProjectTrips::home(self,Path::new(folder))?;
+            let Some((_,origin))=kuvo_engine::ProjectTrips::home(self,Path::new(folder)) else {
+                return Some(json!({"computer":"here","directory":folder,"shown":{"tone":"quiet","card":false,"words":format!("The project folder is no longer at {folder}.")}}));
+            };
             let here=self.link.get()?.reader().view().roster.here?;
             return Some(json!({"computer":encode(&here),"directory":folder,"home":origin}));
         }
@@ -563,8 +565,16 @@ impl Placements {
     /// [`Placements::place`], for a computer known to be one of the setup's.
     fn place_member(&self, from: &str, source: &str, remote: Option<String>) -> Placement {
         let remote = remote.filter(|remote| kuvo_services::git::remote::cloneable(remote));
-        let existing = self.all().into_iter().find(|p| p.from == from && p.source == source &&
-            (!self.visiting(p) || p.directory.as_deref().is_some_and(|d|Path::new(d).is_dir())));
+        let id = placement_id();
+        let directory = self.first_folder(from, &id);
+        // A beta copy and a trip have different consent and return records.
+        let existing = self.all().into_iter().find(|p| {
+            p.from == from && p.source == source && match (self.visiting(p), directory.is_some()) {
+                (false, false) => true,
+                (true, true) => p.state != State::Cancelled && (p.state != State::Ready || self.live_visit(p)),
+                _ => false,
+            }
+        });
         if let Some(p)=&existing && self.visiting(p) && p.state==State::Ready{return p.clone()}
         let placement = match existing {
             Some(placement) => self.update(&placement.id, |p| {
@@ -573,8 +583,6 @@ impl Placements {
             }).unwrap_or(placement),
             None => {
                 let name = Path::new(source).file_name().map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned());
-                let id=placement_id();
-                let directory=self.first_folder(from,&id);
                 let placement = Placement {
                     id, from: from.to_owned(), source: source.to_owned(), source_id: None, name, remote,
                     directory, how: None, state: State::Checking, progress: None, waiting: None,
@@ -718,10 +726,15 @@ impl Placements {
         let Some(placement) = self.get(id) else { return };
         if !placement.state.busy() && placement.state != State::Waiting { return; }
         if self.step(id, |p| { p.state = State::Checking; p.progress = None; }).is_none() { return; }
-        if self.visiting(&placement){
-            if !self.reachable(&placement.from){self.wait_away(id);return;}
-            if let Err(e)=self.start_visit(&placement).await{
-                if !self.reachable(&placement.from){self.wait_away(id);}else{self.copy_failed(id,e.to_string());}
+        if self.visiting(&placement) {
+            if !self.reachable(&placement.from) {
+                self.wait_away(id);
+            } else if let Err(e) = self.start_visit(&placement).await {
+                if !self.reachable(&placement.from) {
+                    self.wait_away(id);
+                } else {
+                    self.copy_failed(id, e.to_string());
+                }
             }
             return;
         }
@@ -1025,6 +1038,12 @@ impl Placements {
     }
 
     fn remove_staging(&self, placement: &Placement) {
+        if self.visiting(placement) {
+            if placement.state == State::Cancelled {
+                let _ = self.cancel_visit(placement);
+            }
+            return;
+        }
         if let Some(staging) = Self::staging_of(placement) { Self::discard_staging(&staging); }
         // (Older versions kept staging under Kuvo's home; clean any left behind too.)
         discard_tree(self.home.join("box/placements").join(&placement.id));
@@ -1659,7 +1678,7 @@ impl Placements {
     async fn answer(&self, from: ComputerKey, ask: Value) -> Result<Value, String> {
         if ask.get("tripDisk").is_some()
             || ask.get("tripPack").is_some()
-            || ask.get("tripClosed").is_some() || ask.get("tripStart").is_some() || ask.get("tripStarted").is_some()
+            || ask.get("tripAbort").is_some() || ask.get("tripClosed").is_some() || ask.get("tripStart").is_some() || ask.get("tripStarted").is_some()
         {
             return self
                 .trip_answer(from, &ask)
@@ -2090,6 +2109,33 @@ mod tests {
         assert!(stopped.progress.is_none() && stopped.waiting.is_none());
         assert!(held_sessions(home.path()).is_empty());
         assert_eq!(placements(home.path()).get(&p.id).unwrap().state, State::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_failed_first_trip_keeps_its_queued_turn_and_cancel_preserves_the_reservation() {
+        let home = tempfile::tempdir().unwrap();
+        let here = placements(home.path());
+        let p = here.place_member(&encode(&[1; 32]), "/app", None);
+        settled(&here, &p.id).await;
+        let id = p.id.replacen("plc_", "mov_", 1);
+        let at = home.path().join("run/trips").join(id);
+        let work = at.join("work");
+        std::fs::create_dir_all(at.join("pull")).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("mine"), "user edit").unwrap();
+        std::fs::write(at.join("pull/partial"), "partial").unwrap();
+        let known = here
+            .update(&p.id, |p| {
+                p.directory = Some(work.to_string_lossy().into_owned());
+                p.state = State::Failed;
+                p.sessions.push("ses_first".to_owned());
+            })
+            .unwrap();
+        assert!(known.holds());
+        assert!(held_sessions(home.path()).contains(&"ses_first".to_owned()));
+        here.cancel(&p.id).unwrap();
+        assert_eq!(std::fs::read(work.join("mine")).unwrap(), b"user edit");
+        assert!(!at.join("pull/partial").exists());
     }
 
     #[tokio::test]

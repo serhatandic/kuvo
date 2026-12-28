@@ -59,20 +59,25 @@ impl Placements {
         {
             return Ok(());
         }
+        self.close_source(id, &row.peer, false)
+    }
+    pub(in crate::work::placements::trip::transfer) fn close_source(
+        &self,
+        id: &str,
+        peer: &str,
+        abort: bool,
+    ) -> io::Result<()> {
+        let at = root(&self.home, id)?;
         let link = link(self)?.clone();
-        let peer = decode_exact(&row.peer).ok_or_else(damaged)?;
+        let peer = decode_exact(peer).ok_or_else(damaged)?;
         if !link.reachable(&peer) {
             return Ok(());
         }
         let lock = try_file_lock(&at.join(".closing"))?;
-        let id = id.to_owned();
+        let message = if abort { json!({"tripAbort":id}) } else { json!({"tripClosed":id}) };
         tokio::spawn(async move {
             let _lock = lock;
-            if link
-                .ask(peer, json!({"tripClosed":id}), Duration::from_secs(15))
-                .await
-                .is_ok_and(|v| v == true)
-            {
+            if link.ask(peer, message, Duration::from_secs(15)).await.is_ok_and(|v| v == true) {
                 let _ = files::write_new(&at.join("closed"), &[]);
             }
         });

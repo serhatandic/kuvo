@@ -73,16 +73,16 @@ fn unavailable() -> io::Error {
 fn refused(reason: Unanswered) -> io::Error {
     match reason {
         Unanswered::Refused(why) => io::Error::other(why),
-        Unanswered::Older => io::Error::other(
-            "The other computer needs a newer version of Kuvo. It updates by itself.",
-        ),
+        Unanswered::Older => {
+            io::Error::other("The other computer needs a newer version of Kuvo. It updates by itself.")
+        }
         _ => unavailable(),
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Offer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    visitor: Option<String>,
+    basis: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<Origin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,6 +97,8 @@ struct Offer {
 }
 #[derive(Serialize, Deserialize)]
 struct Pass {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    basis: Option<String>,
     space: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seed: Option<Seed>,
@@ -136,10 +138,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 fn preview(home: &Path, folder: &Path) -> io::Result<TripPreview> {
-    let known = folder
-        .to_str()
-        .and_then(|dir| source::listed(home, dir))
-        .map(|(_, v)| v);
+    let known = folder.to_str().and_then(|dir| source::listed(home, dir)).map(|(_, v)| v);
     let name = known
         .as_ref()
         .and_then(|row| row.get("name"))
@@ -147,10 +146,7 @@ fn preview(home: &Path, folder: &Path) -> io::Result<TripPreview> {
         .or_else(|| folder.file_name().and_then(|s| s.to_str()))
         .unwrap_or("project")
         .to_owned();
-    let mut result = TripPreview {
-        name,
-        ..Default::default()
-    };
+    let mut result = TripPreview { identity: home::stamp(home, folder)?, name, ..Default::default() };
     let names = settings::list(folder)?;
     match settings::remembered(home, folder, &names)? {
         Some(approved) => result.copying_settings = approved,
@@ -195,8 +191,8 @@ impl ProjectTrips for Placements {
         Ok(())
     }
 
-    fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>, _identity: Option<&str>) -> io::Result<()> {
-        settings::freeze(&self.home, trip, names)
+    fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>, identity: Option<&str>) -> io::Result<()> {
+        settings::freeze(&self.home, trip, names, identity)
     }
     fn bundle(&self, trip: &ProjectTrip, carry: &Path) -> io::Result<()> {
         settings::bundle(&self.home, trip, carry)
@@ -212,28 +208,50 @@ impl ProjectTrips for Placements {
     }
 
     fn returning(&self, folder: &Path, peer: &str) -> bool {
-        self.origin_at(folder).is_some_and(|o| o.computer == peer)
+        self.trip_at(folder).is_some_and(|(_, o)| o.computer == peer)
     }
-    fn can_admit(&self, _peer: &str, _id: &str, _carry: &Path) -> io::Result<()> {
-        Ok(())
+    fn can_admit(&self, peer: &str, id: &str, carry: &Path) -> io::Result<()> {
+        let at = root(&self.home, id)?;
+        let row = record(&at)?;
+        self.receive(peer, id, row.sessions.first().ok_or_else(damaged)?)?;
+        if row.home {
+            home::preflight(&self.home, id)?;
+        }
+        settings::install(&row, carry, &at, false).map(drop)
     }
     fn admit<'a>(
-        &'a self, peer: &'a str, id: &'a str, carry: &'a Path, _family: &'a [String],
+        &'a self,
+        peer: &'a str,
+        id: &'a str,
+        carry: &'a Path,
+        family: &'a [String],
     ) -> Answering<'a, io::Result<()>> {
         Box::pin(async move {
-            self.settle(peer, id, true, Some(carry))?;
-            let row = record(&root(&self.home, id)?)?;
-            if row.home {
-                if let Err(e) = self.home_action(id, "arrive").await {
-                    let at = root(&self.home, id)?;
-                    if home::resumable(&self.home, id, &at) {
-                        return Err(e);
-                    }
-                    self.release(row.sessions.clone());
+            let at = root(&self.home, id)?;
+            let mut row = match record(&at) {
+                Ok(row)
+                    if !row.source
+                        && row.ready
+                        && row.peer == peer
+                        && row.sessions.iter().all(|s| family.contains(s)) =>
+                {
+                    Some(row)
                 }
+                Err(e) if home::transient(&e) => return Err(e),
+                _ => None,
+            };
+            if let Some(row) = row.as_mut() {
+                if row.sessions != family {
+                    row.sessions = family.to_vec();
+                    write(&at.with_extension("json"), row)?;
+                }
+                self.settle(peer, id, true, Some(carry))?;
             }
-            for session in &row.sessions {
-                self.show_trip(id, session, &row)?;
+            for session in family {
+                self.show_trip(id, session)?;
+            }
+            if row.is_some_and(|r| r.home) {
+                self.home_action(id, "arrive").await.or_else(|e| home::interrupted(&at, e))?;
             }
             Ok(())
         })
@@ -242,7 +260,7 @@ impl ProjectTrips for Placements {
         self.quiet_landing(session);
     }
     fn home(&self, folder: &Path) -> Option<(String, Value)> {
-        let o = self.origin_at(folder)?;
+        let (_, o) = self.trip_at(folder)?;
         Some((o.directory.clone(), o.public()))
     }
     fn deleting<'a>(&'a self, folder: &'a Path) -> Answering<'a, io::Result<Option<String>>> {
@@ -255,16 +273,12 @@ impl ProjectTrips for Placements {
         Box::pin(self.trip_retired(session, None))
     }
 
-    fn inspect<'a>(
-        &'a self,
-        folder: &'a Path,
-        _peers: Vec<String>,
-    ) -> Answering<'a, io::Result<TripPreview>> {
+    fn inspect<'a>(&'a self, folder: &'a Path, _peers: Vec<String>) -> Answering<'a, io::Result<TripPreview>> {
         Box::pin(async move {
             let (home, folder) = (self.home.clone(), folder.to_owned());
-            let origin = self.origin_at(&folder);
+            let origin = self.trip_at(&folder);
             let mut report = blocking(move || preview(&home, &folder)).await?;
-            if let Some(o) = origin {
+            if let Some((_, o)) = origin {
                 report.name = o.project;
                 report.home = Some(o.computer);
                 report.env.clear();
@@ -294,10 +308,8 @@ impl ProjectTrips for Placements {
             return Err(damaged());
         }
         if kept.home {
-            let (_, original) =
-                home::original(&self.home, kept.origin.as_ref().ok_or_else(damaged)?)?;
-            if original.folder != kept.folder || home::identity(&kept.folder)? != original.identity
-            {
+            let (_, original) = home::original(&self.home, kept.origin.as_ref().ok_or_else(damaged)?)?;
+            if original.folder != kept.folder || home::identity(&kept.folder)? != original.identity {
                 return Err(damaged());
             }
         }
@@ -306,25 +318,6 @@ impl ProjectTrips for Placements {
 }
 
 impl Placements {
-    /// Every pass uses the same arrival, independent of the bandwidth
-    /// seed or a previous pass. Never treat a damaged visitor as a local
-    /// project. Its omissions would become deletions at the next hop.
-    fn sendable(&self, folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot> {
-        let mut shot = capture(folder, cache, disk)?;
-        if folder.starts_with(self.home.join("run/trips")) {
-            let (id, _) = self.trip_at(folder).ok_or_else(damaged)?;
-            let at = root(&self.home, &id)?;
-            let last = home::returned(&at, &id);
-            let arrival = read(&if last.try_exists()? {
-                last
-            } else {
-                at.join("base.json")
-            })?;
-            shot.carry(folder, cache, &arrival, &at.join("base"))?;
-        }
-        Ok(shot)
-    }
-
     pub(in crate::work::placements) async fn trip_answer(
         &self,
         from: ComputerKey,
@@ -344,6 +337,9 @@ impl Placements {
         if let Some(id) = ask["tripStarted"].as_str() {
             return self.admit_start(&encode(&from), id);
         }
+        if let Some(id) = ask["tripAbort"].as_str() {
+            return self.abort_start(&encode(&from), id);
+        }
         if let Some(id) = ask["tripClosed"].as_str() {
             return self.close_child(&encode(&from), id);
         }
@@ -356,13 +352,11 @@ impl Placements {
             }
             let room = kuvo_os::platform::available_space(&run)?.saturating_sub(64 << 20);
             let seed = ask["tripDisk"].as_str().and_then(|dir| {
-                let p = self.all().into_iter().find(|p| {
-                    p.from == encode(&from) && p.source == dir && p.directory.is_some()
-                })?;
-                Some(Seed {
-                    head: p.placed?.head?,
-                    placement: p.id,
-                })
+                let p = self
+                    .all()
+                    .into_iter()
+                    .find(|p| p.from == encode(&from) && p.source == dir && self.live_visit(p))?;
+                Some(Seed { head: p.placed?.head?, placement: p.id })
             });
             let answer = json!({"disk":disk,"room":room,"seed":seed});
             return Ok(answer);
@@ -373,11 +367,7 @@ impl Placements {
         let origin = offer.origin.clone().ok_or_else(damaged)?;
         let view = link(self)?.reader().view();
         let returning = view.roster.here.map(|k| encode(&k)).as_ref() == Some(&origin.computer);
-        let name = view
-            .roster
-            .member(&from)
-            .map(|p| p.name.clone())
-            .ok_or_else(damaged)?;
+        let name = view.roster.member(&from).map(|p| p.name.clone()).ok_or_else(damaged)?;
         drop(view);
         let original = if returning {
             if offer.seed.is_some() {
@@ -393,10 +383,7 @@ impl Placements {
             || offer.pass != 0 && offer.seed.is_some()
             || offer.sessions.is_empty()
             || offer.sessions.len() > 21
-            || offer
-                .sessions
-                .iter()
-                .any(|id| !id.starts_with("ses_") || id.len() > 128)
+            || offer.sessions.iter().any(|id| !id.starts_with("ses_") || id.len() > 128)
         {
             return Err(damaged());
         }
@@ -417,9 +404,7 @@ impl Placements {
                 version: 1,
                 peer: peer.clone(),
                 sessions: offer.sessions.clone(),
-                folder: original
-                    .as_ref()
-                    .map_or_else(|| at.join("work"), |r| r.folder.clone()),
+                folder: original.as_ref().map_or_else(|| at.join("work"), |r| r.folder.clone()),
                 origin: Some(origin.clone()),
                 identity: String::new(),
                 from: name,
@@ -448,12 +433,7 @@ impl Placements {
                 return Err(damaged());
             }
         } else {
-            if row.ready
-                || offer.pass > 0
-                    && !at
-                        .join(format!("pass-{}.json", offer.pass - 1))
-                        .try_exists()?
-            {
+            if row.ready || offer.pass > 0 && !at.join(format!("pass-{}.json", offer.pass - 1)).try_exists()? {
                 return Err(damaged());
             }
             let _awake = kuvo_os::rental::enter().map_err(|_| unavailable())?;
@@ -472,21 +452,13 @@ impl Placements {
             let archive = loop {
                 let offset = std::sync::atomic::AtomicU64::new(done);
                 let result = self
-                    .pull_into(
-                        link(self)?,
-                        from,
-                        &staging,
-                        built,
-                        pack::Budget::Copy,
-                        |n, _| {
-                            offset.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
-                        },
-                    )
+                    .pull_into(link(self)?, from, &staging, built, pack::Budget::Copy, |n, _| {
+                        offset.fetch_max(n, std::sync::atomic::Ordering::Relaxed);
+                    })
                     .await;
                 if offset.into_inner() > done {
                     progress = tokio::time::Instant::now();
-                    done = fs::metadata(staging.join(format!("{}.part", built.id)))
-                        .map_or(0, |m| m.len());
+                    done = fs::metadata(staging.join(format!("{}.part", built.id))).map_or(0, |m| m.len());
                 }
                 match result {
                     Ok(path) => break path,
@@ -511,17 +483,13 @@ impl Placements {
                     .map(|seed| {
                         let old = self
                             .get(&seed.placement)
-                            .filter(|p| p.from == peer && !offer.last)
+                            .filter(|p| p.from == peer && !offer.last && self.live_visit(p))
                             .ok_or_else(damaged)?;
-                        Ok::<_, io::Error>((
-                            PathBuf::from(old.directory.ok_or_else(damaged)?),
-                            seed.head.clone(),
-                        ))
+                        Ok::<_, io::Error>((PathBuf::from(old.directory.ok_or_else(damaged)?), seed.head.clone()))
                     })
                     .transpose()?;
                 let send = offer.clone();
-                row.identity =
-                    blocking(move || receive_copy(&folder, &send, &archive, reuse)).await?;
+                row.identity = blocking(move || receive_copy(&folder, &send, &archive, reuse)).await?;
                 write(&path, &row)?;
             }
             write(&receipt, built)?;
@@ -535,25 +503,16 @@ impl Placements {
     }
 }
 
-fn receive_copy(
-    at: &Path,
-    offer: &Offer,
-    archive: &Path,
-    reuse: Option<(PathBuf, String)>,
-) -> io::Result<String> {
+fn receive_copy(at: &Path, offer: &Offer, archive: &Path, reuse: Option<(PathBuf, String)>) -> io::Result<String> {
     let work = at.join("work");
     let cache = at.join("base");
     let record = record(at)?;
     let original = at.join("original.json");
-    let path = if offer.last {
-        at.join("base.json")
-    } else {
-        at.join(format!("first-{}.json", offer.pass))
-    };
+    let path = if offer.last { at.join("base.json") } else { at.join(format!("first-{}.json", offer.pass)) };
     if offer.pass == 0 {
         let pending = at.join("pending.json");
         if work.try_exists()?
-            && !(offer.sessions.is_empty() && !pending.exists() && Placements::empty(&work))
+            && !(offer.sessions.is_empty() && fs::symlink_metadata(&work)?.is_dir() && Placements::empty(&work))
         {
             let (previous, stamp): (pack::Built, String) = read(&pending)?;
             if previous != offer.pack || home::identity(&work)? != stamp {
@@ -561,35 +520,29 @@ fn receive_copy(
             }
             return Ok(stamp);
         }
-        let prior = reuse
-            .as_ref()
-            .map(|(folder, head)| committed(folder, head))
-            .transpose()?;
+        let prior = reuse.as_ref().map(|(folder, head)| committed(folder, head)).transpose()?;
         let staging = tempfile::Builder::new().prefix("trip-").tempdir_in(at)?;
         let new = staging.path().join("project");
         let first = super::receive_with_base(
             archive,
             &new,
-            reuse
-                .as_ref()
-                .zip(prior.as_ref())
-                .map(|((path, _), p)| (path.as_path(), p)),
+            reuse.as_ref().zip(prior.as_ref()).map(|((path, _), p)| (path.as_path(), p)),
             Some(&original),
         )?;
         if let Some(trees) = &first.git {
             Git::scratch(&new, &cache)?.retain(trees)?;
         } else {
             let copy = capture(&new, &cache, &Disk::default())?;
-            if !copy
-                .files
-                .iter()
-                .all(|(n, f)| first.files.get(n).is_some_and(|e| e.digest == f.digest))
+            if !copy.files.iter().all(|(n, f)| first.files.get(n).is_some_and(|e| e.digest == f.digest))
                 || first.files.len() != copy.files.len()
             {
                 return Err(damaged());
             }
         }
         write(&path, &first)?;
+        if let Some(origin) = &offer.origin {
+            write(&at.join("visitor"), &home::Point::Departure(origin.trip.clone()))?;
+        }
         let stamp = home::identity(&new)?;
         write(&pending, &(&offer.pack, &stamp))?;
         if offer.sessions.is_empty() && work.try_exists()? {
@@ -603,16 +556,17 @@ fn receive_copy(
     }
     let prior = read(&at.join(format!("first-{}.json", offer.pass - 1)))?;
     let onward = offer.origin.as_ref().is_some_and(|o| o.trip != offer.id);
-    let next = landing::import_from(
-        &work,
-        &cache,
-        &prior,
-        archive,
-        (onward && offer.last).then_some(original.as_path()),
-    )?;
+    let next =
+        landing::import_from(&work, &cache, &prior, archive, (onward && offer.last).then_some(original.as_path()))?;
     landing::Landing::new(&work, &cache, &at.join("landing")).update_copy(&prior, &next)?;
     if record.identity != home::identity(&work)? {
         return Err(damaged());
+    }
+    if onward && offer.last {
+        let origin = offer.origin.as_ref().ok_or_else(damaged)?;
+        let id = offer.basis.as_ref().unwrap_or(&origin.trip);
+        root(at, id)?;
+        write(&at.join("visitor"), &home::Point::Inherited(id.clone()))?;
     }
     write(&path, &next)?;
     Ok(record.identity)
@@ -625,6 +579,13 @@ impl Placements {
             return;
         };
         let now = now();
+        for p in self
+            .all()
+            .iter()
+            .filter(|p| p.state == crate::work::placements::model::State::Cancelled && self.visiting(p))
+        {
+            let _ = self.cancel_visit(p);
+        }
         for entry in entries.flatten() {
             let path = entry.path();
             if path.ends_with("parts") {
@@ -648,17 +609,21 @@ impl Placements {
                 continue;
             }
             if entry.file_type().is_ok_and(|k| k.is_dir())
-                && path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|s| root(&self.home, s).is_ok())
+                && path.file_name().and_then(|s| s.to_str()).is_some_and(|s| root(&self.home, s).is_ok())
             {
-                if old(&path.join("aborted"))
-                    && !path.with_extension("json").exists()
-                    && let Ok(lock) = try_file_lock(&path.join(".transfer"))
+                let journal = self.home.join("run/moves").join(entry.file_name()).with_extension("json");
+                if let Ok(lock) = try_file_lock(&path.join(".transfer"))
+                    && path.with_extension("json").try_exists().is_ok_and(|found| !found)
+                    && journal.try_exists().is_ok_and(|found| !found)
+                    && !path.join("admitted").exists()
+                    && !path.join("listed.json").exists()
                 {
-                    drop(lock);
-                    let _ = files::remove_tree_synced(&path);
+                    let _ = files::remove_tree_synced(&path.join("settings"));
+                    let _ = files::remove_file_synced(&path.join("choice.json"));
+                    if old(&path.join("aborted")) && !path.join("work").exists() && !path.join("closed").exists() {
+                        drop(lock);
+                        let _ = files::remove_tree_synced(&path);
+                    }
                 }
                 continue;
             }
@@ -673,11 +638,7 @@ impl Placements {
             };
             let Ok(kept) = record(&at) else { continue };
             if now.saturating_sub(kept.created) < 86400
-                || self
-                    .home
-                    .join("run/moves")
-                    .join(format!("{id}.json"))
-                    .exists()
+                || self.home.join("run/moves").join(format!("{id}.json")).exists()
             {
                 continue;
             }
@@ -714,10 +675,7 @@ impl Placements {
 fn old(path: &Path) -> bool {
     fs::symlink_metadata(path)
         .and_then(|m| m.modified())
-        .is_ok_and(|time| {
-            time.elapsed()
-                .is_ok_and(|age| age >= Duration::from_secs(86400))
-        })
+        .is_ok_and(|time| time.elapsed().is_ok_and(|age| age >= Duration::from_secs(86400)))
 }
 
 #[cfg(test)]
@@ -808,6 +766,79 @@ mod tests {
         assert!(pack::chunk(home, &encode(&[13; 32]), &id, 0, 4).is_err());
     }
 
+    fn owner(h: &Path) -> Placements {
+        Placements::new(h, crate::work::placements::WorkSettings::new(h, &h.join("account"), false))
+    }
+    #[test]
+    fn replaced_visitor_never_supplies_files() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let h = tmp.path();
+        let at = root(h, "mov_visit")?;
+        let folder = at.join("work");
+        fs::create_dir_all(&folder)?;
+        let mut t = sample_trip(&folder);
+        t.env = None;
+        let row = sample_record(&t, &folder, false);
+        write(&at.with_extension("json"), &row)?;
+        fs::rename(&folder, at.join("original"))?;
+        fs::create_dir(&folder)?;
+        fs::write(folder.join(".env"), "other")?;
+        assert!(owner(h).trip_at(&folder).is_none());
+        assert!(preview(h, &folder).is_err());
+        assert!(owner(h).freeze(&t, None, None).is_err());
+        Ok(())
+    }
+    #[test]
+    fn an_abandoned_confirmation_cannot_keep_private_bytes() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let h = tmp.path();
+        let folder = h.join("site");
+        fs::create_dir(&folder)?;
+        fs::write(folder.join(".env"), "approved")?;
+        let t = sample_trip(&folder);
+        let at = root(h, &t.id)?;
+        let old = preview(h, &folder)?;
+        fs::rename(&folder, h.join("moved"))?;
+        fs::create_dir(&folder)?;
+        fs::write(folder.join(".env"), "replacement")?;
+        assert_eq!(
+            owner(h).freeze(&t, Some(&old.env), Some(&old.identity)).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert!(!at.join("settings/.env").exists());
+        owner(h).freeze(&t, Some(&[".env".to_owned()]), Some(&home::identity(&folder)?))?;
+        assert!(at.join("settings/.env").is_file());
+        owner(h).sweep_trips();
+        assert!(!at.join("settings/.env").exists());
+        Ok(())
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_late_link_keeps_settings_outside_the_project_and_finishes_admission() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let h = tmp.path();
+        let at = root(h, "mov_example")?;
+        let folder = at.join("work");
+        fs::create_dir_all(&folder)?;
+        let t = sample_trip(&folder);
+        write(&at.with_extension("json"), &sample_record(&t, &folder, false))?;
+        write(&at.join("base.json"), &Snapshot::default())?;
+        let carry = h.join("carry");
+        fs::create_dir_all(carry.join("trip-settings/api"))?;
+        fs::write(carry.join("trip-settings/api/.env"), "approved")?;
+        owner(h).can_admit(&t.peer, &t.id, &carry)?;
+        assert!(!folder.join("api").exists());
+        std::os::unix::fs::symlink(h, folder.join("api"))?;
+        assert!(owner(h).can_admit(&t.peer, &t.id, &carry).is_err());
+        for _ in 0..2 {
+            settings::settle(h, &t.peer, &t.id, true, Some(&carry))?;
+        }
+        assert!(!h.join(".env").exists());
+        assert!(at.join("admitted").exists());
+        assert_eq!(fs::read(at.join("settings/api/.env"))?, b"approved");
+        Ok(())
+    }
+
     fn sample_trip(folder: &Path) -> ProjectTrip {
         ProjectTrip {
             id: "mov_example".into(),
@@ -861,8 +892,8 @@ mod tests {
             let trip = sample_trip(&folder);
             let at = root(&home, &trip.id).unwrap();
             let names = vec![".env".to_owned()];
-            let yes = || settings::freeze(&home, &trip, Some(&names));
-            assert!(settings::freeze(&home, &trip, None).is_err());
+            let yes = || settings::freeze(&home, &trip, Some(&names), Some(&home::identity(&folder).unwrap()));
+            assert!(settings::freeze(&home, &trip, None, None).is_err());
             fs::write(folder.join(".env.new"), "local only").unwrap();
             assert!(yes().is_err());
             fs::remove_file(folder.join(".env.new")).unwrap();
@@ -870,17 +901,13 @@ mod tests {
             assert!(yes().is_err());
             fs::write(folder.join(".env"), "approved").unwrap();
             yes().unwrap();
-            write(
-                &at.with_extension("json"),
-                &sample_record(&trip, &folder, true),
-            )
-            .unwrap();
+            write(&at.with_extension("json"), &sample_record(&trip, &folder, true)).unwrap();
             fs::write(folder.join(".env"), "edited later").unwrap();
             fs::write(folder.join(".env.new"), "new").unwrap();
             let base = at.join("base");
             let shot = capture(&folder, &base, &Disk::default()).unwrap();
             let choice = settings::Choice::check(&at, &folder).unwrap();
-            let stays = choice.left(&at, &folder, &shot).unwrap();
+            let stays = choice.left(&at, &folder, &shot, &base).unwrap();
             assert_eq!(stays.left_count, 2);
             let archive = at.join("out");
             shot.pack(&folder, &base, None, &archive).unwrap();
@@ -890,11 +917,7 @@ mod tests {
             let work = other.join("work");
             let first = receive(&archive, &work, None).unwrap();
             write(&other.join("base.json"), &first).unwrap();
-            write(
-                &other.with_extension("json"),
-                &sample_record(&trip, &work, false),
-            )
-            .unwrap();
+            write(&other.with_extension("json"), &sample_record(&trip, &work, false)).unwrap();
             let carry = at.join("carry");
             settings::bundle(&home, &trip, &carry).unwrap();
             assert!(!carry.join("trip-settings/.env.new").exists());
@@ -915,6 +938,42 @@ mod tests {
             settings::settle(&home, &trip.peer, &trip.id, true, None).unwrap();
             assert!(!at.join("settings").exists());
         }
+    }
+
+    #[test]
+    fn a_reserved_first_folder_retries_after_staging() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let h = tmp.path();
+        let at = root(h, "mov_example")?;
+        let folder = at.join("work");
+        fs::create_dir_all(&folder)?;
+        let t = sample_trip(&folder);
+        write(&at.with_extension("json"), &sample_record(&t, &folder, false))?;
+        let source = h.join("project");
+        fs::create_dir(&source)?;
+        fs::write(source.join("page"), "start")?;
+        let cache = h.join("cache");
+        let archive = h.join("pack");
+        let pack = capture(&source, &cache, &Disk::default())?.pack(&source, &cache, None, &archive)?;
+        let offer = Offer {
+            basis: None,
+            pass: 0,
+            origin: None,
+            seed: None,
+            stays: None,
+            id: t.id,
+            pack,
+            last: true,
+            sessions: vec![],
+        };
+        write(&at.join("pending.json"), &(&offer.pack, "staged"))?;
+        fs::write(folder.join("other"), "mine")?;
+        assert!(receive_copy(&at, &offer, &archive, None).is_err());
+        assert_eq!(fs::read(folder.join("other"))?, b"mine");
+        fs::remove_file(folder.join("other"))?;
+        receive_copy(&at, &offer, &archive, None)?;
+        assert_eq!(fs::read(folder.join("page"))?, b"start");
+        Ok(())
     }
 
     #[test]
@@ -947,11 +1006,9 @@ mod tests {
                 fs::write(local.join("new"), format!("draft-{pass}")).unwrap();
                 let shot = capture(&local, &cache, &Disk::default()).unwrap();
                 let archive = tmp.path().join(format!("out{pass}"));
-                let pack = shot
-                    .pack_from(&local, &cache, prior.as_ref(), &archive, None)
-                    .unwrap();
+                let pack = shot.pack_from(&local, &cache, prior.as_ref(), &archive, None).unwrap();
                 let offer = Offer {
-                    visitor: None,
+                    basis: None,
                     pass,
                     origin: None,
                     seed: None,
@@ -965,14 +1022,9 @@ mod tests {
                 let receive = || receive_copy(&at, &offer, &archive, None);
                 row.identity = receive().unwrap();
                 assert_eq!(receive().unwrap(), row.identity);
-                let file = kuvo_os::files::file_stamp(&work.join("unchanged"))
-                    .unwrap()
-                    .file;
+                let file = kuvo_os::files::file_stamp(&work.join("unchanged")).unwrap().file;
                 assert_eq!(*stamp.get_or_insert(file), file);
-                assert_eq!(
-                    fs::read_to_string(work.join("new")).unwrap(),
-                    format!("draft-{pass}")
-                );
+                assert_eq!(fs::read_to_string(work.join("new")).unwrap(), format!("draft-{pass}"));
                 if tracked {
                     assert_eq!(git(&work, &["show", ":new"]), format!("edit-{pass}"));
                 }
@@ -990,17 +1042,14 @@ mod tests {
     #[test]
     fn trip_questions_only_name_the_pack_and_the_sessions() {
         let offer = Offer {
-            visitor: None,
+            basis: None,
             id: format!("mov_{}", "x".repeat(22)),
             seed: None,
             sessions: vec![format!("ses_{}", "x".repeat(32))],
             pass: 1,
             origin: Some(Origin::example()),
             stays: None,
-            pack: pack::Built {
-                id: "f".repeat(64),
-                size: 4_000_000_000,
-            },
+            pack: pack::Built { id: "f".repeat(64), size: 4_000_000_000 },
             last: true,
         };
         let size = |value: Value| serde_json::to_vec(&value).unwrap().len();
@@ -1015,11 +1064,9 @@ mod tests {
         let home = size(offer.origin.as_ref().unwrap().public());
         let back = size(json!({"tripDisk":null}));
         let mut with_files = offer.clone();
-        with_files.visitor = Some(offer.id.clone());
+        with_files.basis = Some(offer.id.clone());
         with_files.stays = Some(LeftBehind {
-            left: (0..20)
-                .map(|n| format!("website/links/symlink-{n:04}"))
-                .collect(),
+            left: (0..20).map(|n| format!("website/links/symlink-{n:04}")).collect(),
             left_count: 2500,
         });
         let with_files = size(json!({"tripPack":with_files}));

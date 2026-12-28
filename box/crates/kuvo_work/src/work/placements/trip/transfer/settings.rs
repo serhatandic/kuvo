@@ -1,7 +1,6 @@
 //! Only the local confirmation reads settings. The folder pack never
 //! contains them. The move's private carry holds the frozen bytes.
 use super::*;
-use crate::work::placements::live;
 use std::io::Read;
 
 const LIMIT: u64 = 1 << 20;
@@ -84,10 +83,10 @@ fn contents(mut file: fs::File) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-pub(super) fn freeze(home: &Path, t: &ProjectTrip, names: Option<&[String]>) -> io::Result<()> {
+pub(super) fn freeze(home: &Path, t: &ProjectTrip, names: Option<&[String]>, expected: Option<&str>) -> io::Result<()> {
     let at = root(home, &t.id)?;
     let folder = &t.folder;
-    let identity = home::identity(folder)?;
+    let identity = home::stamp(home, folder)?;
     let mut remember = Vec::new();
     let choice = if t.home || t.env == Some(false) {
         // The app echoes the listed names. Agent approvals always
@@ -103,7 +102,7 @@ pub(super) fn freeze(home: &Path, t: &ProjectTrip, names: Option<&[String]>) -> 
     } else {
         let listed = list(folder)?;
         if t.env == Some(true) {
-            if listed.is_empty() || Some(listed.as_slice()) != names {
+            if expected != Some(identity.as_str()) || listed.is_empty() || Some(listed.as_slice()) != names {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "The local settings files have changed since you chose them.",
@@ -122,27 +121,19 @@ pub(super) fn freeze(home: &Path, t: &ProjectTrip, names: Option<&[String]>) -> 
     if at.join("choice.json").try_exists()? {
         return Err(changed());
     }
-    let private = tempfile::Builder::new().prefix("trip-").tempdir_in(&at)?;
+    // choice.json publishes the whole private bundle under the transfer lock.
+    let private = at.join("settings");
+    files::remove_tree_synced(&private)?;
     for name in &choice {
         let bytes = contents(overlay(folder, name, true)?.ok_or_else(changed)?)?;
-        let path = private.path().join(name);
+        let path = private.join(name);
         files::create_private_dirs(path.parent().ok_or_else(damaged)?)?;
         files::write_secret(&path, &bytes)?;
     }
     if home::identity(folder)? != identity {
         return Err(changed());
     }
-    if !choice.is_empty() {
-        files::replace_synced(private.path(), &at.join("settings"))?;
-    }
-    write(
-        &at.join("choice.json"),
-        &Choice {
-            identity,
-            files: choice,
-            remember,
-        },
-    )
+    write(&at.join("choice.json"), &Choice { identity, files: choice, remember })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -162,25 +153,17 @@ impl Choice {
         Ok(choice)
     }
 
-    pub(super) fn left(&self, at: &Path, folder: &Path, shot: &Snapshot) -> io::Result<LeftBehind> {
-        let mut snapshot = Snapshot {
-            git: shot.git.clone(),
-            left: shot.left.clone(),
-            ..Snapshot::default()
-        };
+    pub(super) fn left(&self, at: &Path, folder: &Path, shot: &Snapshot, cache: &Path) -> io::Result<LeftBehind> {
+        let mut snapshot = Snapshot { git: shot.git.clone(), left: shot.left.clone(), ..Snapshot::default() };
         for name in &self.files {
             let approved = contents(kuvo_os::files::open_plain(&at.join("settings").join(name))?)?;
-            if overlay(folder, name, true)?
-                .and_then(|f| contents(f).ok())
-                .as_deref()
-                == Some(&approved)
-            {
+            if overlay(folder, name, true)?.and_then(|f| contents(f).ok()).as_deref() == Some(&approved) {
                 snapshot.left.remove(name);
             } else {
                 snapshot.left.insert(name.clone());
             }
         }
-        let (left, left_count) = snapshot.left_behind(folder, &at.join("base"))?;
+        let (left, left_count) = snapshot.left_behind(folder, cache)?;
         Ok(LeftBehind { left, left_count })
     }
 }
@@ -198,33 +181,81 @@ pub(super) fn bundle(home: &Path, trip: &ProjectTrip, carry: &Path) -> io::Resul
         }
         let path = to.join(&name);
         files::create_private_dirs(path.parent().ok_or_else(damaged)?)?;
-        files::write_secret(
-            &path,
-            &contents(kuvo_os::files::open_plain(&at.join("settings").join(name))?)?,
-        )?;
+        files::write_secret(&path, &contents(kuvo_os::files::open_plain(&at.join("settings").join(name))?)?)?;
     }
     Ok(())
 }
 
-fn install(folder: &Path, carry: &Path, at: &Path) -> io::Result<()> {
-    let from = carry.join("trip-settings");
-    if !from.try_exists()? {
-        return Ok(());
+// Run the same layout check before the switch and at installation.
+// After the decision a late edit can only divert a file to private storage.
+fn place(row: &Record, trees: Option<&Trees>, name: &str, bytes: &[u8], apply: bool) -> io::Result<()> {
+    let folder = &row.folder;
+    if !home::same_folder(folder, &row.identity)? {
+        return Err(changed());
     }
-    if !fs::symlink_metadata(&from)?.is_dir() {
+    let path = folder.join(name);
+    let parent = path.parent().ok_or_else(damaged)?;
+    let metadata = |p: &Path| match fs::symlink_metadata(p) {
+        Ok(m) => Ok(Some(m)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    };
+    if metadata(parent)?.is_some_and(|m| !m.is_dir()) || (folder != parent && metadata(&parent.join(".git"))?.is_some())
+    {
+        return Err(changed());
+    }
+    let old = match metadata(&path)? {
+        None => None,
+        Some(m) if m.is_file() => Some(contents(kuvo_os::files::open_plain(&path)?)?),
+        _ => return Err(changed()),
+    };
+    if let Some(trees) = trees {
+        let git = Git::at(folder);
+        if git.tree(&trees.index)?.contains_key(name) {
+            let file = git.tree(&trees.work)?.remove(name).ok_or_else(changed)?;
+            let old = old.ok_or_else(changed)?;
+            if file.mode == "120000" || old != bytes && old != git.run(&["cat-file", "blob", &file.digest])? {
+                return Err(changed());
+            }
+            if apply {
+                git.run(&["update-index", "--skip-worktree", "--", name])?;
+                if old != bytes {
+                    files::write_secret(&path, bytes)?;
+                }
+            }
+            return Ok(());
+        }
+    }
+    if let Some(old) = old {
+        if old != bytes {
+            return Err(changed());
+        }
+    } else if apply {
+        files::create_private_dirs(parent)?;
+        files::write_new(&path, bytes)?;
+    }
+    Ok(())
+}
+
+pub(super) fn install(row: &Record, carry: &Path, at: &Path, apply: bool) -> io::Result<Vec<String>> {
+    let from = carry.join("trip-settings");
+    let mut saved = Vec::new();
+    if !from.try_exists()? {
+        return Ok(saved);
+    }
+    if row.home || !fs::symlink_metadata(&from)?.is_dir() {
         return Err(damaged());
     }
+    let snapshot: io::Result<Snapshot> = read(&at.join("base.json"));
     let mut pending = vec![String::new()];
     let mut count = 0;
+    let mut size = 0;
     while let Some(prefix) = pending.pop() {
         for entry in fs::read_dir(from.join(&prefix))? {
             let entry = entry?;
             let kind = entry.file_type()?;
-            let name = format!(
-                "{prefix}{}",
-                entry.file_name().to_str().ok_or_else(damaged)?
-            );
-            if !valid(&name) || live::behind_link(folder, &name) {
+            let name = format!("{prefix}{}", entry.file_name().to_str().ok_or_else(damaged)?);
+            if !valid(&name) {
                 return Err(damaged());
             }
             if kind.is_dir() && prefix.is_empty() {
@@ -235,60 +266,36 @@ fn install(folder: &Path, carry: &Path, at: &Path) -> io::Result<()> {
             if count > 20 || !kind.is_file() || !source::env_like(&name.to_ascii_lowercase()) {
                 return Err(damaged());
             }
-            let path = folder.join(&name);
             let bytes = contents(kuvo_os::files::open_plain(&entry.path())?)?;
-            let mut tracked = false;
-            if let Some(trees) = read::<Snapshot>(&at.join("base.json"))?.git {
-                let git = Git::at(folder);
-                let expected = git.tree(&trees.work)?.remove(&name);
-                tracked = git.tree(&trees.index)?.contains_key(&name);
-                if let Some(blob) = expected {
-                    if blob.mode == "120000" || !fs::symlink_metadata(&path)?.is_file() {
-                        return Err(changed());
-                    }
-                    let old = contents(kuvo_os::files::open_plain(&path)?)?;
-                    if old != bytes && old != git.run(&["cat-file", "blob", &blob.digest])? {
-                        return Err(changed());
-                    }
-                } else if path.try_exists()?
-                    && contents(kuvo_os::files::open_plain(&path)?)? != bytes
-                {
-                    return Err(changed());
+            size += bytes.len() as u64;
+            if let Err(e) =
+                snapshot.as_ref().map_err(|_| damaged()).and_then(|s| place(row, s.git.as_ref(), &name, &bytes, apply))
+            {
+                if !apply {
+                    return Err(e);
                 }
-                if tracked {
-                    git.run(&["update-index", "--skip-worktree", "--", &name])?;
-                }
-            }
-            if tracked {
-                files::write_secret(&path, &bytes)?;
-            } else if path.try_exists()? {
-                if contents(kuvo_os::files::open_plain(&path)?)? != bytes {
-                    return Err(changed());
-                }
-            } else {
+                let path = at.join("settings").join(&name);
                 files::create_private_dirs(path.parent().ok_or_else(damaged)?)?;
-                files::write_new(&path, &bytes)?;
+                files::write_secret(&path, &bytes)?;
+                saved.push(name);
             }
         }
     }
-    Ok(())
+    if !apply && size > kuvo_os::platform::available_space(at)?.saturating_sub(64 << 20) {
+        return Err(io::Error::other("Free some space for the project’s settings."));
+    }
+    Ok(saved)
 }
 
-pub(super) fn settle(
-    home: &Path,
-    peer: &str,
-    id: &str,
-    admitted: bool,
-    carry: Option<&Path>,
-) -> io::Result<()> {
+pub(super) fn settle(home: &Path, peer: &str, id: &str, admitted: bool, carry: Option<&Path>) -> io::Result<()> {
     let at = root(home, id)?;
     let path = at.with_extension("json");
     files::create_private_dirs(&at)?;
     let _lock = try_file_lock(&at.join(".transfer"))?;
     if !path.try_exists()? && !admitted {
-        return abort(&at, peer);
+        return abort(&at, peer, true);
     }
-    let row = record(&at)?;
+    let mut row = record(&at)?;
     if row.peer != peer {
         return Err(damaged());
     }
@@ -300,13 +307,14 @@ pub(super) fn settle(
     } else if !admitted {
         if !row.source
             && !row.home
+            && !row.sessions.is_empty()
             && !row.identity.is_empty()
             && row.folder.try_exists()?
             && row.identity != home::identity(&row.folder)?
         {
             return Err(changed());
         }
-        abort(&at, peer)?;
+        abort(&at, peer, row.sessions.is_empty())?;
         return files::remove_file_synced(&path);
     } else {
         if !row.ready {
@@ -314,19 +322,18 @@ pub(super) fn settle(
         }
         if row.source {
             if row.home {
-                let (visitor, origin) = home::visit(home, &row.folder).ok_or_else(damaged)?;
-                if row.origin.as_ref() != Some(&origin) {
+                let dest = row.folder.parent().ok_or_else(damaged)?;
+                if dest.parent() != at.parent() || row.folder != dest.join("work") {
                     return Err(damaged());
                 }
-                let dest = root(home, &visitor)?;
-                home::remember(&at, &home::returned(&dest, &visitor))?;
+                home::remember(&at, &home::returned(dest, id))?;
+                write(&dest.join("visitor"), &home::Point::Returned(id.to_owned()))?;
             }
             let choice: Choice = read(&at.join("choice.json"))?;
             if !choice.remember.is_empty() {
                 let _ = kuvo_services::git::change_projects(home, |projects| {
                     let Some(p) = projects.iter_mut().find(|p| {
-                        p.get("directory").and_then(Value::as_str) == row.folder.to_str()
-                            && p.get("removed").is_none()
+                        p.get("directory").and_then(Value::as_str) == row.folder.to_str() && p.get("removed").is_none()
                     }) else {
                         return false;
                     };
@@ -338,20 +345,23 @@ pub(super) fn settle(
                 });
             }
         } else if !row.home {
-            if row.identity != home::identity(&row.folder)? {
-                return Err(changed());
+            let left = install(&row, carry.ok_or_else(damaged)?, &at, true)?;
+            if !left.is_empty() {
+                row.stays = Some(LeftBehind { left_count: left.len(), left });
+                write(&path, &row)?;
             }
-            install(&row.folder, carry.ok_or_else(damaged)?, &at)?;
         }
         files::write_new(&done, &[])?;
     }
-    files::remove_tree_synced(&at.join("settings"))?;
+    if row.source {
+        files::remove_tree_synced(&at.join("settings"))?;
+    }
     files::remove_file_synced(&at.join("choice.json"))
 }
 
 // Keep just the negative receipt through a possible late pack offer.
 // Never remove the real project. Only trip-owned staging can be discarded.
-fn abort(at: &Path, peer: &str) -> io::Result<()> {
+fn abort(at: &Path, peer: &str, reserved: bool) -> io::Result<()> {
     if at.join("admitted").try_exists()? {
         return Err(damaged());
     }
@@ -365,7 +375,9 @@ fn abort(at: &Path, peer: &str) -> io::Result<()> {
     }
     for entry in fs::read_dir(at)? {
         let entry = entry?;
-        if matches!(entry.file_name().to_str(), Some(".transfer" | "aborted")) {
+        if matches!(entry.file_name().to_str(), Some(".transfer" | ".start" | "aborted"))
+            || reserved && entry.file_name() == "work"
+        {
             continue;
         }
         if entry.file_type()?.is_dir() {
