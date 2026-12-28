@@ -823,7 +823,11 @@ async fn listing_again_reads_only_the_conversations_that_changed() {
 
     // What changes is read again: a new turn in one, a new title in another.
     hide("ses_1", 0o600);
+    let messages = temp.path().join("ses_1/messages.json");
+    let before = std::fs::metadata(&messages).unwrap().modified().unwrap();
     transcript("ses_1", 2001);
+    // (As long as before, so told by its time: later, also where the disk's clock moves only every few milliseconds.)
+    std::fs::File::options().write(true).open(&messages).unwrap().set_modified(before + std::time::Duration::from_secs(1)).unwrap();
     let header = json!({"id":"ses_2","title":"Renamed","time":{"created":2}});
     std::fs::write(temp.path().join("ses_2/session.json"), header.to_string()).unwrap();
     // (Written by another program: listed once the folder's watch tells of it.)
