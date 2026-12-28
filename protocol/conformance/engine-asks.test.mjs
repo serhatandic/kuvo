@@ -338,6 +338,7 @@ test("what a session it started asks shows in the chat too once it's the person'
   assert.equal((await request(record, "POST", `kuvo/sessions/${work}/send`, { id: "msg_askAbout", words: "Ask about it", delivery: "steer" }, headers)).status, 200);
   const own = await until(async () => (await asks(work))[0], "The session never asked.", 20000, 50);
   assert.equal(own.shown.in, undefined);
+  // A delayed copy of the question must stay off the chat while its starter can still answer.
   await new Promise(resolve => setTimeout(resolve, 4000));
   assert.deepEqual(await asks(chat), [], "its starter answers first");
 
