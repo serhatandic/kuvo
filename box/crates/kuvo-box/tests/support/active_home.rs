@@ -106,6 +106,7 @@ async fn steps(record: &Value, round: usize, running: bool) {
                 }) {
                     break;
                 }
+                // The transcript is read over HTTP: pace the reads, the timeout around them bounds the wait.
                 time::sleep(Duration::from_millis(30)).await;
             }
         })
