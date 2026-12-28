@@ -359,6 +359,14 @@ test("a computer that led alone follows the one that took over by the same numbe
   await until(() => lab.follows(attic, 2), "Lab went on leading by itself", 60_000, 250);
   assert.equal(lab.link().setup.role, "member");
   await lab.has("From Attic.");
+  // A clock correction can put Attic just before the grant it has already seen.
+  // Wait for its lease to cover the wall clock again, then require the first write to work.
+  await until(() => {
+    const lease = readJSON(path.join(attic.box.home, "run/setup-relay-lease.json"));
+    const now = Date.now();
+    return lease.holder === attic.key && holder() === attic.key
+      && now >= lease.validAfter.wall && now >= lease.since.wall && now < lease.since.wall + lease.duration;
+  }, "Attic never had a valid lease again", 3000);
   await lab.writes("From Lab, with Attic.");
   await attic.has("From Lab, with Attic.");
   // What Lab added while it led is on both.
