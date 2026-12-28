@@ -1,5 +1,6 @@
-// A beta 104 writer has no field stamps. Exercise its actual restore and history trimming.
+// Recover the queue and retain decisions after their events have left the history.
 import assert from "node:assert/strict";
+import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
 import { boxBinary, until } from "./adapter.mjs";
@@ -52,3 +53,34 @@ test("a restore on beta 104 survives fifty unrelated edits and an older deleted 
   assert.ok(!read(studio).removed, "the old deletion buried the restored item");
   await until(() => !read(lab, "copy")?.removed && read(lab, "copy")?.revisions?.removed, "the restore never reached the member", 30000);
 });
+
+const queueRoot = computer => path.join(computer.home, "run", "work-queue");
+for (const previous of new Set([undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN])) {
+  const member = previous ? path.basename(previous) : "a current computer";
+  test(`the copy on ${member} keeps the person's handoff when the main retires its history line`, { timeout: 120000 }, async t => {
+    const { computer, relay } = await bench(t);
+    const studio = await computer("Studio"), lab = await computer("Lab");
+    seedPeerSetup(studio.home, relay.url, 1, 2);
+    seedPeerSetup(lab.home, relay.url, 2, 2);
+    const stamp = { at: 1, by: { user: true } };
+    const events = Array.from({ length: 50 }, (_, n) => ({
+      at: n + 1, by: stamp.by, kind: "edited", fields: [n ? "title" : "assignee"],
+    }));
+    saveItems(queueRoot(studio), "usr_you", [{
+      id: "wqi_00000000000000000001", owner: "usr_you", title: "Sow", number: 1, order: 1, status: "todo",
+      created: stamp, updated: { ...stamp, at: 50 }, events, notes: [], sessions: [],
+    }]);
+    const main = studio.start(), receiver = lab.start(boxBinary(previous));
+    const ask = studio.connect(await main.ready());
+    await receiver.ready();
+    const copy = () => savedRows(queueRoot(lab), "copy")[0]?.json;
+    const logs = () => main.log().slice(-700) + receiver.log().slice(-700);
+    await until(() => copy()?.events.length === 50, logs, 45000);
+    const answer = await ask("PATCH", "kuvo/work-queue/items/1",
+      { operation: "op-retire", priority: "high" }, { "x-kuvo-from": "app" });
+    assert.equal(answer.status, 200, answer.text);
+    await until(() => copy()?.priority === "high", logs, 45000);
+    assert.equal(copy().events.length, 50);
+    assert.equal(copy().assigneeByUser, 1);
+  });
+}

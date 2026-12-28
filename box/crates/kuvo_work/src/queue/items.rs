@@ -15,7 +15,7 @@ mod peer_actions;
 mod replace;
 #[cfg(test)]
 pub(super) mod served;
-mod session_links;
+pub(super) mod session_links;
 pub use session_links::StartLink;
 mod tools;
 #[cfg(test)]
@@ -1561,7 +1561,9 @@ pub(super) fn append_event(item: &mut Value, event: Value) {
     } else {
         events.push(event);
     }
-    events.drain(..events.len().saturating_sub(50));
+    for retired in events.drain(..events.len().saturating_sub(50)) {
+        session_links::retire(item, &retired);
+    }
     item["events"] = events.into();
 }
 

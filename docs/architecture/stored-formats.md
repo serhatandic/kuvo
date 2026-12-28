@@ -869,3 +869,13 @@ a projection it also remembers the proposed digests so a stop on either side of
 the rename is safe. Another trial takes only changed or removed settings. An
 ordinary start retires the receipt. A settled beta home has no receipt and its
 older files stay retired.
+
+### Work Queue history
+
+Optional fields `wordsByUser`, `assigneeByUser`, `statusByUser` and `deletedByUser`
+remember the logical time in milliseconds of the latest relevant retired event.
+A positive time means the person, a negative one an agent. The greater absolute
+time wins against another retired or visible event, with ties going to the
+person. The ordinary field stamp still travels with the edit for older peers.
+An absent field leaves only the known history, as on beta 105 and 106.
+Events already lost before upgrading cannot be reconstructed.

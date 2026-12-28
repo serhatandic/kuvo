@@ -96,6 +96,7 @@ const areas = new Map([
   ["backups", "./backups.test.mjs"],
   ["stored-formats", "./stored-formats.test.mjs"],
   ["work-queue", "./work-queue.test.mjs"],
+  ["work-queue-recovery", "./work-queue-recovery.test.mjs"],
   ["work-elsewhere", "./work-elsewhere.test.mjs"],
   ["first-run", "./first-run.test.mjs"],
   ["work-held", "./work-held.test.mjs"],

@@ -22,6 +22,10 @@ fn check(value: &Value) -> String {
 fn time(value: &Value) -> i64 {
     value["at"].as_f64().unwrap_or_default() as i64
 }
+pub(in crate::queue) fn event_time(revisions: Option<&Value>, event: &Value) -> i64 {
+    revisions.and_then(|map| map[format!("h:{}", check(event))][0].as_i64()).unwrap_or_else(|| time(event))
+}
+
 fn clock(item: &Value) -> i64 {
     item[CLOCK]
         .as_object()
@@ -347,7 +351,7 @@ fn forget_files(item: &mut Value) {
 fn forget_lines(item: &mut Value) {
     let events = store::array(item.get("events"));
     let start = events.first().filter(|_| events.len() >= HISTORY)
-        .map(|event| item[CLOCK][format!("h:{}", check(event))][0].as_i64().unwrap_or_else(|| time(event)));
+        .map(|event| event_time(item.get(CLOCK), event));
     let Some(map) = item.get_mut(CLOCK).and_then(Value::as_object_mut) else { return };
     if let Some(start) = start {
         map.retain(|key, stamp| !key.starts_with("e:") || stamp[0].as_i64().is_none_or(|at| at >= start));
@@ -531,6 +535,9 @@ impl Merge<'_> {
     /// follows it, and a copy that went on from the other one has the later value of everything.
     /// Else the later date wins, and where none is known, the row that was changed later.
     fn takes_other(&self, key: &str, a: &Value, b: &Value, left: &Stamp, right: &Stamp) -> bool {
+        if let Some(take) = crate::queue::items::session_links::later_author(key, a, b) {
+            return take;
+        }
         let same = left.2 == right.2;
         if left.3.is_empty() != right.3.is_empty() && (same || left.3 == right.2 || right.3 == left.2) {
             return !right.3.is_empty();
@@ -661,6 +668,9 @@ impl Merge<'_> {
                 )
             });
             let skip = events.len().saturating_sub(HISTORY);
+            for (_, event) in &events[..skip] {
+                crate::queue::items::session_links::retire(&mut self.result, event);
+            }
             if let Some(map) = self.result.get_mut(CLOCK).and_then(Value::as_object_mut) {
                 map.retain(|k, _| {
                     k.strip_prefix("h:")
