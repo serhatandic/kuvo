@@ -33,7 +33,7 @@ test("a computer the relay refuses asks it less and less, and is neither removed
   assert.ok(lab.follows(lab, 2) && lab.link().localWipe === undefined && attic.knowsGone(lab) === false);
 });
 
-test("computers on an earlier Kuvo are removed and remove others as before, and one that was off hears it once it's updated", {
+test("computers on the last release remove and are removed, and one that was off erases once without waking the main", {
   skip: !previous && "Supply the last release's executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.", timeout: 600_000,
 }, async t => {
   const earlier = boxBinary(previous);
@@ -61,22 +61,28 @@ test("computers on an earlier Kuvo are removed and remove others as before, and 
 
   // Studio is off as the last one, updated by now, removes it, and is on an earlier Kuvo as it's back.
   await spare.process.stop();
-  // (Beta.104 stays connected for ten minutes after an erase, as the erased one may ask once more. They're over here.)
+  // The erased computer can ask again for ten minutes. Start after that window.
   const { removalsUnheard = {}, ...later } = spare.link();
   assert.ok(Object.entries(removalsUnheard).every(([key, until]) => key === lab.key && until < Date.now() + 10 * 60_000), JSON.stringify(removalsUnheard));
   seedEarlierSetup(path.join(spare.box.home, "run/link.json"), later);
+  // Use the same short relay linger as the other tests of a computer left alone.
+  spare.box.env.KUVO_TEST_RELAY_LINGER_MS = "2000";
   await spare.start();
   await until(() => spare.removes(studio, true).then(() => true, () => false), "Spare couldn't remove Studio", 90_000, 2000);
   await until(() => leases.removals.get(id)?.[studio.key], "Spare left nothing for Studio", 60_000, 250);
-  await pause(130_000);
-  const quiet = askedOf(leases, spare).length;
-  await studio.start(earlier);
-  await pause(30_000);
+  // A release build uses its normal two-minute linger.
+  await until(() => relay.connections().open === 0, "Spare stayed connected", 130_000, 250);
+  const quiet = leases.calls.length, sent = relay.carried(spare.address);
   assert.equal(fs.readFileSync(studio.work, "utf8"), "keep this work");
-  const whose = relay.connections().whose.map(address => address === null ? "nobody" : address.equals(spare.address) ? "Spare" : address.equals(studio.address) ? "Studio" : "another");
-  t.diagnostic(`connected to the relay: ${whose.join(", ")}`);
-  assert.deepEqual([askedOf(leases, spare).length, whose.filter(name => name !== "Studio")], [quiet, []], "Spare says something by itself");
-  await studio.process.stop();
-  await studio.start();
-  await until(() => !fs.existsSync(studio.work), "Studio was never erased", 60_000, 250);
+  await studio.start(earlier);
+  // Since beta.105, Studio picks up its own removal and leaves the receipt with the relay.
+  await until(() => !fs.existsSync(studio.work) && leases.removals.get(id)?.[studio.key]?.completed,
+    "Studio never erased its files and reported completion", 60_000, 250);
+  // Keep watching for unsolicited traffic for thirty seconds after the receipt.
+  await pause(30_000);
+  assert.equal(askedOf(leases, studio, quiet).filter(call => call.action === "done").length, 1);
+  assert.equal(leases.removals.get(id)[studio.key].note, undefined, "the removal is still offered");
+  assert.deepEqual(askedOf(leases, spare, quiet), [], "Spare says something by itself");
+  assert.deepEqual(relay.carried(spare.address), sent, "Spare sent mail");
+  assert.equal(relay.connections().open, 0);
 });
