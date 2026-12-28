@@ -1581,15 +1581,59 @@ test("its account removed while it works (Settings › Accounts): the turn ends 
   });
 });
 
-test("a model whose account you signed out of says so, and keeps nothing waiting", { timeout: 60000 }, async () => {
+test("a model whose account you signed out of says so and sends each waiting message in order after restart", { timeout: 60000 }, async () => {
   const id = "ses_codex_signedout";
-  await withCodex({ signedIn: false }, async (codex) => {
-    await codex.prompt(id, `go ${id}`);
-    const rows = await codex.idles(id);
-    const [idle] = idles(rows);
-    assertMatch(idle, { outcome: "failed", error: { type: "signin" } });
-    assert.ok(idle.error.message.trim());
-    assert.equal(codex.sent("turn/start").length, 0);
+  await withCodex({}, async (codex) => {
+    const queue = async () => {
+      const line = await request(codex.listener, "GET", `kuvo/sessions/${id}/queue?items=1`, undefined, headers);
+      assert.equal(line.status, 200, line.text);
+      return line.json;
+    };
+    // The computer saw a working account before the person signed out.
+    const before = await request(codex.listener, "GET", "kuvo/agents/api/integration", undefined, headers);
+    assert.ok(before.json.data.find(row => row.id === provider).metadata.account, before.text);
+    const out = await request(codex.listener, "POST", `kuvo/agents/api/integration/${provider}/disconnect`, {}, headers);
+    assert.equal(out.status, 200, out.text);
+    const messages = [`go ${id}`, "And then?"];
+    for (const words of messages) await codex.prompt(id, words);
+    const waiting = async () => {
+      let line;
+      await until(async () => {
+        line = await queue();
+        return line.needs && line.items?.length === messages.length;
+      }, () => "Codex never showed the waiting messages: " + JSON.stringify(line));
+      assertMatch(line.needs, {
+        account: { id: provider }, side: "agents", first: "signIn", why: "ended",
+        words: "Codex is signed out on {computer}. Your message is waiting.",
+      });
+      assert.deepEqual(line.items.map(item => item.words), messages);
+      for (const item of line.items) {
+        assert.equal(item.shownIn, "conversation");
+        assert.equal(item.deliveryLine, "Waits for a sign-in to Codex.");
+      }
+      assert.deepEqual(await codex.rows(id), []);
+      assert.equal(codex.sent("turn/start").length, 0);
+    };
+    await waiting();
+    await codex.stop();
+    await codex.start();
+    await waiting();
+
+    const started = await request(codex.listener, "POST", oauth, { methodID: "chatgpt" }, headers, 20000);
+    assert.equal(started.status, 200, started.text);
+    codex.go("codex-login-complete");
+    const rows = await codex.idles(id, messages.length);
+    assert.deepEqual(idles(rows).map(row => row.outcome), ["succeeded", "succeeded"]);
+    assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), messages);
+    assert.deepEqual(codex.sent("turn/start").map(({ params }) => [params.model, withoutPersonLine(params.input[0].text)]),
+      messages.map(text => ["gpt-test", text]));
+    const sent = await until(async () => {
+      const line = await queue();
+      return line.items?.length === 0 && line;
+    }, "The messages stayed in the queue after both turns ended.");
+    assert.equal(sent.needs, undefined);
+    assert.equal(sent.paused, false);
+    assert.equal(codex.sent("turn/start").length, messages.length);
   }, (codex) => codex.seed(id, { directory: codex.root }));
 });
 
