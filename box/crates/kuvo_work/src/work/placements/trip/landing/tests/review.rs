@@ -282,13 +282,132 @@ fn a_staged_addition_cannot_claim_an_ignored_file() {
 }
 
 #[test]
-fn a_binary_against_a_deletion_is_kept_and_named() {
+fn an_interrupted_combine_finishes_from_the_saved_trees() {
+    let t = Trip::new(false, |home| put(home, "second", Some(b"old")));
+    for name in ["page", "second"] {
+        put(&t.home, name, Some(b"mine"));
+        put(&t.away, name, Some(b"theirs"));
+    }
+    put(&t.away, "clean", Some(b"addition"));
+    assert_eq!(t.land().conflicts, ["page", "second"]);
+    put(&t.home, "page", Some(b"newer"));
+    let attempt = t.job.attempt("msg_started").unwrap();
+    let result = attempt.folder.join("result");
+    for name in ["page", "second"] {
+        put(&result, name, Some(b"both"));
+    }
+    t.job.prepare_combination(attempt).unwrap();
+    // Git wrote the first file, then the resident stopped. The old
+    // turn has no authority to change the rest of the checkout.
+    put(&t.home, "page", Some(b"both"));
+    put(&result, "second", Some(b"late"));
+    let resumed = Landing::new(&t.home, &t.cache, &t.job.journal);
+    assert_eq!(resumed.finish().unwrap().combined, ["page", "second"]);
+    assert_eq!(resumed.finish().unwrap().files, 3);
+    assert_eq!(fs::read(t.home.join("second")).unwrap(), b"both");
+    put(&t.home, "page", Some(b"even later"));
+    assert!(resumed.action(Action::Undo).is_err());
+    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"even later");
+    put(&t.home, "page", Some(b"both"));
+    resumed.action(Action::Undo).unwrap();
+    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"newer");
+    assert_eq!(fs::read(t.home.join("second")).unwrap(), b"mine");
+    assert!(!t.home.join("clean").exists());
+    resumed.action(Action::PutBack).unwrap();
+    assert_eq!(fs::read(t.home.join("second")).unwrap(), b"both");
+}
+
+#[test]
+fn combine_only_uses_named_regular_results_and_rechecks_omissions() {
+    let t = Trip::new(false, |home| put(home, "second", Some(b"old")));
+    for name in ["page", "second"] {
+        put(&t.home, name, Some(b"mine"));
+        put(&t.away, name, Some(b"theirs"));
+    }
+    assert_eq!(t.land().conflicts, ["page", "second"]);
+    let attempt = t.job.attempt("msg_first").unwrap();
+    put(&attempt.folder.join("result"), "page", Some(b"both"));
+    put(&t.home, "second", Some(b"edited meanwhile"));
+    assert!(t.job.combined(attempt).is_err());
+    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"mine");
+
+    let retry = t.job.attempt("msg_retry").unwrap();
+    let result = retry.folder.join("result");
+    put(&result, "page", Some(b"both"));
+    fs::hard_link(result.join("page"), result.join("second")).unwrap();
+    assert!(t.job.combined(retry).is_err());
+    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"mine");
+    t.job.action(Action::Undo).unwrap();
+    assert_eq!(
+        fs::read(t.home.join("second")).unwrap(),
+        b"edited meanwhile"
+    );
+}
+
+#[test]
+fn combine_never_offers_newly_private_settings_to_an_agent() {
+    let t = Trip::new(true, |home| {
+        put(home, ".env", Some(b"template"));
+        git(home, &["add", "-f", ".env"]);
+        git(home, &["commit", "-qm", "template"]);
+    });
+    put(&t.away, ".env", Some(b"away"));
+    put(&t.home, ".env", Some(b"mine"));
+    assert_eq!(t.land().conflicts, [".env"]);
+    let first = t.job.attempt("msg_first").unwrap();
+    put(&first.folder.join("result"), ".env", Some(b"both"));
+    git(&t.home, &["rm", "--cached", "-f", ".env"]);
+    assert!(t.job.combined(first).is_err());
+    put(&t.home, ".env", Some(b"local settings"));
+    assert!(t.job.attempt("msg_again").is_err());
+    assert!(!t.job.journal.join("combine/msg_again/here/.env").exists());
+    assert_eq!(fs::read(t.home.join(".env")).unwrap(), b"local settings");
+}
+
+#[test]
+#[cfg(unix)]
+fn combine_retry_uses_the_new_home_mode() {
     let t = Trip::new(false, |_| {});
-    put(&t.home, "page", Some(b"local\0"));
-    put(&t.away, "page", None);
-    let report = t.land();
-    assert_eq!(report.conflicts, ["page"]);
-    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"local\0");
+    put(&t.home, "page", Some(b"mine"));
+    put(&t.away, "page", Some(b"theirs"));
+    assert_eq!(t.land().conflicts, ["page"]);
+    let page = t.home.join("page");
+    let first = t.job.attempt("msg_first").unwrap();
+    put(&first.folder.join("result"), "page", Some(b"both"));
+    kuvo_os::files::set_mode_at(&page, 0o755).unwrap();
+    assert!(t.job.combined(first).is_err());
+    let retry = t.job.attempt("msg_retry").unwrap();
+    put(&retry.folder.join("result"), "page", Some(b"both"));
+    t.job.combined(retry).unwrap();
+    assert!(pack::executable(&page));
+    t.job.action(Action::Undo).unwrap();
+    assert!(pack::executable(&page));
+    assert_eq!(fs::read(page).unwrap(), b"mine");
+}
+
+#[test]
+fn a_change_beats_a_deletion_on_either_computer() {
+    for tracked in [false, true] {
+        let t = Trip::new(tracked, |dir| put(dir, "picture", Some(b"old\0")));
+        put(&t.home, "picture", Some(b"local\0"));
+        put(&t.away, "picture", None);
+        put(&t.home, "page", None);
+        put(&t.away, "page", Some(b"remote"));
+        #[cfg(unix)]
+        kuvo_os::files::set_mode_at(&t.away.join("page"), 0o755).unwrap();
+        let result = t.land();
+        assert!(result.conflicts.is_empty());
+        assert_eq!(result.files, 2);
+        assert_eq!(fs::read(t.home.join("picture")).unwrap(), b"local\0");
+        assert_eq!(fs::read(t.home.join("page")).unwrap(), b"remote");
+        #[cfg(unix)]
+        assert!(pack::executable(&t.home.join("page")));
+        t.job.action(Action::Undo).unwrap();
+        assert_eq!(fs::read(t.home.join("picture")).unwrap(), b"local\0");
+        assert!(!t.home.join("page").exists());
+        t.job.action(Action::PutBack).unwrap();
+        assert_eq!(fs::read(t.home.join("page")).unwrap(), b"remote");
+    }
 }
 
 #[test]

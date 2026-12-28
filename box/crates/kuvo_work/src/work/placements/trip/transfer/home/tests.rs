@@ -235,6 +235,25 @@ fn a_removed_start_or_a_different_project_never_authorizes_a_return() -> io::Res
 }
 
 #[test]
+fn a_combine_without_a_worker_can_be_undone_even_if_the_last_save_failed() -> io::Result<()> {
+    let t = Trip::with_deletion(false, true)?;
+    fs::write(t.folder.join("page"), "mine")?;
+    assert_eq!(t.run("arrive")?["state"], "combining");
+    let lock = try_file_lock(&t.at.join("combine.lock"))?;
+    resolve(&t.at, Resolution::Combining { turn: "msg_attempt".into() })?;
+    assert_eq!(shown(t.temp.path(), BACK)?["state"], "combining");
+    drop(lock);
+    let card = shown(t.temp.path(), BACK)?;
+    assert_eq!(card["state"], "waits");
+    assert_eq!(card["actions"][0]["id"], "retry");
+    assert_eq!(card["actions"][1]["id"], "undo");
+    assert_eq!(t.run("undo")?["state"], "undone");
+    assert_eq!(fs::read(t.folder.join("page"))?, b"mine");
+    assert_eq!(fs::read(t.folder.join("draft"))?, b"draft");
+    Ok(())
+}
+
+#[test]
 fn a_lost_input_releases_the_family_before_checkout() -> io::Result<()> {
     for name in ["visitor", "base.json", "corrupt"] {
         let t = Trip::new(false)?;
@@ -288,6 +307,18 @@ async fn a_missing_agent_waits_for_retry_after_the_switch() -> io::Result<()> {
     assert_eq!(fs::read(t.at.join("landing/away/page"))?, b"away");
     assert!(t.places.landing_held(SESSION));
     assert_eq!(t.run("retry")?["state"], "combining");
+    // A reader that saw the previous turn can still be checking its lock.
+    let probe = try_file_lock(&t.at.join("combine.lock"))?;
+    t.places.activated(BACK);
+    tokio::task::yield_now().await;
+    drop(probe);
+    tokio::time::timeout(Duration::from_secs(5), updates.changed())
+        .await
+        .expect("the retry never got past the reader")
+        .unwrap();
+    let retried = shown(t.temp.path(), BACK)?;
+    assert_eq!(retried["state"], "waits");
+    assert_eq!(retried["why"], waiting["why"]);
     Ok(())
 }
 #[tokio::test]

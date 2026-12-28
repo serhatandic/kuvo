@@ -15,15 +15,18 @@ fn differences(git: &Git<'_>, tree: &str) -> io::Result<BTreeSet<String>> {
 }
 
 impl Landing {
-    fn checkout(
+    pub(super) fn checkout(
         &self,
         p: &Plan,
         git: &Git<'_>,
         dry: bool,
         resume: bool,
+        combination: Option<&[String; 2]>,
     ) -> io::Result<Vec<String>> {
-        let a = &p.before.work;
-        let b = &p.after.work;
+        let (a, b) = match combination {
+            Some([here, result]) => (here, result),
+            None => (&p.before.work, &p.after.work),
+        };
         if a == b {
             return Ok(vec![]);
         }
@@ -34,7 +37,9 @@ impl Landing {
             .chain(new.keys())
             .filter(|n| old.get(*n) != new.get(*n))
             .collect::<BTreeSet<_>>();
-        let hidden = if p.plain {
+        let hidden = if combination.is_some() {
+            self.hidden_inputs(p, git)?
+        } else if p.plain {
             BTreeSet::new()
         } else {
             git.protected()?
@@ -56,6 +61,12 @@ impl Landing {
             } else if !resume || !matches(&new, &after)? {
                 skipped.push((*n).clone());
             }
+        }
+        if combination.is_some()
+            && !resume
+            && let Some(name) = skipped.first()
+        {
+            return Err(changed(name));
         }
         if pending.is_empty() {
             return Ok(skipped);
@@ -87,7 +98,7 @@ impl Landing {
 
     pub(super) fn check(&self, p: &Plan, git: &Git<'_>) -> io::Result<()> {
         self.available(p, git)?;
-        let skipped = self.checkout(p, git, true, false)?;
+        let skipped = self.checkout(p, git, true, false, None)?;
         if p.action != Action::Land
             && let Some(name) = skipped.first()
         {
@@ -106,6 +117,9 @@ impl Landing {
             return Ok(p.report);
         }
         let git = self.git(p.plain)?;
+        if let Some(pair) = state.combination {
+            return self.publish_combination(p, &git, &pair);
+        }
         if state.phase == Phase::Prepared {
             self.check(&p, &git)?;
             self.record(p.action, Phase::Writing)?;
@@ -115,7 +129,7 @@ impl Landing {
     pub(super) fn publish(&self, mut p: Plan, git: &Git<'_>, resume: bool) -> io::Result<Report> {
         if p.reverse.is_none() {
             self.available(&p, git)?;
-            let skipped = self.checkout(&p, git, false, resume)?;
+            let skipped = self.checkout(&p, git, false, resume, None)?;
             p.report.left.extend(skipped);
             let published = self.publish_repo(&mut p, git)?;
             self.observe(&mut p, git, published)?;
@@ -175,9 +189,14 @@ impl Landing {
         let planned = git.tree(&p.after.work)?;
         let observed = git.tree(&actual.work)?;
         let mut undo = BTreeMap::new();
+        let mut changes = 0;
         let left = p.report.left.iter().cloned().collect::<BTreeSet<_>>();
         for n in before.keys().chain(planned.keys()).collect::<BTreeSet<_>>() {
-            if before.get(n) == planned.get(n) || left.contains(n) {
+            if before.get(n) == planned.get(n) {
+                continue;
+            }
+            changes += 1;
+            if left.contains(n) {
                 continue;
             }
             if observed.get(n) == planned.get(n) && !protected(&snapshot.left, n) {
@@ -187,7 +206,7 @@ impl Landing {
             }
         }
         reverse.work = git.patch_tree(Some(&actual.work), &undo, actual.work.len())?;
-        p.report.files = undo.len();
+        p.report.files = p.report.files.saturating_sub(changes) + undo.len();
         p.reverse = Some(reverse);
         p.after = actual;
         Ok(())
@@ -234,7 +253,7 @@ impl Landing {
         if !plain && !self.matches_repo(&p, &git)? {
             return Err(changed("The staged files"));
         }
-        if let Some(name) = self.checkout(&p, &git, false, true)?.first() {
+        if let Some(name) = self.checkout(&p, &git, false, true, None)?.first() {
             return Err(changed(name));
         }
         if !plain {

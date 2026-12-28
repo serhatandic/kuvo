@@ -120,7 +120,7 @@ impl Placements {
                         let _ = interrupted(&at, e);
                         places.release(row.sessions);
                     }
-                } else if matches!(state.result, Resolution::Combining { .. }) {
+                } else if matches!(state.result, Resolution::ToCombine) {
                     places.combine(&id);
                 } else {
                     if state.notify {

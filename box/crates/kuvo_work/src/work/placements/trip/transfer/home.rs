@@ -115,13 +115,21 @@ fn changed_home() -> io::Error {
     io::Error::other("The original project folder has changed. Check what’s there and try again.")
 }
 fn journal(at: &Path) -> io::Result<State> {
-    State::read(&at.join("landing"))?.ok_or_else(damaged)
+    let mut state = State::read(&at.join("landing"))?.ok_or_else(damaged)?;
+    // Restart or failure to save the outcome. No worker can still
+    // publish this turn once the kernel has released its lock.
+    if matches!(state.result, Resolution::Combining { .. })
+        && try_file_lock(&at.join("combine.lock")).is_ok()
+    {
+        state.result = Resolution::Wait(combine::stopped().to_string());
+    }
+    Ok(state)
 }
 fn outcome(at: &Path) -> io::Result<Outcome> {
     let s = journal(at)?;
     let (state, why) = match s.result {
         Resolution::Pending => ("landing", None),
-        Resolution::Combining { .. } => ("combining", None),
+        Resolution::ToCombine | Resolution::Combining { .. } => ("combining", None),
         Resolution::Released => return Err(damaged()),
         Resolution::Wait(why) => ("waits", Some(why)),
         Resolution::Accepted if s.action == Action::Undo => ("undone", None),
@@ -341,7 +349,10 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
         return Err(damaged());
     }
     let done = matches!(state.result, Resolution::Accepted);
-    if matches!(state.result, Resolution::Separate { .. } | Resolution::Combining { .. }) {
+    if matches!(
+        state.result,
+        Resolution::Separate { .. } | Resolution::ToCombine | Resolution::Combining { .. }
+    ) {
         return shown(home, id);
     }
     if current.as_deref() != Some(id.as_bytes()) {
@@ -393,7 +404,7 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
             if state.action == Action::Land {
                 remember(&at, &returned(&base, id))?;
                 if !report.conflicts.is_empty() {
-                    return Ok(Resolution::Combining { started: false });
+                    return Ok(Resolution::ToCombine);
                 }
             }
             Ok(Resolution::Accepted)
@@ -460,6 +471,12 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
                 let n = report.combined.len();
                 let noun = if n == 1 { "file" } else { "files" };
                 words.push_str(&format!(" The agent combined {n} {noun} with yours."));
+            }
+            match report.left.as_slice() {
+                [] => (),
+                [file] if file.len() < 160 => words.push_str(&format!(" “{file}” stayed as it was here.")),
+                [_] => words.push_str(" One file stayed as it was here."),
+                files => words.push_str(&format!(" {} files stayed as they were here.", files.len())),
             }
             (
                 if cfg!(target_os = "macos") { "Back on This Mac." } else { "Back on This PC." }.to_string(),
@@ -642,6 +659,9 @@ impl Placements {
         let at = root(&self.home, id)?;
         let row = record(&at)?;
         let state = journal(&at)?;
+        if matches!(action, "retry" | "undo") && matches!(state.result, Resolution::Wait(_)) {
+            self.retire_attempt(&at, &row).await;
+        }
         let reply = if action == "separateFolder"
             || (matches!(action, "retry" | "resume")
                 && matches!(state.result, Resolution::Separate { ready: false, .. }))

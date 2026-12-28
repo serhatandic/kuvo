@@ -159,7 +159,7 @@ const setup = (sessionId) => ({
        { id: "thought_level", category: "thought_level", type: "select", currentValue: "high", options: thinking },
        { id: "mode", category: "mode", currentValue: "default", options: [{ value: "default" }, { value: "yolo" }, { value: "plan" }] }],
 });
-async function play(sessionId, id, steps, earlier) {
+async function play(sessionId, id, steps, earlier, prompt) {
   const state = { stop: undefined, id, over: false, earlier };
   state.done = new Promise((resolve) => (state.ended = resolve));
   running.set(sessionId, state);
@@ -171,10 +171,12 @@ async function play(sessionId, id, steps, earlier) {
     if (state.cancelled) break;
     if (step === "hang") { await new Promise((resolve) => (state.stop = resolve)); break; }
     if (step.combinePage) {
-      // Only the fixture's own scratch project is writable here.
-      const page = path.join(process.env.HOME, "website", "page");
-      const current = fs.readFileSync(page, "utf8");
-      fs.writeFileSync(page, current + " and away");
+      const paths = JSON.parse(prompt.match(/^\{.*"result":.*\}$/gm)?.at(-1));
+      const trips = path.resolve(process.env.HOME, "..", "box", "run", "trips");
+      if (!/^mov_[^/]+\/landing\/combine\/msg_\w+\/result$/.test(path.relative(trips, paths.result).split(path.sep).join("/"))) throw new Error("Not a test attempt");
+      const current = fs.readFileSync(path.join(paths.here, "page"), "utf8");
+      fs.writeFileSync(path.join(paths.result, "page"), current + " and away");
+      if (step.picture) fs.copyFileSync(path.join(paths.away, "logo.png"), path.join(paths.result, "logo.png"));
       continue;
     }
     if (step.until) { await wait(step.until); continue; }
@@ -306,8 +308,8 @@ process.stdin.on("data", (chunk) => {
         send({ id: earlier.id, result: { stopReason: "end_turn" } });
         heard({ answeredEarly: earlier.id });
         earlier.id = undefined;
-        play(params.sessionId, id, steps, earlier);
-      } else play(params.sessionId, id, steps);
+        play(params.sessionId, id, steps, earlier, text);
+      } else play(params.sessionId, id, steps, undefined, text);
     }
     else if (id !== undefined) answer({});
   }

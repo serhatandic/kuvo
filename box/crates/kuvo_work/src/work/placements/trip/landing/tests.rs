@@ -38,7 +38,11 @@ fn all_pairs_of_single_line_edits_additions_and_deletions() {
                 let result = job
                     .prepare(&base, &local, &away, Action::Land, "Mini")
                     .unwrap();
-                let conflict = before != here && before != incoming && here != incoming;
+                let conflict = before != here
+                    && before != incoming
+                    && here != incoming
+                    && here.is_some()
+                    && incoming.is_some();
                 assert_eq!(
                     !result.conflicts.is_empty(),
                     conflict,
@@ -47,7 +51,11 @@ fn all_pairs_of_single_line_edits_additions_and_deletions() {
                 if !conflict {
                     job.finish().unwrap();
                 }
-                let expected = if before == here { incoming } else { here };
+                let expected = if before == here || here.is_none() && incoming != before {
+                    incoming
+                } else {
+                    here
+                };
                 assert_eq!(
                     fs::read_to_string(folder.join("page")).ok().as_deref(),
                     expected
@@ -240,8 +248,9 @@ fn clean_files_land_and_undo_includes_the_agents_edits() {
         b"away"
     );
     assert_eq!(fs::read(folder.join("conflict")).unwrap(), b"home");
-    put(&folder, "conflict", Some(b"both"));
-    job.combined().unwrap();
+    let attempt = job.attempt("msg_test").unwrap();
+    put(&attempt.folder.join("result"), "conflict", Some(b"both"));
+    job.combined(attempt).unwrap();
     assert_eq!(fs::read(folder.join("clean")).unwrap(), b"other");
     assert_eq!(fs::read(folder.join("conflict")).unwrap(), b"both");
     job.action(Action::Undo).unwrap();

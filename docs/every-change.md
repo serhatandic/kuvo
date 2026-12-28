@@ -7,7 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
-- When the same lines changed on both computers, your session’s agent combines them at home. You can undo the result or try again if the agent stops.
+- While files wait to be combined, Kuvo shows the file count above the message box and keeps the instructions to the agent out of your chat.
+- When the same lines change on both computers, your agent combines them in a separate folder. If you edit a file while the agent works, Kuvo keeps your edit and offers Try Again. You can undo the combined changes.
 
 - A bot can move from Linux even when its workspace contains a file with gaps between writes.
 - A new project copy waits for the other computer to finish starting before it can use an older copy’s settings. Stop keeps a finished download ready for Try Again.
