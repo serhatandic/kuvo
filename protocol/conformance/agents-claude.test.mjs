@@ -24,7 +24,9 @@ async function warmCatalog(listener) {
   // without starting a new probe by opening the picker.
   await until(async () => {
     const answer = await request(listener, "GET", "kuvo/models/offered", undefined, headers);
-    return answer.json?.models?.some(model => model.providerID === provider && !model.provisional);
+    // The default aliases are already visible while this account is in listing.
+    return answer.json?.models?.some(model => model.providerID === provider && !model.provisional)
+      && !answer.json.listing?.includes(provider);
   }, "The first turn never warmed the Claude catalog.");
 }
 const seedWarm = home => seedSession(home,warmSession);
@@ -215,6 +217,7 @@ for (const [name, fixture, expected] of scenarios) {
       const answer = await request(listener, "GET", picker, undefined, headers, 45000);
       assert.equal(answer.status, 200, answer.text);
       assert.equal(answer.json.known.agents, true, answer.text);
+      assert.ok(!answer.json.listing?.includes(provider), answer.text);
       const models = answer.json.models.filter(model => model.providerID === provider)
         .sort((a, b) => a.id.localeCompare(b.id));
       assert.deepEqual(models.map(model => [model.id, model.name, model.aliases ?? []]), expected);
