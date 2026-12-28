@@ -277,7 +277,7 @@ impl Work {
                         receipts::Operation::of(&work.messages, &headers, &given, name)?
                             .filter(|_| !reads)
                     };
-                    let args = given["arguments"].as_object().cloned().unwrap_or_default();
+                    let mut args = given["arguments"].as_object().cloned().unwrap_or_default();
                     let session = given["session"].as_str().filter(|id| session_id(id));
                     let claimed = match &operation {
                         Some(operation) => Some(operation.claim(&work.in_hand).await?),
@@ -317,6 +317,11 @@ impl Work {
                         }
                     };
                     let active = match (name, session) {
+                        ("move_session", Some(session)) if args.contains_key("user_request") => {
+                            let active = work.list.engine().active_tool_soon(session, name, &Value::Object(args.clone()), &cancel).await;
+                            if active.as_ref().is_none_or(|step| step.session != session || step.root != session) { args.remove("user_request"); }
+                            active
+                        }
                         ("start_session" | "answer_ask" | "send_message" | "schedule_wake_up" | "cancel_wake_up" | "watch_for_change" | "user_at_computer" | "bot_change" | "bot_propose" | "set_job" | "skill_change" | "service_change" | "settings_change", Some(session)) => work.list.engine()
                             .active_tool(session, name, &Value::Object(args.clone())).await,
                         _ => None,
@@ -549,6 +554,16 @@ impl Work {
         }
         let engine = self.list.engine().bot_engine();
         let caller = root.map(|(session, data, agents)| self.caller_of(session, data, agents));
+        // A subagent's tools run on behalf of its root. It can't quote a request
+        // from that other conversation as one made to it.
+        let mut indirect;
+        let args = if args.contains_key("user_request") && caller.as_ref().is_some_and(|c| Some(c.session.as_str()) != session) {
+            indirect = args.clone();
+            indirect.remove("user_request");
+            &indirect
+        } else {
+            args
+        };
         // A group chat's seat (from an earlier release) is refused here, once, for every tool
         // it may not use.
         if let Some(why) = caller
@@ -576,8 +591,8 @@ impl Work {
             "settings_change" => self.settings_change_tool(caller.as_ref(), args).await,
             "plan_limits" => self.usage_tool(engine.as_ref(), caller.as_ref(), args).await,
             "report_problem" => self.report_problem_tool(caller.as_ref(), args).await,
-            "computers_read" => self.computers_read_tool(args).await,
-            "move_session" => self.move_session_tool(caller.as_ref(), args).await,
+            "computers_read" => self.computers_read_tool(caller.as_ref(), args).await,
+            "move_session" => self.move_session_tool(caller.as_ref(), session, args).await,
             "use_limit_reset" => self.use_reset(caller.as_ref(), args).await,
             "list_models" | "list_projects" => match self.computer_of(args.get("computer")) {
                 Err(why) => refused(why),

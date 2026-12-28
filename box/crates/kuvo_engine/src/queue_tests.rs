@@ -1874,7 +1874,7 @@ async fn a_waiting_message_leaves_what_is_attached_beside_the_queue() {
     assert_eq!(status, StatusCode::OK, "{saved}");
     light(&engine, "Look again").await;
 
-    let packed = super::pack_move(&engine, super::Target(&Ran::default()), &[SESSION.to_owned()]).await.unwrap_or_else(|_| panic!("not packed"));
+    let packed = super::pack_move(&engine, super::Target(&Ran::default()), &[SESSION.to_owned()], None).await.unwrap_or_else(|_| panic!("not packed"));
     assert_eq!(packed[SESSION]["waiting"][1]["message"]["files"], files);
     let there = tempfile::tempdir().unwrap();
     let other = Engine::new(there.path().to_owned(), Default::default()).unwrap().with_agent_sessions(Arc::new(Ran::default()));
@@ -1955,11 +1955,11 @@ async fn a_move_carries_one_continuation_for_an_interrupted_sign_in() {
     source.rows.lock().unwrap().push(json!({"type":"idle","outcome":"failed","time":{"created":at}}));
     let state = engine.queues.get(SESSION).await.unwrap();
     assert!(state.check_move(false).is_err());
-    let moved = super::pack_move(&engine, super::Target(&source), &[SESSION.into()]).await.unwrap();
+    let moved = super::pack_move(&engine, super::Target(&source), &[SESSION.into()], None).await.unwrap();
     assert_eq!(moved[SESSION]["waiting"].as_array().unwrap().len(), 1);
     assert_eq!(moved[SESSION]["paused"], false);
     source.rows.lock().unwrap().insert(0, json!({"type":"user","text":"Next"}));
-    let moved = super::pack_move(&engine, super::Target(&source), &[SESSION.into()]).await.unwrap();
+    let moved = super::pack_move(&engine, super::Target(&source), &[SESSION.into()], None).await.unwrap();
     assert!(moved[SESSION]["waiting"].as_array().is_none_or(Vec::is_empty));
 }
 
@@ -1975,4 +1975,32 @@ fn carrying_batch_order_costs_one_flag_regardless_of_history() {
         queue.ordered = true;
         assert_eq!(serde_json::to_vec(&queue).unwrap().len() - ordinary, 19);
     }
+}
+
+#[tokio::test]
+async fn a_tool_move_adds_one_stable_message_only_to_the_departing_copy() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let source = Ran::default();
+    for i in 0..3000 {
+        source.rows.lock().unwrap().push(json!({"type":"user","text":"old","id":format!("msg_{i}")}));
+    }
+    let sessions: Vec<_> = std::iter::once(SESSION.to_owned()).chain((0..2000).map(|n|format!("ses_{n}"))).collect();
+    let turns = json!({(SESSION):"msg_turn"});
+    let next = crate::MoveNext { movement:"mov_abcdef123456", at: 1800000000000, destination:"Lab", turns:Some(&turns), then:Some("Finish the report") };
+    let snapshot = || super::pack_move(&engine, super::Target(&source), &sessions, Some(next));
+    let sent = snapshot().await.unwrap();
+    assert_eq!(sent, snapshot().await.unwrap());
+    assert_eq!(sent.len(), 1);
+    let bytes = serde_json::to_vec(&sent).unwrap().len();
+    eprintln!("one next step among 2001 sessions and 3000 messages: {bytes} bytes");
+    assert!(bytes < 640);
+    assert!(engine.queues.get(SESSION).await.unwrap().waiting.is_empty());
+    super::continue_move(&engine, SESSION, "msg_turn").await.unwrap();
+    let cut = snapshot().await.unwrap();
+    let waiting = cut[SESSION]["waiting"].as_array().unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting[0]["message"]["text"].as_str().unwrap().contains("Finish the report"));
+    assert_eq!(waiting[0]["message"]["metadata"]["kuvo"]["person"], false);
+    assert!(!engine.queues.get(SESSION).await.unwrap().waiting[0].text.contains("Lab"));
 }

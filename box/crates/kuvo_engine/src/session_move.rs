@@ -874,6 +874,17 @@ impl Engine {
     }
 }
 
+/// A tool can end its turn to travel. A cut and a requested next step
+/// on the same conversation are one message, under the queue's existing hold.
+#[derive(Clone, Copy)]
+pub struct MoveNext<'a> {
+    pub movement: &'a str,
+    pub at: u64,
+    pub destination: &'a str,
+    pub turns: Option<&'a Value>,
+    pub then: Option<&'a str>,
+}
+
 impl AgentMove {
     pub async fn model_needs(&self, model: &Value) -> Option<Value> {
         self.engine.model_needs(model).await
@@ -988,11 +999,13 @@ impl AgentMove {
     pub async fn queue_snapshot(
         &self,
         sessions: &[String],
+        next: Option<MoveNext<'_>>,
     ) -> Result<std::collections::BTreeMap<String, Value>, MoveEngineError> {
         queue::pack_move(
             &self.engine,
             queue::Target(self.source.as_ref()),
             sessions,
+            next,
         )
         .await
     }
@@ -1049,6 +1062,16 @@ impl AgentMove {
         }
         Ok(())
     }
+    /// Activation still fences prompts. Replaying the same decision keeps one
+    /// line in the moved conversation and starts no turn.
+    pub async fn moved_notice(&self, session: &str, movement: &str, line: String) -> io::Result<()> {
+        let id = format!("msg_moved{}", movement.trim_start_matches("mov_"));
+        if !self.source.keep_line(session, &id, line, json!({"kuvo":{"notice":true}})).await? {
+            return Err(io::Error::other("The moved conversation isn't ready."));
+        }
+        Ok(())
+    }
+
     pub async fn moved_instruction(
         &self,
         session: &str,

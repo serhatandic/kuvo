@@ -851,6 +851,24 @@ The last read showed 275,154,821 of 49,147,400,091 tokens. With summaries,
 the first complete read came at 8.2 seconds and the minute cost 57,555 bytes
 (885 out and 56,670 back). The next minute with the screen closed cost zero.
 
+## A move requested in conversation
+
+`computers_read` sends zero bytes. The full feature list gains 14 bytes for `moves.tools`, with
+no change to an unchanged announcement. A cross-computer lookup adds at most 1,034 bytes for the
+project choice already bounded by Runs on. The person's words stay with the asker. A direct move
+adds 14 bytes for `direct` in the uncompressed manifest. The next step rides in its existing queue.
+`a_tool_move_adds_one_stable_message_only_to_the_departing_copy` bounds the example with a 17-byte
+step at 640 bytes before compression, with 2,001 sessions and 3,000 older messages. Replaying
+the same move or combining it with an interrupted turn adds no second message.
+
+For a bot, the destination-specific choice is a count and a 43-character revision. The
+3,000-session case in `moves::batch` bounds it at 120 bytes with no exceptions. Names and
+reasons for those staying, and optional settings choices, each have an 8 KiB budget. Sending
+the choice back adds 61 bytes for `takeSessions` plus only the settings ids selected by the
+person, if any. The session list stays on the source. The usual moves carry each conversation
+once, and only the bot bundle includes the result (up to 8 KiB of words about sessions left
+behind plus a short count). There is no batch status poll between the participating computers.
+
 ## Watching a move between two other computers
 
 The move scenario in `moves.test.mjs` uses three residents and twenty active

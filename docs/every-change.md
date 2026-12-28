@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When you ask a bot to move, you can take the sessions it started on that computer too. Kuvo names any that have to stay and moves the bot last.
+- Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.
 - When a session comes home, it brings untracked files Git lists even in folders like build and dist. Deleting the session away from home warns about new files Git ignores outside generated folders.
 - On Windows, Kuvo no longer counts the previous version closing during an update as a failure of the new version.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.

@@ -262,6 +262,14 @@ impl Report {
     }
 }
 
+pub(super) fn child_receipt(view: &View, run: &Path, id: &str) -> io::Result<Option<Value>> {
+    match report(view, run, id) {
+        Ok(report) => Ok(Some(report.public())),
+        Err(error) if error.status() == StatusCode::NOT_FOUND => Ok(None),
+        Err(_) => Err(io::Error::other("Couldn’t read the session’s move.")),
+    }
+}
+
 fn report(view: &View, run: &Path, id: &str) -> Result<Report, Refusal> {
     let record = journals(run)
         .map_err(format_refusal)?
@@ -434,8 +442,8 @@ struct WorkAsk {
     answered: Option<Value>,
 }
 
-fn stays_here(view: &View, run: &Path, root: &str) -> Stays {
-    let sessions = view.local.list.as_ref().map_or(0, |list| {
+pub(super) fn started_here(view: &View, root: &str) -> Vec<String> {
+    view.local.list.as_ref().map_or_else(Vec::new, |list| {
         list.sessions
             .keys()
             .filter(|id| {
@@ -461,8 +469,13 @@ fn stays_here(view: &View, run: &Path, root: &str) -> Stays {
                 }
                 false
             })
-            .count()
-    });
+            .cloned()
+            .collect()
+    })
+}
+
+fn stays_here(view: &View, run: &Path, root: &str) -> Stays {
+    let sessions = started_here(view, root).len();
     let asks = crate::kept::read::<WorkAsks>(&run.join("work/asks.json")).map_or(0, |book| {
         book.asks
             .into_iter()
@@ -531,6 +544,7 @@ pub(crate) fn register_start(
     );
     let look = peers.clone();
     let mover = driver.clone();
+    let for_post = engine.clone();
     registry.register::<get_kuvo_moves_places::Spec, _, _>(Access::Any, move |call| {
         let look = look.clone();
         let engine = engine.clone();
@@ -677,7 +691,12 @@ pub(crate) fn register_start(
                     if place["ok"]!=true {continue}
                     let name=place["name"].as_str().unwrap_or("the other computer");
                     let others=info["sessionCount"].as_u64().map_or_else(||info["sessions"].as_array().map_or(0,Vec::len),|n|n as usize);
-                    let mut message=format!("The conversation and a copy of {} go to {name}. Local .env files stay here.",preview.name);
+                    let mut message=format!("The conversation and a copy of {} go to {name}.",preview.name);
+                    if preview.copying_settings {
+                        message.push_str(" The local settings you approved go with this project.");
+                    } else {
+                        message.push_str(" Local .env files stay here.");
+                    }
                     if others!=0 {message.push_str(&format!(" Other sessions working here stay here ({others})."));}
                     if info["stopCount"].is_number() || info["stops"].as_array().is_some_and(|v|!v.is_empty()) {message.push_str(" Its running commands stop.");}
                     if let Some(account) = place["needs"]["account"]["name"].as_str() {
@@ -685,6 +704,23 @@ pub(crate) fn register_start(
                     }
                     let confirm=json!({"title":format!("Take this session to {name}?"),"label":"Take Along","message":message});
                     place["confirm"]=confirm;
+                }
+            }
+            if kind == super::Kind::Bot && stays.sessions != 0 && !view.local.from_last_run {
+                let plan = super::batch::Plan::read(&look, &mover, &engine, &root).await?;
+                for place in &mut places {
+                    if place["ok"] == true
+                        && let Some(key) = place["key"].as_str()
+                        && let Some(peer) = kuvo_wire::keys::decode_exact(key)
+                        && view.advertises(&peer, super::TOOL_MOVES)
+                    {
+                        let preview = plan.preview(key);
+                        if let Some(message) = place["confirm"]["message"].as_str() {
+                            let message = message.replace(" Sessions it started stay on ", " Unless you take them too, sessions it started stay on ");
+                            place["confirm"]["message"] = message.into();
+                        }
+                        place["companions"] = preview;
+                    }
                 }
             }
             let mut answer = if stays.sessions != 0 || stays.asks != 0 || stays.agent.is_some() || stays.starts_over.is_some() {
@@ -700,12 +736,14 @@ pub(crate) fn register_start(
     registry.register::<post_kuvo_moves::Spec, _, _>(Access::Any, move |call| {
         let peers = peers.clone();
         let driver = driver.clone();
+        let engine = for_post.clone();
         async move {
-            let request: super::driver::Request = serde_json::from_slice(&call.request.body).map_err(|_| Refusal::new(
+            let mut request: super::driver::Request = serde_json::from_slice(&call.request.body).map_err(|_| Refusal::new(
                 StatusCode::BAD_REQUEST,
                 r#"Say what moves where: {"kind": "bot" | "chat", "id": …, "to": <its computer's key>}."#,
             ))?;
             let immediate = request.receipt;
+            request.select(&peers, &driver, &engine).await?;
             let row = driver.begin(request).await?;
             if immediate {
                 let move_view = show(&row, &peers.view()).ok_or_else(result_unavailable)?;

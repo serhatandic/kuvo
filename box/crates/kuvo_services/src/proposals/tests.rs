@@ -450,3 +450,16 @@ async fn what_goes_on_after_its_answer_is_kept_until_its_over() {
     assert_eq!(desk.proposals.go_on().await, None);
     assert!(desk.proposals.kept().is_empty());
 }
+
+#[test]
+fn an_answer_without_picks_never_consents_to_optional_files() {
+    let view = View {
+        rows: vec![
+            Row { id: "session".into(), picked: Some(true), ..Row::default() },
+            Row { id: "env".into(), picked: Some(false), ..Row::default() },
+        ],
+        ..View::default()
+    };
+    assert_eq!(picked(&view, &Value::Null).ok(), Some(vec!["session".to_owned()]));
+    assert_eq!(picked(&view, &json!(["session","env"])).ok().unwrap().len(), 2);
+}

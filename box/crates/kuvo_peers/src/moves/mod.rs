@@ -6,6 +6,7 @@ pub use agent_moves::{AgentMoves, BotMove, BotMovePort};
 pub use kuvo_agents::session_store::carry::ModelSelection;
 mod attachment_paths;
 mod background;
+mod batch;
 mod driver;
 mod forward_evidence;
 mod handoff;
@@ -210,6 +211,11 @@ impl Journal {
 
     fn live(&self) -> bool {
         self.failed.as_deref().is_none_or(str::is_empty)
+    }
+
+    fn needs_release(&self) -> bool {
+        (self.extra.contains_key("trip") || self.extra.contains_key("turns"))
+            && !self.extra.contains_key("released")
     }
 
     fn listed(&self) -> bool {
@@ -688,3 +694,6 @@ pub(crate) const AGENTS_STARTING: &str = "moves.agents.starting";
 pub(crate) const SIDE_CHATS_MOVE: &str = "moves.side-chats";
 /// Project sessions travel with their folder and can return to it.
 pub const PROJECTS: &str = "moves.projects";
+/// Both ends understand the agent's project choices and direct move receipt.
+pub const TOOL_MOVES: &str = "moves.tools";
+pub const NEXT_BYTES: usize = 512;
