@@ -357,10 +357,16 @@ async fn one_at_rest_starts_nothing() {
 async fn a_resident_that_takes_the_turn_up_goes_on_on_the_new_model() {
     let mut case = Case::new().await;
     let id = case.create("ses_update");
+    // Disk writes during the switch must not use up the third retry's delay.
+    // Let the clock advance through the exits, then check what was handed over.
+    tokio::time::pause();
     let turn = case.waits_to_retry(&id).await;
     case.switches(&id, "codex-cli", "two").await;
     let handover = case.hands_over().await;
+    tokio::time::resume();
+    assert_eq!(handover.retries[&id].turn, turn);
     let before = case.runs().len();
+    assert_eq!(before, 3);
     let _gone = case.next(handover).await;
     until("the turn goes on", || case.runs().len() == before + 1).await;
     assert_eq!(case.ran()[before], (turn, "two".to_owned()));

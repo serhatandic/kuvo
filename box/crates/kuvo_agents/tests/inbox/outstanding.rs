@@ -33,18 +33,26 @@ fn resident() -> tokio::runtime::Runtime {
 
 #[test]
 fn outstanding_delivery_matrix() {
+    // Each message has its own homes. Run the three paths together, keeping
+    // the disk writes from all five adapters in each path in order.
+    std::thread::scope(|scope| {
+        for message in [Message::Start, Message::Steer, Message::Carried] {
+            scope.spawn(move || delivery_for(message));
+        }
+    });
+}
+
+fn delivery_for(message: Message) {
     let paste = "the entire request, including this last sentence. ".repeat(500);
     for kind in AgentKind::ALL {
-        for message in [Message::Start, Message::Steer, Message::Carried] {
-            for cut in [Cut::BeforeWrite, Cut::AwaitingReceipt, Cut::Received] {
-                for end in [End::Stop, End::Crash, End::LostAnswer] {
-                    let at = format!("{kind:?} {message:?} {cut:?} {end:?}");
-                    eprintln!("{at}");
-                    // Drop the runtime, including any blocked native calls.
-                    // In particular, Crash writes neither a reply nor an end.
-                    let (home, id) = resident().block_on(leave(kind, message, cut, end, &paste));
-                    resident().block_on(reopen(home, kind, &id, &paste, cut, &at));
-                }
+        for cut in [Cut::BeforeWrite, Cut::AwaitingReceipt, Cut::Received] {
+            for end in [End::Stop, End::Crash, End::LostAnswer] {
+                let at = format!("{kind:?} {message:?} {cut:?} {end:?}");
+                eprintln!("{at}");
+                // Drop the runtime, including any blocked native calls.
+                // In particular, Crash writes neither a reply nor an end.
+                let (home, id) = resident().block_on(leave(kind, message, cut, end, &paste));
+                resident().block_on(reopen(home, kind, &id, &paste, cut, &at));
             }
         }
     }
