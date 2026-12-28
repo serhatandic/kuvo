@@ -45,6 +45,14 @@ so children end even if the test runner dies.
 Run only the relevant targets. The Cargo wrappers take a build slot. Use
 `scripts/heavy.sh box` for Node scenarios. Never drive the installed Mac app’s window.
 
+Run the Cargo wrappers and the desktop bundle script directly. They queue each build
+and release its slot before the next phase. A command inside another lane can take
+a free slot immediately. If it would wait, it exits 75. Run it on its own.
+
+Use `scripts/heavy.sh observe <command>` for a passive watch or long memory sample.
+One observation can run alongside the two test jobs, with the usual memory check
+and a default limit of 90 minutes. Keep compiles and tests in their own lanes.
+
 ```sh
 scripts/cargo-box.sh test -p kuvo-box --test info
 scripts/test-box.sh -p kuvo_store --test golden
@@ -128,7 +136,7 @@ And on a Linux computer, on the release's x86-64 Linux program (musl, as people 
 
 On Mac and Linux, run `KUVO_TEST_BIN=<release kuvo-box> scripts/cargo-box.sh test -p kuvo-box --test peers a_long_history_stays_within_the_residents_memory_budget -- --ignored --nocapture`. With the sidebar open and one old Work Queue item read, the program must settle below 180 MiB (Mac footprint or Linux anonymous resident memory). The budget stays the same as the history grows.
 
-To see what the box does with its files, on a Mac: `KUVO_BOX_BIN=<debug kuvo-box> scripts/heavy.sh box node scripts/measure-idle-files.mjs` (about two minutes). It prints how often a resting box, and one short turn, settle the disk, open conversation databases and look at files, and which function asks each time. Run it three times before a change and three after: how a turn's saves fall together varies.
+To see what the box does with its files, on a Mac: `KUVO_BOX_BIN=<debug kuvo-box> scripts/heavy.sh observe node scripts/measure-idle-files.mjs` (about two minutes). It prints how often a resting box, and one short turn, settle the disk, open conversation databases and look at files, and which function asks each time. Run it three times before a change and three after: how a turn's saves fall together varies.
 
 For native Windows and WSL, cross-build unsigned binaries with `--features agent-runtime-fixture` (keep `libunwind.dll` beside `kuvo-box.exe`), then run `scripts/windows-box-check.sh "$PWD" rust-conformance --conformance <windows exe> <linux musl binary>`. It runs every indexed conformance area once per platform; append area names to select some, and put `--test-name-pattern=…` before the area name for an exact rerun. Account credentials and live-model inputs never travel to the test machine. On Windows it runs beside the person's Kuvo, which stays open: it uses half the processors, below normal priority, and gives up the test account's right to end anyone else's processes before the first test (`job.ps1`). The runner uses its own `scripts/heavy.sh` unless `KUVO_HEAVY_SH` overrides it.
 
