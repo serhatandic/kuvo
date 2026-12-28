@@ -302,6 +302,9 @@ for (const reverse of older ? [false, true] : [false]) {
         }
         assert.ok(row);
         assert.equal(button(row, "rename").form.fields[0].value, "Work");
+        // The direct request below can succeed even if the page no longer offers Sign Out.
+        const signOut = button(row, "signOut");
+        assert.ok(signOut && !signOut.can?.why, "Sign Out was unavailable after the rename");
       }
       const left = mini.engine.credentials.filter(c => c.integrationID !== id);
       await presses(ask, section, row, "signOut");
