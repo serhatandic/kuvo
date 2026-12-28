@@ -101,6 +101,47 @@ test("five messages in two bursts start a sleeping computer twice", { timeout: 2
   assert.equal(leases.wakes, 2);
 });
 
+test("a requested bot starts its sleeping owner once and is made there", { timeout: 180000 }, async t => {
+  const { desk, guest, sleep, waking, leases } = await pair(t, (desk, guest) => {
+    const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
+    for (const box of [desk, guest]) {
+      write(path.join(box.home, "bin/bot-words.json"), words);
+      write(path.join(box.home, "box/opencode.json"), "{}");
+      write(path.join(box.home, "run/welcomed.json"), '{"formatVersion":1}\n');
+    }
+    const directory = path.join(desk.env.HOME, "work");
+    fs.mkdirSync(directory, { recursive: true });
+    desk.agents.seed("ses_lead", { directory, title: "Lead", metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } });
+  });
+  assert.equal((await desk.ask("PATCH", "kuvo/approval", { fullAccess: true })).status, 200);
+  for (const box of [desk, guest]) {
+    await until(async () => (await box.ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.length,
+      "No model was offered", 45000, 250);
+  }
+  const computer = (await desk.ask("GET", "kuvo/computers")).json.computers.find(row => row.key === guest.key).name;
+  await until(async () => (await desk.ask("POST", "kuvo/agent-tools", {
+    name: "list_models", arguments: { computer }, session: "ses_lead",
+  })).json?.isError === false, "Guest never took work", 45000, 250);
+  await sleep();
+  assert.equal(leases.wakes, 0);
+  const text = "Create Scout on " + computer + " to check the release board.";
+  const input = { name: "bot_propose", arguments: {
+    computer, name: "Scout", job: "Check the release board.", user_request: text,
+  }};
+  desk.agents.script(text, [
+    { update: { sessionUpdate: "tool_call", toolCallId: "create", kind: "other", title: "mcp__kuvo__call_tool", status: "in_progress", rawInput: input } },
+    { mcp: { name: "call_tool", arguments: input } },
+    { update: { sessionUpdate: "tool_call_update", toolCallId: "create", status: "completed", rawOutput: "Done." } },
+  ]);
+  const sent = await waking(() => desk.ask("POST", "kuvo/agents/api/session/ses_lead/prompt", { id: "msg_create01", text }));
+  assert.equal(sent.status, 200, sent.text);
+  const made = await until(() => desk.agents.heard().find(line => line.mcp)?.mcp, "No tool answer", 60000);
+  assert.equal(made.isError, false, made.text);
+  const bots = (await guest.ask("GET", "kuvo/bots")).json.bots;
+  assert.equal(bots.filter(bot => bot.name === "Scout").length, 1, made.text);
+  assert.equal(leases.wakes, 1);
+});
+
 test("remove a sleeping computer’s project, retry a refused wake and share the next one", { timeout: 240000 }, async t => {
   let directory, file;
   const { desk, guest, sleep, leases, connect, waking } = await pair(t, (_, guest) => {

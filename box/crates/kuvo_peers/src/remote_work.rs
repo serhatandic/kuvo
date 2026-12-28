@@ -123,7 +123,7 @@ impl WorkHandle {
     ) -> io::Result<Outcome> {
         // Quiet calls search for a session whose owner isn't known. Never wake every computer.
         let direct = !quiet && request.needs_computer() && !(keep && request.waits_for_presence());
-        let feature = request.tool.feature();
+        let feature = request.feature();
         if direct && let Some(rentals) = &self.rentals
             && let Err(error) = rentals.before_work(key, &[feature]).await
         {
@@ -593,16 +593,7 @@ impl Owner {
 
     fn offer(&mut self, view: &View, now: Millis, offer: Offer) -> io::Result<()> {
         if offer.cancelled.load(Ordering::Acquire) { return Ok(()); }
-        let name = encode(&offer.key);
-        let supported = view
-            .announced
-            .get(&name)
-            .and_then(|entry| entry.features.as_ref())
-            .is_some_and(|features| {
-                features
-                    .iter()
-                    .any(|feature| feature == offer.request.tool.feature())
-            });
+        let supported = view.advertises(&offer.key, offer.request.feature());
         let status = if view.on_standby(&offer.key, now) { PeerState::Away }
             else { admitted_state(view, offer.key) };
         if !supported || matches!(status, PeerState::Unknown | PeerState::Removed) {

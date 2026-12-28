@@ -230,6 +230,14 @@ impl Request {
         }
     }
 
+    pub(crate) fn feature(&self) -> &'static str {
+        if self.tool == Tool::Bots && self.args.get("do").is_some_and(|v| v == "requested") {
+            REQUESTED_BOTS
+        } else {
+            self.tool.feature()
+        }
+    }
+
     /// Classify every tool before admission. A list, status or saved read never
     /// starts a guest or extends its idle time. A move here already names its target.
     pub(crate) fn needs_computer(&self) -> bool {
@@ -237,6 +245,12 @@ impl Request {
         match self.tool {
             Tool::ListSessions | Tool::ListModels | Tool::ListProjects | Tool::StopWork => false,
             Tool::Computers => matches!(action, Some("place" | "move")),
+            // Undo's "check" also cancels a creation that hasn't arrived.
+            // A "result" lookup after an uncertain delivery is only a read.
+            Tool::Bots if action == Some("requested") => matches!(
+                self.args.get("action").and_then(Value::as_str),
+                Some("make" | "job" | "check" | "remove" | "undo" | "redo")
+            ),
             Tool::Bots => matches!(action, Some("make" | "replace" | "change" | "delete" | "undo")),
             Tool::Settings => matches!(action, Some("change" | "apply" | "undo")),
             Tool::StartSession | Tool::StopSession | Tool::CompactSession | Tool::SwitchModel
@@ -1564,6 +1578,17 @@ mod tests {
                 lead: Lead { name: "Lee".into(), free: false, rules: vec![], bot: None, start: None },
             };
             assert_eq!(request.needs_computer(), wakes, "{tool:?} {action}");
+        }
+    }
+
+    #[test]
+    fn a_requested_bot_needs_its_owner_except_for_receipt_lookups() {
+        for action in ["make", "job", "check", "remove", "undo", "redo", "result", "unknown"] {
+            let request = Request::requested_bot(Map::from_iter([
+                ("do".into(), json!("requested")), ("action".into(), json!(action)),
+            ]));
+            assert_eq!(request.needs_computer(), !matches!(action, "result" | "unknown"), "{action}");
+            assert_eq!(request.feature(), REQUESTED_BOTS);
         }
     }
 

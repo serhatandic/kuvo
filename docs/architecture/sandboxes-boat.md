@@ -82,6 +82,7 @@ account service coordinate different computers' demand for the same rental.
 | Agent stop, stop all, switch model, compact, answer by ask ID | Action | Waits where the call can be kept. An answer without an ID requires live admission |
 | Bot name, appearance, personality, job line, model, effort and deletion via nearest | Action | Waits in held edits. A guest checks pending IDs before firing scheduled jobs |
 | Create a bot, edit memory or job text with a base, agent changes with approval or Undo | Action | Wakes. These need live owner validation or revision checks |
+| Requested creation or job replacement and its Undo | Action | Wakes the owner for the change. Looking up the outcome of an earlier request never starts it |
 | Work Queue changes on main, shared settings, bot pins | Action | Waits through the existing queue or setup replication |
 | Session management, archive, queue and wake-up changes | Action | Wakes for direct owner writes including cancellations |
 | Work Queue summary, attachment discovery, settings and archived lists | Look | Never. Use saved copies where available |
