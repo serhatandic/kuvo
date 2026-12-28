@@ -270,6 +270,8 @@ pub struct Live {
     pub steps: Option<usize>,
     /// Whether its computer says what it's doing (an older one doesn't).
     pub told: bool,
+    /// Why a bot works by itself, nobody here waiting for its answer: its line is a quiet one.
+    pub why: Option<gpui::SharedString>,
     pub did: TurnSteps,
 }
 
@@ -604,11 +606,11 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
                 (steps, said) => steps.or(said),
             };
             let (words, look, nods) = said_line(activity, steps);
-            Live { words, look, nods, turn: id, steps, told: true, did }
+            Live { words, look, nods, turn: id, steps, told: true, why: None, did }
         }
         None => {
             let title = summarizing.or(conversation.working_title).unwrap_or_else(|| "Working…".into());
-            Live { words: LineWords::plain(title), look: Look::Start, nods: nods_of(steps), turn: id, steps, told: false, did }
+            Live { words: LineWords::plain(title), look: Look::Start, nods: nods_of(steps), turn: id, steps, told: false, why: None, did }
         }
     };
     rows.push(Entry::Working(live));
@@ -3633,11 +3635,14 @@ fn working(live: &Live, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + 
         let fold = Fold::Turn(turn);
         StepCount::new("steps-now", live.steps, open.contains(&fold)).on_click(move |_, _, cx| toggle(fold.clone(), cx))
     });
-    let (look, words) = match &around.instead {
-        Some((look, title)) => (*look, LineWords::plain(title.clone())),
-        None => (live.look, live.words.clone()),
+    let (look, words, why) = match (&around.instead, &live.why) {
+        // (What it asks is said after why it works; that its computer isn't heard, instead.)
+        (Some((look, title)), why) if why.is_none() || *look == Look::You => (*look, LineWords::plain(title.clone()), why.clone()),
+        (Some((look, title)), _) => (*look, LineWords::default(), Some(title.clone())),
+        (None, Some(why)) if !live.told => (live.look, LineWords::default(), Some(why.clone())),
+        (None, why) => (live.look, live.words.clone(), why.clone()),
     };
-    WorkingLine::new("working-row", around.worker.clone(), look, words).nods(live.nods).steps(steps).into_any_element()
+    WorkingLine::new("working-row", around.worker.clone(), look, words).quiet(why).nods(live.nods).steps(steps).into_any_element()
 }
 
 #[cfg(test)]

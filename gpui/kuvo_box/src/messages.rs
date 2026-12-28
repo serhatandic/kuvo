@@ -875,6 +875,8 @@ pub struct Conversation {
     /// Whether the turn under way is one a bot is at by itself, as its computer says it: none
     /// where it hasn't said (an older one never does). One that's yours stays yours to its end.
     unasked: Option<bool>,
+    /// Why it is at it, in its computer's words: said once, as the turn starts or is read.
+    why: Option<String>,
     /// The way back to messages before these, while there may be some.
     pub earlier: Option<String>,
     /// The way on to messages after these, where they aren't the newest (a stretch further back).
@@ -986,6 +988,7 @@ impl Conversation {
             working_title: None,
             activity: None,
             unasked: None,
+            why: None,
             earlier: None,
             later: None,
             away: None,
@@ -1105,6 +1108,7 @@ impl Conversation {
                 self.turn = data.get("turn").and_then(Value::as_str).map(str::to_owned);
                 self.activity = None;
                 self.unasked = data["unasked"].as_bool();
+                self.why = data["why"].as_str().map(str::to_owned);
                 Applied::Changed
             }
             "session.idle" if self.running => {
@@ -1445,6 +1449,7 @@ impl Conversation {
             if !running || turn != self.turn {
                 self.activity = None;
                 self.unasked = None;
+                self.why = None;
             }
             self.running = running;
             self.turn = turn;
@@ -1493,6 +1498,9 @@ impl Conversation {
         let changed = said != self.activity;
         if let Some(said) = &said {
             self.take_unasked(said.unasked);
+            if said.why.is_some() {
+                self.why.clone_from(&said.why);
+            }
         }
         self.activity = said;
         changed
@@ -1506,6 +1514,11 @@ impl Conversation {
     /// Whether a bot is at work by itself, so no answer is on its way to you.
     pub fn unasked(&self) -> bool {
         self.running && self.unasked == Some(true)
+    }
+
+    /// Why it is, while it's at work by itself: none where its computer doesn't say.
+    pub fn why(&self) -> Option<&str> {
+        self.why.as_deref().filter(|_| self.unasked())
     }
 
     fn step(&mut self, id: &str) -> Option<&mut Step> {

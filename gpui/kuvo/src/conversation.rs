@@ -391,10 +391,10 @@ pub struct ConversationView {
     /// Whether a run is under way, as its box last said: one of yours its box took waits for the
     /// agent's next step meanwhile.
     running: bool,
-    /// The run is one the bot is at by itself: nobody waits for what it says. Its line stands aside
-    /// then, and is there again once something of yours is on its way.
+    /// The run is one the bot is at by itself: nobody waits for what it says. Its line is
+    /// a quiet one then, that says why it works, until something of yours is on its way.
     unasked: bool,
-    aside: Option<(Entry, u64)>,
+    why: Option<SharedString>,
     /// The bot whose conversation it is, by its look (none: a session's, drawn as its model's
     /// provider), and its computer's name: what its working line is drawn as and names.
     bot: Option<Whose>,
@@ -626,7 +626,7 @@ impl ConversationView {
             checking: false,
             working_room: Default::default(),
             unasked: false,
-            aside: None,
+            why: None,
             failed_integrations: HashMap::new(),
             edit_sent: None,
             edit_sent_keys: None,
@@ -1083,12 +1083,14 @@ impl ConversationView {
         }
     }
 
-    /// The line taken from the end of `rows` while the bot is at work by itself and nothing of
-    /// yours is on its way to it.
-    fn set_aside(&mut self, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>) {
-        let alone = self.bot.is_some() && self.unasked && matches!(rows.last(), Some(Entry::Working(_)))
-            && !rows.iter().any(|row| matches!(row, Entry::Outgoing { failed: None, .. }));
-        self.aside = if alone { rows.pop().zip(revisions.pop()) } else { None };
+    /// The line at the end of `rows` is a quiet one while the bot is at work by itself and nothing
+    /// of yours is on its way to it.
+    fn quiet_line(&self, rows: &mut [Entry]) {
+        let alone = self.bot.is_some() && self.unasked && !rows.iter().any(|row| matches!(row, Entry::Outgoing { failed: None, .. }));
+        if let Some(Entry::Working(live)) = rows.last_mut() {
+            // (An older computer doesn't say why.)
+            live.why = alone.then(|| self.why.clone().unwrap_or_else(|| "Working on its own".into()));
+        }
     }
 
     /// Its computer not heard while its turn runs: said once it has lasted, as a moment of it (it's
@@ -1896,9 +1898,9 @@ impl ConversationView {
             return;
         }
         let kept = self.entries.iter().zip(&self.revisions).filter(|(entry, _)| !matches!(entry, Entry::Outgoing { .. })).map(|(entry, revision)| (entry.clone(), *revision));
-        let (rows, revisions): (Vec<Entry>, Vec<u64>) = kept.chain(self.aside.clone()).unzip();
-        let (mut rows, mut revisions) = self.with_outgoing(rows, revisions, cx);
-        self.set_aside(&mut rows, &mut revisions);
+        let (rows, revisions): (Vec<Entry>, Vec<u64>) = kept.unzip();
+        let (mut rows, revisions) = self.with_outgoing(rows, revisions, cx);
+        self.quiet_line(&mut rows);
         self.show(rows, revisions, cx);
         self.tell_has_queue(cx);
         // (Yours on their way show the pictures they carry.)
@@ -2453,6 +2455,7 @@ impl ConversationView {
                 }
                 self.running = running;
                 self.unasked = conversation.unasked();
+                self.why = conversation.why().map(|why| why.to_owned().into());
                 self.note_unheard(cx);
                 self.show_conversation(conversation, cx);
                 self.composer.update(cx, |composer, cx| {
@@ -2521,8 +2524,8 @@ impl ConversationView {
         self.message_ids = conversation.messages.iter().map(|message| message.id().to_owned()).collect();
         self.settled = find::settled(&conversation);
         let (rows, revisions) = if self.bot.is_some() { entries::bot_entries(conversation) } else { entries::entries(conversation) };
-        let (mut rows, mut revisions) = self.with_outgoing(rows, revisions, cx);
-        self.set_aside(&mut rows, &mut revisions);
+        let (mut rows, revisions) = self.with_outgoing(rows, revisions, cx);
+        self.quiet_line(&mut rows);
         self.show(rows, revisions, cx);
         self.failed_integrations.clear();
         for entry in &self.entries {
