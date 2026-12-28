@@ -630,7 +630,7 @@ impl AreaView {
                 }
             });
         }
-        let cells = cells.into_iter().chain(place).enumerate().map(|(at, face)| faces.place(face, at, alone, moves.filter(|(moving, _)| *moving == at).map(|(_, from)| from)));
+        let cells = cells.into_iter().chain(place).enumerate().map(|(at, face)| faces.place(face, alone, moves.filter(|(moving, _)| *moving == at).map(|(_, from)| from)));
         Some(faces.draw().debug_selector(|| "pins".into()).children(cells).into_any_element())
     }
 }

@@ -2532,6 +2532,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "pins-selected", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-smallest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-widest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-names", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-names-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-row-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-face-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
@@ -7250,6 +7252,7 @@ fn main() -> anyhow::Result<()> {
                 change(Change::TextSize(text_size), cx);
                 let width = match screen.slug {
                     "sidebar-wide" | "p1-cloud-wide" | "pins-alone-wide" | "pins-widest" => 420.,
+                    "pins-names" | "pins-names-row" => 315.,
                     "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" | "pins-alone-smallest" | "pins-smallest" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)

@@ -306,12 +306,12 @@ fn pinned(cx: &mut Context<Gallery>) -> gpui::Div {
                     cell(2, "Mira", None, Some("lab"), false, true).into_any_element(),
                     cell(3, "Release notes and changelog", Some(c.accent), None, false, false).into_any_element(),
                     pin_place("Drop to pin", size, cx).into_any_element(),
-                ].into_iter().enumerate().map(|(at, face)| faces.place(face, at, false, None))))
+                ].into_iter().map(|face| faces.place(face, false, None))))
                 .child(bot_row("gallery-bot-row".into(), face(px(40.)), bot_lines("Wren".into(), Some(("gallery-bot-computer".into(), "lab")), line, None, false, cx), false, &focus[4], "Wren, lab".into(), cx)),
         )
         .child(
             div().w(px(280.)).flex_none().p(space::S2).rounded(radius::CARD).bg(c.sidebar).border_1().border_color(c.border)
-                .child(faces.draw().child(faces.place(cell(7, "Chief", Some(c.success), None, false, false).into_any_element(), 0, true, None))),
+                .child(faces.draw().child(faces.place(cell(7, "Chief", Some(c.success), None, false, false).into_any_element(), true, None))),
         )
         .child(
             div().w(px(64.)).flex_none().py(space::S2).flex().flex_col().items_center().gap(space::S0_5).rounded(radius::CARD).bg(c.sidebar).border_1().border_color(c.border)
