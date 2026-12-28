@@ -858,6 +858,70 @@ async fn an_open_work_queue_list_by_owner_follows_a_conversation_told_after_its_
     }).await.expect("the open list follows whose the item is");
 }
 
+/// Two residents with a loopback relay. Only the installed agent (a version script)
+/// and its saved sign-in and model list stand in. Neither computer starts a turn.
+#[cfg(unix)]
+#[tokio::test]
+async fn before_sign_in_the_picker_offers_the_other_computers_visible_models_in_order() {
+    use kuvo_agents::catalog::{Model, Models};
+    use std::os::unix::fs::PermissionsExt;
+
+    let _turn = beside_others().await;
+    time::timeout(HUNG, async {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(&a, &url, 1, Some(2));
+        fixture(&b, &url, 2, Some(1));
+        let _relay = run_relay(listener);
+        let user = support::user_folder(&a);
+        let program = user.join(".local/bin/codex");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "#!/bin/sh\necho codex-cli 1.0.0\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        write(&user, ".codex/auth.json", json!({"OPENAI_API_KEY":"test-only"}));
+        let identity = format!("api-key:{}", hex_of(&Sha256::digest(b"test-only")[..8]));
+        let model = |id: &str, name: &str| Model {
+            id: id.into(), name: name.into(), efforts: vec!["high".into()], ..Model::default()
+        };
+        let saved = Models {
+            complete: true,
+            models: vec![
+                Model { hidden: true, ..model("archive", "Archive Helper") },
+                Model { retiring: true, ..model("early", "Early Preview") },
+                model("zenith", "Zenith"), model("lake", "Lake"),
+            ],
+            ..Models::default()
+        };
+        write(&a, "run/agents/codex/catalogs/codex-cli.json", json!({"identity":identity,"models":saved}));
+        write(&b, "agents/sessions/ses_old/session.json", json!({
+            "id":"ses_old","title":"Earlier","location":{"directory":b},"time":{"created":1,"updated":2},
+            "metadata":{"kuvoAgent":"codex"},"model":{"providerID":"codex-cli","id":"archive"}
+        }));
+        let env = &[("KUVO_TEST_PATH_ONLY", "1")];
+        let (_a, here) = start_with(&a, env).await;
+        let (_b, there) = start_with(&b, env).await;
+        let (status, local) = request(&here, "GET", "kuvo/models/offered", None, true).await;
+        assert_eq!(status, 200, "{local}");
+        let rows = local["models"].as_array().unwrap();
+        assert_eq!(rows[0]["hidden"], true);
+        assert_eq!(rows[1]["retiring"], true);
+        let remote = loop {
+            let (status, reply) = request(&there, "GET", "kuvo/models/offered?signIns=1", None, true).await;
+            assert_eq!(status, 200, "{reply}");
+            if reply["toSignIn"][0]["needs"]["account"]["id"] == "codex-cli" { break reply; }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(remote["startsOn"]["model"], json!({"providerID":"codex-cli","id":"zenith"}));
+        assert_eq!(remote["toSignIn"][0]["models"], json!(&rows[2..]));
+        let (status, old) = request(&there, "GET", "kuvo/sessions/models?sessions=ses_old", None, true).await;
+        assert_eq!(status, 200, "{old}");
+        assert_eq!(old["sessions"]["ses_old"]["name"], "Archive Helper", "{old}");
+    }).await.expect("the signed-in computer's models reached the other picker");
+}
+
 #[tokio::test]
 async fn another_computers_session_is_in_the_first_state_after_restart_and_stays_visible_away() {
     let _turn = beside_others().await;
