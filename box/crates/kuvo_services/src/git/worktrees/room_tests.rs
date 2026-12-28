@@ -841,7 +841,7 @@ async fn an_empty_leftover_goes_and_with_a_session_comes_back_as_its_last_commit
     assert!(!git_in(&here.project, &["worktree", "list"]).contains("trees/one"));
     here.go_on(&here.root).await.unwrap();
     assert_eq!(git_in(&here.root, &["rev-parse", "HEAD"]), head);
-    assert!(here.told("ses_one").unwrap().contains("wasn't committed isn't there"));
+    assert!(here.told("ses_one").unwrap().contains("weren't staged may be missing"));
 
     // Without one, its last commit is remembered for a week; its branch never goes.
     std::fs::remove_dir_all(&here.root).unwrap();
@@ -1602,4 +1602,81 @@ async fn saved_files_from_a_beta_move_once_and_stay_readable_across_a_restart() 
     for (file, expected) in [("code.txt", "edited\n"), ("new", "draft"), (".env", "kept")] {
         assert_eq!(std::fs::read_to_string(here.root.join(file)).unwrap(), expected);
     }
+}
+
+#[tokio::test]
+async fn saved_files_include_the_index_even_when_the_checkout_is_gone() {
+    for tidy in [true, false] {
+        let here = Here::new().await;
+        write(&here.root.join("code.txt"), "only staged\n");
+        git_in(&here.root, &["add", "code.txt"]);
+        write(&here.root.join("code.txt"), "overwritten\n");
+        std::fs::remove_dir_all(&here.root).unwrap();
+        std::fs::create_dir(&here.root).unwrap();
+        if tidy {
+            here.away().await.unwrap();
+            git_in(&here.project, &["gc", "-q", "--prune=now"]);
+        }
+        here.go_on(&here.root).await.unwrap();
+        assert_eq!(git_in(&here.root, &["show", ":code.txt"]), "only staged\n");
+    }
+}
+
+#[tokio::test]
+async fn saved_files_survive_a_stop_after_copying_the_last_index() {
+    let mut here = Here::new().await;
+    write(&here.root.join("code.txt"), "only staged\n");
+    git_in(&here.root, &["add", "code.txt"]);
+    std::fs::remove_dir_all(&here.root).unwrap();
+    at_step(&here, Step::Kept, async |_| {}).await;
+    git_in(&here.project, &["worktree", "prune", "--expire=now"]);
+    git_in(&here.project, &["gc", "-q", "--prune=now"]);
+    here.restarted();
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(git_in(&here.root, &["show", ":code.txt"]), "only staged\n");
+    here.assert_settled();
+}
+
+#[tokio::test]
+async fn saved_files_include_work_done_beside_an_interrupted_restore() {
+    for renamed in [false, true] {
+        let mut here = Here::new().await;
+        here.away().await.unwrap();
+        let (reached, mut told) = tokio::sync::mpsc::unbounded_channel();
+        *here.owner.steps.0.lock().unwrap() = Some(Box::new(move |step| step == Step::MadeAside && reached.send(()).is_ok()));
+        tokio::select! {
+            _ = here.owner.come_back(&here.root) => panic!("didn't stop"),
+            _ = told.recv() => {}
+        }
+        let aside = here.records().moving[0].aside.clone();
+        write(&aside.join("draft"), "mine");
+        if renamed {
+            // A stop inside Git after rename, before it changes the reverse link.
+            std::fs::rename(&aside, &here.root).unwrap();
+        }
+        here.restarted();
+        here.go_on(&here.root).await.unwrap();
+        assert_eq!(std::fs::read_to_string(here.root.join("draft")).unwrap(), "mine");
+        here.assert_settled();
+    }
+}
+
+#[tokio::test]
+async fn saved_files_from_a_returned_beta_wait_for_the_project_before_expiring() {
+    let mut here = Here::new().await;
+    let (name, _) = beta_snapshot(&here).await;
+    let mut rows = here.kept();
+    let mut returned = rows["restorable"].as_array_mut().unwrap().pop().unwrap();
+    returned["back"] = json!(1);
+    rows["returned"] = json!([returned]);
+    here.keep(&rows);
+    let unplugged = here.project.with_file_name("unplugged");
+    std::fs::rename(&here.project, &unplugged).unwrap();
+    here.restarted();
+    here.sweep().await;
+    assert_eq!(here.records().returned.len(), 1);
+    std::fs::rename(unplugged, &here.project).unwrap();
+    here.sweep().await;
+    assert!(!here.refs().contains(&name));
+    assert!(here.records().returned.is_empty());
 }

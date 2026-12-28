@@ -43,13 +43,13 @@ pub(crate) struct Came {
     pub(crate) without_ignored: bool,
 }
 
-/// Makes it again beside its place, whole. On a refusal nothing of that is left, and what was kept
-/// still is.
+/// Make it beside its place. Never reuse or remove a partial checkout: someone
+/// could be working there already.
 pub(crate) async fn make(git: Git, back: &Back<'_>) -> Result<Came, String> {
     if !back.project.is_dir() {
         return Err("Its project’s folder is gone, so its files can’t come back. They’re kept.".into());
     }
-    free(back)?;
+    free(back.root)?;
     let store = super::Store::new(back.home, back.project);
     if let Some(commit) = back.commit {
         store.restore(git, back.project, commit).await.map_err(failed)?;
@@ -60,32 +60,27 @@ pub(crate) async fn make(git: Git, back: &Back<'_>) -> Result<Came, String> {
             .await
             .map_err(|_| "Its commits aren’t in the project any more, so it can’t come back.".to_owned())?;
     }
-    let made = fill(git, back, &objects).await;
-    if made.is_err() {
-        drop_aside(git, back.project, back.aside).await;
-    }
-    made
+    fill(git, back, &objects).await
 }
 
-/// Moves what [`make`] made to its place.
-pub(crate) async fn place(git: Git, back: &Back<'_>) -> Result<(), String> {
-    let moved = async {
-        free(back)?;
-        let _ = fs::remove_dir(back.root);
-        let (from, to) = (back.aside.to_string_lossy(), back.root.to_string_lossy());
-        git.write(back.project, &["worktree", "move", &from, &to], &[]).await.map(drop).map_err(failed)?;
-        // (Where the disk is slow to say so, what was kept is still there for a week.)
-        if let Some(gitdir) = super::gitdir_of(git, back.project, back.root).await {
-            let root = back.root.to_owned();
-            let _ = on_own_thread(git.low, move || flush_move(&root, &gitdir)).await;
-        }
-        Ok(())
+/// Never erase a prepared checkout on failure. The recorded move can resume.
+pub(crate) async fn place(git: Git, project: &Path, aside: &Path, root: &Path, mark: &str) -> Result<(), String> {
+    free(root)?;
+    let gitdir = super::gitdir_of(git, project, aside).await.ok_or_else(|| failed(String::new()))?;
+    if kuvo_engine::mark(&gitdir).ok().flatten().as_deref() != Some(mark) {
+        return Err(failed(String::new()));
     }
-    .await;
-    if moved.is_err() {
-        drop_aside(git, back.project, back.aside).await;
-    }
-    moved
+    let _ = fs::remove_dir(root);
+    let (from, to) = (aside.to_string_lossy(), root.to_string_lossy());
+    git.write(project, &["worktree", "move", &from, &to], &[]).await.map_err(failed)?;
+    finish_move(git, project, aside, root, mark).await
+}
+
+pub(crate) async fn finish_move(git: Git, project: &Path, aside: &Path, root: &Path, mark: &str) -> Result<(), String> {
+    let gitdir = super::survey::moved(git, project, aside, root, mark).await.ok_or_else(|| failed(String::new()))?;
+    let root = root.to_owned();
+    on_own_thread(git.low, move || flush_move(&root, &gitdir)).await.and_then(|done| done)
+        .map_err(|error| failed(error.to_string()))
 }
 
 /// The new name of a worktree that was moved, on the disk with what Git wrote about it.
@@ -96,9 +91,9 @@ fn flush_move(root: &Path, gitdir: &Path) -> io::Result<()> {
 }
 
 /// Nothing else is where it goes.
-fn free(back: &Back<'_>) -> Result<(), String> {
-    if holds_something(back.root) {
-        return Err(format!("Something else is in its folder now ({}), so its files can’t come back. They’re kept.", back.root.display()));
+pub(crate) fn free(root: &Path) -> Result<(), String> {
+    if holds_something(root) {
+        return Err(format!("Something else is in its folder now ({}), so its files can’t come back. They’re kept.", root.display()));
     }
     Ok(())
 }
@@ -129,13 +124,6 @@ fn holds_something(root: &Path) -> bool {
     }
 }
 
-/// Takes away a worktree that was only being made.
-pub(crate) async fn drop_aside(git: Git, project: &Path, aside: &Path) {
-    let path = aside.to_owned();
-    let _ = on_own_thread(git.low, move || remove(&path)).await;
-    forget_at(git, project, aside).await;
-}
-
 /// Has Git forget the worktree at `root` that Kuvo marked with `mark`, whose folder is gone. Never
 /// one someone else made there.
 pub(crate) async fn unregister(git: Git, project: &Path, root: &Path, mark: Option<&str>) {
@@ -148,7 +136,7 @@ pub(crate) async fn unregister(git: Git, project: &Path, root: &Path, mark: Opti
 }
 
 async fn forget_at(git: Git, project: &Path, root: &Path) {
-    if fs::symlink_metadata(root).is_err() {
+    if gone(root) {
         let _ = git.own(project, &["worktree", "remove", "--force", &root.to_string_lossy()]).await;
     }
 }
@@ -201,7 +189,23 @@ async fn branch(git: Git, back: &Back<'_>) -> Result<Option<(String, bool)>, Str
 
 async fn fill(git: Git, back: &Back<'_>, objects: &str) -> Result<Came, String> {
     let mut came = Came::default();
-    unregister(git, back.project, back.root, back.marked).await;
+    // A stop between saving and unregistering can leave the original index.
+    // Never drop a different one, including a beta's HEAD-only recovery.
+    if let Some(gitdir) = super::registered(git, back.project, back.root).await
+        && back.marked.is_some()
+        && kuvo_engine::mark(&gitdir).ok().flatten().as_deref() == back.marked
+    {
+        let expected = match (back.commit, back.kept) {
+            (Some(commit), Some(_)) => format!("{commit}^2^{{tree}}"),
+            _ => back.head.to_owned(),
+        };
+        let index = gitdir.join("index");
+        let index = index.to_str().ok_or_else(|| failed(String::new()))?;
+        git.run(back.project, &["diff", "--cached", "--quiet", &expected], super::Intent::Own,
+            &[("GIT_INDEX_FILE", index), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects)])
+            .await.map_err(failed)?;
+        unregister(git, back.project, back.root, back.marked).await;
+    }
     let aside = back.aside.to_string_lossy();
     let on = branch(git, back).await.unwrap_or_else(|why| {
         came.off_branch = Some(why);
@@ -218,7 +222,7 @@ async fn fill(git: Git, back: &Back<'_>, objects: &str) -> Result<Came, String> 
         if made.is_err() {
             // (Another branch can stand in the way of its name, `a/b` now where it was `a`. Or
             // another worktree is halfway through rewriting it.)
-            drop_aside(git, back.project, back.aside).await;
+            if !gone(back.aside) { return Err(failed(String::new())); }
             came.off_branch = Some(if *exists {
                 format!("Git can’t use the branch {name} here now")
             } else {

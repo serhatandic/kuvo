@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If a worktree’s folder disappears, Kuvo brings back what was staged. After an interrupted restore, edits in the prepared folder come back with it.
 - Kuvo keeps worktrees it puts away in its own folder, separate from the project’s Git repository.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.
 - When a bot works by itself, a small line at the end of its chat says why and what it’s doing, like “Working for Neon · Reading the build”. Its row in the sidebar says why too, until its last message is back.

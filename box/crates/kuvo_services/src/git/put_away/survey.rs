@@ -297,6 +297,15 @@ pub(crate) struct State {
     index: Option<(u64, SystemTime)>,
 }
 
+impl State {
+    /// Git still has the index and log in its own folder after the checkout disappears.
+    pub(crate) fn leftover(gitdir: &Path, head: &str) -> Result<Self, Stays> {
+        underway(gitdir)?;
+        let index = index(gitdir).ok_or_else(unread)?;
+        Ok(Self { gitdir: gitdir.to_owned(), head: head.to_owned(), on: None, index: Some(index) })
+    }
+}
+
 fn index(gitdir: &Path) -> Option<(u64, SystemTime)> {
     let info = fs::metadata(gitdir.join("index")).ok()?;
     Some((info.len(), info.modified().ok()?))
@@ -464,6 +473,11 @@ pub(crate) async fn state(git: Git, project: &Path, root: &Path) -> Result<State
 
 /// The worktree's own folder in the repository at `common`, where each names the other.
 fn linked(root: &Path, common: &Path) -> Option<PathBuf> {
+    linked_from(root, common, root)
+}
+
+/// The reverse link may still point at the checkout's previous name after a stop.
+fn linked_from(root: &Path, common: &Path, from: &Path) -> Option<PathBuf> {
     let file = root.join(".git");
     if !fs::symlink_metadata(&file).ok()?.is_file() {
         return None;
@@ -474,9 +488,33 @@ fn linked(root: &Path, common: &Path) -> Option<PathBuf> {
     if gitdir.parent()? != common.join("worktrees") {
         return None;
     }
+    if !fs::symlink_metadata(gitdir.join("gitdir")).ok()?.is_file() { return None; }
     let back = fs::read_to_string(gitdir.join("gitdir")).ok()?;
     let back = gitdir.join(back.trim_end_matches(['\r', '\n']));
-    (fs::canonicalize(back).ok()? == fs::canonicalize(&file).ok()?).then_some(gitdir)
+    if from == root {
+        (fs::canonicalize(back).ok()? == fs::canonicalize(&file).ok()?).then_some(gitdir)
+    } else {
+        (Place::of(&back) == Place::of(&from.join(".git"))).then_some(gitdir)
+    }
+}
+
+/// Both names are in the move record. Only finish this exact pair of links,
+/// and only for the checkout carrying the mark we set before the move.
+pub(super) async fn moved(git: Git, project: &Path, aside: &Path, root: &Path, mark: &str) -> Option<PathBuf> {
+    let common = common(git, project).await?;
+    if let Some(dir) = linked(root, &common) {
+        return (kuvo_engine::mark(&dir).ok()?.as_deref() == Some(mark)).then_some(dir);
+    }
+    let dir = linked_from(root, &common, aside)?;
+    if kuvo_engine::mark(&dir).ok()?.as_deref() != Some(mark) || aside.try_exists().ok()? {
+        return None;
+    }
+    let file = root.join(".git");
+    let path = file.to_str()?;
+    #[cfg(windows)]
+    let path = path.replace('\\', "/");
+    kuvo_store::files::write_atomic(&dir.join("gitdir"), format!("{path}\n").as_bytes()).ok()?;
+    linked(root, &common).filter(|linked| *linked == dir)
 }
 
 fn underway(gitdir: &Path) -> Result<(), Stays> {

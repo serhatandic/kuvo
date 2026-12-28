@@ -84,16 +84,17 @@ pub(crate) async fn keep(
     root: &Path,
     id: &str,
     state: &State,
-    survey: &Survey,
+    survey: Option<&Survey>,
 ) -> Result<Kept, Stays> {
     let to = folder(home, id);
     let kept = async {
         kuvo_store::files::create_private_dirs(&to).map_err(|error| Stays::failed(&to, &error))?;
-        fits(git, root, &to, survey).await?;
+        if let Some(survey) = survey { fits(git, root, &to, survey).await?; }
         let store = super::Store::new(home, project);
         let (objects, project_objects) = store.begin(git, project).await.map_err(|error| not_kept(&error))?;
         let env = [("GIT_OBJECT_DIRECTORY", objects.as_str()), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", project_objects.as_str())];
-        let kept = commit(git, root, &to, state, &env).await?;
+        let at = if survey.is_some() { root } else { project };
+        let kept = commit(git, at, &to, state, &env, survey.is_some()).await?;
         rest(git, project, root, &to, state, survey, &env).await?;
         store.pin(git, project, id, &kept.commit).await.map_err(|error| not_kept(&error))?;
         Ok(kept)
@@ -169,7 +170,7 @@ fn not_kept(error: &str) -> Stays {
 /// Everything Git holds of it as one commit: its tree is what's in the folder, its first parent
 /// the commit the worktree is on, its second what was staged. Then come the commits only the
 /// worktree's own history still names (made on no branch, or undone).
-async fn commit(git: Git, root: &Path, to: &Path, state: &State, objects: &[(&str, &str)]) -> Result<Kept, Stays> {
+async fn commit(git: Git, root: &Path, to: &Path, state: &State, objects: &[(&str, &str)], checkout: bool) -> Result<Kept, Stays> {
     let failed = |error: String| not_kept(&error);
     // (An index of its own, begun as the worktree's: what didn't change isn't read again.)
     let index = to.join("index");
@@ -177,8 +178,13 @@ async fn commit(git: Git, root: &Path, to: &Path, state: &State, objects: &[(&st
     let index = index.to_str().ok_or_else(|| Stays::until_changed("Kuvo’s folder has a name Git can’t use."))?;
     let env = [objects, &[("GIT_INDEX_FILE", index)]].concat();
     let staged = git.write(root, &["write-tree"], &env).await.map_err(failed)?;
-    git.files(root, &["add", "--all"], &env).await.map_err(failed)?;
-    let all = git.write(root, &["write-tree"], &env).await.map_err(failed)?;
+    // With no folder the surviving index is the newest version we have.
+    let all = if checkout {
+        git.files(root, &["add", "--all"], &env).await.map_err(failed)?;
+        git.write(root, &["write-tree"], &env).await.map_err(failed)?
+    } else {
+        staged.clone()
+    };
     let env = &[objects, &BY_KUVO].concat();
     let staged = git
         .write(root, &["commit-tree", &staged, "-p", &state.head, "-m", "What was staged in a worktree Kuvo put away"], env)
@@ -223,14 +229,16 @@ pub(crate) async fn unnamed(git: Git, root: &Path, state: &State) -> Result<Vec<
 
 /// Checks out what was committed and compares it with the worktree: whatever isn't there, or isn't
 /// the same, is copied as it is.
-async fn rest(git: Git, project: &Path, root: &Path, to: &Path, state: &State, survey: &Survey, objects: &[(&str, &str)]) -> Result<(), Stays> {
+async fn rest(git: Git, project: &Path, root: &Path, to: &Path, state: &State, survey: Option<&Survey>, objects: &[(&str, &str)]) -> Result<(), Stays> {
     let check = to.join(REHEARSAL);
     fs::create_dir(&check).map_err(|error| Stays::failed(&check, &error))?;
     let (index, prefix) = (to.join("index"), format!("{}/", check.display()));
     let env = [objects, &[("GIT_INDEX_FILE", index.to_str().unwrap_or_default())]].concat();
-    git.files(root, &["checkout-index", "--all", &format!("--prefix={prefix}")], &env)
-        .await
-        .map_err(|error| not_kept(&error))?;
+    if survey.is_some() {
+        git.files(root, &["checkout-index", "--all", &format!("--prefix={prefix}")], &env)
+            .await
+            .map_err(|error| not_kept(&error))?;
+    }
     let work = Rest {
         root: root.to_owned(),
         to: to.to_owned(),
@@ -241,10 +249,10 @@ async fn rest(git: Git, project: &Path, root: &Path, to: &Path, state: &State, s
             root: root.to_owned(),
             project: project.to_owned(),
             modes: BTreeMap::new(),
-            left_out: survey.left_out.iter().map(|place| name(place)).collect(),
+            left_out: survey.into_iter().flat_map(|survey| &survey.left_out).map(|place| name(place)).collect(),
         },
     };
-    let entries = survey.entries.clone();
+    let entries = survey.map(|survey| survey.entries.clone()).unwrap_or_default();
     on_own_thread(git.low, move || work.copy(&entries))
         .await
         .map_err(|_| Stays::for_now("Kuvo couldn’t copy its files just now."))?

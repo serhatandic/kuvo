@@ -129,6 +129,25 @@ impl Store {
         Ok(())
     }
 
+    /// A stop after pinning but before the move was recorded. The first
+    /// parent is the worktree's HEAD even when its original index has gone.
+    pub(crate) async fn unfinished(&self, git: Git, id: &str) -> Result<Option<(String, String)>> {
+        check(id)?;
+        if !self.path.try_exists().map_err(|e| e.to_string())? {
+            return Ok(None);
+        }
+        let pin = format!("refs/kept/{id}");
+        let row = git.text(&self.path, &[
+            "--git-dir", path_text(&self.path)?, "for-each-ref", "--format=%(objectname) %(parent)", &pin,
+        ]).await?;
+        if row.is_empty() { return Ok(None); }
+        let mut ids = row.split_whitespace();
+        match (ids.next(), ids.next()) {
+            (Some(commit), Some(head)) => Ok(Some((commit.to_owned(), head.to_owned()))),
+            _ => Err("Unreadable saved worktree.".into()),
+        }
+    }
+
     pub(crate) async fn drop_pin(&self, git: Git, id: &str, expected: Option<&str>) -> Result<()> {
         check(id)?;
         if !self.path.try_exists().map_err(|e| e.to_string())? {
