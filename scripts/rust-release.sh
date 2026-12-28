@@ -6,7 +6,7 @@
 #       builds kuvo-box for aarch64-apple-darwin, x86_64-apple-darwin, x86_64-unknown-linux-musl,
 #       aarch64-unknown-linux-musl, x86_64-pc-windows-gnullvm and aarch64-pc-windows-gnullvm (each
 #       with kuvo-starter.exe and libunwind.dll) from this checkout's HEAD, which has no changes, in pairs through the box's
-#       lane; checks every program is the target's and carries HEAD's commit (build.rs compiles it in);
+#       lane; checks every program is the target's and carries HEAD's commit (scripts/stamp-programs.py writes it in);
 #       self-tests the ones this Mac runs; and stages them, with the TypeScript bridge (<bridge>: a
 #       folder with its signed boxes.json and the pack it names, checked), in
 #       $OUT/<version>/{programs,bridge}, beside built-from (the commit and each file's sha256).
@@ -91,7 +91,7 @@ check_stamp() {
 }
 
 # Every target's program is there, for its system, and carries the commit (its first 12 digits, as
-# build.rs compiles them in: a program from another commit, or built without one, doesn't).
+# scripts/stamp-programs.py writes them in: one stamped for another commit, or not at all, doesn't).
 check() {
     programs=$1 commit=$2
     printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || die "a commit is its 40 hex digits: $commit"
@@ -291,7 +291,7 @@ release() {
     set -- $TARGETS
     while [ "$#" -gt 0 ]; do
         CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-5h}" \
-            KUVO_HEAVY_PRIORITY="$priority" GITHUB_SHA="$commit" KUVO_APP_VERSION="$version" CARGO_INCREMENTAL=0 \
+            KUVO_HEAVY_PRIORITY="$priority" KUVO_RELEASE_BUILD=1 CARGO_INCREMENTAL=0 \
             ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter \
                 -p kuvo_keeper --bin kuvo-keeper --target "$1" --target "$2"
         if [ "$(git rev-parse HEAD)" != "$head" ] || ! clean_checkout; then
@@ -308,6 +308,10 @@ release() {
                     ;;
                 *) cp "$built/kuvo-box" "$built/kuvo-keeper" "$programs/rust-program-$target/" ;;
             esac
+            # (The copies: Cargo's own stay as linked, for the next release of the same source.)
+            for name in $(programs_of "$target"); do
+                python3 -I scripts/stamp-programs.py "$commit" "$version" "$programs/rust-program-$target/$name"
+            done
         done
         shift 2
         priority=normal
@@ -316,6 +320,8 @@ release() {
 
     selftest() { [ "$("$@" selftest)" = ok ] || die "$1 failed its self-test: nothing staged."; }
     selftest "$programs/rust-program-aarch64-apple-darwin/kuvo-box"
+    stamp=$("$programs/rust-program-aarch64-apple-darwin/kuvo-keeper" --build-stamp)
+    [ "$stamp" = "$(printf '%s' "$commit" | cut -c1-12)" ] || die "the keeper reads the stamp as $stamp: nothing staged."
     say "aarch64-apple-darwin: self-test ok."
     if arch -x86_64 /usr/bin/true 2>/dev/null; then
         selftest arch -x86_64 "$programs/rust-program-x86_64-apple-darwin/kuvo-box"

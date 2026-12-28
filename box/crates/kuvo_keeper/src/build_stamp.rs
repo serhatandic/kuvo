@@ -1,10 +1,45 @@
-//! The release checker reads the same commit from the resident and its independent keeper.
+//! The commit and version of a release, in the resident and its independent keeper.
+//!
+//! Neither is compiled in: `scripts/stamp-programs.py` writes them into the finished programs, so a
+//! release of source that's built already compiles nothing again. A developer's build has neither.
+//! This file stands alone, so the release scripts' tests can compile it by itself.
 
-pub static COMMIT: Option<&str> = option_env!("KUVO_BUILD_COMMIT");
+use std::{ptr, sync::OnceLock};
 
-/// Keep a live reference to the entire string even under fat LTO and linker garbage collection.
-/// A normal copy can become separate 8-byte and 4-byte immediates on x86-64.
-pub fn retain() {
-    // SAFETY: COMMIT is an initialized, immutable static and its value is Copy.
-    unsafe { std::ptr::read_volatile(&COMMIT) };
+/// What the stamper looks for, once in each program, and the room after it.
+#[repr(C)]
+struct Stamp {
+    mark: [u8; 24],
+    commit: [u8; 12],
+    version: [u8; 36],
+}
+
+#[used]
+static STAMP: Stamp = Stamp { mark: *b"kuvo-release-stamp-v1:::", commit: [b'-'; 12], version: [b'-'; 36] };
+
+/// What was written: the commit's first 12 digits, and the version.
+fn written() -> &'static (Option<String>, Option<String>) {
+    static WRITTEN: OnceLock<(Option<String>, Option<String>)> = OnceLock::new();
+    WRITTEN.get_or_init(|| {
+        // SAFETY: STAMP is an initialized, immutable static of plain bytes. Volatile, or the
+        // compiler puts the bytes it knows here in place of the ones in the finished program.
+        let Stamp { commit, version, .. } = unsafe { ptr::read_volatile(&STAMP) };
+        (text(&commit), text(&version))
+    })
+}
+
+/// A field's text, padded with dashes at its end. None while nothing was written.
+fn text(field: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(field).ok()?.trim_end_matches('-');
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
+/// The first 12 digits of the commit this release was built from.
+pub fn commit() -> Option<&'static str> {
+    written().0.as_deref()
+}
+
+/// This release's version.
+pub fn version() -> Option<&'static str> {
+    written().1.as_deref()
 }

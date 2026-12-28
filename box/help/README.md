@@ -5,9 +5,9 @@ The Markdown in `docs/` and the website revision named in `docs-revision` must m
 
 The Rust box embeds these documents when it builds, together with the generated
 app map. Each release therefore carries the help available at its own source
-revision, including when it cannot reach the internet. The local release
-builders supply the release's version as `KUVO_APP_VERSION`; development
-builds without this value must not claim to be a release.
+revision, including when it cannot reach the internet. The release's version is
+written into the finished program (`scripts/stamp-programs.py`); development
+builds without it must not claim to be a release.
 
 Where a document's prose and the generated app map disagree on a label or
 location, use the generated map for the actual app version and platform.

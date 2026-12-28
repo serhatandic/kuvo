@@ -4,7 +4,7 @@
 use std::{path::Path, sync::Arc, time::{Duration, Instant}};
 
 use http::StatusCode;
-use kuvo_keeper::build_stamp::COMMIT;
+use kuvo_keeper::build_stamp;
 use kuvo_protocol::routes::{
     get_kuvo_analytics, get_kuvo_analytics_sent, post_kuvo_analytics_events, put_kuvo_analytics,
 };
@@ -42,7 +42,7 @@ pub(super) fn start(home: &Path) -> Option<Analytics> {
         .filter(|version| Version::new(version).is_some())
         .unwrap_or_else(|| "0.0.0-dev".into());
     let mut config = Config::from_env(&version, |name| std::env::var(name).ok());
-    config.commit = COMMIT.map(str::to_owned);
+    config.commit = build_stamp::commit().map(str::to_owned);
     config.process_started = crate::PROCESS_STARTED.get().copied();
     let (analytics, _ended) = Analytics::start(home.join("run/analytics"), config);
     analytics.install();
@@ -57,7 +57,7 @@ pub(super) fn start(home: &Path) -> Option<Analytics> {
             let phase = crash_phase(&crash_home);
             let uptime_s = crate::PROCESS_STARTED.get().map_or(0, |start| start.elapsed().as_secs());
             let mark = kuvo_telemetry::store::CrashMark {
-                commit: COMMIT.map(str::to_owned),
+                commit: build_stamp::commit().map(str::to_owned),
                 phase: Some(phase.text().to_owned()),
                 uptime_s: Some(uptime_s),
             };

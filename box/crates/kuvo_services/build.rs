@@ -1,4 +1,4 @@
-//! Build the offline help corpus into the box, with the release it belongs to.
+//! Build the offline help corpus into the box.
 use std::{env, fs, path::PathBuf};
 
 // (Inside this package: Cargo then tracks it against the checkout being built. Taken from
@@ -24,10 +24,7 @@ fn main() {
     ] {
         println!("cargo:rerun-if-changed={}", root.join(path).display());
     }
-    println!("cargo:rerun-if-env-changed=KUVO_APP_VERSION");
-    let version = env::var("KUVO_APP_VERSION").unwrap_or_else(|_| "dev".into());
-    assert!(!version.trim().is_empty(), "empty KUVO_APP_VERSION");
-    let map = map::generate(&root, &version);
+    let map = map::generate(&root);
     fs::write(out.join("app-map.json"), serde_json::to_vec(&map).unwrap()).unwrap();
 
     let mut docs = fs::read_dir(root.join("box/help/docs"))

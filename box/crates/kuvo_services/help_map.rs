@@ -1139,7 +1139,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
     }
 }
 
-pub fn generate(root: &Path, version: &str) -> Value {
+pub fn generate(root: &Path) -> Value {
     let nav = Navigation::read(root);
     let mut paths = Vec::new();
     files(&root.join(APP), &mut paths);
@@ -1227,7 +1227,7 @@ pub fn generate(root: &Path, version: &str) -> Value {
     // Report the uncertainty rather than presenting an inventory as exhaustive.
     // Runtime availability (a sign-in, feature, permission, selected row) is not
     // implied by a label being compiled for a platform.
-    let result = json!({"schemaVersion":1,"version":version,"entries":map.entries,"unresolvedLabelSites":map.dynamic.len()});
+    let result = json!({"schemaVersion":1,"entries":map.entries,"unresolvedLabelSites":map.dynamic.len()});
     validate(root, &result);
     result
 }

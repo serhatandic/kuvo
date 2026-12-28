@@ -10,9 +10,8 @@ use kuvo_os::platform::{Account, Environment, Platform};
 use kuvo_store::home::Home;
 
 fn main() -> ExitCode {
-    build_stamp::retain();
     if env::args_os().skip(1).eq(["--build-stamp"]) {
-        println!("{}", build_stamp::COMMIT.unwrap_or("development"));
+        println!("{}", build_stamp::commit().unwrap_or("development"));
         return ExitCode::SUCCESS;
     }
     kuvo_os::process::run_at_ordinary_priority();
