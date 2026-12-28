@@ -181,10 +181,11 @@ impl Living {
         }
     }
 
-    fn say(&mut self, look: Look, words: LineWords, nods: u32, follows: bool, reduced: bool, cx: &App) {
+    #[allow(clippy::too_many_arguments)]
+    fn say(&mut self, look: Look, words: LineWords, nods: u32, follows: bool, quiet: bool, reduced: bool, cx: &App) {
         self.face.look(look);
         // (Fewer: another turn's.)
-        if nods > self.nods {
+        if nods > self.nods && !quiet {
             self.face.nod.begin();
             self.dip.begin();
         }
@@ -213,8 +214,8 @@ impl Living {
         }
     }
 
-    fn moves(&self, body: bool, quiet: bool) -> bool {
-        let leads = if quiet { false } else if body { self.face.moves() } else { self.dip.moves() };
+    fn moves(&self, body: bool) -> bool {
+        let leads = if body { self.face.moves() } else { self.dip.moves() };
         leads || !matches!(self.came, Came::Set) || self.follows && self.followed < TURN
     }
 }
@@ -361,9 +362,9 @@ impl WorkingLine {
         self
     }
 
-    /// It works for somebody else, so no answer comes here: a quiet line, without the face, that
-    /// says why it works ("Working for Neon") and then its step. Its room is the same, so either
-    /// can take the other's place.
+    /// It works for somebody else, so no answer comes here: a quiet line, small and grey, that says
+    /// why it works ("Working for Neon") and then its step. The face is at its work and never nods.
+    /// It all stands where the usual line has it, so either can take the other's place.
     pub fn quiet(mut self, why: Option<SharedString>) -> Self {
         self.why = why;
         self
@@ -388,8 +389,9 @@ impl RenderOnce for WorkingLine {
         let reduced = cx.reduce_motion();
         let body = self.worker.body().is_some();
         let worker = self.worker.clone();
-        let (look, mut words, nods) = (self.look, self.words, self.nods);
         let quiet = self.why.is_some();
+        let look = if quiet && self.look != Look::Shut { Look::Work } else { self.look };
+        let (mut words, nods) = (self.words, self.nods);
         if quiet {
             // (A time that counts draws the eye to what nobody waits for.)
             words.timed = None;
@@ -399,8 +401,8 @@ impl RenderOnce for WorkingLine {
         let line = window.use_keyed_state(self.id.clone(), cx, move |_, _| Living::new(look, first, nods, now));
         let (face, dip, came, changed, followed, moves) = line.update(cx, |line, cx| {
             line.step(now);
-            line.say(look, words.clone(), nods, after.is_some(), reduced, cx);
-            (line.face.clone(), line.dip.depth(), line.came.clone(), line.changed, line.followed, line.moves(body, quiet))
+            line.say(look, words.clone(), nods, after.is_some(), quiet, reduced, cx);
+            (line.face.clone(), line.dip.depth(), line.came.clone(), line.changed, line.followed, line.moves(body))
         });
 
         let c = &cx.theme().colors;
@@ -439,7 +441,7 @@ impl RenderOnce for WorkingLine {
                     if !window.content_mask().bounds.intersects(&bounds) {
                         return;
                     }
-                    if let Some(wears) = worker.body().filter(|_| !quiet) {
+                    if let Some(wears) = worker.body() {
                         face.paint(bounds, wears, window, cx);
                     }
                     again(&painted, moves, wait, window, cx);
@@ -685,14 +687,18 @@ mod tests {
     #[gpui::test]
     fn a_quiet_line_takes_the_usual_ones_place_and_says_why_first(cx: &mut TestAppContext) {
         let (page, cx, drawn) = page(bot(), cx);
-        let (line, word) = (cx.debug_bounds("working").unwrap(), cx.debug_bounds("working-word").unwrap());
+        let (line, word, face) = (cx.debug_bounds("working").unwrap(), cx.debug_bounds("working-word").unwrap(), cx.debug_bounds("working-face"));
         change(&page, cx, |page| page.why = Some("Working for Neon".into()));
+        assert_eq!(cx.debug_bounds("working-face"), face);
         let why = cx.debug_bounds("working-why").unwrap();
         assert_eq!((cx.debug_bounds("working").unwrap(), why.left()), (line, word.left()));
         assert!(cx.debug_bounds("working-word").unwrap().left() > why.right(), "its step after it");
         pass(1., &drawn, cx);
-        change(&page, cx, |page| page.nods = 1);
-        assert_eq!(pass(2., &drawn, cx), 0, "it has no face to nod");
+        for look in [Look::Think, Look::You, Look::Rest] {
+            change(&page, cx, |page| (page.look, page.nods) = (look, page.nods + 1));
+            assert_eq!(pass(2., &drawn, cx), 0, "its face keeps still: {look:?}");
+        }
+        change(&page, cx, |page| page.look = Look::Work);
 
         let long = "Update the relay so a computer that was away for a week gets every message it missed, in order, once";
         change(&page, cx, |page| page.words = says("b", "Running", long, true));
@@ -707,6 +713,7 @@ mod tests {
 
         change(&page, cx, |page| (page.why, page.words) = (None, says("c", "Running", "the tests", true)));
         assert_eq!((cx.debug_bounds("working").unwrap(), cx.debug_bounds("working-word").unwrap().left()), (line, word.left()));
+        assert_eq!(cx.debug_bounds("working-face"), face);
     }
 
     #[gpui::test]

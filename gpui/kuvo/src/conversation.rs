@@ -2634,7 +2634,8 @@ impl ConversationView {
         }
         // A finished turn's count occupies the very same line.
         let was_working = matches!(self.entries.last(), Some(Entry::Working(_)));
-        let occupied = matches!(new.last(), Some(Entry::Working(_) | Entry::Count(_)));
+        // (And where nothing is left, nothing slides.)
+        let occupied = matches!(new.last(), None | Some(Entry::Working(_) | Entry::Count(_)));
         self.working_room.update(was_working, occupied);
         let old = std::mem::replace(&mut self.entries, new);
         let old_revisions = std::mem::replace(&mut self.revisions, revisions);
@@ -3677,8 +3678,15 @@ impl ConversationView {
         }, |id| self.queued().iter().any(|item| item.id == id && item.shown_in.as_deref() == Some("conversation"))))
     }
 
+    /// A bot's chat with nothing in it yet: who it is and what it's for, so what to write to it.
+    fn bots_page(&self, cx: &App) -> Option<AnyElement> {
+        let Whose { name, job, .. } = self.bot.as_ref().filter(|bot| !bot.name.is_empty())?;
+        Some(kuvo_ui::Empty::new("conversation-empty", name.clone()).face(MessageFace::new(self.worker(cx)).large()).then(job.clone()).quiet().into_any_element())
+    }
+
     /// A picture arriving can move a message's footer even when its words stayed the same.
     fn rows_stand(&mut self, rows: &[BotRow]) {
+        self.working_room.stands(rows);
         let now = || self.entries.iter().zip(rows).map(|(entry, row)| (entry.key(), row.footer.is_some(), row.next));
         if self.stood.iter().map(|(key, footer, next)| (key.as_str(), *footer, *next)).eq(now()) { return; }
         let was: HashMap<&str, _> = self.stood.iter().map(|(key, footer, next)| (key.as_str(), (*footer, *next))).collect();
@@ -3740,9 +3748,8 @@ impl Render for ConversationView {
         } else if self.entries.is_empty() && let Some(away) = &self.away {
             // (Its computer away, and no copy of it kept here yet.)
             kuvo_ui::CouldntLoad::new("conversation-away", format!("Waiting for {}", away.computer.name)).then("Its messages show here once it answers.").quiet().into_any_element()
-        } else if self.entries.is_empty() && let Some(Whose { name, job, .. }) = self.bot.as_ref().filter(|bot| !bot.name.is_empty()) {
-            // (Who it is and what it's for: what to write to it.)
-            kuvo_ui::Empty::new("conversation-empty", name.clone()).face(MessageFace::new(self.worker(cx)).large()).then(job.clone()).quiet().into_any_element()
+        } else if self.entries.is_empty() && let Some(page) = self.bots_page(cx) {
+            page
         } else if self.entries.is_empty() {
             kuvo_ui::Empty::new("conversation-empty", "Nothing Here Yet").then("Write below to start.").quiet().into_any_element()
         } else {
@@ -4026,9 +4033,15 @@ impl Render for ConversationView {
         let dock = self.dock(banner, gone, window, cx);
         let chat = if self.read && !self.entries.is_empty() {
             let field = self.composer.read(cx).field().clone();
-            self.list.docked_holding(body, dock, move |window, cx| {
+            // (Nothing was said here yet: why it works by itself comes under who it is.)
+            let page = matches!(&self.entries[..], [Entry::Working(live)] if live.why.is_some()).then(|| self.bots_page(cx)).flatten();
+            let list = self.list.docked_holding(body, dock, move |window, cx| {
                 field.update(cx, |field, _| field.offer_room(window)).min(suggestion_room)
-            }).into_any_element()
+            });
+            match page {
+                Some(page) => div().relative().size_full().child(div().absolute().inset_0().pb(self.list.bottom_inset()).child(page)).child(list).into_any_element(),
+                None => list.into_any_element(),
+            }
         } else {
             div().size_full().child(div().size_full().pb(self.list.bottom_inset()).child(body)).child(dock).into_any_element()
         };

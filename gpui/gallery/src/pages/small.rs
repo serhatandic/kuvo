@@ -313,7 +313,7 @@ fn working() -> impl IntoElement {
             WorkingLine::new((who, n), worker.clone(), look, words).steps(counts.then(|| StepCount::new(("steps-of", n), Some(n + 1), false)))
         }))
     };
-    // (A bot that works for somebody else: no answer comes, so no face.)
+    // (A bot that works for somebody else: no answer comes, so it's small and grey, and its face still.)
     let quiet = [
         ("Working for Kuvo Foreman", says("Looking up", "keyword prices", true)),
         ("Working for Kuvo Foreman", noted(says("Ran", "the tests", false), "failed")),

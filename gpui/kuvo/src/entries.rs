@@ -1180,7 +1180,7 @@ pub fn render(
     } else {
         (body, px(0.))
     };
-    let footer = actions.map(|actions| actions_row(key, matches!(entry, Entry::Message(_)), inset, actions, looks.reach.clone(), cx));
+    let footer = actions.map(|actions| actions_row(key, matches!(entry, Entry::Message(_)), bot.is_some_and(|row| row.next == Next::Line), inset, actions, looks.reach.clone(), cx));
     framed(ix, key, body, gap, footer)
 }
 
@@ -1337,6 +1337,10 @@ pub enum Next {
     Message,
     /// The words its pictures go with.
     Its,
+    /// Its line while it works, right under its words.
+    Line,
+    /// Nothing under its words: where that line comes.
+    End,
 }
 
 /// Words this soon after pictures are what they're shown with.
@@ -1449,6 +1453,12 @@ pub fn bot_rows(rows: &[Entry], there: impl Fn(usize) -> bool, unread: impl Fn(&
         if stands[ix].said { continue; }
         if stands[ix].inset && under.is_some_and(|under| stands[under].first) {
             stands[ix].next = Next::Message;
+        } else if stands[ix].footer.is_some() && matches!(rows[ix], Entry::Words { .. }) {
+            stands[ix].next = match under {
+                None => Next::End,
+                Some(under) if matches!(rows[under], Entry::Working(_)) => Next::Line,
+                Some(_) => stands[ix].next,
+            };
         }
         under = Some(ix);
     }
@@ -1519,7 +1529,7 @@ pub fn files_only(entry: &Entry) -> Option<f64> {
 }
 
 /// The controls sit against the outside edge, the time toward the middle of the chat.
-pub(crate) fn actions_row(key: &str, yours: bool, inset: gpui::Pixels, actions: Actions, reach: Option<kuvo_ui::chat_list::OnReach>, cx: &App) -> AnyElement {
+pub(crate) fn actions_row(key: &str, yours: bool, over_line: bool, inset: gpui::Pixels, actions: Actions, reach: Option<kuvo_ui::chat_list::OnReach>, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let id = |what: &str| SharedString::from(format!("{what}-{key}"));
     let Actions { time, shown, copied, copy, quote, edit } = actions;
@@ -1556,7 +1566,7 @@ pub(crate) fn actions_row(key: &str, yours: bool, inset: gpui::Pixels, actions: 
         .into_any_element();
     // Align the mark inside the button with the start of the words.
     div().w_full().pl((inset - space::S1).max(px(0.)))
-        .child(MessageActions::new(id("actions"), id("row"), shown, row).on_reach(reach))
+        .child(MessageActions::new(id("actions"), id("row"), shown, row).over_line(over_line).on_reach(reach))
         .into_any_element()
 }
 
@@ -3591,29 +3601,46 @@ fn quiet_line(words: String, cx: &App) -> AnyElement {
 /// The space a working line leaves behind, from the first frame without it, and the space one that
 /// comes with nothing of yours has made for it first: what's above slides, and never jumps.
 #[derive(Default)]
-pub(crate) enum WorkingRoom {
+pub(crate) struct WorkingRoom {
+    slide: Slide,
+    /// The line comes, or stands, right under a bot's words: there's a little less between them.
+    under_words: bool,
+}
+
+#[derive(Default)]
+enum Slide {
     #[default]
     None,
     Opening(Instant),
-    /// It closes from this much of it on.
-    JustLeft(f32),
-    Closing(Instant, f32),
+    /// It closes from this much on.
+    JustLeft(gpui::Pixels),
+    Closing(Instant, gpui::Pixels),
 }
 
 impl WorkingRoom {
     pub(crate) const SETTLE: Duration = Duration::from_millis(240);
 
+    /// How `rows` stand, as they're drawn next.
+    pub(crate) fn stands(&mut self, rows: &[BotRow]) {
+        self.under_words = rows.iter().any(|row| matches!(row.next, Next::Line | Next::End));
+    }
+
+    /// How much longer a chat is with the line in it.
+    fn whole(&self) -> gpui::Pixels {
+        working_line_height() + space::S5 - if self.under_words { MessageActions::less_over_line() } else { px(0.) }
+    }
+
     /// A line comes once this has opened.
     pub(crate) fn open(&mut self, now: Instant) {
-        if !matches!(self, Self::Opening(_)) {
-            *self = Self::Opening(now);
+        if !matches!(self.slide, Slide::Opening(_)) {
+            self.slide = Slide::Opening(now);
         }
     }
 
     /// The line it opened for doesn't come.
     pub(crate) fn stays_empty(&mut self, now: Instant) {
-        if let Self::Opening(since) = *self {
-            *self = Self::JustLeft(1. - Self::to_go(since, now).powi(3));
+        if let Slide::Opening(since) = self.slide {
+            self.slide = Slide::JustLeft(self.whole() * (1. - Self::to_go(since, now).powi(3)));
         }
     }
 
@@ -3624,37 +3651,36 @@ impl WorkingRoom {
     /// Only losing the line starts a slide. Further readings keep the same clock.
     pub(crate) fn update(&mut self, was_working: bool, occupied: bool) {
         if occupied {
-            *self = Self::None;
+            self.slide = Slide::None;
         } else if was_working {
-            *self = Self::JustLeft(1.);
+            self.slide = Slide::JustLeft(self.whole());
         }
     }
 
     pub(crate) fn left(&mut self, window: &mut Window, cx: &App) -> gpui::Pixels {
         let now = cx.background_executor().now();
-        let whole = working_line_height() + space::S5;
-        let (since, from) = match *self {
-            Self::None => return px(0.),
+        let (since, from) = match self.slide {
+            Slide::None => return px(0.),
             // (With reduced motion, it all changes as the line comes.)
-            Self::Opening(_) if cx.reduce_motion() => return px(0.),
-            Self::Opening(since) => {
+            Slide::Opening(_) if cx.reduce_motion() => return px(0.),
+            Slide::Opening(since) => {
                 let to_go = Self::to_go(since, now);
                 if to_go > 0. {
                     window.request_animation_frame();
                 }
-                return whole * (1. - to_go.powi(3));
+                return self.whole() * (1. - to_go.powi(3));
             }
-            Self::JustLeft(from) => (now, from),
-            Self::Closing(since, from) => (since, from),
+            Slide::JustLeft(from) => (now, from),
+            Slide::Closing(since, from) => (since, from),
         };
         let to_go = Self::to_go(since, now);
         if to_go <= 0. || cx.reduce_motion() {
-            *self = Self::None;
+            self.slide = Slide::None;
             return px(0.);
         }
-        *self = Self::Closing(since, from);
+        self.slide = Slide::Closing(since, from);
         window.request_animation_frame();
-        whole * from * to_go.powi(3)
+        from * to_go.powi(3)
     }
 }
 

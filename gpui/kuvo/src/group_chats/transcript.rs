@@ -252,7 +252,7 @@ impl Chat {
             edit: None,
         };
         let reach = Rc::new(move |bounds, _: &mut App| list.show(bounds));
-        let footer = entries::actions_row(&row.key, yours, if yours { px(0.) } else { WORDS }, actions, Some(reach), cx);
+        let footer = entries::actions_row(&row.key, yours, false, if yours { px(0.) } else { WORDS }, actions, Some(reach), cx);
         entries::framed(i, &row.key, body, S5, Some(footer))
     }
 
