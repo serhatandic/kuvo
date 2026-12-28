@@ -2615,6 +2615,10 @@ What a client must know that the routes don't say.
   Changing the query can ask at once. Only this opt-in permits an `action: "summary"`
   answer. It echoes the key and gives a digest and readiness. Changed `groups` are
   zlib-compressed JSON in base64, bounded by the peer mail limit and 8 MiB decoded.
+  With `delta: true` beside `known`, a smaller reply may use `delta` in the form
+  of `line.copy-deltas` over the uncompressed JSON. A reader checks the base, result
+  and outer digest before replacing its groups. If the base is missing, it leaves
+  out the option. A sender without that base gives the complete groups as before.
   They contain session and model sums, record titles, daily chart points and the
   preceding period's comparison totals, computed at the origin. In that query the
   groups replace all records of that computer. A complete record copy can replace

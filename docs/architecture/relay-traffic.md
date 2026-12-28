@@ -843,3 +843,17 @@ can still use `still`. At sixty unchanged minutes that's 1,882,380 bytes
 an hour of separate snapshots avoided. The two-computer test checks four
 quiet minutes, loss of a removal, and the guard against deleting a moving
 bot even if the observer restarts before the others reconnect.
+
+## A call while Insights is open
+
+In `usage-on-demand.test.mjs`, Studio opens seven days across three computers.
+Lab has 12,000 calls in 2,000 conversations and then records one more. Spare
+has none. Counting the pulls and sealed answers, that change took 72,723 bytes
+in seven frames before and 1,401 in four after. Lab's answer fell from
+71,849 bytes to 520. At one change each 20 seconds the exchange would cost
+13,090,140 bytes an hour before and 252,180 after, excluding the first read.
+
+The test checks the chart, each ranking and the total. The first answer is
+large. A change must fit under 4,096 bytes and one exchange with each peer.
+Only a reader holding the exact answer to this query asks for changes. A
+missed answer, missing base or older reader can always use complete groups.
