@@ -416,7 +416,8 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 cx.update_window(window, |_, _, cx| view.update(cx, |view, cx| view.open_job("prp_job", cx)))?;
             }
             cx.run_until_parked();
-            for _ in 0..90 {
+            // (The line that says why it works by itself comes after two seconds.)
+            for _ in 0..if why(state).is_some() { 150 } else { 90 } {
                 cx.advance_clock(Duration::from_micros(16_667));
                 cx.run_until_parked();
                 cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))?;

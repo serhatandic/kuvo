@@ -1621,15 +1621,18 @@ mod tests {
             if let Some(unasked) = unasked { activity["unasked"] = unasked.into(); }
             serde_json::json!({ "activity": activity })
         };
-        assert!(tell(&mut chat, "session.execution.started", serde_json::json!({ "turn": "t1", "unasked": true })));
+        assert!(tell(&mut chat, "session.execution.started", serde_json::json!({ "turn": "t1", "unasked": true, "why": "Working for Neon" })));
         assert!(tell(&mut chat, "session.activity.updated", line(1, Some(true))));
+        assert_eq!(chat.why(), Some("Working for Neon"), "said once, as it starts");
         let yours = serde_json::json!({ "inboxID": "m1", "unasked": false, "message": { "id": "m1", "type": "user", "time": { "created": 1 }, "text": "How far is it?" } });
         assert!(!tell(&mut chat, "session.inbox.delivered", yours));
         assert!(!tell(&mut chat, "session.activity.updated", line(2, Some(true))));
+        assert_eq!(chat.why(), None);
         assert!(!tell(&mut chat, "session.activity.updated", line(3, None)));
         assert!(!tell(&mut chat, "session.execution.succeeded", serde_json::json!({})));
 
         assert!(tell(&mut chat, "session.execution.started", serde_json::json!({ "turn": "t2", "unasked": true })));
+        assert_eq!(chat.why(), None, "nothing of the turn before");
         assert!(!tell(&mut chat, "session.execution.succeeded", serde_json::json!({})), "over, it's at nothing");
         assert!(!tell(&mut chat, "session.execution.started", serde_json::json!({ "turn": "t3" })), "a box that doesn't say");
         assert!(!tell(&mut chat, "session.activity.updated", line(9, None)));

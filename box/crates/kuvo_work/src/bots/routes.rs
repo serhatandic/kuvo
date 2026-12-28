@@ -27,7 +27,10 @@ async fn said(bots: &Bots) -> Result<(Value, Option<i64>), Refusal> {
     let (mut value, next) = tokio::task::spawn_blocking(move || {
         let bots = read;
         let (mut value, mut next) = bots.said();
-        let now = kuvo_store::now_ms() as f64;
+        let at = kuvo_store::now_ms();
+        let now = at as f64;
+        let mut still = bots.inner.still.lock().expect("bots' words");
+        still.keep_only(rows_of(&value, "bots").chain(rows_of(&value, "elsewhere")));
         for key in ["bots", "elsewhere"] {
             for row in value.get_mut(key).and_then(Value::as_array_mut).into_iter().flatten() {
                 let due = kuvo_protocol::display_words::time_fields(row, "wakes", TimestampUnit::Seconds, now, Direction::Future);
@@ -36,12 +39,14 @@ async fn said(bots: &Bots) -> Result<(Value, Option<i64>), Refusal> {
                     next = next.into_iter().chain(due).min();
                 }
                 word_wake_chip(row);
+                next = next.into_iter().chain(still.settle(row, at)).min();
                 next = next.into_iter().chain(bot_words::word(row, key == "elsewhere", now)).min();
                 if key == "elsewhere" {
                     next = next.into_iter().chain(kuvo_protocol::display_words::time_fields(row, "lastSeen", TimestampUnit::Milliseconds, now, Direction::Past)).min();
                 }
             }
         }
+        drop(still);
         (value, next)
     })
         .await
@@ -50,6 +55,10 @@ async fn said(bots: &Bots) -> Result<(Value, Option<i64>), Refusal> {
         bots.word_models(rows);
     }
     Ok((value, next))
+}
+
+fn rows_of<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    value[key].as_array().into_iter().flatten()
 }
 
 /// The chip in a bot's conversation is said by the same reading as its schedule.

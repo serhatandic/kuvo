@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use crate::message_origin::{BACKGROUND_COMMAND, goes_on};
+use crate::message_origin::{BACKGROUND_COMMAND, STUCK_COMMAND, goes_on};
 
 /// What's said where nothing better is known.
 pub const BY_ITSELF: &str = "Working on its own";
@@ -66,6 +66,7 @@ fn of(row: &Value) -> Option<String> {
     match kuvo["note"]["from"].as_str() {
         Some("Work Queue") => return Some("Checking a Work Queue change".to_owned()),
         Some("Your other computers") => return Some("Reading news from another computer".to_owned()),
+        _ if kuvo["note"]["line"] == STUCK_COMMAND => return Some("Going on after a stuck command".to_owned()),
         _ => {}
     }
     goes_on(row).then(|| "Going on after a usage limit".to_owned())
@@ -154,6 +155,7 @@ mod tests {
             ("Blue", json!({ "questionAnswer": { "by": "Neon" } }), "Reading Neon’s answer"),
             ("[Group chat assignment] Build", json!({ "groupChatTask": "task_1" }), "Working for a group chat"),
             ("Go on", json!({ "goesOn": true }), "Going on after a usage limit"),
+            ("Carry on", json!({ "note": { "from": "Kuvo", "line": STUCK_COMMAND } }), "Going on after a stuck command"),
             ("Of a later kind", json!({ "hologram": {} }), "Working on its own"),
         ] {
             assert_eq!(begun(text, kuvo), says, "{text}");

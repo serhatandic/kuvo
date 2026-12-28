@@ -1699,7 +1699,7 @@ request alongside it still counts immediately.
 
 ### What a turn is doing
 
-A running conversation says what its turn does now as one `activity: {line, steps?, unasked?, order, phase,
+A running conversation says what its turn does now as one `activity: {line, steps?, unasked?, why?, order, phase,
 mark, title, elapsed?}`: on `kuvo/sessions/:session/open`, `kuvo/peer-session/.../location` and
 each of `kuvo/agents/api/session/active`, and as `session.activity.updated` (`data.activity`, null
 when it isn't known any more) in `kuvo/agents/api/event`, told only as it changes.
@@ -1736,8 +1736,14 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
 - `steps` are those the turn has finished; none where the box didn't hear its start. A bot's chat
   shows none.
 - `unasked` is there (true) while a bot is at work by itself: something other than the person
-  started its turn, and they haven't written or answered a card in it. A client then draws no line in
-  the chat, as nothing there is on its way to them. In a bot's conversation `session.execution.started`
+  started its turn, and they haven't written or answered a card in it. Nothing in the chat is on its
+  way to them then, so a client draws the line as a quiet one: without the bot's face, and first why it
+  works (`why`: "Working for Mira", "Woken by “Morning numbers”"; "Working on its own" without one),
+  then the words of `line`. It comes once the turn has lasted 2 seconds, stays for 1 at least, and gives
+  its place to the usual line as soon as something of the person's is on its way. `why` is the box's,
+  from what it wrote into the conversation, so it's the same for every agent; it's said once, on
+  `session.execution.started`, and where a conversation is read, never with a change of the line.
+  In a bot's conversation `session.execution.started`
   and `session.inbox.delivered` say it too (`unasked`, true or false), so it's known before anything
   of the turn is drawn. A turn that became the person's stays theirs. Without it (a session, an older
   box), the line is drawn.
@@ -1795,6 +1801,12 @@ to (`work.finished.pages`: `kuvo/work/background/<session>/finished`, `kuvo/work
   bot is at work is `working`, never `state`. A box from before this said its sessions' work as
   the bot's `state`. Vectors: `box/test/fixtures/bot-states.json`. `longWork` beside `done`: the
   bot's own work it ended took ten minutes or more, as this box saw it.
+- The words under a bot's name are `lastReply`, what it said last, and `line` where that's left out:
+  while something needs you, or its computer isn't heard. While the bot is at a turn by itself,
+  `lastReply` is why it works instead (`why`, "What a turn is doing"), unless its message is one you
+  haven't read. Other computers are told it so too, in the row a turn's start and end send anyway, so
+  one from before this shows it as it shows a message. What a client is told changes once the turn
+  has lasted 2 seconds, and stays for 1 at least; the box waits, the client doesn't.
 - A bot shows offline while its computer's `reach` is `away`: that's the client's to show. Seen
   (`POST kuvo/bots/<id>/seen`) clears `done` and `blocked` on every client. With `?visit=<ms>`, how
   long ago you came to it, its Activity lists as new what ended since you were last there, on any

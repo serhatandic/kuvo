@@ -31,6 +31,7 @@ mod replies;
 mod routes;
 pub mod seen;
 pub mod setup;
+mod still;
 pub(crate) mod tell;
 
 use std::{
@@ -108,6 +109,8 @@ struct Inner {
     /// Where your other computers' bots were last shown.
     places: Mutex<elsewhere::Places>,
     replies: replies::Replies,
+    /// The words last shown under each bot's name, here and elsewhere.
+    still: Mutex<still::Still>,
     changes: watch::Sender<u64>,
     held: held::State,
     model_names: model_names::State,
@@ -185,6 +188,7 @@ impl Bots {
                 told_there: Mutex::default(),
                 places: Mutex::default(),
                 replies: replies::Replies::default(),
+                still: Mutex::default(),
                 changes: watch::channel(0).0,
                 held: held::State::default(),
                 model_names: model_names::State::default(),
@@ -286,6 +290,16 @@ impl Bots {
         })
     }
 
+    /// Follow why bots work by themselves: their rows say it (`with_now`).
+    pub fn follow_whys(&self) -> tokio::task::JoinHandle<()> {
+        let (bots, mut whys) = (self.clone(), self.inner.engine.why_changes());
+        tokio::spawn(async move {
+            while whys.changed().await.is_ok() {
+                bots.changed();
+            }
+        })
+    }
+
     fn place(&self) -> Place<'_> {
         Place {
             bots: &self.inner.bots,
@@ -333,7 +347,8 @@ impl Bots {
             .map(|bot| (bot.here.id.clone(), bot.here.session.clone()))
             .collect();
         let mut replies = self.replies(&list, &own);
-        let mut counts = now::counts(list.rows(), &self.seen(), &own);
+        let seen = self.seen();
+        let mut counts = now::counts(list.rows(), &seen, &own);
         let view = self.inner.peers.view();
         let mut told = self.inner.told.lock().expect("bot states");
         told.keep_only(
@@ -367,6 +382,12 @@ impl Bots {
                 }
                 let mut value = bot.value;
                 let reply = replies.remove(&bot.here.id);
+                // Why it's at work by itself takes its last message's place, unless that waits to be
+                // read. (What needs you leaves out both: `bot_words::word`.)
+                let why = count.own.and_then(|_| self.inner.engine.why_at_work(&bot.here.session)).filter(|_| {
+                    let unread = list.row(&bot.here.session).and_then(|row| row.fact("unread")?.as_i64());
+                    reply.is_none() || unread.is_none_or(|at| seen.get(&bot.here.id).is_some_and(|seen| at <= *seen))
+                });
                 let mut now = told.now_of(&bot.here.id, count, rest, at);
                 if self.inner.engine.waits_for_sign_in(&bot.here.session) {
                     now.state = now::State::NeedsYou;
@@ -377,8 +398,8 @@ impl Bots {
                     }
                     value.insert("first".into(), first);
                 }
-                if let Some(reply) = reply {
-                    value.insert("lastReply".into(), Value::String(reply.line));
+                if let Some(line) = why.map(|why| why.to_string()).or(reply.map(|reply| reply.line)) {
+                    value.insert("lastReply".into(), Value::String(line));
                 }
                 value.insert("now".into(), json!(now));
                 value

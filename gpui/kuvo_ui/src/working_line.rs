@@ -552,6 +552,7 @@ mod tests {
         words: LineWords,
         nods: u32,
         steps: Option<usize>,
+        why: Option<SharedString>,
         drawn: Rc<Cell<usize>>,
     }
 
@@ -560,6 +561,7 @@ mod tests {
             self.drawn.set(self.drawn.get() + 1);
             div().w(px(500.)).child(
                 WorkingLine::new("working", self.worker.clone(), self.look, self.words.clone())
+                    .quiet(self.why.clone())
                     .nods(self.nods)
                     .steps(self.steps.map(|steps| StepCount::new("steps", Some(steps), false))),
             )
@@ -574,7 +576,7 @@ mod tests {
         cx.update(|cx| cx.set_global(Theme::new(Appearance::Light)));
         let drawn = Rc::new(Cell::new(0));
         let words = says("a", "Running", "the tests", true);
-        let (page, cx) = cx.add_window_view(|_, _| Page { worker, look: Look::Work, words, nods: 0, steps: None, drawn: drawn.clone() });
+        let (page, cx) = cx.add_window_view(|_, _| Page { worker, look: Look::Work, words, nods: 0, steps: None, why: None, drawn: drawn.clone() });
         cx.simulate_resize(size(px(600.), px(200.)));
         cx.run_until_parked();
         (page, cx, drawn)
@@ -677,6 +679,36 @@ mod tests {
         assert!(word.right() < steps.left() && (steps.right() - line.right()).abs() < px(1.), "the count sits at the line's end");
     }
 
+    /// A quiet line and the usual one take each other's place: one height, their words from one edge.
+    /// The step is cut before why it works is, and a step that finishes costs a quiet one no frame,
+    /// but those its words turn in.
+    #[gpui::test]
+    fn a_quiet_line_takes_the_usual_ones_place_and_says_why_first(cx: &mut TestAppContext) {
+        let (page, cx, drawn) = page(bot(), cx);
+        let (line, word) = (cx.debug_bounds("working").unwrap(), cx.debug_bounds("working-word").unwrap());
+        change(&page, cx, |page| page.why = Some("Working for Neon".into()));
+        let why = cx.debug_bounds("working-why").unwrap();
+        assert_eq!((cx.debug_bounds("working").unwrap(), why.left()), (line, word.left()));
+        assert!(cx.debug_bounds("working-word").unwrap().left() > why.right(), "its step after it");
+        pass(1., &drawn, cx);
+        change(&page, cx, |page| page.nods = 1);
+        assert_eq!(pass(2., &drawn, cx), 0, "it has no face to nod");
+
+        let long = "Update the relay so a computer that was away for a week gets every message it missed, in order, once";
+        change(&page, cx, |page| page.words = says("b", "Running", long, true));
+        pass(1., &drawn, cx);
+        assert_eq!(cx.debug_bounds("working-why"), Some(why), "why is whole");
+        assert!(cx.debug_bounds("working-word").unwrap().right() <= line.right());
+        change(&page, cx, |page| page.why = Some(long.into()));
+        assert!(cx.debug_bounds("working-why").unwrap().right() <= line.right());
+        assert_eq!(cx.debug_bounds("working").unwrap(), line);
+        change(&page, cx, |page| page.words = LineWords::default());
+        assert_eq!(cx.debug_bounds("working").unwrap(), line);
+
+        change(&page, cx, |page| (page.why, page.words) = (None, says("c", "Running", "the tests", true)));
+        assert_eq!((cx.debug_bounds("working").unwrap(), cx.debug_bounds("working-word").unwrap().left()), (line, word.left()));
+    }
+
     #[gpui::test]
     fn a_step_that_finishes_nods_once_and_then_nothing_is_drawn(cx: &mut TestAppContext) {
         for worker in [bot(), Worker::Agent("claude-code".into())] {
@@ -714,8 +746,9 @@ mod tests {
     #[gpui::test]
     fn reduce_motion_only_changes_the_words(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
-        for worker in [bot(), Worker::Agent("codex-cli".into())] {
+        for (worker, why) in [(bot(), None), (Worker::Agent("codex-cli".into()), None), (bot(), Some("Working for Neon"))] {
             let (page, cx, drawn) = page(worker, cx);
+            change(&page, cx, |page| page.why = why.map(Into::into));
             assert_eq!(pass(3., &drawn, cx), 0);
             let before = drawn.get();
             change(&page, cx, |page| (page.look, page.words, page.nods) = (Look::Think, says("a", "Ran", "the tests", false), 1));

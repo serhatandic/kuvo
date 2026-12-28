@@ -1388,7 +1388,7 @@ impl Stalls {
             };
             let id = wake.message_id().unwrap_or_else(|_| format!("msg_stop_{}", command.id));
             let metadata = Some(json!({
-                "kuvo": { "note": { "from": "Kuvo", "line": "Stopped a stuck command" } }
+                "kuvo": { "note": { "from": "Kuvo", "line": kuvo_store::message_origin::STUCK_COMMAND } }
             }));
             let _ = wake
                 .tell(
@@ -1398,7 +1398,7 @@ impl Stalls {
                         text,
                         metadata,
                         from: "Kuvo",
-                        words: "Stopped a stuck command",
+                        words: kuvo_store::message_origin::STUCK_COMMAND,
                         steer: true,
                         files: vec![],
                     },

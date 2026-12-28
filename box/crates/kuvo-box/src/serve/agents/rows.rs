@@ -442,13 +442,13 @@ impl BotTurns {
         }
         let was = match self.0.get(session) {
             Some(Follows::Whole) => return Hears::It,
-            Some(Follows::Turn(turn)) => Some(*turn),
+            Some(Follows::Turn(turn)) => Some(turn.clone()),
             None => None,
         };
         // (Nothing of a turn that's theirs is held back, up to the next one.)
-        let now = match was {
-            Some(turn) if turn.theirs && !begins => turn,
-            Some(turn) if !begins && !told => turn,
+        let now = match &was {
+            Some(turn) if turn.theirs && !begins => turn.clone(),
+            Some(turn) if !begins && !told => turn.clone(),
             _ => match engine.live_turn(session).await {
                 Ok(None) => {
                     self.0.insert(session.to_owned(), Follows::Whole);
@@ -458,16 +458,17 @@ impl BotTurns {
                 Err(()) => return Hears::It,
             },
         };
+        let theirs = now.theirs;
         let over = kind.starts_with(EXECUTION) && kind != "session.execution.started";
-        match over {
-            true => self.0.remove(session),
-            false => self.0.insert(session.to_owned(), Follows::Turn(now)),
-        };
         // (What came to the bot in it isn't theirs to read; a group chat's turn is named by it.)
         let others = kind == "session.inbox.delivered" && !persons_word(&data["message"]) && !groups_word(&data["message"]);
         // (Where what a client has read isn't known, what's shown by now may be news to it.)
         let more = was.map_or(0, |was| was.shown) != now.shown;
-        match now.theirs {
+        match over {
+            true => self.0.remove(session),
+            false => self.0.insert(session.to_owned(), Follows::Turn(now)),
+        };
+        match theirs {
             true if others => Hears::Nothing,
             true => Hears::It,
             false if more => Hears::ToRead(json!({ "sessionID": session })),
@@ -480,12 +481,15 @@ impl BotTurns {
 
 impl BotTurns {
     /// Whether a bot's turn is one it's at by itself (`unasked`), said as it starts and as a message
-    /// comes to it: known before anything is drawn of it.
+    /// comes to it: known before anything is drawn of it. And why it is (`why`), once, as it starts.
     pub(super) fn say_whose(&self, session: &str, kind: &str, data: &mut Value) {
         if matches!(kind, "session.execution.started" | "session.inbox.delivered")
             && let Some(Follows::Turn(turn)) = self.0.get(session)
         {
             data["unasked"] = json!(!turn.theirs);
+            if let Some(why) = turn.why.as_ref().filter(|_| kind == "session.execution.started") {
+                data["why"] = json!(why);
+            }
         }
     }
 }

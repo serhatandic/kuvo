@@ -380,8 +380,8 @@ async fn who_comes_during_a_quiet_turn_hears_of_whats_for_them() {
 }
 
 /// While a bot works, its line says whether it's at it by itself: from the turn's first moment, for
-/// someone who opens the chat then too, and no more once the person wrote or answered in it.
-/// A session's turn never says so.
+/// someone who opens the chat then too, and no more once the person wrote or answered in it. With it
+/// goes why it is: once as the turn starts, not with each step. A session's turn never says either.
 #[tokio::test]
 async fn a_bots_turn_says_whether_the_person_waits_for_it() {
     use super::rows::BotTurns;
@@ -411,6 +411,11 @@ async fn a_bots_turn_says_whether_the_person_waits_for_it() {
     says(&setup.whole, "ses_bot", true).await;
     says(&setup.whole, "ses_asked", true).await;
     says(&setup.whole, "ses_mine", false).await;
+    const WHY: &str = "Reading a session’s report";
+    assert_eq!(setup.whole.activity("ses_bot").unwrap()["why"], WHY);
+    assert_eq!(setup.whole.why_at_work("ses_bot").as_deref(), Some(WHY));
+    assert_eq!(setup.whole.why_at_work("ses_mine"), None);
+    let mut lines = setup.whole.activity_changes();
 
     // Said with its start already, before any line is drawn.
     let mut follows = BotTurns::default();
@@ -418,21 +423,28 @@ async fn a_bots_turn_says_whether_the_person_waits_for_it() {
     let mut data = started.clone();
     follows.hear(&setup.whole, "session.execution.started", &data).await;
     follows.say_whose("ses_bot", "session.execution.started", &mut data);
-    assert_eq!(data["unasked"], true);
+    assert_eq!((&data["unasked"], &data["why"]), (&json!(true), &json!(WHY)));
 
     // Another report changes nothing; the person's word does, and so does their answer to a card.
     setup.store.write_messages("ses_bot", vec![report("msg_9050")]).await.unwrap();
     tell("ses_bot", "session.inbox.delivered", json!({"inboxID": "msg_9050", "message": report("msg_9050")}));
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     says(&setup.whole, "ses_bot", true).await;
+    assert_eq!(setup.whole.why_at_work("ses_bot").as_deref(), Some(WHY));
+    let mut whys = setup.whole.why_changes();
     setup.store.write_messages("ses_bot", vec![yours("msg_9100")]).await.unwrap();
     let delivered = json!({"sessionID": "ses_bot", "inboxID": "msg_9100", "message": yours("msg_9100")});
     tell("ses_bot", "session.inbox.delivered", delivered.clone());
     says(&setup.whole, "ses_bot", false).await;
+    assert_eq!(setup.whole.why_at_work("ses_bot"), None);
+    assert!(setup.whole.activity("ses_bot").unwrap().get("why").is_none());
+    tokio::time::timeout(std::time::Duration::from_secs(5), whys.changed()).await.expect("its row's words change").unwrap();
+    let (_, line) = lines.recv().await.unwrap();
+    assert!(line["activity"].get("why").is_none(), "said as it starts, not with a step: {line}");
     let mut data = delivered;
     follows.hear(&setup.whole, "session.inbox.delivered", &data).await;
     follows.say_whose("ses_bot", "session.inbox.delivered", &mut data);
-    assert_eq!(data["unasked"], false);
+    assert_eq!((&data["unasked"], data.get("why")), (&json!(false), None));
 
     let mut answer = card(Value::Null);
     (answer["type"], answer["id"], answer["time"]) = (json!("user"), json!("msg_9200"), json!({"created": 9_200}));
@@ -443,5 +455,5 @@ async fn a_bots_turn_says_whether_the_person_waits_for_it() {
     let mut data = json!({"sessionID": "ses_mine"});
     follows.hear(&setup.whole, "session.execution.started", &data).await;
     follows.say_whose("ses_mine", "session.execution.started", &mut data);
-    assert!(data.get("unasked").is_none());
+    assert!(data.get("unasked").is_none() && data.get("why").is_none());
 }
