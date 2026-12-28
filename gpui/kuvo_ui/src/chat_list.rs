@@ -52,6 +52,10 @@ pub struct ChatListState {
     apart: Rc<Cell<bool>>,
     /// A navigation waiting on older rows. Any newer user scroll supersedes it.
     pending: Rc<RefCell<Option<(String, Pixels)>>>,
+    /// A line to be in view at the next layout ([`Self::show_line`]).
+    line: Rc<RefCell<Option<Spot>>>,
+    /// Whether the reader's at a line they went to, which stays where it is also at the latest.
+    at_line: Rc<Cell<bool>>,
     /// The height of what floats over the list's bottom (the composer, and what's stacked on it).
     inset: Rc<Cell<Pixels>>,
     /// How much of that height the last message doesn't make way for ([`ChatListState::docked_holding`]).
@@ -89,15 +93,19 @@ impl ChatListState {
         let seen = unseen.clone();
         let moved = Rc::new(Cell::new(false));
         let scrolled = moved.clone();
+        let (line, at_line) = (Rc::new(RefCell::new(None)), Rc::new(Cell::new(false)));
+        let (wanted, left_line) = (line.clone(), at_line.clone());
         list.set_scroll_handler(move |event, _window, cx| {
             requested.take();
+            wanted.take();
+            left_line.set(false);
             scrolled.set(true);
             if event.is_following_tail {
                 seen.set(false);
             }
             view.update(cx, |_, cx| cx.notify()).ok();
         });
-        Self { list, unseen, reading: Rc::default(), moved, apart: Rc::default(), pending, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), fills: Rc::default(), first: Rc::default(), _sized: sized }
+        Self { list, unseen, reading: Rc::default(), moved, apart: Rc::default(), pending, line, at_line, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), fills: Rc::default(), first: Rc::default(), _sized: sized }
     }
 
     /// Put inside what floats over the list's bottom, filling it: measures its height as it's laid
@@ -273,13 +281,13 @@ impl ChatListState {
             r.pressed = false;
             let mut above = r.y;
             if let Some(spot) = &r.spot {
-                let Some(within) = text.measure_line(spot, window, |window| {
+                let Some(line) = text.measure_line(spot, window, |window| {
                     render(r.row, window, cx).layout_as_root(space, window, cx);
                 }) else {
                     *reading = None;
                     return;
                 };
-                above -= within;
+                above -= line.top;
             }
             (r.row, above)
         } else {
@@ -292,6 +300,98 @@ impl ChatListState {
         }
         self.lead.set(above.max(px(0.)));
         self.list.scroll_to(gpui::ListOffset { item_ix: top, offset_in_item: (-above).max(px(0.)) });
+    }
+
+    /// `spot`'s line is in view from the next layout on, which measures it first: where it is, if
+    /// it's in view already, else in the middle. `stay`: it's what the reader went to, so it stays
+    /// there while messages come, also at the latest, until they scroll or [`Self::leave_line`].
+    pub fn show_line(&self, spot: Spot, stay: bool) {
+        self.pending.take();
+        self.line.replace(Some(spot));
+        self.at_line.set(stay);
+    }
+
+    /// The reader's done with the line they went to: at the latest, it's followed again.
+    pub fn leave_line(&self) {
+        self.line.take();
+        self.at_line.set(false);
+    }
+
+    fn go_to_line(&self, bounds: Bounds<Pixels>, text: Option<&SelectionState>, render: &mut RenderItem, window: &mut Window, cx: &mut App) {
+        let Some(text) = text else { return };
+        let Some(spot) = self.line.take() else { return };
+        let Some(row) = text.row_of(&spot).filter(|row| *row < self.item_count()) else { return };
+        let space = gpui::size(gpui::AvailableSpace::Definite(bounds.size.width), gpui::AvailableSpace::MinContent);
+        let mut drawn = render(row, window, cx);
+        let mut height = px(0.);
+        let line = text.measure_line(&spot, window, |window| height = drawn.layout_as_root(space, window, cx).height);
+        let mut tall = |ix: usize, window: &mut Window, cx: &mut App| {
+            if ix == row { height } else { render(ix, window, cx).layout_as_root(space, window, cx).height }
+        };
+        // Down the view from its top, what's clear of what floats over it.
+        let over = self.spaces.get().0;
+        let (start, end) = (over, bounds.size.height - self.inset.get());
+        let at = self.row_top(row, bounds.size.height, &mut tall, window, cx);
+        let (seen, top) = match &line {
+            Some(line) => {
+                let seen = at.is_some_and(|at| at + line.top >= start - px(0.5) && at + line.top + line.height <= end + px(0.5));
+                (seen, (start + end - line.height) / 2. - line.top)
+            }
+            // (Its words aren't drawn: its row is as near as it gets.)
+            None => (at.is_some_and(|at| at >= start && at < end), start),
+        };
+        if !seen {
+            let (mut first, mut above) = (row, top - over);
+            while first > 0 && above > px(0.) {
+                first -= 1;
+                above -= tall(first, window, cx);
+            }
+            self.lead.set(px(0.));
+            self.left.set(true);
+            self.list.scroll_to(gpui::ListOffset { item_ix: first, offset_in_item: (-above).max(px(0.)) });
+        }
+        // What it scrolls sideways in is known once it's placed: tried here, and drawn from there.
+        if let Some(side) = line.and_then(|line| line.side) {
+            text.trial(|| {
+                let _ = window.transact(|window| {
+                    drawn.prepaint_at(bounds.origin, window, cx);
+                    Err::<(), ()>(())
+                });
+            });
+            side.reveal();
+        }
+    }
+
+    /// How far down a view `view` high the list is about to draw row `row`; none where that's out of it.
+    fn row_top(&self, row: usize, view: Pixels, tall: &mut impl FnMut(usize, &mut Window, &mut App) -> Pixels, window: &mut Window, cx: &mut App) -> Option<Pixels> {
+        let count = self.item_count();
+        let end = view - self.under();
+        let first = self.list.logical_scroll_top();
+        if !self.is_following() && first.item_ix < count {
+            let mut y = self.spaces.get().0 + self.lead.get() - first.offset_in_item;
+            let mut at = None;
+            for ix in first.item_ix..count {
+                if y >= view {
+                    return at;
+                }
+                if ix == row {
+                    at = Some(y);
+                }
+                y += tall(ix, window, cx);
+            }
+            if y >= end {
+                return at;
+            }
+        }
+        // At the end, messages stand on it.
+        let mut y = end;
+        for ix in (row..count).rev() {
+            if y <= px(0.) {
+                return None;
+            }
+            y -= tall(ix, window, cx);
+        }
+        Some(y)
     }
 
     /// Something is about to open under the line that was pressed, drawn in an [`Opened`] of this
@@ -430,8 +530,7 @@ impl ChatListState {
 
     /// How high the part of the view is that messages show in, all of it.
     fn room(&self) -> Pixels {
-        let (over, under) = self.spaces.get();
-        self.list.viewport_bounds().size.height - over - under - self.inset.get()
+        self.list.viewport_bounds().size.height - self.spaces.get().0 - self.under()
     }
 
     /// The messages in view, and laid out next to it.
@@ -464,12 +563,14 @@ impl ChatListState {
 
     pub fn reveal_at(&self, item_ix: usize) {
         if let Some((_, offset_in_item)) = self.pending.take() {
+            self.leave_line();
             self.list.scroll_to(gpui::ListOffset { item_ix, offset_in_item });
         }
     }
 
     pub fn jump_to_latest(&self) {
         self.pending.take();
+        self.leave_line();
         self.unseen.set(false);
         self.apart.set(false);
         self.list.set_follow_mode(FollowMode::Tail);
@@ -488,6 +589,7 @@ impl ChatListState {
     /// Scrolls by a distance (negative goes back in time), as the keyboard does.
     pub fn scroll_by(&self, distance: gpui::Pixels) {
         self.pending.take();
+        self.leave_line();
         self.moved.set(true);
         let mut distance = distance;
         if self.list.logical_scroll_top().item_ix >= self.list.item_count() {
@@ -730,6 +832,7 @@ impl Element for Held {
     fn prepaint(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut Self::RequestLayoutState, window: &mut Window, cx: &mut App) -> Self::PrepaintState {
         self.state.keep_held(bounds, self.text.as_ref(), &mut self.render.borrow_mut(), window, cx);
         self.state.measure_first(bounds, &mut self.render.borrow_mut(), window, cx);
+        self.state.go_to_line(bounds, self.text.as_ref(), &mut self.render.borrow_mut(), window, cx);
         self.list.style().padding.top = Some((self.state.spaces.get().0 + self.state.lead.get()).into());
         let held = self.state.left.take().then(|| self.state.list.logical_scroll_top());
         let state = self.list.prepaint(id, inspector, bounds, layout, window, cx);
@@ -737,6 +840,10 @@ impl Element for Held {
         // the latest.)
         if let Some(top) = held && self.state.list.is_following_tail() && self.state.list.is_scrolled_to_end() == Some(false) {
             self.state.list.scroll_to(top);
+        }
+        // (GPUI's list follows the latest again as soon as it's there.)
+        if self.state.at_line.get() {
+            self.state.hold_above();
         }
         if let Some(text) = &self.text {
             let mut reading = self.state.reading.borrow_mut();

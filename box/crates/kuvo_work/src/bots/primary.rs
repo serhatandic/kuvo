@@ -714,11 +714,12 @@ fn model_of(bot: &BotHere) -> Option<Value> {
     bot.described.get("model").and_then(super::make::bot_model)
 }
 
-/// The conversations here of a Chief with no model yet: as the box starts, what waited for one goes
-/// on waiting.
+/// Only Chief can wait for a first model without asking. Other bots, like
+/// ordinary sessions, record that choice in the conversation's waitsForModel.
 pub fn without_model(home: &Path) -> Vec<String> {
     let bots = home.join("bots");
     crate::wakes::folder::names(&bots).iter()
+        .filter(|id| is_primary(id))
         .filter_map(|id| BotHere::read(&bots, id))
         .filter(|bot| model_of(bot).is_none())
         .map(|bot| bot.session)
@@ -751,6 +752,26 @@ fn write_checklist(path: &Path, state: &Value) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_chief_waits_for_a_first_model_implicitly() {
+        let home = tempfile::tempdir().unwrap();
+        for (id, session, model) in [
+            ("bot_ben", "ses_ben", None),
+            ("bot_primary0123456789abcdef0123", "ses_chief", None),
+            ("bot_primary456789abcdef01234567", "ses_chosen", Some(json!({"providerID":"opencode","id":"chosen"}))),
+        ] {
+            let folder = home.path().join("bots").join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("session"), session).unwrap();
+            let mut details = json!({"kuvo":1, "id":id, "name":id});
+            if let Some(model) = model {
+                details["model"] = model;
+            }
+            std::fs::write(folder.join("bot.json"), details.to_string()).unwrap();
+        }
+        assert_eq!(without_model(home.path()), ["ses_chief"]);
+    }
 
     #[test]
     fn one_computer_and_chief_finish_the_setup() {

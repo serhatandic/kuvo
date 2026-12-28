@@ -441,6 +441,7 @@ test("a bot and a session can wait for their first model through a restart", { t
   assert.equal(named.needs.account.id, provider);
   assert.equal(named.firstMessage, null);
   const made = await read(box, "bots", { name:"Without", waits:true, job:"First", startJob:true }, 201);
+  const ben = (await read(box, "bots", { name:"Ben", waits:true }, 201)).bot;
   assert.equal(made.firstMessage, null);
   assert.equal((await send(box, plain.session, "Waiting")).waits, true);
   assert.equal((await send(box, made.bot.session, "Second")).waits, true);
@@ -451,11 +452,19 @@ test("a bot and a session can wait for their first model through a restart", { t
     for (const id of [plain.session, made.bot.session]) assert.equal((await queue(box, id)).paused, true);
     await box.stop();
   }
+  // A saved bot with no model and no request to take the first available one.
+  const file = path.join(box.home, "agents/sessions", ben.session, "session.json");
+  const header = readJSON(file);
+  assert.equal(header.metadata.kuvo.waitsForModel, true);
+  delete header.metadata.kuvo.waitsForModel;
+  write(file, JSON.stringify(header));
   signIn(box);
   await box.start();
   await box.idles(plain.session);
   await box.idles(named.bot.session);
   await box.idles(made.bot.session, 2);
+  assert.equal(readJSON(file).model ?? null, null);
+  assert.equal(readJSON(path.join(box.home, "bots", ben.id, "bot.json")).model ?? null, null);
   assert.equal(box.sent("turn/start").length, 4);
 });
 

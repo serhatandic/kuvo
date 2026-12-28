@@ -413,6 +413,31 @@ fn keep_a_wake_up(home: &Path, session: &str) -> Contents {
 
 async fn source_deadline(deadline: SourceDeadline) {
     use std::sync::atomic::AtomicI64;
+    use http::{HeaderMap, Method, StatusCode};
+    use http_body_util::BodyExt;
+    use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Registry, Transport};
+    use tokio_util::sync::CancellationToken;
+
+    async fn get(dispatcher: &kuvo_server::Dispatcher, path: String) -> Value {
+        let reply = dispatcher
+            .dispatch(
+                DispatchRequest {
+                    method: Method::GET,
+                    path,
+                    headers: HeaderMap::new(),
+                    body: Default::default(),
+                    caller: Caller::Local(Transport::Http {
+                        origin: LocalOrigin::App,
+                        internal: false,
+                    }),
+                },
+                CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let body = reply.body.collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&body).unwrap()
+    }
 
     let home = tempfile::tempdir().unwrap();
     let run = home.path().join("run");
@@ -449,7 +474,31 @@ async fn source_deadline(deadline: SourceDeadline) {
     if deadline != SourceDeadline::UnknownPeer {
         files::write_atomic(&journal, &serde_json::to_vec(&row).unwrap()).unwrap();
     }
-    let (relay, mut wire, _, listener) = TestRelay::reconnecting(|_| {}).await;
+    // Only a third computer receives notices about this move. The participants
+    // show their own journals, even while one stops answering the other.
+    let observer = [23; 32];
+    let address = [37; 16];
+    let mut members = vec![Member {
+        id: None,
+        key: peer,
+        address: Some(PEER_ADDRESS),
+        name: "Destination".into(),
+        kind: ComputerKind::Machine,
+    }];
+    let (relay, mut wire, _, listener) = TestRelay::reconnecting(|config| {
+        if deadline == SourceDeadline::Parts {
+            let key = public(observer);
+            config.peers.push(kuvo_wire::keys::Host { key, address });
+            members.push(Member {
+                id: None,
+                key,
+                address: Some(address),
+                name: "Observer".into(),
+                kind: ComputerKind::Machine,
+            });
+        }
+    })
+    .await;
     let clock = Arc::new(AtomicI64::new(1_000_000));
     let mut resident = ResidentPeers::start(
         home.path(),
@@ -457,13 +506,7 @@ async fn source_deadline(deadline: SourceDeadline) {
             here: Some(here),
             main: Some(here),
             name: "Source".into(),
-            members: vec![Member {
-                id: None,
-                key: peer,
-                address: Some(PEER_ADDRESS),
-                name: "Destination".into(),
-                kind: ComputerKind::Machine,
-            }],
+            members,
         },
         Some(relay),
         None,
@@ -481,7 +524,7 @@ async fn source_deadline(deadline: SourceDeadline) {
     let owner = Handle::new(
         resident.reader(),
         resident.relay_handle(),
-        devices,
+        devices.clone(),
         SetupState::default,
     );
     let outcome = run.join("moves").join(format!("{id}.outcome.json"));
@@ -531,11 +574,6 @@ async fn source_deadline(deadline: SourceDeadline) {
     }
     attach(&mut resident, &engine, carrying, owner, home.path()).await;
     if deadline == SourceDeadline::UnknownPeer {
-        use http::{HeaderMap, Method, StatusCode};
-        use http_body_util::BodyExt;
-        use kuvo_server::{Caller, DispatchRequest, LineTiming, LocalOrigin, Registry, Transport};
-        use tokio_util::sync::CancellationToken;
-
         let mut reader = resident.reader();
         tokio::time::timeout(Duration::from_secs(5), async {
             while !reader.view().relay_connected {
@@ -547,24 +585,7 @@ async fn source_deadline(deadline: SourceDeadline) {
         let mut registry = Registry::new();
         resident.register_moves(&mut registry, engine);
         let dispatcher = registry.build(LineTiming::default());
-        let place = dispatcher
-            .dispatch(
-                DispatchRequest {
-                    method: Method::GET,
-                    path: format!("kuvo/moves/places?kind=chat&id={session}"),
-                    headers: HeaderMap::new(),
-                    body: Default::default(),
-                    caller: Caller::Local(Transport::Http {
-                        origin: LocalOrigin::App,
-                        internal: false,
-                    }),
-                },
-                CancellationToken::new(),
-            )
-            .await;
-        assert_eq!(place.status, StatusCode::OK);
-        let body = place.body.collect().await.unwrap().to_bytes();
-        let body: Value = serde_json::from_slice(&body).unwrap();
+        let body = get(&dispatcher, format!("kuvo/moves/places?kind=chat&id={session}")).await;
         assert_eq!(body["places"][0]["key"], encode(&peer));
         assert_eq!(body["places"][0]["ok"], true);
         let reply = dispatcher
@@ -739,6 +760,14 @@ async fn source_deadline(deadline: SourceDeadline) {
             assert!(!outcome.exists());
         }
     } else {
+        let mut routes = Registry::new();
+        let follows = kuvo_peers::session_follow::Follows::new(
+            resident.reader(), resident.relay_handle(), resident.reach_again(),
+        );
+        kuvo_peers::routes::register(
+            &mut routes, resident.reader(), devices, follows, Default::default, || {}, None, None, None,
+        );
+        let dispatcher = routes.build(LineTiming::default());
         let waiting = |shown: &Value| {
             shown
                 .as_array()
@@ -747,19 +776,25 @@ async fn source_deadline(deadline: SourceDeadline) {
                 .find(|row| row["id"] == id)
                 .map(|row| row["waiting"] == true)
         };
+        let check_waiting = async |wire: &mut TestRelay, expected| {
+            loop {
+                let notice = wire.mailed_to("moving", address, observer).await;
+                if waiting(&notice["moves"]) == Some(expected) {
+                    break;
+                }
+            }
+            let list = get(&dispatcher, "kuvo/moves".into()).await;
+            assert_eq!(waiting(&list["moves"]), Some(expected));
+        };
         clock.store(1_094_000, Ordering::Relaxed);
         wire.pass_alive(Duration::from_secs(94)).await;
-        tokio::time::timeout(Duration::from_secs(12), async {
-            while waiting(&wire.moving().await) != Some(true) {}
-        })
-        .await
-        .unwrap();
+        tokio::time::timeout(Duration::from_secs(12), check_waiting(&mut wire, true))
+            .await
+            .expect("the quiet move should be waiting");
         wire.send(mail(step("working"))).await;
-        tokio::time::timeout(Duration::from_secs(12), async {
-            while waiting(&wire.moving().await) != Some(false) {}
-        })
-        .await
-        .unwrap();
+        tokio::time::timeout(Duration::from_secs(12), check_waiting(&mut wire, false))
+            .await
+            .expect("working should clear the waiting notice");
     }
 
     clock.store(1_699_000, Ordering::Relaxed);

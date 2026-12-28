@@ -2,6 +2,7 @@
 mod read;
 mod reminders;
 mod run;
+mod schedules;
 pub(super) mod words;
 use super::{
     Bots,
@@ -49,11 +50,7 @@ enum Content {
     Persona(String),
     Memory(String),
     Skill(SkillPackage),
-    Wake {
-        every: String,
-        seconds: i64,
-        note: String,
-    },
+    Wake(schedules::Routine),
     Mcp(Value),
     /// A past chat that comes over as a conversation: its id at the source, and each message
     /// (whether it's the person's, its words, when).
@@ -80,6 +77,7 @@ struct BotPlan {
     name: String,
     items: Vec<Item>,
     existing: Option<String>,
+    wake_changes: schedules::Changes,
     /// Its key on the wire: unique across the sources of one preview.
     wire: String,
     /// Its face/color/shape, decided at preview and used when made so the face never changes.
@@ -98,6 +96,7 @@ impl BotPlan {
             name: name.into(),
             items: vec![],
             existing: None,
+            wake_changes: schedules::Changes::default(),
             wire: String::new(),
             look: Value::Null,
         }
@@ -136,7 +135,7 @@ impl BotPlan {
             "name": self.name,
             "items": self.items.iter().map(words::item).collect::<Vec<_>>(),
             "state": standing,
-            "selected": standing != words::Standing::UpToDate,
+            "selected": standing != words::Standing::UpToDate && !self.wake_changes.review_time,
             "chips": words::chips(self, standing),
         });
         if self.look.is_object() {
@@ -160,6 +159,8 @@ struct Link {
     identity: String,
     skills: Vec<String>,
     wakes: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    wake_stamps: BTreeMap<String, schedules::Stamp>,
     integrations: BTreeMap<String, String>,
     /// The past chats brought over as conversations, by their id at the source.
     #[serde(default)]
@@ -254,12 +255,13 @@ fn mark_have(bots: &Bots, bot: &mut BotPlan, existing: &str, id: &str) -> Result
         .into_iter()
         .filter(|wake| linked.wakes.contains(&wake.letters))
         .collect();
+    schedules::compare(bot, &linked, &wakes);
     for i in &mut bot.items {
         i.have = match &i.content {
             Content::Persona(t) => details.contains(t.trim()) || linked.personas.contains(&text_digest(t)),
             Content::Memory(t) => memory.contains(&format!("## {}\n\n{}", i.name, t)),
             Content::Skill(p) => linked.skills.contains(&p.name),
-            Content::Wake { note, .. } => wakes.iter().any(|w| w.note.contains(note.trim())),
+            Content::Wake(_) => continue,
             Content::Mcp(_) => linked.integrations.contains_key(&integration_name(id, i)),
             Content::Chat { id, .. } => linked.chats.contains(id),
             Content::None => false,
@@ -340,7 +342,7 @@ fn read_one(bots: &Bots, asked: Asked) -> Result<Plan, (Option<Source>, String)>
         Some(source) => source,
         None => read::sniff(&path).map_err(|e| (None, e))?,
     };
-    read::read(source, &path, &bots.inner.account).map_err(|e| (Some(source), e))
+    read::read(source, &path, &bots.inner.account, &schedules::zone(bots)).map_err(|e| (Some(source), e))
 }
 /// Picks a bot's face/look deterministically at preview: its own stored look when already in
 /// Kuvo, else a stable pick from this computer's kit seeded by its identity so the face is
@@ -635,7 +637,7 @@ struct Material {
     personas: Vec<String>,
     memory: String,
     skills: Vec<SkillPackage>,
-    wakes: Vec<(String, i64, String)>,
+    wakes: Vec<schedules::Routine>,
     mcp: BTreeMap<String, Value>,
 }
 fn material(bot: &BotPlan, _: &Choice, id: &str) -> Material {
@@ -669,11 +671,11 @@ fn material(bot: &BotPlan, _: &Choice, id: &str) -> Material {
                     m.skills.push(p.clone())
                 }
             }
-            Content::Wake {
-                every,
-                seconds,
-                note,
-            } => m.wakes.push((every.clone(), *seconds, note.clone())),
+            Content::Wake(routine) => {
+                if !i.have {
+                    m.wakes.push(routine.clone());
+                }
+            }
             Content::Mcp(v) => {
                 m.mcp.insert(integration_name(id, i), v.clone());
             }
@@ -741,9 +743,13 @@ fn prepare(
         linked.skills.push(skill.name.clone());
     }
     let mut wakes = Vec::new();
-    for (every, seconds, note) in &m.wakes {
+    let zone = crate::wakes::clock::zone_of(folder);
+    for routine in &m.wakes {
+        let schedules::Routine { every, seconds, note, letters, .. } = routine;
+        if routine.converted_for.as_ref().is_some_and(|target| *target != zone) {
+            return Err(ioerr("The time zone changed. Preview this bot again."));
+        }
         let now = crate::wakes::now();
-        let zone = crate::wakes::clock::zone_of(folder);
         let due = if *seconds == 0 {
             crate::wakes::clock::next(&zone, now - 8 * 86400, every, now + 60)
         } else if *seconds < 0 {
@@ -755,7 +761,13 @@ fn prepare(
         } else {
             now + *seconds
         };
-        wakes.push(changes::new_wake(&zone, changes::letters()?, due, Some(every), None, note)?);
+        let letters = match letters {
+            Some(id) => id.clone(),
+            None => changes::letters()?,
+        };
+        let wake = changes::new_wake(&zone, letters, due, Some(every), None, note)?;
+        linked.wake_stamps.insert(wake.letters.clone(), routine.stamp(&wake));
+        wakes.push(wake);
     }
     linked.wakes = wakes.iter().map(|wake| wake.letters.clone()).collect();
     atomic(&folder.join(LINK), &serde_json::to_vec(&linked)?)?;
@@ -1055,10 +1067,8 @@ async fn update(
     let database = &bots.wakes().places().database;
     from_files::take_brought(&bots.inner.home, existing).map_err(|_| "The bot’s wake-ups could not be read.")?;
     let has = database.read(|tables| tables.wakes(existing)).map_err(|_| "The bot’s wake-ups could not be read.")?;
-    // The chats it brought over are conversations of the bot now: kept, never brought twice. (And its
-    // wake-ups of before are its import's, until they're replaced.)
-    let before = has.iter().filter(|wake| old.wakes.contains(&wake.letters)).map(|wake| wake.letters.clone());
-    linked.wakes.extend(before);
+    let replaced_wakes = bot.wake_changes.replacements(&old, &has, &mut linked)?;
+    // The chats it brought over are conversations of the bot now: kept, never brought twice.
     if !old.chats.is_empty() || !old.wakes.is_empty() {
         linked.chats = old.chats.clone();
         serde_json::to_vec(&linked)
@@ -1093,7 +1103,7 @@ async fn update(
     {
         paths.push(PathBuf::from(BOT_SKILLS).join(name));
     }
-    if has.iter().filter(|wake| !old.wakes.contains(&wake.letters)).count() + wakes.len() > WAKE_LIMIT {
+    if has.len() - replaced_wakes.len() + wakes.len() > WAKE_LIMIT {
         return Err(format!("This bot would have more than {WAKE_LIMIT} wake-ups."));
     }
     if fs::read_to_string(folder.join("MEMORY.md")).ok().as_ref() != Some(&memory) {
@@ -1116,7 +1126,7 @@ async fn update(
         json!({"job":{"line":m.job.line,"details":m.job.details}})
     };
     let place = kuvo_store::wakes::Place { id: existing.to_owned(), ..Default::default() };
-    let swapped = replaced.is_ok().then(|| database.write(|tables| changes::swap(tables, &place, &old.wakes, &wakes)));
+    let swapped = replaced.is_ok().then(|| database.write(|tables| changes::swap(tables, &place, &replaced_wakes, &wakes)));
     if let Some(Ok(_)) = &swapped
         && bots
             .change_locked(
@@ -1131,7 +1141,10 @@ async fn update(
         return Ok(());
     }
     let brought_back = match &swapped {
-        Some(Ok(was)) => database.write(|tables| changes::swap(tables, &place, &linked.wakes, was)).is_ok(),
+        Some(Ok(was)) => {
+            let added: Vec<_> = wakes.iter().map(|w| w.letters.clone()).collect();
+            database.write(|tables| changes::swap(tables, &place, &added, was)).is_ok()
+        }
         _ => true,
     };
     let restored = swaps.rollback();
