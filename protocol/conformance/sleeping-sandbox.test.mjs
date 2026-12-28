@@ -7,6 +7,7 @@ import { used } from "./usage-fixture.mjs";
 import path from "node:path";
 import { test } from "node:test";
 import { openLine, until } from "./adapter.mjs";
+import { providers } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
 
@@ -72,6 +73,34 @@ async function pair(t, seed, drain = false) {
   return { desk, guest, leases, sleep, connect, waking, traffic, rental: sandbox.rental, start };
 }
 
+async function tool(desk, name, args = {}) {
+  const answer = await desk.ask("POST", "kuvo/agent-tools", { name, arguments: args, session: "ses_lead" });
+  assert.equal(answer.status, 200, answer.text);
+  assert.equal(answer.json.isError, false, answer.text);
+  return answer.json;
+}
+
+test("five messages in two bursts start a sleeping computer twice", { timeout: 240000 }, async t => {
+  const { desk, guest, sleep, leases, waking } = await pair(t, (desk, guest) => {
+    desk.agents.seed("ses_lead", { title: "Lead" });
+    guest.agents.seed("ses_docs", { title: "Docs", updated: Date.now() });
+  });
+  await until(async () => (await tool(desk, "list_agents")).text.includes("address: ses_docs"),
+    "The guest never announced Docs", 30000, 100);
+  for (const burst of [["first", "second", "third"], ["fourth", "fifth"]]) {
+    await sleep();
+    const messages = burst.map(n => "Standby letter " + n);
+    const answers = await waking(() => Promise.all(messages.map(text =>
+      tool(desk, "send_message", { to: "ses_docs", text }))));
+    for (const answer of answers) assert.equal(answer.sendResult.outcome, "sent", answer.text);
+    await until(() => messages.every(text => guest.agents.prompts().some(prompt => prompt.includes(text))),
+      () => JSON.stringify(guest.agents.prompts()), 60000, 100);
+    for (const text of messages)
+      assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
+  }
+  assert.equal(leases.wakes, 2);
+});
+
 test("remove a sleeping computer’s project, retry a refused wake and share the next one", { timeout: 240000 }, async t => {
   let directory, file;
   const { desk, guest, sleep, leases, connect, waking } = await pair(t, (_, guest) => {
@@ -111,14 +140,20 @@ for (const what of ["bot", "chat", "project"]) {
   test("move a " + what + " to standby and home again, looking first never wakes it", { timeout: 360000 }, async t => {
     const kind = what === "bot" ? "bot" : "chat";
     const session = "ses_traveller", id = kind === "bot" ? "bot_traveller1" : session;
-    const { desk, guest, sleep, connect, waking, leases } = await pair(t, desk => {
+    const { desk, guest, sleep, connect, waking, leases } = await pair(t, (desk, guest) => {
       const bot = path.join(desk.home, "bots", id);
       const directory = what === "project" ? path.join(desk.env.HOME, "travels")
         : kind === "bot" ? path.join(bot, "workspace") : path.join(desk.home, "chats");
       write(path.join(directory, "note"), "a round trip");
+      if (what === "project") {
+        write(path.join(desk.home, "box/projects.json"), JSON.stringify({ projects: [{ directory, name: "Travels" }] }));
+      }
       desk.agents.seed(session, { directory, title: "Traveller", metadata: kind === "bot" ? { kuvo: { bot: id } } : {} });
       if (kind === "bot") {
-        write(path.join(bot, "bot.json"), JSON.stringify({ kuvo: 1, id, name: "Traveller", model: { providerID: "grok-cli", id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
+        const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
+        for (const box of [desk, guest]) write(path.join(box.home, "bin/bot-words.json"), words);
+        desk.agents.seed("ses_lead", { title: "Lead" });
+        write(path.join(bot, "bot.json"), JSON.stringify({ kuvo: 1, id, name: "Traveller", model: { providerID: providers.agy, id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
         for (const [name, value] of [["directory", directory], ["session", session], ["via", "bridge"], ["MEMORY.md", "Remember"]]) write(path.join(bot, name), value);
       }
     });
@@ -146,6 +181,12 @@ for (const what of ["bot", "chat", "project"]) {
     await finish(desk, guest, await waking(() => move(desk, guest)));
     await ready(guest, desk);
     const before = (await guest.ask("GET", places)).json.places.find(p => p.key === desk.key);
+    // Stop only after the new owner has published its copy to the other resident.
+    await until(async () => {
+      if (kind === "bot") return (await tool(desk, "list_agents")).text.includes("address: " + session);
+      const menu = await desk.ask("GET", "kuvo/sessions/" + session + "/actions?from=" + guest.key);
+      return menu.status === 200;
+    }, "Desk never got the new owner’s listing", 30000, 100);
     await sleep();
     for (let n = 0; n < 30; n++) {
       const menu = await desk.ask("GET", places + "&from=" + guest.key);
@@ -155,6 +196,10 @@ for (const what of ["bot", "chat", "project"]) {
       else assert.deepEqual(menu.json.places[0].confirm, before.confirm);
     }
     if (what === "bot") {
+      for (let n = 0; n < 24 * 12; n++) {
+        const seen = await tool(desk, "bot_read", { bot: id });
+        assert.match(seen.text, /on standby/);
+      }
       for (let n = 1; n <= 10; n++) {
         const held = await desk.ask("PATCH", "kuvo/bots/" + id + "?on=" + guest.key, { name: "Traveller " + n });
         assert.equal(held.status, 202, held.text);
@@ -172,8 +217,9 @@ for (const what of ["bot", "chat", "project"]) {
     const answer = await waking(connect);
     assert.equal(answer.status, 202, answer.text);
     if (what === "bot") {
-      await until(async () => (await guest.ask("GET", "kuvo/bots")).json.bots
-        .some(bot => bot.id === id && bot.name === "Traveller 10"), "the last held name never arrived", 30000);
+      const file = path.join(guest.home, "bots", id, "bot.json");
+      await until(() => JSON.parse(fs.readFileSync(file)).name === "Traveller 10",
+        () => desk.process.log() + guest.process.log() + fs.readFileSync(file, "utf8"), 30000, 100);
     }
     await ready(guest, desk);
     await finish(guest, desk, await move(guest, desk));
@@ -221,6 +267,8 @@ test("standby read marks survive a restart and never read a later turn", { timeo
   let folder;
   const { desk, guest, leases, sleep, start, connect, waking } = await pair(t, (_, box) => {
     folder = path.join(box.env.HOME, "Orchard");
+    fs.mkdirSync(folder);
+    write(path.join(box.home, "box/projects.json"), JSON.stringify({ projects: [{ directory: folder, name: "Orchard" }] }));
     for (const id of ids) {
       box.agents.seed(id, { directory: id === ids[2] ? folder + " elsewhere" : folder, title: id });
       finish(box, id, time);
