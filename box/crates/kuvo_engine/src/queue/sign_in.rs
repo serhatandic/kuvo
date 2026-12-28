@@ -354,6 +354,11 @@ pub(crate) async fn check(
     } else {
         None
     };
+    let side = if crate::models::agent_provider(&model.provider) {
+        Side::Agents
+    } else {
+        Side::Engine
+    };
     let (need, failed) = match reading {
         Some(Reading::Checking(account)) if failed_at.is_none() => {
             // Let the selected agent try. An inconclusive probe can neither
@@ -391,7 +396,7 @@ pub(crate) async fn check(
             Need {
                 account,
                 first: First::SignIn,
-                side: Side::Agents,
+                side,
                 why: Why::Ended,
             },
             Some(mark(rejected_mark.await.as_deref())),
@@ -404,11 +409,6 @@ pub(crate) async fn check(
                 }
                 return Ok(refused);
             }
-            let side = if crate::models::agent_provider(&model.provider) {
-                Side::Agents
-            } else {
-                Side::Engine
-            };
             (
                 Need {
                     account,
