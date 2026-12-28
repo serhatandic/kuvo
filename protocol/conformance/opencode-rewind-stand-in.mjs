@@ -29,6 +29,7 @@ const slowChildren = new Map();
 const slowInterrupts = new Map();
 // Runs that wait for an answer, by the permission or form they asked for (`row`, as it lists them).
 const asking = new Map();
+let afterGap;
 // Commands left running, by their shell ID.
 const shells = new Map();
 let streamReady;
@@ -265,6 +266,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (op === "fixture-drop-feed") {
     dropFeed();
+    afterGap = {id, ask: body.ask, words: body.words};
     return reply(200, {});
   }
   if (op === "fixture-ask") {
@@ -316,7 +318,14 @@ const server = http.createServer(async (req, res) => {
     return reply(200, {});
   }
   if (op === "permission" || op === "form") {
-    return reply(200, {data: [...asking.values()].filter(run => run.id === id && Boolean(run.form) === (op === "form")).map(run => run.row)});
+    const data = [...asking.values()].filter(run => run.id === id && Boolean(run.form) === (op === "form")).map(run => run.row);
+    reply(200, {data});
+    // Let the scenario see the new feed processed a read that actually listed this permission.
+    if (op === "permission" && afterGap?.id === id && streams.size && data.some(row => row.id === afterGap.ask)) {
+      publish("session.text.ended", {...asking.get(afterGap.ask).data, text: afterGap.words});
+      afterGap = undefined;
+    }
+    return;
   }
   if (/^form\/[^/]+(\/reply)?$/.test(op)) {
     const ask = decodeURIComponent(op.split("/")[1]), run = asking.get(ask);

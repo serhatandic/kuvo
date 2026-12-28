@@ -385,10 +385,13 @@ test("an integration added while a computer was away is never offered to add the
   const pair = await twoComputers(t);
   await pair.addWhileDeskAway({ holdMain: true });
   try {
-    const later = setTimeout(pair.release, 4000);
-    const { last, seen } = await watchDesk(pair, answer => answer.json.listState === "confirmed" && listedAdded(answer, "cloudflare-docs"),
-      "Desk never showed Cloudflare Docs as added once the main answered.", 40000);
-    clearTimeout(later);
+    // Keep the main waiting until watchDesk has checked a populated, unconfirmed page.
+    // The next case keeps it waiting all the way to "unanswered".
+    const { last, seen } = await watchDesk(pair, answer => {
+      const state = answer.json.listState;
+      if (state === "checking" || state === "unanswered") pair.release();
+      return state === "confirmed" && listedAdded(answer, "cloudflare-docs");
+    }, "Desk never showed Cloudflare Docs as added once the main answered.", 40000);
     assert.ok(seen.includes("checking") || seen.includes("unanswered"), `Desk's list was never shown as unconfirmed: ${seen}`);
     assert.equal(last.json.readAgainIn, undefined);
   } finally { pair.release(); }
