@@ -2385,9 +2385,12 @@ async fn busy_computer_measured(home: &Path, conversations: usize, reader: ListP
     assert_eq!(last.whole, initial.whole, "the peer only needs changes");
     assert_eq!(fields > 0, matches!(reader, ListPeer::Current));
     if let (Some(before), Some(after)) = (timers, counted(home, pid).await) {
-        for name in ["peers.view-handed", "peers.lists-gathered", "agents.background-peers-wake", "search.words"] {
-            eprintln!("{name}: {}", after[name].as_u64().unwrap_or(0) - before[name].as_u64().unwrap_or(0));
+        let more = |name: &str| after[name].as_u64().unwrap_or(0) - before[name].as_u64().unwrap_or(0);
+        for name in ["peers.view-handed", "peers.lists-gathered", "agents.background-peers-wake", "search.words", "work-queue.round"] {
+            eprintln!("{name}: {}", more(name));
         }
+        // Queue deadlines and changes in reachability can still fall in a batch.
+        assert!(more("work-queue.round") < 20, "title changes keep waking the Work Queue");
     }
     let mut sorted = costs;
     sorted.sort_by(f64::total_cmp);
