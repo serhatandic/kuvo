@@ -153,8 +153,10 @@ from, where it runs, and what needs the person, each in words a client shows as 
 
 Every agent has `skill_read` and `skill_propose`. A verified request in Full Access
 (`kuvo_services::direct`) can save a new text skill or edit the person's own in place.
-`marketplace/written.rs` keeps just the files that changed and their positions. Undo checks the
-revision before restoring earlier bytes or moving the new skill to Recently Deleted. A rename,
+`marketplace/written.rs` keeps just the files that changed and their positions before saving.
+A retry can recover a missing line only if the saved revision matches. Undo checks the revision
+before restoring earlier bytes or moving the new skill to Recently Deleted. Redo checks that
+removal's key and binds Undo to the restored installation. A rename,
 a script, a change of source, a legacy skill, a change too large to reverse or an open proposal
 still gets a card. Changing someone else's skill makes the person's own copy and stops its updates.
 

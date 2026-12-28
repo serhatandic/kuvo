@@ -88,7 +88,8 @@ any of them, run `scripts/measure-bot-jobs.mjs` on a few models and compare it w
 than half of the old job's words still stand in the new one beside a word they stood beside, or when it's cleared.
 The computer the bot is on decides, however the change was given (whole, a passage, a line), and holds
 it against the job the person last had a say in too (`jobAgreed`), so a job can't be swapped in small
-steps. A verified request here changes it with the usual Undo for a job. Otherwise the answer carries
+steps. For a verified request here the conversation keeps Undo before the write. The owner
+rechecks the old job under the edit lock, just as it does for an accepted card. Otherwise the answer carries
 `asks`, the asker's computer puts up a card, and the yes is `replace` for the job the card showed. A bot without a job takes its first at once.
 An owner without `bots.job-asks` puts any job in place, so its bots' jobs aren't changed from another computer.
 

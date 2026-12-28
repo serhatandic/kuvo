@@ -702,8 +702,7 @@ impl Work {
             given.insert("by".into(), json!(caller.name));
         }
         let change = if found.there.is_none() {
-            let direct = requested && !proposals.open_with(&caller.session, KIND).iter().any(|old| old.key == format!("job:{}", found.id));
-            self.list.change_by_agent(&found.id, &given, may_change, direct).await.map_err(|(_, why)| Failed::sure(why))
+            self.list.change_by_agent(&found.id, &given, may_change).await.map_err(|(_, why)| Failed::sure(why))
         } else if may_change {
             self.bots_do(found.there.as_ref(), Some(caller), "change", given).await
         } else {
@@ -711,10 +710,24 @@ impl Work {
         };
         let done = match change {
             Ok(done) => done,
-            Err(Failed { why, .. }) => return refused(match &found.there {
-                Some(_) => format!("{why} The user can also change it on its page."),
-                None => why,
-            }),
+            Err(Failed { why, .. }) => {
+                if requested && found.there.is_none()
+                    && let Some((mut step, saved)) = proposals.saved_change(&caller.session, KIND, &json!(kuvo_wire::json::digest(&Value::Object(args.clone()))))
+                    && saved["bot"] == found.id
+                    && self.list.still_for_agent(&found.id, "job", &saved["now"]["job"]) == Some(true)
+                    && !proposals.already_shown(&caller.session, &step["id"]).await
+                {
+                    step["words"] = json!("Job changed");
+                    step["open"] = json!(format!("bot:{}", found.id));
+                    let mut reply = said("The new job is already in place. The user can undo that here.");
+                    reply.wake.changed = Some(json!([step]));
+                    return reply;
+                }
+                return refused(match &found.there {
+                    Some(_) => format!("{why} The user can also change it on its page."),
+                    None => why,
+                });
+            }
         };
         // (A new name: its line says whose it was.)
         let name = done["name"].as_str().unwrap_or(&found.name).to_owned();
@@ -773,11 +786,23 @@ impl Work {
             if steps.is_empty() { return refused(said); }
             stopped.push_str(&format!(" {said}"));
         }
+        let replace = done["asks"].is_object() && requested && may_change && found.there.is_none()
+            && !proposals.open_with(&caller.session, KIND).iter().any(|old| old.key == format!("job:{}", found.id));
+        if replace {
+            match self.replace_requested(caller, &found, &done["asks"], args).await {
+                Ok(step) => {
+                    steps.push(step);
+                    told.push("its job".to_owned());
+                }
+                Err(why) if steps.is_empty() => return refused(why),
+                Err(why) => stopped.push_str(&format!(" {why}")),
+            }
+        }
         let mut answer = said(if steps.is_empty() { String::new() } else {
             format!("Changed {name}: {}. The user sees that here and can undo it.{stopped} ", told.join("; "))
         });
         answer.wake.changed = (!steps.is_empty()).then(|| json!(steps));
-        if done["asks"].is_object() {
+        if done["asks"].is_object() && !replace {
             match self.ask_job(caller, proposals, &found.id, &name, &done["asks"], text(args, "why")).await {
                 Ok(words) => answer.text.push_str(&words),
                 Err(why) if steps.is_empty() => return refused(why),
@@ -786,6 +811,37 @@ impl Work {
         }
         answer.text.truncate(answer.text.trim_end().len());
         answer
+    }
+
+    /// Keep the old job before replacing it. The same compare-and-set
+    /// as a card's yes protects a concurrent edit on the bot's page.
+    async fn replace_requested(&self, caller: &Caller, bot: &Found, asks: &Value, args: &Map<String, Value>) -> Result<Value, String> {
+        let (proposals, _) = self.proposing.as_ref().ok_or(NOT_HERE)?;
+        let (was, now) = (&asks["was"], &asks["now"]);
+        let change = Change {
+            key: "job".into(), title: "Job".into(), style: Style::Markdown,
+            was: Some(job_text(was).to_owned()), now: Some(job_text(now).to_owned()), ..Change::default()
+        };
+        let line = few_words(args);
+        let own = caller.bot.as_ref().is_some_and(|own| own.id == bot.id);
+        let undo = AtOnce {
+            kind: KIND, title: bot.name.clone(), undo: "Undo", show: None, look: bot.row.get("look").cloned(),
+            words: if own { "Job changed".into() } else { format!("{}’s job changed", bot.name) },
+            open: Some(format!("bot:{}", bot.id)), line: line.clone(), changes: vec![marked_job(change)],
+            payload: json!({ "bot": bot.id, "name": bot.name, "session": caller.session, "words": line,
+                "retry": kuvo_wire::json::digest(&Value::Object(args.clone())),
+                "was": { "job": was }, "now": { "job": now }, "wasWords": job_text(was) }),
+        };
+        let step = proposals.done_at_once(asker(caller), undo)?;
+        let given = Map::from_iter([("bot".into(), json!(bot.id)), ("was".into(), was.clone()), ("now".into(), now.clone())]);
+        match self.bots_do(None, Some(caller), "replace", given).await {
+            Ok(done) if done["already"] != true => Ok(step),
+            Err(_) if self.list.still_for_agent(&bot.id, "job", now) == Some(true) => Ok(step),
+            other => {
+                if let Some(id) = step["id"].as_str() { proposals.forget_done(id); }
+                Err(other.err().map_or_else(|| "That job is already in place.".to_owned(), |failed| failed.why))
+            }
+        }
     }
 
     /// Another job in place of the one a bot has: asked on a card, and nothing waits for it.

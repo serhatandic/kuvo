@@ -26,6 +26,7 @@ fn created(payload: &Value) -> Result<Vec<(&str, &str)>, Refusal> {
 impl Work {
     pub(super) async fn create_requested(&self, caller: &Caller, proposals: &Proposals, request: &str, draft: Draft) -> Said {
         let all = members(&draft.payload);
+        let candidate = all[0]["plan"]["id"].clone();
         let mut names: Vec<_> = all.iter().map(name_in).collect();
         names.sort();
         let key = json!(["create", request, names]).to_string();
@@ -39,6 +40,14 @@ impl Work {
             Err(why) => return refused(why),
         };
         let Ok(bots) = created(&kept) else { return refused("Kuvo couldn’t read the saved plan.") };
+        // The operation receipt covers a replay of the same invocation. A
+        // second invocation for the same request can also find its line.
+        if kept["members"][0]["plan"]["id"] != candidate
+            && proposals.already_shown(&caller.session, &step["id"]).await
+            && bots.iter().all(|(id, _)| BotHere::read(&self.bots, id).is_some())
+        {
+            return said("Already created. The user has Undo in this chat. Don’t send the job again.");
+        }
         let mut made = Vec::new();
         let mut failures = Vec::new();
         let existing = self.all_bots();

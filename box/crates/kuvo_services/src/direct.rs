@@ -30,9 +30,9 @@ pub async fn request(
     let Some(quote) = user_request.map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };
     let Some(source) = engine.agent_source() else { return Ok(None) };
     let Ok(Some(turn)) = source.current_turn(session).await else { return Ok(None) };
-    // A bounded look back through the live turn, including steers that have
-    // actually joined it. If its beginning can't be established, ask.
-    let Ok(rows) = source.recent(session, 64).await else { return Ok(None) };
+    // Includes steers that actually joined this turn. A long turn can
+    // span several pages. Require the exact live start even after a resume.
+    let Some(rows) = engine.turn_prompts(session).await else { return Ok(None) };
     let Some(id) = asked(&rows, &turn, quote, tool) else { return Ok(None) };
     Ok((source.current_turn(session).await.ok().flatten().as_deref() == Some(&turn)).then(|| id.to_owned()))
 }

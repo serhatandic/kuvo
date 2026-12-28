@@ -567,7 +567,9 @@ test("a suggested bot is one line, once a week at most, and never again once the
   assert.match((await suggest())[0].text, /switched suggestions off/);
   assert.equal(await switched(true), false);
 
-  assert.match((await suggest())[0].text, /^Shown as one line/);
+  const user_request = "What's on the release board this Monday?";
+  assert.match((await d.message(SESSION, user_request, propose({ user_request, suggest: "You’ve asked this three Mondays in a row." })))[0].text, /^Shown as one line/);
+  assert.deepEqual(d.bots(), [], "a suggestion never creates the bot, even with a real quote");
   assert.deepEqual(await d.cards(), [], "no card");
   const [line] = await d.step();
   assert.deepEqual([line.words, line.undo, line.show], ["You’ve asked this three Mondays in a row.", "No, Thanks", "Show Me"]);
@@ -1316,7 +1318,9 @@ test("the person's bot or team starts once, with one Undo, including after a res
     const [line] = await d.step();
     assert.deepEqual([line.kind, line.undo], ["bot", "Undo"]);
     assert.match(line.words, /wake-ups/);
-    assert.deepEqual((await d.undos()).map(undo => undo.id), [line.id]);
+    assert.deepEqual((await d.undos()).filter(undo => !undo.past).map(undo => undo.id), [line.id]);
+    const steps = (await d.rows()).flatMap(row => row.content ?? []).flatMap(part => part.changed ?? []);
+    assert.equal(steps.filter(step => step.id === line.id).length, 1);
     const bots = await Promise.all(d.bots().map(d.bot));
     for (const bot of bots) {
       assert.equal((await d.begun(bot)).length, 1);

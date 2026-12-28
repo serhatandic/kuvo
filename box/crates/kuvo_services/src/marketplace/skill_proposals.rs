@@ -330,6 +330,14 @@ impl ProposalKind for SkillProposals {
         })
     }
 
+    fn redone(&self, payload: &mut Value, result: &Value) -> bool {
+        if payload.get("written").is_none() || !result.is_string() || payload["written"]["after"] == *result {
+            return false;
+        }
+        payload["written"]["after"] = result.clone();
+        true
+    }
+
     fn past(&self, payload: &Value) -> Option<String> {
         if payload.get("written").is_some() { return written::past(&self.0, payload); }
         self.0.act_past(&Act::of(payload)?.ok()?)

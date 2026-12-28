@@ -827,7 +827,8 @@ impl Bots {
         let Ok(Some(line)) = source.line(session).await else { return true };
         // Only the automatic first prompt. Work, a second message
         // (including a queued one) or missing history all ask.
-        rows.len() == 32 || rows.iter().any(|row| match row["type"].as_str() {
+        let begun = rows.iter().any(|row| row["type"] == "user" && row["id"] == first);
+        !begun || rows.len() == 32 || rows.iter().any(|row| match row["type"].as_str() {
             Some("user") => row["id"] != first,
             Some("idle" | "model-switched" | "agent-switched") => false,
             Some("assistant") => row["content"].as_array().is_none_or(|parts| !parts.is_empty()),

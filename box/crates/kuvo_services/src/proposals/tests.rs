@@ -450,3 +450,22 @@ async fn what_goes_on_after_its_answer_is_kept_until_its_over() {
     assert_eq!(desk.proposals.go_on().await, None);
     assert!(desk.proposals.kept().is_empty());
 }
+
+#[test]
+fn a_plan_survives_a_stop_before_the_answer_and_stays_in_its_conversation() {
+    let desk = Desk::new();
+    let planned = |ids: [&str; 2]| AtOnce {
+        kind: "note", title: "Team".into(), words: "Created".into(), line: None, look: None,
+        undo: "Undo", show: None, changes: vec![], open: None, payload: json!({"ids":ids}),
+    };
+    let key = "msg_1:team";
+    let first = desk.proposals.plan_once(Desk::asker(), planned(["a", "b"]), key).unwrap();
+    let again = Proposals::new(desk._home.path());
+    let retried = again.plan_once(Desk::asker(), planned(["c", "d"]), key).unwrap();
+    assert_eq!(retried, first);
+    assert_eq!(again.done_in("ses_a").len(), 1);
+    let other = Asker { session: "ses_b".into(), ..Asker::default() };
+    let separate = again.plan_once(other, planned(["e", "f"]), key).unwrap();
+    assert_ne!(separate.0["id"], first.0["id"]);
+    assert_eq!(separate.1, json!({"ids":["e","f"]}));
+}

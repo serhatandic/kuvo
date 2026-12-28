@@ -1,14 +1,15 @@
 //! The way back from a requested skill write. Keep only changed files, with
 //! their positions so even the earlier package revision is restored exactly.
 use super::*;
-use super::skill_tools::Came;
-use crate::proposals::AtOnce;
+use crate::marketplace::routes::skill_tools::Came;
+use crate::proposals::{Asker, AtOnce, Proposals};
 
 #[derive(Serialize, Deserialize)]
 struct Written {
     name: String,
     before: Option<String>,
     after: String,
+    package: String,
     was: Vec<(usize, SkillFile)>,
     now: Vec<(usize, SkillFile)>,
 }
@@ -41,7 +42,7 @@ impl Written {
 impl MarketplaceService {
     /// Only what can go back exactly. A change of source, an import, a
     /// rename, or text too large to keep beside Undo still gets its card.
-    pub async fn save_requested(&self, draft: Draft) -> Result<Came, String> {
+    pub async fn save_requested(&self, draft: Draft, proposals: &Proposals, asker: &Asker, retry: Value) -> Result<Came, String> {
         let payload: Payload = serde_json::from_value(draft.payload.clone()).map_err(|_| "Kuvo couldn’t read this skill.")?;
         let state = self.read_state().map_err(message)?;
         let old = payload.skill.as_deref().and_then(|name| state.skills.iter().find(|s| s.name == name));
@@ -54,7 +55,7 @@ impl MarketplaceService {
         let current = match old {
             Some(old) => {
                 let current = self.skill_now(&old.name).map_err(message)?.ok_or("This skill has been removed since.")?;
-                if payload.base.as_deref() != Some(&current.revision) || current.revision != skill_revision(old) {
+                if payload.base.as_deref() != Some(current.revision.as_str()) || current.revision != skill_revision(old) {
                     return Err("This skill changed meanwhile. Read it again before saving.".into());
                 }
                 Some(current)
@@ -78,22 +79,49 @@ impl MarketplaceService {
         let had = old.map(|s| s.files.as_slice()).unwrap_or_default();
         let written = Written {
             name: name.clone(), before: old.map(skill_revision), after: installation_revision(&state, &new),
+            package: skill_revision(&new),
             was: different(had, &new.files), now: different(&new.files, had),
         };
         if old.is_some_and(|old| written.patched(new.clone(), true).as_ref() != Some(old)) {
             return Ok(Came::Ask(draft));
         }
-        let undo = json!({ "written": written });
+        let undo = json!({ "written": written, "retry": retry });
         if serde_json::to_vec_pretty(&undo).map_or(true, |bytes| bytes.len() > 768 * 1024) {
             return Ok(Came::Ask(draft));
         }
-        self.save_written_skill(payload.skill.as_deref(), payload.base.as_deref(), &content, front, false).await.map_err(message)?;
-        let did = if old.is_some() { "Changed" } else { "Saved" };
-        Ok(Came::Done(AtOnce {
+        let added = old.is_none();
+        let did = if added { "Saved" } else { "Changed" };
+        let step = proposals.done_at_once(asker.clone(), AtOnce {
             kind: KIND, title: plain_title(name), words: format!("{did} skill"), line: None,
             look: None, undo: "Undo", show: None, changes: Vec::new(), open: Some(format!("skill:{name}")),
             payload: undo,
-        }, format!("{did} the skill {name}. The user sees that here, with Undo.")))
+        })?;
+        if let Err(failure) = self.save_written_skill(payload.skill.as_deref(), payload.base.as_deref(), &content, front, false).await {
+            // The main computer may have committed before its answer was lost.
+            // Keep the earlier bytes if we can't establish the result yet.
+            if self.refresh_installations().await.is_err() { return Err(message(failure)); }
+            let state = self.read_state().map_err(message)?;
+            if !state.skills.iter().any(|s| s.name == *name && installation_revision(&state, s) == written.after) {
+                if let Some(id) = step["id"].as_str() { proposals.forget_done(id); }
+                return Err(message(failure));
+            }
+        }
+        Ok(Came::Kept(step, format!("{did} the skill {name}. The user sees that here, with Undo.")))
+    }
+
+    /// A retry after a lost answer will normally find the name taken or
+    /// the edit already present. Only recover a line for that exact result.
+    pub async fn recovered_write(&self, proposals: &Proposals, asker: &Asker, retry: &Value) -> Option<Came> {
+        let (mut step, payload) = proposals.saved_change(&asker.session, KIND, retry)?;
+        let written = Written::read(&payload).ok()?;
+        if proposals.already_shown(&asker.session, &step["id"]).await { return None; }
+        self.refresh_installations().await.ok()?;
+        let state = self.read_state().ok()?;
+        let skill = state.skills.iter().find(|s| s.name == written.name)?;
+        if installation_revision(&state, skill) != written.after { return None; }
+        step["open"] = json!(format!("skill:{}", skill.name));
+        step["words"] = json!(if written.before.is_none() { "Saved skill" } else { "Changed skill" });
+        Some(Came::Kept(step, format!("The skill {} is already saved. The user can undo that here.", skill.name)))
     }
 
     pub(in crate::marketplace::routes) async fn rewind_skill(&self, payload: &Value, back: bool, left: Option<&Value>) -> Checked<Option<Value>> {
@@ -104,9 +132,21 @@ impl MarketplaceService {
         let state = self.read_state()?;
         let current = state.skills.iter().find(|s| s.name == *name);
         let is = current.map(|s| installation_revision(&state, s));
-        let target = if back { written.before.as_ref() } else { Some(&written.after) };
-        if is.as_ref() == target { return Ok(None); }
-        if back && is.as_ref() != Some(&written.after) { return Err(changed()); }
+        if back {
+            if current.map(skill_revision) == written.before { return Ok(None); }
+            if is.as_ref() != Some(&written.after) { return Err(changed()); }
+        } else if current.is_some_and(|s| skill_revision(s) == written.package) {
+            // A retry after Restore succeeded must still rebind Undo to
+            // that exact Restore, never an unrelated later installation.
+            if is.as_ref() == Some(&written.after) { return Ok(None); }
+            if written.before.is_none() && state.removed_skills.iter().flatten().rev()
+                .find(|r| r.name == *name && r.restored == Some(true)).map(|r| r.key.as_str()) == left.and_then(Value::as_str)
+                && left.is_some_and(Value::is_string)
+            {
+                return Ok(Some(json!(is)));
+            }
+            return Err(changed());
+        }
         let (status, answer) = match &written.before {
             None if back => {
                 self.save("remove-skill-everywhere", json!({"id":name, "managed":true, "was":written.after}), &[]).await
@@ -121,17 +161,29 @@ impl MarketplaceService {
                 let was = skill_revision(skill);
                 if !back && was != *before { return Err(changed()); }
                 let next = written.patched(skill.clone(), back).ok_or_else(changed)?;
-                if back && skill_revision(&next) != *before || !back && installation_revision(&state, &next) != written.after {
+                if back && skill_revision(&next) != *before || !back && skill_revision(&next) != written.package {
                     return Err(changed());
                 }
                 self.save("edit-skill", json!({"skill":next, "original":name, "was":was}), &[]).await
             }
         };
         if status != 200 { return Err((status, answer)); }
-        if back && written.before.is_none() {
-            return Ok(Some(json!(removal_for(&self.read_state()?, name).map(|r| &r.key))));
+        if back && written.before.is_some() { return Ok(Some(Value::Null)); }
+        // Removal and Restore can be committed by the main computer
+        // without returning a snapshot in the mutation's reply.
+        self.refresh_installations().await?;
+        let state = self.read_state()?;
+        if back {
+            let removed = removal_for(&state, name).ok_or_else(changed)?;
+            return Ok(Some(json!(removed.key)));
         }
-        Ok(Some(Value::Null))
+        let skill = state.skills.iter().find(|s| s.name == *name && skill_revision(s) == written.package).ok_or_else(changed)?;
+        if written.before.is_none() && state.removed_skills.iter().flatten().rev()
+            .find(|r| r.name == *name && r.restored == Some(true)).map(|r| r.key.as_str()) != left.and_then(Value::as_str)
+        {
+            return Err(changed());
+        }
+        Ok(Some(json!(installation_revision(&state, skill))))
     }
 }
 

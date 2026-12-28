@@ -79,6 +79,10 @@ pub trait ProposalKind: Send + Sync {
     fn with_message<'a>(&'a self, _payload: &'a Value, _back: bool, _left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
         Box::pin(async { Err(Refusal::new(StatusCode::NOT_FOUND, NO_UNDO)) })
     }
+    /// A redo that creates a fresh installation can return its verified
+    /// revision. Bind that line's future Undo to just this installation.
+    fn redone(&self, _payload: &mut Value, _result: &Value) -> bool { false }
+
     /// Whether `with_message` needs nothing but this computer: no other computer, service or app
     /// that may be long in answering, or away.
     fn here(&self, _payload: &Value) -> bool {
@@ -694,6 +698,29 @@ impl Proposals {
         Ok((kept_card(&record, &view, shown), record.payload))
     }
 
+    /// If the box stopped between a write and its line, a repeat can put
+    /// the original Undo back on the step. The caller checks the actual
+    /// saved value before reporting success. Never save a second copy of
+    /// the user's words in the proposal.
+    pub fn saved_change(&self, session: &str, kind: &str, retry: &Value) -> Option<(Value, Value)> {
+        let (_, kept) = self.undos().into_iter().filter(|(_, kept)|
+            kept.session == session && kept.kind == kind && !kept.offer
+            && !retry.is_null() && kept.payload.get("retry") == Some(retry)
+        ).max_by_key(|(_, kept)| kept.at)?;
+        let step = kept_card(&kept, &View::default(), json!({ "undo": "Undo", "at": kept.at }));
+        Some((step, kept.payload))
+    }
+
+    /// A replay of a different invocation can still be the same change.
+    pub async fn already_shown(&self, session: &str, id: &Value) -> bool {
+        let Some(source) = self.0.engine.get().and_then(Engine::agent_source) else { return false };
+        let Ok(rows) = source.recent(session, 64).await else { return false };
+        rows.iter().filter_map(|row| row["metadata"]["kuvo"]["toolResults"].as_object())
+            .flat_map(|results| results.values())
+            .flat_map(|result| result["changed"].as_array().into_iter().flatten())
+            .any(|step| &step["id"] == id)
+    }
+
     /// The action the person saw on the step. A repeated dismissal is still a dismissal.
     pub async fn press(&self, session: &str, id: &str, action: ProposalPress) -> Result<(), Refusal> {
         let gone = || Refusal::new(StatusCode::NOT_FOUND, NO_UNDO);
@@ -786,7 +813,22 @@ impl Proposals {
     /// and comes with the message.
     pub async fn take_with_message(&self, done: &DoneAtOnce, back: bool, left: Option<&Value>) -> Result<Option<Value>, Refusal> {
         let kind = self.kind(&done.kind).ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, UNREAD))?;
-        kind.with_message(&done.payload, back, left).await
+        let result = kind.with_message(&done.payload, back, left).await?;
+        if !back && let Some(answer) = result.as_ref().filter(|v| !v.is_null()) {
+            let mut next = done.payload.clone();
+            if kind.redone(&mut next, answer) {
+                let _writing = self.0.writing.lock().expect("proposals");
+                if let Some((file, mut record)) = self.undos().into_iter()
+                    .find(|(_, record)| record.id == done.id && record.payload == done.payload)
+                {
+                    record.payload = next;
+                    let name = file.file_name().and_then(|name| name.to_str())
+                        .ok_or_else(|| Refusal::new(StatusCode::CONFLICT, NO_UNDO))?;
+                    self.keep(name, &record).map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?;
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// `ProposalKind::here`.

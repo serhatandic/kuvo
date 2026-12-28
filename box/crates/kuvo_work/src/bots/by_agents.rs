@@ -46,7 +46,7 @@ impl Bots {
             Some("read") => self.read_for_agent(text(args, "bot").unwrap_or_default()).await,
             Some("plan") => self.plan(args).await,
             Some("make") => self.make_planned(&args["plan"]).await,
-            Some("change") => self.change_by_agent(text(args, "bot").unwrap_or_default(), args, true, false).await,
+            Some("change") => self.change_by_agent(text(args, "bot").unwrap_or_default(), args, true).await,
             Some("replace") => self.replace_by_person(args).await,
             Some("undo") => self.undo_by_person(args).await,
             Some("delete") => {
@@ -311,7 +311,7 @@ impl Bots {
 
     /// Said with what each field it changed was and is now, for the Undo: read under the same turn
     /// as the change, so what someone else changes meanwhile is never taken for the agent's.
-    pub(crate) async fn change_by_agent(&self, id: &str, args: &Map<String, Value>, may_change: bool, requested: bool) -> Told {
+    pub(crate) async fn change_by_agent(&self, id: &str, args: &Map<String, Value>, may_change: bool) -> Told {
         let session = self.state_of(id)?.here.session;
         let _one = self.one_at_a_time(&session).await;
         let before = self.state_of(id)?;
@@ -338,24 +338,21 @@ impl Bots {
             text(args, "job").map(job_from).transpose()?.map(|job| whole(id, job))
         };
         // (Another job in place of the one it has is the person's to decide, whichever way it's given.)
-        let another = job.as_ref().filter(|job| another_job::asks(&before.here, &was, job));
+        let asked = job.as_ref().filter(|job| another_job::asks(&before.here, &was, job));
         // A wake-up or an agent's letter can only offer a replacement. Never
         // apply the other fields of that call, or a partial edit, along with it.
         if !may_change {
-            let Some(now) = another else {
+            let Some(now) = asked else {
                 return no(409, "Only the user can change a bot: ask them, and change it when they answer.");
             };
             return Ok(json!({ "name": before.here.listed_name(), "asks": { "was": job_value(id, &was), "now": job_value(id, now) } }));
         }
-        let asked = another.filter(|_| !requested);
         if asked.is_some() && args.get("asks") != Some(&json!(true)) {
             return no(409, "That puts another job in place of the one it has, which only the user decides: they can change it on the bot's page.");
         }
         let mut by = ByAgent { name: text(args, "by"), agreed: Value::Null };
         if let Some(job) = job.as_ref().filter(|_| asked.is_none()) {
-            if another.is_none() {
-                by.agreed = another_job::agreed_after(&before.here, &was, job);
-            }
+            by.agreed = another_job::agreed_after(&before.here, &was, job);
             patch.insert("job".into(), json!({ "line": job.line, "details": job.details }));
         }
         if let Some(wanted) = text(args, "personality") {
@@ -436,15 +433,16 @@ impl Bots {
         Ok(())
     }
 
-    /// The job an agent asked for, once the person said yes to it on a card: in place of the one the
-    /// card showed (`was`), and no other. Said yes to again after a stop halfway, it's finished.
+    /// A requested replacement, or one the person accepted on a card.
+    /// Replace only the job that was seen. A retry finds the same result.
     async fn replace_by_person(&self, args: &Map<String, Value>) -> Told {
         let id = text(args, "bot").unwrap_or_default();
         let session = self.state_of(id)?.here.session;
         let _one = self.one_at_a_time(&session).await;
         let state = self.state_of(id)?;
         let (was, now, is) = (&args["was"], &args["now"], &state.fields["job"]);
-        if is != was && is != now {
+        if is == now { return Ok(json!({ "name": state.here.listed_name(), "already": true })); }
+        if is != was {
             return no(409, format!("{}’s job was changed since this was asked. Ask for it again.", state.here.listed_name()));
         }
         self.change_and_pause(&state.here, Map::from_iter([("job".into(), now.clone())]), None, None).await?;

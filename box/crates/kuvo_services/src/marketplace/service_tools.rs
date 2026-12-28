@@ -299,8 +299,38 @@ impl MarketplaceService {
         }
     }
 
+    // Only the digest is kept. A server's configuration can contain secrets.
+    // Changing the switch itself must leave this identity alone.
+    fn switch_identity(&self, id: &str) -> Option<String> {
+        let identity = if let Some((computer, server)) = custom::local_id(id) {
+            if !self.peers.computers(&self.computer_name).iter().any(|other| other.here && other.key == computer) { return None; }
+            let SettingsRead::Ok(settings) = self.config.read_settings() else { return None };
+            let mut config = settings.get("mcp")?.get("servers")?.get(server)?.clone();
+            config.as_object_mut()?.remove("disabled");
+            config
+        } else {
+            let app = self.require_app(id).ok()?;
+            json!([app, self.installations.removed_here(&app)])
+        };
+        Some(sha256_hex(kuvo_wire::json::canonical(&identity).as_bytes()))
+    }
+
+    fn checked_switch(&self, payload: &Value) -> Result<(String, String, bool), String> {
+        let act = switched(payload)?;
+        if let Some(was) = payload["identity"].as_str()
+            && self.switch_identity(&act.0).as_deref() != Some(was)
+        {
+            return Err("This service changed since, so it stays as it is.".into());
+        }
+        Ok(act)
+    }
+
     /// This switch leaves the installation and any sign-in in place.
     async fn switch_now(&self, id: String, title: String, computer: String, on: bool) -> Result<Came, String> {
+        let identity = self.switch_identity(&id);
+        if identity.is_none() && (on || custom::local_id(&id).is_none()) {
+            return Err("Kuvo couldn’t check this service. Read it again before changing it.".into());
+        }
         let switched = self.switch(&id, None, on).await.map_err(message)?;
         let words = if on { format!("On again on {computer}") } else { format!("Turned off on {computer}") };
         let mut told = format!("Turned {} {title} on {computer}.", if on { "on" } else { "off" });
@@ -311,15 +341,17 @@ impl MarketplaceService {
         }
         let open = Some(format!("service:{id}"));
         let act = if on { Act::TurnOn { id, title: title.clone() } } else { Act::TurnOff { id, title: title.clone() } };
+        let mut payload = json!(act);
+        if let Some(identity) = identity { payload["identity"] = json!(identity); }
         Ok(Came::Done(AtOnce {
             kind: KIND, title, words, line: None, look: None, undo: "Undo", show: None, changes: Vec::new(),
-            open, payload: json!(act),
+            open, payload,
         }, format!("{told} The user sees that here, with Undo.")))
     }
 
     /// Takes back what `change_service` did at once.
     pub async fn undo_service_change(&self, payload: &Value) -> Result<(), String> {
-        let (id, _, on) = switched(payload)?;
+        let (id, _, on) = self.checked_switch(payload)?;
         self.switch(&id, None, !on).await.map(|_| ()).map_err(message)
     }
 
@@ -544,7 +576,7 @@ impl ProposalKind for ServiceProposals {
 
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async move {
-            let (id, title, on) = switched(payload).map_err(conflict)?;
+            let (id, title, on) = self.0.checked_switch(payload).map_err(conflict)?;
             self.0.switch(&id, None, !on).await.map_err(refusal)?;
             let state = if on { "off" } else { "on" };
             Ok(Done {
@@ -556,7 +588,7 @@ impl ProposalKind for ServiceProposals {
 
     fn with_message<'a>(&'a self, payload: &'a Value, back: bool, _left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
         Box::pin(async move {
-            let (id, _, on) = switched(payload).map_err(conflict)?;
+            let (id, _, on) = self.0.checked_switch(payload).map_err(conflict)?;
             let want = on != back;
             if self.0.is_off(&id) == Some(!want) { return Ok(None); }
             self.0.switch(&id, None, want).await.map(|_| Some(Value::Null)).map_err(refusal)
@@ -566,6 +598,7 @@ impl ProposalKind for ServiceProposals {
     fn past(&self, payload: &Value) -> Option<String> {
         let (id, _, on) = switched(payload).ok()?;
         if self.0.missing(&id) { return Some("Removed since".into()); }
+        if self.0.checked_switch(payload).is_err() { return Some("Changed since".into()); }
         (self.0.is_off(&id) == Some(on)).then(|| if on { "Turned off since".into() } else { "Turned on since".into() })
     }
 

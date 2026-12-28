@@ -27,12 +27,18 @@ impl Work {
         let Some(asker) = asker(caller) else {
             return refused("Only a conversation on this computer can propose a skill here.");
         };
+        let retry = || json!(kuvo_wire::json::digest(&Value::Object(args.clone())));
         let draft = match skills.propose_skill(args).await {
             Ok(draft) => draft,
-            Err(why) => return refused(why),
+            Err(why) => {
+                if requested && let Some(done) = skills.recovered_write(proposals, &asker, &retry()).await {
+                    return self.marketplace_result(asker, Ok(done), false).await;
+                }
+                return refused(why);
+            }
         };
         if requested && !proposals.open_with(&asker.session, draft.kind).iter().any(|old| old.key == draft.key) {
-            let came = skills.save_requested(draft).await;
+            let came = skills.save_requested(draft, proposals, &asker, retry()).await;
             return self.marketplace_result(asker, came, false).await;
         }
         match proposals.propose(asker, draft).await {
@@ -80,6 +86,11 @@ impl Work {
                 )),
                 Err(why) => refused(why),
             },
+            Ok(Came::Kept(step, told)) => {
+                let mut answer = said(told);
+                answer.wake.changed = Some(json!([step]));
+                answer
+            }
             Ok(Came::Done(step, told)) => {
                 let payload = step.payload.clone();
                 match proposals.done_at_once(asker, step) {
