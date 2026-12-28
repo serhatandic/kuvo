@@ -663,20 +663,12 @@ pub fn git_bash_spawn(
                 "Kuvo needs an absolute Windows shell folder",
             )
         })?;
-    let configs = env_value(Platform::Windows, &env, "GIT_CONFIG_COUNT")
-        .and_then(OsStr::to_str)
-        .and_then(|count| count.parse::<u16>().ok())
-        .unwrap_or(0);
     let bash = git_bash(&env)?;
     env.retain(|name, _| {
-        !name.as_encoded_bytes().starts_with(b"=")
-            && !name.eq_ignore_ascii_case("BASH_ENV")
-            && !name.eq_ignore_ascii_case("GIT_CONFIG_COUNT")
+        !name.as_encoded_bytes().starts_with(b"=") && !name.eq_ignore_ascii_case("BASH_ENV")
     });
     env.insert("MSYS".into(), "winsymlinks:nativestrict".into());
-    env.insert("GIT_CONFIG_COUNT".into(), (u32::from(configs) + 1).to_string().into());
-    env.insert(format!("GIT_CONFIG_KEY_{configs}").into(), "core.longpaths".into());
-    env.insert(format!("GIT_CONFIG_VALUE_{configs}").into(), "true".into());
+    crate::git::long_paths(&mut env);
     let mut spawn = crate::process::Spawn::new(bash, env);
     spawn.args = ["--noprofile", "--norc", "-c"].map(OsString::from).to_vec();
     // CreateProcess cannot take every working directory that Bash supports.

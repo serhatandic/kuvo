@@ -114,7 +114,7 @@ impl<'a> Git<'a> {
             Some(pack::GIT_FOR),
         )
         .map_err(io::Error::other)?;
-        let mut command = Command::new(kuvo_os::git::program());
+        let mut command = kuvo_os::git::command();
         command
             .args(args)
             .current_dir(self.folder)

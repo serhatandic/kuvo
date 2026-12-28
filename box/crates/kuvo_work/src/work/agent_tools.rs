@@ -642,8 +642,15 @@ impl Work {
                     },
                     Ok(None) => {
                         let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim);
-                        if let Some(folder) = text("folder").map(str::to_owned)
-                            .or_else(|| text("project").and_then(|project| self.own_project(project)))
+                        let folder = match (text("folder"), text("project")) {
+                            (Some(folder), _) => Some(folder.to_owned()),
+                            (_, Some(wanted)) => match kuvo_engine::project_named(&self.home, wanted) {
+                                Ok(found) => found.map(|(folder, _)| folder),
+                                Err(why) => return Ok(refused(why)),
+                            },
+                            _ => None,
+                        };
+                        if let Some(folder) = folder
                             && let Some(access) = &resources
                             && let Err(why) = access.folder(std::path::Path::new(&folder)).await
                         {

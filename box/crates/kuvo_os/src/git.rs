@@ -12,6 +12,69 @@ use std::{
     sync::OnceLock,
 };
 
+/// Process options come before Git's subcommand, even for a child with a cleared
+/// environment. They never change the user's Git settings.
+fn configure(command: &mut std::process::Command) {
+    if crate::platform::ON_WINDOWS {
+        command.args(["-c", "core.longpaths=true"]);
+    }
+}
+
+pub fn command() -> std::process::Command {
+    let mut command = std::process::Command::new(program());
+    configure(&mut command);
+    command
+}
+
+pub fn async_command() -> tokio::process::Command {
+    command().into()
+}
+
+pub fn async_command_for(program: PathBuf, background: bool) -> tokio::process::Command {
+    let mut command = if background {
+        crate::process::background_command(program)
+    } else {
+        tokio::process::Command::new(program)
+    };
+    configure(command.as_std_mut());
+    command
+}
+
+/// Git operations that expect text on success and a reason on failure.
+pub fn text(output: std::process::Output) -> Result<String, String> {
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned());
+    }
+    let reason = String::from_utf8_lossy(&output.stderr);
+    let reason = reason.trim();
+    Err(if reason.is_empty() {
+        format!("Git stopped without giving a reason ({}).", output.status)
+    } else {
+        reason.strip_prefix("fatal: ").unwrap_or(reason).to_owned()
+    })
+}
+
+/// Commands issued by an agent or a shell don't go through our Git command.
+/// Append the same setting after any inherited ones, once even for nested shells.
+#[cfg(any(windows, test))]
+pub fn long_paths(env: &mut crate::platform::Environment) {
+    use crate::platform::{Platform, env_value};
+    let value = |name: &str| env_value(Platform::Windows, env, name).and_then(OsStr::to_str);
+    let count = value("GIT_CONFIG_COUNT").and_then(|n| n.parse::<u16>().ok()).unwrap_or(0);
+    if count > 0 && value(&format!("GIT_CONFIG_KEY_{}", count - 1)) == Some("core.longpaths")
+        && value(&format!("GIT_CONFIG_VALUE_{}", count - 1)) == Some("true")
+    {
+        return;
+    }
+    let key = format!("GIT_CONFIG_KEY_{count}");
+    let setting = format!("GIT_CONFIG_VALUE_{count}");
+    env.retain(|name, _| !name.eq_ignore_ascii_case("GIT_CONFIG_COUNT")
+        && !name.eq_ignore_ascii_case(&key) && !name.eq_ignore_ascii_case(&setting));
+    env.insert("GIT_CONFIG_COUNT".into(), (u32::from(count) + 1).to_string().into());
+    env.insert(key.into(), "core.longpaths".into());
+    env.insert(setting.into(), "true".into());
+}
+
 /// The git to run for a command that inherits the box's own PATH.
 pub fn program() -> PathBuf {
     static OWN: OnceLock<PathBuf> = OnceLock::new();
@@ -96,6 +159,25 @@ fn said(program: &str, args: &[&str]) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_session_start_preserves_inherited_git_options_in_nested_shells() {
+        let mut env = crate::platform::Environment::from([
+            ("GIT_CONFIG_COUNT".into(), "1".into()),
+            ("GIT_CONFIG_KEY_0".into(), "core.abbrev".into()),
+            ("GIT_CONFIG_VALUE_0".into(), "12".into()),
+        ]);
+        long_paths(&mut env);
+        long_paths(&mut env);
+        assert_eq!(env[OsStr::new("GIT_CONFIG_COUNT")], "2");
+        let home = tempfile::tempdir().unwrap();
+        for (key, expected) in [("core.longpaths", "true"), ("core.abbrev", "12")] {
+            let output = std::process::Command::new(program()).current_dir(home.path())
+                .envs(&env).args(["config", "--get", key]).output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), expected);
+        }
+    }
 
     fn program_at(folder: &Path) -> PathBuf {
         std::fs::create_dir_all(folder).unwrap();

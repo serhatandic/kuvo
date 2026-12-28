@@ -12,7 +12,7 @@ use super::{
     here::{BotHere, MOVING, bot_id, plain_name_of},
     import::words::schedule,
     job::{Job, first_message_of, given_job, trimmed},
-    make::{MadeAs, Setup, box_projects, new_id, pick, typed_job},
+    make::{MadeAs, Setup, new_id, pick, typed_job},
     primary, reach,
 };
 use crate::wakes::{
@@ -200,8 +200,8 @@ impl Bots {
             plan["personalityWords"] = json!(name);
         }
         if let Some(wanted) = text(args, "project") {
-            let projects = box_projects(&self.inner.home);
-            let Some((directory, name)) = projects.iter().find(|(directory, name)| directory == wanted || folded(name) == folded(wanted)) else {
+            let Some((directory, name)) = kuvo_engine::project_named(&self.inner.home, wanted)
+                .map_err(|why| (400, why))? else {
                 return no(400, format!("There's no project {wanted} on {}. list_projects lists them.", self.inner.computer));
             };
             plan["project"] = json!(directory);
