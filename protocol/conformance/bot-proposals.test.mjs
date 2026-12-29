@@ -1356,7 +1356,9 @@ test("New Bot on an earlier computer keeps free text in the chat once, with no j
   }, "The first message never arrived.", 45000);
   assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), [words]);
   assert.equal((await ask("GET", "kuvo/bots", undefined, app)).json.bots.find(bot => bot.id === id).jobDetails, "");
-  t.diagnostic(`Earlier computer sent ${rows.filter(row => row.type === "synthetic").length} greeting(s).`);
+  const inputs = lab.agents.inputs();
+  assert.equal(inputs.filter(input => input.includes(words)).length, 1);
+  t.diagnostic(`Earlier computer sent ${inputs.length} agent prompt(s) including the first message.`);
 });
 
 test("an owner without bots.requested keeps the Create and Change Job cards", {
