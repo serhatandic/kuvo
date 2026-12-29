@@ -798,10 +798,7 @@ impl Letters {
             self.receipts()?.accepted(id, note.is_some(), now).map_err(io::Error::other)?;
             return Ok(Some(receipt));
         }
-        if self.receipts()?.seen(id, now).map_err(io::Error::other)? {
-            return Ok(Some(delivered(envelope.id)));
-        }
-        if let Some(receipt) = envelope.refusal(now) {
+        if let Some(receipt) = prior_or_refused(self.receipts()?, &envelope, now)? {
             return Ok(Some(receipt));
         }
         let IncomingLetter { id, letter } = envelope;
@@ -1688,6 +1685,13 @@ fn failure_context(
     }
 }
 
+fn prior_or_refused(receipts: &Receipts, letter: &IncomingLetter, now: u64) -> io::Result<Option<Delivered>> {
+    if receipts.seen(&letter.id, now).map_err(io::Error::other)? {
+        return Ok(Some(delivered(letter.id.clone())));
+    }
+    Ok(letter.refusal(now))
+}
+
 fn delivered(id: Id) -> Delivered {
     Delivered {
         id,
@@ -1869,6 +1873,22 @@ mod answer_wait_tests {
 mod tests {
     use super::*;
     use crate::{directory::{Member, PreparedRelease, Roster}, session::ComputerKind, setup_lists::{BridgeAdmission, controlled_reader}};
+
+    #[test]
+    fn a_delayed_replay_returns_the_first_receipt_even_after_expiry() {
+        let run = tempfile::tempdir().unwrap();
+        let at = 1_800_000_000_000_u64;
+        let now = at + 86_400_001;
+        let letter: IncomingLetter = serde_json::from_value(json!({
+            "id":"ltr_replayed", "to":"ses_ada", "at":at, "text":"News"
+        })).unwrap();
+        let mut receipts = Receipts::open(run.path()).unwrap();
+        assert!(!prior_or_refused(&receipts, &letter, now).unwrap().unwrap().ok);
+        receipts.accepted(&letter.id, false, at).unwrap();
+        drop(receipts);
+        let receipts = Receipts::open(run.path()).unwrap();
+        assert_eq!(prior_or_refused(&receipts, &letter, now).unwrap(), Some(delivered(letter.id)));
+    }
 
     /// A letter behind an announcement waits for that one, also when only what changed in it came.
     #[tokio::test]

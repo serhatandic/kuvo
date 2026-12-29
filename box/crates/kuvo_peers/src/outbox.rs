@@ -24,7 +24,6 @@ const WRITTEN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 /// How long a delivered letter's mark (`.done`) is kept. It keeps the same letter from being queued
 /// again, which nothing does past the 30 days a note is tried for.
 const DONE_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 24 * 60 * 60);
-const EXPIRED: &str = "It couldn't get there within 24 hours.";
 
 #[derive(Serialize, Deserialize)]
 struct Failure {
@@ -129,6 +128,18 @@ impl Letter {
     fn work(&self) -> bool {
         self.read.is_none() && self.note.is_none() && self.answers.is_none()
     }
+
+    fn outside_window(&self, now: u64) -> bool {
+        self.at.is_none_or(|at| now.abs_diff(at) > DAY)
+    }
+
+    fn expiry_reason(&self) -> &'static str {
+        if self.work() && self.at.is_some() {
+            "It couldn't get there within 24 hours."
+        } else {
+            "It's too old to deliver."
+        }
+    }
 }
 
 /// Plain signed letter fields after the peer mail envelope has authenticated its sender.
@@ -143,7 +154,7 @@ impl IncomingLetter {
     /// Stale or malformed letters are answered without reserving a delivery ID.
     pub fn refusal(&self, now: u64) -> Option<Delivered> {
         let note = self.letter.note.is_some();
-        let old = self.letter.at.is_none_or(|at| now.abs_diff(at) > DAY);
+        let old = self.letter.outside_window(now);
         let session = self.letter.to.strip_prefix("ses_").is_some_and(|value| {
             (1..=60).contains(&value.len())
                 && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
@@ -355,7 +366,8 @@ impl Outbox {
                 Err(error) => return Err(error),
             };
             if expired(&letter, now) {
-                self.fail(&id, letter, Some(EXPIRED.to_owned()), false)?;
+                let why = letter.expiry_reason();
+                self.fail(&id, letter, Some(why.to_owned()), false)?;
             } else if online {
                 let newest = letter.work().then(|| letter.other.get("queueNumber")
                     .and_then(Value::as_u64).unwrap_or_default());
@@ -454,7 +466,7 @@ impl Outbox {
         let id = &receipt.id;
         let result = if !receipt.ok {
             let (why, said) = if receipt.retry == Some(true) {
-                (EXPIRED, false)
+                (letter.expiry_reason(), false)
             } else {
                 let words = receipt.why.as_deref().filter(|why| !why.is_empty());
                 (
@@ -796,9 +808,8 @@ fn expired(letter: &Letter, now: u64) -> bool {
     if news_in(letter).is_some_and(|news| news.iter().all(|line| session_news::too_old(line.ended, now))) {
         return true;
     }
-    let at = letter.at.unwrap_or(now);
-    if letter.work() { return now.abs_diff(at) > DAY; }
-    now.saturating_sub(at) > memory(letter.note.is_some())
+    if letter.work() { return letter.outside_window(now); }
+    now.saturating_sub(letter.at.unwrap_or(now)) > memory(letter.note.is_some())
 }
 
 fn memory(note: bool) -> u64 {
