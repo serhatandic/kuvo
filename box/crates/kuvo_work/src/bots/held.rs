@@ -140,6 +140,8 @@ fn remove_if_present(file: &Path) -> io::Result<()> {
 #[derive(Default)]
 pub(super) struct State {
     sent: Mutex<HashMap<String, (String, Instant)>>,
+    // A missed answer cannot clear a specific edit the sender already reported.
+    scheduled: Mutex<HashMap<[u8; 32], HashSet<String>>>,
     not_there: Mutex<HashMap<String, u32>>,
     taking: Mutex<HashSet<String>>,
     pending_receipts: Mutex<HashMap<String, Value>>,
@@ -986,28 +988,35 @@ impl Bots {
     /// `first`: this computer just started or woke, so its connection may only be on its way, and
     /// is waited for a moment.
     pub(crate) async fn scheduled_deletes(&self, first: bool) -> Option<HashSet<String>> {
-        let mut blocked = HashSet::new();
         let guest = kuvo_os::rental::wake_stamp().is_some();
         let view = self.inner.peers.view();
-        // Disconnection is not a deletion. Local intents are checked under
-        // the firing locks even when there is no relay or no peer reply.
-        // So while this computer is offline, a bot deleted on another one still does what's due.
-        if !view.relay_connected && !first { return Some(blocked); }
+        let blocked = || {
+            let view = self.inner.peers.view();
+            let mut by_sender = self.state().scheduled.lock().expect("scheduled edits");
+            by_sender.retain(|key, _| view.roster.member(key).is_some());
+            by_sender.values().flatten().cloned().collect()
+        };
+        if !view.relay_connected && !first { return Some(blocked()); }
         let mut waiting: HashMap<_, _> = view.roster.members.iter()
             .filter(|peer| !view.on_standby(&peer.key, self.inner.peers.now()))
             .filter_map(Member::host).map(|host| (host.key, host.address)).collect();
-        if waiting.is_empty() { return Some(blocked); }
+        if waiting.is_empty() { return Some(blocked()); }
         let Some(mut events) = self.state().reach.get().and_then(|reach| reach.relay.subscribe())
-            else { return Some(blocked) };
+            else { return Some(blocked()) };
         let request = new_edit_id();
         // Older peers send the edit itself on reconnect instead of answering.
-        let budget = if waiting.keys().any(|key| view.lacks(key, BOT_DELETE_CHECK)) {
+        let budget = if guest {
+            // One bounded round, including joining and sending. Give a
+            // starting computer time to read its edits and answer once.
+            Duration::from_secs(10)
+        } else if waiting.keys().any(|key| view.lacks(key, BOT_DELETE_CHECK)) {
             Duration::from_secs(5)
         } else if first {
             Duration::from_secs(3)
         } else {
             Duration::from_secs(1)
         };
+        let deadline = Instant::now() + budget;
         let mut reader = self.inner.peers.clone();
         if !reader.view().relay_connected {
             let joined = tokio::time::timeout(budget, async {
@@ -1016,34 +1025,18 @@ impl Bots {
                     () = async { while !reader.view().relay_connected && reader.changed().await.is_ok() {} } => {},
                 }
             }).await;
-            if joined.is_err() { return (!guest).then_some(blocked); }
+            if joined.is_err() { return Some(blocked()); }
         }
-        let mut ask = true;
-        let mut deadline = Instant::now() + budget;
-        let mut tried = false;
-        while !waiting.is_empty() {
-            if std::mem::take(&mut ask) {
-                for key in waiting.keys() {
-                    self.mail(&encode(key), json!({"askBotDeletes": request})).await;
-                }
+        for key in waiting.keys() {
+            if tokio::time::timeout_at(deadline, self.mail(&encode(key), json!({"askBotDeletes": request}))).await.is_err() {
+                break;
             }
+        }
+        while !waiting.is_empty() {
             let event = match tokio::time::timeout_at(deadline, events.recv()).await {
                 Ok(Ok(event)) => event,
                 Ok(Err(_)) => return None,
-                Err(_) => {
-                    if !guest { break; }
-                    let current = reader.view();
-                    if !current.relay_connected { return None; }
-                    waiting.retain(|key, _| current.roster.member(key).is_some()
-                        && !current.away(key) && !current.lacks(key, BOT_DELETE_CHECK));
-                    // A connected sender may still be reading its edits.
-                    // Keep its original request id and subscription alive.
-                    // A genuinely lost check is repeated only after a minute.
-                    ask = tried;
-                    tried = true;
-                    deadline = Instant::now() + Duration::from_secs(60);
-                    continue;
-                }
+                Err(_) => break,
             };
             match event.as_ref() {
                 RelayEvent::Unreachable(address) | RelayEvent::Gone { address, .. } => {
@@ -1054,13 +1047,14 @@ impl Bots {
                     let Some(answer) = envelope.0.get("botDeletes") else { continue };
                     if answer["request"] != request { continue; }
                     let Some(ids) = answer["ids"].as_array() else { continue };
-                    blocked.extend(ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned));
+                    let bots = ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned).collect();
+                    self.state().scheduled.lock().expect("scheduled edits").insert(*key, bots);
                     waiting.remove(key);
                 }
                 _ => {}
             }
         }
-        Some(blocked)
+        Some(blocked())
     }
 
     async fn take_mail(&self, sender: String, payload: &Map<String, Value>) {

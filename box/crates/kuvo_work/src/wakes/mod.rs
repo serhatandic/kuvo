@@ -64,6 +64,9 @@ struct Inner {
     /// Held as one is sent and settled, and by each change that must not cross that.
     turn: tokio::sync::Mutex<()>,
     taken: watch::Sender<Taken>,
+    // The rental's idle decision sees the same exclusions as the firing
+    // round. None while awaiting answers, then just the named bots.
+    checked: watch::Sender<Option<HashSet<String>>>,
     /// One that waits for the person was kept.
     waiting: watch::Sender<u64>,
     person: std::sync::OnceLock<watch::Receiver<Presence>>,
@@ -140,6 +143,7 @@ impl Wakes {
                 engine,
                 turn: Default::default(),
                 taken: watch::channel(taken).0,
+                checked: watch::channel(Some(HashSet::new())).0,
                 waiting: watch::channel(0).0,
                 person: std::sync::OnceLock::new(),
             }),
@@ -160,9 +164,9 @@ impl Wakes {
 
     /// When one goes or a watch's check runs next (s), as far as that's known. Blocking.
     pub fn next(&self) -> Option<i64> {
-        let watches = (now() + 60, self.places().waiting().map_or(1, |(_, watches)| watches));
-        let due = self.places().next_due().unwrap_or(Some(watches.0));
-        due.into_iter().chain((watches.1 > 0).then_some(watches.0)).min()
+        let checked = self.inner.checked.borrow().clone();
+        let at = now();
+        self.places().runnable(checked.as_ref(), at).unwrap_or(Some(at))
     }
 
     /// Whether the person is at one of their computers, for those that wait for them.
@@ -260,6 +264,7 @@ impl Wakes {
                     None => std::future::pending().await,
                 }} => {
                     checking = None;
+                    self.inner.checked.send_replace(answer.clone());
                     let now = fire::now();
                     scheduled.ran(Instant::now(), now);
                     if let Some(held) = answer && self.inner.taken.borrow().goes(started.elapsed()) {
@@ -280,6 +285,7 @@ impl Wakes {
                         let _ = tokio::task::spawn_blocking(move || wakes.take_carried()).await;
                     }
                     if check_bots {
+                        self.inner.checked.send_replace(None);
                         checking = Some(Box::pin(bots.scheduled_deletes(first)));
                     } else {
                         let now = fire::now();
@@ -479,6 +485,12 @@ mod tests {
         kuvo_store::wakes::hold_archived(home.path(), "ses_own", true).unwrap();
         tokio::time::timeout(Duration::from_secs(5), scheduled.changed()).await.unwrap();
         assert_eq!(scheduled.count(), Some(2));
+        kept("ses_scout", Some("ses_scout"));
+        let held = HashSet::from(["bot_scout".to_owned()]);
+        assert_eq!(places.runnable(None, NOW).unwrap(), None);
+        assert_eq!(places.runnable(Some(&held), NOW).unwrap(), None);
+        assert!(places.runnable(Some(&HashSet::new()), NOW).unwrap().is_some());
+        kuvo_store::wakes::hold_archived(home.path(), "ses_scout", true).unwrap();
         places.database.write(|tables| tables.remove_wake("bot_scout", "Wk1")).unwrap();
         tokio::time::timeout(Duration::from_secs(5), scheduled.changed()).await.unwrap();
         assert_eq!(scheduled.count(), Some(1));
