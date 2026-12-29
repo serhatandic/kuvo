@@ -75,7 +75,9 @@ test('a rented Rust computer drains only while idle, wakes for a draft and accep
   }
   try {
   await setCapacity(2);
-  const main=await computer('Main',{KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1'});
+  // The provider jumps two weeks below. Let the holder see the changed
+  // revision on its usual five-minute check within this test's deadline.
+  const main=await computer('Main',{KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1',KUVO_TEST_ACCOUNT_SPEED:'30'});
   const mainBox=main.start(), mainRecord=await mainBox.ready();
   const ask=(method,route,body)=>request(mainRecord,method,route,body,{'x-kuvo-from':'app'});
   const setup=(await ask('GET','kuvo/setup')).json.setup;
