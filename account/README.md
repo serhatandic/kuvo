@@ -954,6 +954,11 @@ The service keeps its old identity across restarts until the decision. Deploy th
 service first. Older holders can still confirm membership. Settling a failed invitation
 needs a holder and main that understand cancellation.
 
+A bootstrap heartbeat with `joined:false` after the holder confirmed the join
+gets `confirmed:true`. A guest that already saved its signed membership can
+then finish if the final activation reply was lost. This hint cannot enroll
+a guest or activate a member on the main. Regular heartbeats are unchanged.
+
 `POST .../claim` binds a short-lived (30 minutes), single-use claim to one
 computer key; `POST .../heartbeat` proves that key with a monotonic nonce over the broker's shared
 secret and carries the guest's next wake deadline and whether it has drained. A newer box also

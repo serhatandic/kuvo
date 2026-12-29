@@ -340,7 +340,10 @@ export class Rentals {
     // When a paid plan won't renew (a scheduled cancel), when it ends, so that a sandbox that's
     // its owner's main computer hands main back while it still runs (null otherwise).
     const endsAt = paid && row.sub_status === "scheduled_cancel" ? row.period_end : null;
+    // Only the installer can miss the main's last activation reply.
+    // Its local signed membership is still required to finish.
     return { paid, mayWork, paidUntil: paid ? row.period_end : null, endsAt, serverAt: now, idleSleepSeconds,
+      ...(!body.joined && row.joined_at !== null ? { confirmed: true } : {}),
       demandRevision: generation, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
   }
   /** The ended rental's export, checked whole, in the format the buyer understands. */
