@@ -354,6 +354,21 @@ async fn saved_files_wait_for_a_managed_home_to_be_a_directory_again() {
 }
 
 #[tokio::test]
+async fn saved_files_of_a_newer_session_survive_an_older_box_trying_to_delete_it() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    let file = rollout(home.path(), "work", FIRST);
+    let header = store.folder(ID).unwrap().join("session.json");
+    let future = json!({"formatVersion":2, "id":ID}).to_string();
+    put(&header, &future);
+    assert!(store.delete_with_native(ID, async { panic!("unsupported session") }).await.is_err());
+    store.retry_native_removals().await.unwrap();
+    assert_eq!(fs::read_to_string(header).unwrap(), future);
+    assert!(record(home.path(), ID).exists() && file.exists());
+}
+
+#[tokio::test]
 async fn saved_files_with_an_unreadable_identity_stay_but_the_conversation_can_go() {
     for bad in ["session.json", "agent.json"] {
         let (home, store) = box_home();

@@ -1239,22 +1239,14 @@ impl SessionStore {
         let (root, lines) = (self.root.clone(), self.kept_lines.clone());
         let id_owned = id.to_owned();
         let outputs = self.home().and_then(|home| crate::saved_outputs::folder(&crate::saved_outputs::root(&home), id));
-        // Deleting a folder by its own ID does not require a readable header.
-        // Keep the same writer and edit fences as other conversation changes.
+        // Recheck the header under the same writer and edit fences as any other change.
         let listed = self.listed.clone();
         let lock = root.join(format!(".{id}.lock"));
         let deleted = tokio::task::spawn_blocking(move || -> io::Result<bool> {
             let _deleting = _deleting;
             let _guard = lock_conversation(&lock, &folder)?;
             if !native_delete::folder_is_plain(&root, &folder)? { return Ok(false); }
-            // A damaged header doesn't prevent deletion by folder ID.
-            // A readable one identifying a different conversation does.
-            let header = folder.join("session.json");
-            if native_delete::plain_file(&header)
-                && let Ok(Some(saved)) = FORMAT.read(&header)
-                && let Some(other) = saved.fields.get("id").and_then(Value::as_str)
-                && other != id_owned
-            {
+            if !can_retire(&folder, &id_owned)? {
                 return Ok(false);
             }
             if edit_resend::pending(&folder) {
@@ -1537,6 +1529,19 @@ pub(crate) fn saved_header(home: &Path, id: &str) -> Option<Map<String, Value>> 
     if !valid_id(id) { return None; }
     read_header(&home.join("agents/sessions").join(id), id).ok().flatten()
         .map(SessionHeader::into_fields)
+}
+
+/// An explicit deletion can retire a folder with a broken JSON header.
+/// A different ID, an unsupported format or an I/O failure must leave it alone.
+fn can_retire(folder: &Path, id: &str) -> io::Result<bool> {
+    let path = folder.join("session.json");
+    if !native_delete::plain_file(&path) {
+        return Ok(false);
+    }
+    let Some(bytes) = files::read(&path)? else { return Ok(false) };
+    let Ok(value) = serde_json::from_slice(&bytes) else { return Ok(true) };
+    let saved = FORMAT.decode(value).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+    Ok(saved.fields.get("id").and_then(Value::as_str) == Some(id))
 }
 
 fn read_header(folder: &Path, id: &str) -> io::Result<Option<SessionHeader>> {
