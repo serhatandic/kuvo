@@ -118,16 +118,22 @@ for (const remote of [false, true]) test((remote ? "peer " : "") + "rental expor
     assert.equal((await ask("POST", route, {}, app)).status, 503);
     assert.deepEqual(requests, ["/1/0", "/1/1"]);
   }
-  reset();
-  revoked = true;
-  assert.equal((await ask("POST", route, {}, app)).status, 503);
-  assert.equal(revision, 1);
   reset(entries => { entries[0].chunks[1].url += "/tampered"; });
   assert.equal((await ask("POST", route, {}, app)).status, 503);
   assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1/tampered"]);
   reset(entries => { entries[0].chunks[1].url += "/denied"; });
   assert.equal((await ask("POST", route, {}, app)).status, 503);
   assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1/denied"]);
+  // Provider acceptance is final. Even another explicit attempt must not
+  // request the erased rental or renew a download.
+  reset();
+  revoked = true;
+  assert.equal((await ask("POST", route, {}, app)).status, 503);
+  assert.equal(revision, 1);
+  const views = () => service.requests.filter(r => r.route === "GET /v1/rentals/sbx_export").length;
+  const before = views();
+  assert.equal((await ask("POST", route, {}, app)).status, remote ? 503 : 409);
+  assert.equal(views(), before);
   assert.equal(fs.readdirSync(path.dirname(folder.json.path)).length, 1);
   if (remote) {
     assert.ok(folder.json.path.startsWith(laptop.home + path.sep));
@@ -184,7 +190,8 @@ test("an ended sandbox keeps its name and only its plan while its files are save
 test("one setup account buys, changes and cancels sandboxes and a licence", { timeout: 90000 }, async t => {
   const service = await accountStandIn(t);
   const { computer, leases } = await bench(t, { handover: true });
-  const config = () => ({ KUVO_TEST_ACCOUNT_URL: service.url });
+  // Run the five-minute credential check faster for renewals made outside Kuvo.
+  const config = () => ({ KUVO_TEST_ACCOUNT_URL: service.url, KUVO_TEST_ACCOUNT_SPEED: "120" });
   const a = await computer("A", undefined, config);
   const b = await computer("B", undefined, config);
   const resident = a.start();
@@ -225,6 +232,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   const license = await call(ask, "POST", "licence/checkout", { billing: "monthly" }, 201);
   assert.equal(license.checkoutUrl, "https://checkout.creem.io/" + license.requestId);
   service.pay(license.requestId);
+  assert.equal((await call(ask, "GET", "holds/" + license.requestId)).state, "paid");
   assert.equal((await call(other, "GET", "licence")).via, "subscription");
   const hold = await call(other, "POST", "holds", { plan: "pro", billing: "monthly" }, 201);
   assert.equal(hold.checkoutUrl, "https://checkout.creem.io/" + hold.id);
@@ -273,8 +281,10 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.deepEqual(overview.setupUpdate.behind, []);
   assert.ok(!(await sandbox(ask)).actions.some(action => action.id === "remove"));
   service.unavailable(true);
+  service.setSleeping(true); // A changed revision requires the unavailable list.
   const reads = service.reads;
-  await until(async () => { await computers(other); return service.reads > reads; }, "a subscription refresh failed");
+  await call(other, "GET", "subscriptions", undefined, 503);
+  assert.equal(service.reads, reads + 1, "opening Plans checks with the service");
   assert.equal((await sandbox(other)).sandbox.state, "ready", "last paid row is not lost during an account outage");
   service.unavailable(false);
   assert.equal((await call(ask, "GET", "licence")).via, "plan");

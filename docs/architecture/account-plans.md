@@ -100,7 +100,28 @@ both identify the scheduled target (even if only the billing period changes). Su
 sandbox's effective plan changes. The service is the authority; the box forwards its fields on
 the change response and subscription reads. The owner and requesting computer update any known
 Computers rental from the accepted change immediately, including if the next list read fails;
-other computers get the scheduled fields on their next successful subscription refresh.
+other computers ask for the current rows when the holder's fingerprint changes.
+
+The holder asks for `Kuvo-Plan-Revision` during its existing session check. It keeps
+the service answer in memory and reads the list when the revision differs or the
+answer is missing. Opening Plans checks immediately. A pending checkout, a rental
+getting ready or saving files, and a pending removal use the five-second check.
+At rest the check runs every five minutes and on reconnection or wake.
+
+The installer keeps retrying invitations for starting rentals, including a replacement
+waiting for an old invitation to expire. Ready and sleeping rentals need no individual
+reads. After a plan ends and its export window closes, the holder checks for
+`revoke`. Provider acceptance changes the session revision even when the list looks
+the same. The holder records that final answer beside the checkout and retries local
+removal of an invited member without asking about that disk again.
+
+The holder advertises only `planHint` to peers supporting `line.plan-hint`.
+Signed out is `-`. Signed in is a fingerprint of the account ID and Computers rows.
+No clock or ownership generation orders the fingerprints. When it differs, a member
+requests the rows through the usual account call and stores the fingerprint from
+that answer with them. Losing a sleep reading on restart also invalidates its
+fingerprint. A computer with no app open still needs the rows to route work and
+recognize standby. Older holders still receive the existing periodic subscription calls.
 
 A licence included with a sandbox names that subscription by `subscriptionId`; find the sandbox
 name in the subscription list. A live Medium or Large includes the work licence; Small doesn't, except one

@@ -30,6 +30,38 @@ limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to
 1 GB again. Nothing changes on the first offer or at rest. The transfer test
 `a_restart_receipt_is_constant_size_even_after_a_gigabyte` holds the limit.
 
+### Account plans
+
+`account-traffic.test.mjs` runs debug residents with a local relay and a stand-in
+account service. The table counts outgoing encrypted frames once, including the
+17-byte relay header. Bytes include the whole heartbeat if it carried a plan hint.
+The holder checks the session revision on `/me`. Neither the plans nor the
+individual rentals are read on those twelve quiet checks.
+
+| Local measurement | Peer questions before → after | Bytes before → after | List reads | Rental reads |
+| --- | ---: | ---: | ---: | ---: |
+| Quiet with one sleeping sandbox | 12 → 0 | 8,420 → 527 | 25 → 0 | 7 → 0 |
+| Quiet with three live and two erased after restart | 14 → 0 | 11,243 → 530 | 22 → 0 | 35 → 0 |
+| Open Plans | 1 → 1 | 702 → 716 | 1 → 0 | 0 → 0 |
+| Buy, including prices | 6 → 6 | 3,884 → 4,289 | 3 → 1 | 1 → 0 |
+| Sleep, three members | 3 → 3 | 2,214 → 2,788 | 6 → 1 | 2 → 0 |
+| Wake, three members | 3 → 3 | 2,218 → 2,796 | 8 → 1 | 4 → 0 |
+
+Quiet intervals last 66 seconds on both builds. The new debug session clock runs
+55 times faster, covering an hour. The original debug installer tried a full
+sweep every five seconds. These counts cover the observed intervals only.
+The holder confirmed two erasures once each and needed no individual reads at restart.
+In 21 seconds a beta 106 member still asked twice and received 907 bytes of
+answers. Beta 105 received 909 bytes. Neither caused a service list read. The
+betas do not label their outgoing account questions, so these are reply bytes only.
+
+The digest adds 30 JSON bytes per full heartbeat, 90 for three members. With
+compression the test heartbeat grew from 138 to 165 bytes, 81 extra across three
+members. The unchanged heartbeat stayed at 126 bytes through `line.still`.
+A change now costs
+a hint and a round trip per member. The member needs the rows for standby and
+routing work even when the app is closed. A sleeping member receives nothing.
+
 ### Measuring idle traffic
 
 In the project session pack test, with 2,500 new files and 1,001 commits,

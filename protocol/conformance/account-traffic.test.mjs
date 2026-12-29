@@ -1,0 +1,378 @@
+// Real residents and their encrypted mail. Only the relay, clock, account and rented machine stand in.
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { accountStandIn } from "./account-stand-in.mjs";
+import { boxBinary, until } from "./adapter.mjs";
+import { bench, previousDebugBox } from "./bench.mjs";
+import { rentedSandbox } from "./rented-sandbox.mjs";
+
+const desktop = { "x-kuvo-from": "mac" };
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN;
+const polling = process.env.KUVO_TEST_POLLING_ACCOUNT_BOX;
+
+async function setup(t, { pollingMember, extraMember = false, handover = false } = {}) {
+  const frames = [];
+  const rental = { id: "sbx_asleep", answer: (method, path) => {
+    if (method === "GET" && path === "/v1/rentals/sbx_asleep") return rental.view;
+    if (method === "GET" && path.startsWith("/v1/rentals/sbx_erased")) {
+      return {...rental.view, phase:"deleted", paid:false, revoke:true, computerKey:null};
+    }
+    if (method === "GET" && path.startsWith("/v1/rentals/sbx_live")) return rental.view;
+  } };
+  const service = await accountStandIn(t, rental);
+  const { computer, leases } = await bench(t, { presenceEvents: true, handover });
+  const open = async (name, main, older) => {
+    const box = await computer(name, older ? await previousDebugBox(older) : undefined, () => ({
+      KUVO_TEST_ACCOUNT_URL: service.url, KUVO_TEST_RENTAL_BROKER: "1", KUVO_TEST_RELAY_TRAFFIC: "1",
+      KUVO_TEST_ACCOUNT_SPEED: "55",
+    }));
+    if (main) {
+      const invite = await main.ask("POST", "kuvo/computers/add/code", {}, desktop);
+      assert.equal(invite.status, 201, invite.text);
+      const joined = await box.join(invite.json.code);
+      assert.equal(joined.code, 0, joined.log);
+    }
+    const start = () => {
+      const run = box.start();
+      createInterface({ input: run.child.stderr }).on("line", line => {
+        const match = line.match(/^relay-frame (account\w+|planHint) (\d+)/);
+        if (match) frames.push({ kind: match[1], bytes: Number(match[2]) });
+      });
+      return run;
+    };
+    const run = start();
+    let ask = box.connect(await run.ready());
+    const restart = async () => { ask = box.connect(await start().ready()); };
+    const key = (await ask("GET", "kuvo/setup")).json.you.key;
+    const rows = async () => (await ask("GET", "kuvo/computers")).json.computers;
+    const sandbox = async () => (await rows()).find(row => row.sandbox)?.sandbox;
+    const call = async (method, path, body, status = 200) => {
+      const response = await ask(method, "kuvo/account/" + path, body, desktop);
+      assert.equal(response.status, status, response.text);
+      return response.json;
+    };
+    if (main) await until(async () => (await rows()).some(row => row.key === main.key && row.reach === "connected" && row.features?.includes("account.plans")), name + " heard the main");
+    if (main && !older) {
+      // Presence can arrive first. Finish receiving the sign-in before measuring
+      // the purchase, otherwise the initial copy can count as a paid update.
+      const dir = path.join(box.home, "run/account");
+      await until(() => {
+        const file = existsSync(dir) && readdirSync(dir).find(name => name.endsWith(".rentals.json"));
+        if (!file) return false;
+        const copy = JSON.parse(readFileSync(path.join(dir, file), "utf8"));
+        return copy.owner === main.key && copy.signed_in && copy.rows?.length === 0;
+      }, name + " received the initial sign-in");
+    }
+    return { box, run, ask, key, rows, sandbox, call, restart };
+  };
+  const main = await open("Main");
+  const { challengeId } = await main.call("POST", "signin/start", { email:"test@example.invalid" }, 202);
+  await main.call("POST", "signin/verify", { challengeId, code:"ABCD1234" });
+  const guest = await open("Sandbox", main);
+  const member = await open("Laptop", main, pollingMember);
+  const third = await open("Desk", main);
+  const all = [main, member, third];
+  if (extraMember) all.push(await open("Office", main));
+  const mark = () => { service.requests.length = frames.length = 0; };
+  const sent = kind => frames.filter(row => row.kind === kind).length;
+  const count = label => {
+    const calls = route => service.requests.filter(request => request.route === route).length;
+    const summary = {
+      lists: calls("GET /v1/subscriptions"), hints: calls("POST /v1/signin/holder"), me: calls("GET /v1/me"),
+      rentals: service.requests.filter(r => r.route.startsWith("GET /v1/rentals/")).length, notices: sent("planHint"),
+      // Betas report account calls as "other". Count the holder's replies for that case.
+      ...(pollingMember ? {
+        answers: sent("accountAnswer"),
+        answerBytes: frames.filter(f => f.kind === "accountAnswer").reduce((n, f) => n + f.bytes, 0),
+      } : {
+        asks: sent("accountCall"), bytes: frames.reduce((n, f) => n + f.bytes, 0),
+      }),
+    };
+    t.diagnostic(label + " " + JSON.stringify(summary));
+    return summary;
+  };
+  const buy = async () => {
+    await guest.run.stop();
+    mark();
+    const { id } = await member.call("POST", "holds", { plan:"pro", billing:"monthly" }, 201);
+    rental.view = { setupId:(await main.ask("GET", "kuvo/setup")).json.setup, holdId:id, paid:true, joined:true, computerKey:guest.key };
+    service.pay(id);
+    service.ready(guest.key);
+    service.setSleeping(true);
+    assert.equal((await member.call("GET", "holds/" + id)).state, "paid");
+    for (const box of all) await until(async () => (await box.sandbox())?.state === "ready", "ready on all computers");
+    // Include the initial price requests in the purchase, even when they finish after the row appears.
+    await until(() => service.requests.filter(r => r.route === "GET /v1/availability").length >= all.length
+      && sent("accountAnswer") >= all.length + 1, "initial prices");
+    return "sub-" + id;
+  };
+  return { service, main, member, third, all, mark, sent, count, buy, leases };
+}
+
+test("a sleeping sandbox and three quiet computers ask nothing about plans for an hour", { timeout: 140000 }, async t => {
+  const { service, member, all, mark, count, buy } = await setup(t);
+  const sub = await buy();
+  const paid = count("paid");
+
+  mark();
+  assert.equal((await member.call("GET", "subscriptions")).subscriptions[0].id, sub);
+  const page = count("page");
+
+  mark();
+  // Over an hour on the account clock and a full minute on the real relay clock.
+  await delay(66000);
+  const quiet = count("quiet");
+  assert.equal(quiet.lists, 0);
+  assert.equal(paid.asks, 6);
+  assert.ok(paid.lists <= 2 && paid.bytes < 12000);
+  assert.deepEqual([page.lists, page.asks, page.notices], [0, 1, 0]);
+  assert.ok(page.bytes < 2000);
+  assert.ok(quiet.me >= 11 && quiet.me <= 13, "five-minute credential checks");
+  assert.equal(service.requests.length, quiet.me, "only credential checks");
+  assert.equal(quiet.hints, 0);
+  assert.equal(quiet.rentals, 0);
+  assert.equal(quiet.asks, 0);
+  mark();
+  await member.call("POST", "subscriptions/" + sub + "/change", { plan:"max", billing:"monthly" });
+  for (const box of all) await until(async () => (await box.sandbox())?.plan === "max", "all see upgrade");
+  await member.call("POST", "subscriptions/" + sub + "/cancel", {});
+  for (const box of all) await until(async () => (await box.sandbox())?.status === "scheduled_cancel", "all see cancellation");
+  const changes = count("changed");
+  assert.ok(changes.asks <= 6);
+  assert.ok(changes.rentals <= 2, "each action checks enrollment at most once");
+  assert.ok(changes.bytes < 10000);
+  // A change outside Kuvo appears without any Plans page on any computer.
+  service.endRental();
+  for (const box of all) await until(async () => {
+    const row = await box.sandbox();
+    return !row || row.state === "ended";
+  }, "plan ended");
+  service.ready();
+  for (const box of all) await until(async () => (await box.sandbox())?.state === "ready", "new service revision");
+
+  await member.call("DELETE", "sessions/session-1", undefined, 204);
+  for (const box of all) await until(async () => !await box.sandbox(), "all see sign-out");
+});
+
+test("a quiet holder remembers two erased disks across restart and leaves three live rentals alone", {timeout:140000}, async t => {
+  const { service, main, buy, mark, count } = await setup(t);
+  await buy();
+  for (const n of [1, 2]) {
+    service.anotherSandbox("sbx_live" + n);
+    service.anotherSandbox("sbx_erased" + n, true);
+  }
+  mark();
+  await main.call("GET", "subscriptions");
+  const erased = () => service.requests.filter(r => r.route.startsWith("GET /v1/rentals/sbx_erased"));
+  await until(() => new Set(erased().map(r => r.route)).size === 2, "both erasures confirmed", 15000);
+  await until(() => service.requests.filter(r => r.route === "GET /v1/me").length >= 3, "another session check", 22000);
+  const initial = count("three live, two erased");
+  await main.run.stop();
+  mark();
+  await main.restart();
+  await until(() => service.requests.filter(r => r.route === "GET /v1/me").length >= 2, "restart complete", 18000);
+  const restart = count("restart");
+  mark();
+  // Measure twelve five-minute checks at 55 times normal speed.
+  await delay(66000);
+  const quiet = count("five rentals for an hour");
+  assert.deepEqual([initial.rentals, restart.rentals, quiet.rentals], [2, 0, 0]);
+  assert.ok(quiet.me >= 11 && quiet.me <= 13);
+  assert.equal(service.requests.length, quiet.me);
+  assert.equal(quiet.asks, 0);
+});
+
+test("sleep and wake each cost one read and one update per online member", { timeout: 70000 }, async t => {
+  const { service, main, buy, mark, sent, count } = await setup(t, { extraMember: true });
+  await buy();
+  mark();
+  service.anotherSandbox();
+  await main.call("GET", "subscriptions");
+  await until(() => sent("accountAnswer") >= 3, "the second sandbox reached all members");
+  for (const sleeping of [false, true]) {
+    mark();
+    service.setSleeping(sleeping);
+    await main.call("GET", "subscriptions");
+    await until(() => sent("accountAnswer") >= 3, "every member received the sleep change", 15000);
+    const change = count(sleeping ? "sleep" : "wake");
+    assert.deepEqual([change.lists, change.asks], [1, 3]);
+    assert.ok(change.bytes < 5000);
+    assert.equal(change.rentals, 0);
+  }
+});
+
+const versions = [["previous", previous ?? polling]];
+if (previous && polling && polling !== previous) versions.push(["earlier", polling]);
+for (const [label, old] of versions) {
+  test(`a polling holder answers Plans and keeps the account on upgrade (${label})`, { skip: !old, timeout: 90000 }, async t => {
+    const service = await accountStandIn(t);
+    const { computer } = await bench(t);
+    const config = () => ({ KUVO_TEST_ACCOUNT_URL: service.url });
+    const main = await computer("Main", await previousDebugBox(old), config);
+    const member = await computer("Laptop", undefined, config);
+    const run = main.start();
+    const holder = main.connect(await run.ready());
+    const call = async (client, method, path, body, status = 200) => {
+      const response = await client(method, "kuvo/account/" + path, body, desktop);
+      assert.equal(response.status, status, response.text);
+      return response.json;
+    };
+    const { challengeId } = await call(holder, "POST", "signin/start", { email:"test@example.invalid" }, 202);
+    await call(holder, "POST", "signin/verify", { challengeId, code:"ABCD1234" });
+    const { id } = await call(holder, "POST", "holds", { plan:"pro", billing:"monthly" }, 201);
+    service.pay(id);
+    service.ready();
+    const invite = await holder("POST", "kuvo/computers/add/code", {}, desktop);
+    assert.equal(invite.status, 201, invite.text);
+    const joined = await member.join(invite.json.code);
+    assert.equal(joined.code, 0, joined.log);
+    const laptop = member.connect(await member.start().ready());
+    const rental = async client => (await client("GET","kuvo/computers")).json.computers.find(row => row.sandbox)?.sandbox;
+    await until(async () => (await rental(laptop))?.state === "ready", "the member reads the beta holder on connection");
+    const sub = (await call(laptop, "GET", "subscriptions")).subscriptions[0];
+    await call(laptop, "POST", "subscriptions/" + sub.id + "/cancel", {});
+    await until(async () => (await rental(holder))?.status === "scheduled_cancel", "the beta holder sees cancellation");
+    assert.equal((await call(laptop, "GET", "subscriptions")).subscriptions[0].status, "scheduled_cancel");
+    await run.stop();
+    const updated = main.connect(await main.start(boxBinary()).ready());
+    await until(async () => (await rental(updated))?.status === "scheduled_cancel", "the updated main kept the plan");
+    assert.equal((await call(updated, "GET", "me")).account.email, "test@example.invalid");
+    assert.equal(service.signIns, 1);
+  });
+
+  test(`a polling member gets the holder's copy even after a cancellation (${label})`, { skip: !old, timeout: 90000 }, async t => {
+    const { member, main, mark, count, buy } = await setup(t, { pollingMember: old });
+    const sub = await buy();
+    mark();
+    // Give the polling box two ten-second standby intervals.
+    await delay(21000);
+    const quiet = count("old");
+    assert.equal(quiet.lists, 0);
+    assert.ok(quiet.answers >= 2 && quiet.answers <= 3);
+    assert.equal(quiet.notices, 0);
+    assert.ok(quiet.answerBytes > 0 && quiet.answerBytes < 4000);
+    await main.call("POST", "subscriptions/" + sub + "/cancel", {});
+    await until(async () => (await member.sandbox())?.status === "scheduled_cancel", "old member sees the cancellation", 15000);
+  });
+}
+
+test("a paid sandbox joins and appears when ready 55 seconds after payment", { timeout: 100000 }, async t => {
+  const sandbox = await rentedSandbox(t);
+  const { computer } = await bench(t);
+  const studio = await computer("Studio", undefined, () => ({ ...sandbox.mainEnv, KUVO_TEST_INVITATIONS:"0", KUVO_TEST_ACCOUNT_SPEED:"12" }));
+  const guest = await computer("Guest", undefined, () => sandbox.guestEnv, { canonical:true });
+  const main = studio.connect(await studio.start().ready());
+  await sandbox.rent(main);
+  const paid = performance.now();
+  // The open checkout reads its payment once. No further requests from Plans.
+  assert.equal((await main("GET", "kuvo/account/holds/checkout-1", undefined, desktop)).json.state, "paid");
+  const state = async () => (await main("GET", "kuvo/computers")).json.computers.find(row => row.sandbox)?.sandbox.state;
+  await until(async () => await state() === "starting", "the paid sandbox is getting ready");
+  const joined = await guest.command(["install", "--rental-join"]);
+  assert.equal(joined.code, 0, joined.log);
+  assert.ok((await main("GET", "kuvo/setup")).json.computers.some(row => row.key === sandbox.rental.key));
+  // The service reports that provisioning finished 55 seconds after payment.
+  await delay(55000 - (performance.now() - paid));
+  sandbox.service.ready(sandbox.rental.key);
+  await until(async () => await state() === "ready", "the enrolled sandbox appears ready", 6500);
+  t.diagnostic("Paid to joined and ready in " + Math.round(performance.now() - paid) + " ms");
+  await until(() => sandbox.rental.joined, "the service heard about the join");
+  // The list can lose its export window before the provider accepts removal.
+  // Acceptance changes only the connection revision, never the ended row.
+  sandbox.service.endRental();
+  assert.equal((await main("GET", "kuvo/account/subscriptions", undefined, desktop)).status, 200);
+  const after = sandbox.service.requests.length;
+  await until(() => sandbox.service.requests.slice(after).some(r => r.route === "GET /v1/rentals/sbx_fixture"),
+    "the first check sees removal is still pending", 12000);
+  assert.ok((await main("GET", "kuvo/setup")).json.computers.some(row => row.key === sandbox.rental.key));
+  sandbox.rental.revoked = true;
+  await until(async () => !(await main("GET", "kuvo/setup")).json.computers.some(row => row.key === sandbox.rental.key),
+    "the installer removes a revoked rental", 15000);
+});
+
+test("a recovered holder can sign out after the former main comes back", { timeout: 80000 }, async t => {
+  const { service, main, member, third, all, buy } = await setup(t);
+  const sub = await buy();
+  await main.run.stop();
+  const { challengeId } = await member.call("POST", "signin/start", { email:"test@example.invalid" }, 202);
+  const { sessionId } = await member.call("POST", "signin/verify", { challengeId, code:"ABCD1234" });
+  assert.equal(sessionId, "session-2");
+  await member.call("POST", "subscriptions/" + sub + "/cancel", {});
+  await until(async () => (await third.sandbox())?.status === "scheduled_cancel", "holder lookup recovers");
+  await main.restart();
+  await until(async () => (await main.sandbox())?.status === "scheduled_cancel", "the returning main sees cancellation");
+  await member.call("DELETE", "sessions/" + sessionId, undefined, 204);
+  for (const box of all) await until(async () => !await box.sandbox(), "the recovered holder cleared all copies");
+});
+
+test("a crash after deleting the credential cannot resurrect the saved account", async t => {
+  const { main, member, buy } = await setup(t);
+  await buy();
+  const dir = path.join(main.box.home, "run/account");
+  const file = path.join(dir, readdirSync(dir).find(name => name.endsWith(".rentals.json")));
+  const before = readFileSync(file);
+  await member.run.stop();
+  await main.call("DELETE", "sessions/session-1", undefined, 204);
+  await main.run.stop();
+  writeFileSync(file, before); // The credential deletion reached disk, the rental write didn't.
+  await main.restart();
+  await member.restart();
+  for (const box of [main, member]) await until(async () => !await box.sandbox(), "old rows forgotten");
+});
+
+test("a member away through sign-out follows a new main", {timeout:80000}, async t => {
+  const { main, member, third, buy, leases } = await setup(t, { handover:true });
+  await buy();
+  const setupId = (await main.ask("GET","kuvo/setup")).json.setup;
+  await third.run.stop();
+  await main.call("DELETE", "sessions/session-1", undefined, 204);
+  await main.run.stop();
+  leases.advance(125000);
+  for (const box of [member, third]) writeFileSync(path.join(box.box.home,"run/test-setup-clock.json"), JSON.stringify({offset:125000}));
+  await until(() => leases.leaseFor(setupId)?.holder === member.key, "new main", 30000);
+  await third.restart();
+  await until(async () => !await third.sandbox(), "the new main confirms sign-out", 20000);
+});
+
+test("a beta recovering while main is away keeps serving a current member", {skip:!previous,timeout:120000}, async t => {
+  const { main, member, third, buy } = await setup(t, { pollingMember:previous });
+  const sub = await buy();
+  await main.run.stop();
+  const { challengeId } = await member.call("POST","signin/start",{email:"test@example.invalid"},202);
+  const { sessionId } = await member.call("POST","signin/verify",{challengeId,code:"ABCD1234"});
+  assert.equal(sessionId, "session-2");
+  await member.call("POST","subscriptions/" + sub + "/cancel",{});
+  await until(async () => (await third.sandbox())?.status === "scheduled_cancel", "the beta holds the account", 80000);
+  await main.restart();
+  await until(async () => (await main.sandbox())?.status === "scheduled_cancel", "the beta still holds the account", 20000);
+});
+
+test("a replacement gets the held place after the first invitation expires", { timeout:60000 }, async t => {
+  const sandbox = await rentedSandbox(t);
+  const { computer } = await bench(t);
+  const box = await computer("Studio", undefined, () => ({...sandbox.mainEnv, KUVO_TEST_INVITATIONS:"0"}));
+  const guest = await computer("Replacement", undefined, () => sandbox.guestEnv, {canonical:true});
+  const main = box.connect(await box.start().ready());
+  await sandbox.rent(main);
+  sandbox.rental.key = Buffer.alloc(32, 9).toString("base64url");
+  await until(() => sandbox.rental.bound, "first offer", 18000);
+  sandbox.rental.bound = undefined;
+  const joining = guest.command(["install","--rental-join"]);
+  await until(() => sandbox.rental.claims, "replacement claim");
+  const requests = sandbox.service.requests;
+  const after = requests.length;
+  await until(() => requests.slice(after).some(r => r.route === "GET /v1/rentals/sbx_fixture"), "retry while occupied");
+  assert.equal(sandbox.rental.bound, undefined);
+  const dir = path.join(box.home, "run/account");
+  const file = path.join(dir, readdirSync(dir).find(name => name.endsWith(".enrolled.json")));
+  const places = JSON.parse(readFileSync(file,"utf8"));
+  places.checkouts[0].places[0].until = Date.now()-1;
+  writeFileSync(file, JSON.stringify(places));
+  const joined = await joining;
+  assert.equal(joined.code, 0, joined.log);
+  await until(() => sandbox.rental.joined, "replacement joined");
+});
