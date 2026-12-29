@@ -161,6 +161,31 @@ fn its_settings<'a>(cx: &'a mut TestAppContext, two: &TwoComputers) -> (Entity<B
     (page, cx)
 }
 
+/// The app loses A during an update. Its first Computers and group chat
+/// answers come from disk before the account can answer again.
+#[test]
+fn a_sleeping_sandbox_stays_asleep_through_an_update_here() {
+    let two = TwoComputers::with_sandbox();
+    two.sleep(); // Stop B and confirm its sleep with the account.
+    let before = two.starts();
+    let app = two.app();
+    let sandbox = || app.computers().unwrap().into_iter().find(|row| row.key == two.b.key).unwrap().sandbox.unwrap();
+    let status = sandbox().bot_status.unwrap();
+    assert!(status.asleep);
+    two.stop_box("A");
+    assert!(app.computers().is_err());
+    let first = two.command("A", "box.start", json!([]), WAIT);
+    assert_eq!(first, json!({"asleep":true, "words":status.words}));
+    let after = sandbox();
+    assert!(after.standby.is_some());
+    assert_eq!(after.bot_status, Some(status.clone()));
+    let guest = app.group_chats().unwrap().computers.into_iter().find(|row| row.key == two.b.key).unwrap();
+    assert_eq!(guest.notice, Some(status.words));
+    assert_eq!(two.starts(), before);
+    two.start_sandbox();
+    assert!(sandbox().bot_status.is_none());
+}
+
 /// What A's box holds for the bot's computer.
 fn held(two: &TwoComputers) -> Option<Value> {
     two.app().bots_said().ok()?.held.into_iter().find(|held| held.bot == BOT)?.change.map(Value::Object)

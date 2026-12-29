@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- A sleeping sandbox’s bots keep their color and say “Asleep” while Kuvo updates.
 - The line under a chat has a new look: a few calm words with a soft light over them, closer to the last message. Point at it to see why the agent works and for how long.
 - In a group chat the line says who works: “Ren is reading files”, or “Ren and Wren are working” with their faces.
 - A bot's face in its chat acts what happens: it nods as your message lands, tilts its head when it needs you, shakes it when several steps in a row fail, smiles when it's done and listens as you write. Point at it and it looks back. With Reduce Motion it stays still.

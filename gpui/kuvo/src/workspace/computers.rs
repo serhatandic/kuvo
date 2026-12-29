@@ -562,10 +562,13 @@ impl Workspace {
         let turned = self.computers_reachability != reachability;
         self.computers_reachability = reachability;
         let mut computers = areas::reading(read, &self.computers);
-        // Keep the list on a failed read, but don't replay a past sleep or wake.
+        // A failed read ends our view of a wake in progress. It says nothing
+        // about a sandbox the last Computers answer confirmed was asleep.
         if reachability != Reachability::Reached && let Reading::Ready(rows) = &mut computers {
             for sandbox in rows.iter_mut().filter_map(|row| row.sandbox.as_mut()) {
-                sandbox.bot_status = None;
+                if sandbox.bot_status.as_ref().is_some_and(|status| !status.asleep) {
+                    sandbox.bot_status = None;
+                }
             }
         }
         if self.computers != computers {
