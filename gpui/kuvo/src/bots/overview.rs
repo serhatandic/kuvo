@@ -193,8 +193,6 @@ impl BotsView {
             // (Its move says it already.)
             Reach::Waking if self.owner().is_some_and(|owner| self.waking_to_move.contains(&owner.id)) => None,
             Reach::Waking => Some(format!("Waking {}…", computer_name(&self.owner()?.computer))),
-            // (What its Settings change waits here for it, so it isn't woken for that.)
-            Reach::Asleep if here && self.overview.tab != Tab::Settings => Some(format!("Saving a change wakes {}", computer_name(&self.owner()?.computer))),
             Reach::Updating | Reach::Away if here => Some(format!("Read only until {} is back", computer_name(&self.owner()?.computer))),
             _ => None,
         }

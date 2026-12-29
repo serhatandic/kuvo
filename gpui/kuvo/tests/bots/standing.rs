@@ -85,7 +85,7 @@ fn saving_a_note_wakes_a_sleeping_computer_and_goes_there_once(cx: &mut TestAppC
     let local = StandIn::at(Replies::Never, NOW);
     let (owner, workspace, page, cx) = editing_asleep(cx, &local);
     // Reading it wakes nothing.
-    assert!(shown(cx, "bot-lives-devbox, asleep") && shown(cx, "bot-standing-Saving a change wakes devbox"));
+    assert!(shown(cx, "bot-lives-devbox, asleep") && !shown(cx, "bot-standing-Saving a change wakes devbox"));
     for tab in TABS {
         click(cx, &format!("bot-tab-{tab}"));
         assert!(!shown(cx, "page-failed") && !shown(cx, "page-away") && !shown(cx, "page-loading"), "{tab}");
@@ -126,7 +126,7 @@ fn a_computer_that_doesnt_wake_leaves_the_words_to_save_again(cx: &mut TestAppCo
     pass(cx, 300);
     assert_eq!(local.seen_at("POST", CONNECT).len(), 1, "it isn't asked for again by itself");
     assert!(owner.seen_at("PUT", NOTES).is_empty());
-    assert!(shown(cx, "bot-memory-lost") && shown(cx, "bot-standing-Saving a change wakes devbox"));
+    assert!(shown(cx, "bot-memory-lost") && !shown(cx, "bot-standing-Saving a change wakes devbox"));
     assert_eq!(page.read_with(cx, |page, cx| page.note_words(cx)).as_deref(), Some("Ship on Monday."));
 
     // Again, and this time it does.
