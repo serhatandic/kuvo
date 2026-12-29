@@ -88,7 +88,7 @@ impl Workspace {
         let composer = self.composer_on(session, client.clone(), computer.clone(), window, cx);
         // Only the composer on screen asks again for what the box couldn't say.
         self.show_composer(Some(&composer), cx);
-        let view = self.conversation_view(session, client, computer.as_deref(), composer, window, cx);
+        let view = self.conversation_view(session, client, computer.as_deref(), composer, !self.restoring_now, window, cx);
         self.moved_session = None;
         self._open_reading = Some(self.follow_reading(&view, session, cx));
         window.focus(&view.focus_handle(cx), cx);
@@ -100,7 +100,9 @@ impl Workspace {
     }
 
     /// `session`'s conversation, read from `computer` (none: this one), wired to this window.
-    fn conversation_view(&mut self, session: &str, client: BoxClient, computer: Option<&str>, composer: Entity<Composer>, window: &mut Window, cx: &mut Context<Self>) -> Entity<ConversationView> {
+    /// `by_user`: not where the window opens again where it was, or follows one that moved: only
+    /// what the user opens wakes its computer.
+    fn conversation_view(&mut self, session: &str, client: BoxClient, computer: Option<&str>, composer: Entity<Composer>, by_user: bool, window: &mut Window, cx: &mut Context<Self>) -> Entity<ConversationView> {
         let live = self.live;
         let view = cx.new(|cx| ConversationView::new(client, &self.client, computer, session.to_owned(), composer, live, cx));
         // (Not a bot's own, as far as the box has said yet: a bot's opens in Bots, above.)
@@ -118,6 +120,9 @@ impl Workspace {
             view.set_rentals(rentals, cx);
             view.set_bring_back(bring_back);
             view.set_moves(moves, cx);
+            if by_user {
+                view.opened_by_user(cx);
+            }
         });
         view
     }
@@ -137,7 +142,7 @@ impl Workspace {
         }
         let Some(client) = self.client_for(&session) else { return };
         let composer = self.composer_on(&session, client.clone(), computer.clone(), window, cx);
-        let view = self.conversation_view(&session, client, computer.as_deref(), composer, window, cx);
+        let view = self.conversation_view(&session, client, computer.as_deref(), composer, false, window, cx);
         before.update(cx, |view, _| view.stay_as_shown());
         let came = cx.observe_in(&view, window, |this, view, window, cx| this.moved_session_came(&view, window, cx));
         self.moved_session = Some((view.clone(), came));
@@ -189,9 +194,16 @@ impl Workspace {
             return;
         }
         let Some(client) = self.client_for(session) else { return };
+        // (Asleep, it isn't woken for it: this computer's box counts it, and takes it along later.)
+        let later = told.0.clone().filter(|_| client.asleep());
+        let client = match &later {
+            Some(_) if !self.keeps_reads() => return,
+            Some(_) => self.client.clone(),
+            None => client,
+        };
         self.read_told = Some(told.clone());
         let id = told.1.clone();
-        let read = move || client.read_session(&id);
+        let read = move || later.as_deref().map_or_else(|| client.read_session(&id), |on| client.read_session_later(&id, on));
         let done = move |this: &mut Self, answer: kuvo_box::Result<bool>, _: &mut Context<Self>| {
             if answer.is_err() && this.read_told.as_ref() == Some(&told) {
                 this.read_told = None;

@@ -490,7 +490,7 @@ impl ComputersView {
     fn cancels(&self, computer: &Computer) -> Option<HeadAction> {
         let sandbox = computer.sandbox.as_ref().filter(|sandbox| sandbox.banner.is_none())?;
         let cancel = sandbox.cancel.clone().filter(|_| sandbox.subscription_id.is_some())?;
-        let confirm = Confirm { title: cancel.title, message: cancel.message, label: cancel.label.clone(), named: None };
+        let confirm = Confirm { title: cancel.title, message: cancel.message, label: cancel.label.clone(), named: None, kept: false };
         let cancelling = self.busy.contains_key(&(sandbox.id.clone(), What::CancelSandbox.row()));
         let act = (!cancelling).then_some(Manage { what: What::CancelSandbox, key: sandbox.id.clone(), confirm: Some(confirm), does: None });
         Some(HeadAction { id: What::CancelSandbox.row(), label: format!("{}…", cancel.label), why: None, removes: true, act })
@@ -1585,6 +1585,12 @@ pub fn system_icon(computer: &Computer) -> IconName {
         "windows" => IconName::Windows,
         _ => IconName::Computer,
     }
+}
+
+/// The icon of the computer `key` beside its name, where only that is known (none: this one's): a
+/// cloud for a rented sandbox, else a monitor.
+pub(crate) fn icon_of(client: &BoxClient, key: Option<&str>) -> IconName {
+    if key.is_some_and(|key| client.rented(key)) { IconName::Cloud } else { IconName::Computer }
 }
 
 /// What's said of a computer whose Kuvo is older than this app: its title and what follows, as the

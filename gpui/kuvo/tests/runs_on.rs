@@ -108,26 +108,59 @@ fn an_away_computer_says_when_it_was_seen_and_cant_be_picked(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn a_computer_asleep_on_standby_is_picked_and_what_it_offers_is_read_once_its_box_wakes_it(cx: &mut TestAppContext) {
+fn a_computer_asleep_on_standby_is_picked_without_waking_it_and_wakes_for_what_starts_there(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     stand_in.set_startable("key_devbox", json!([]));
-    // A rented computer asleep on standby: listed, not away, and not reached by this window yet.
+    // A rented computer asleep on standby: listed, not away, and nothing on it answers.
     stand_in.peer_asleep("key_devbox");
     let (workspace, cx) = open(cx, stand_in.clone());
     click(cx, "runs-on-chip");
     click(cx, "menu-item-devbox");
-    assert_eq!(runs_on(&workspace, cx).as_deref(), Some("key_devbox"), "it's picked though this window doesn't reach it yet");
-    // Its box woke it for the projects it was asked for there: what it offers is read there now.
-    assert!(!stand_in.seen_at("GET", "kuvo/projects/startable").is_empty(), "this computer's box was asked, and woke it");
-    assert!(!devbox.seen_at("GET", "kuvo/models/offered").is_empty(), "its models are read on devbox once it's awake");
+    assert_eq!(runs_on(&workspace, cx).as_deref(), Some("key_devbox"), "it's picked though it sleeps");
+    assert!(!stand_in.seen_at("GET", "kuvo/projects/startable").is_empty(), "this computer's box says its projects");
+    assert_eq!(stand_in.wakes_asked("key_devbox"), 0, "picking it is looking");
     assert!(shown(cx, "model-chip"));
 
     let here_before = stand_in.seen_at("POST", "kuvo/sessions").len();
     write(&workspace, cx, "Look at the deploy logs");
+    assert_eq!(stand_in.wakes_asked("key_devbox"), 1);
     assert_eq!(devbox.seen_at("POST", "kuvo/sessions").len(), 1, "started on devbox's box");
     assert_eq!(stand_in.seen_at("POST", "kuvo/sessions").len(), here_before, "nothing started on this computer");
+}
+
+/// Its models were never read here: opening the list asks it for them, on one wake.
+#[gpui::test]
+fn opening_the_models_of_a_sleeping_computer_wakes_it_for_them(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    stand_in.set_startable("key_devbox", json!([]));
+    stand_in.peer_asleep("key_devbox");
+    stand_in.hold_wakes();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    assert_eq!(stand_in.wakes_asked("key_devbox"), 0);
+    let says = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| {
+        let composer = workspace.landing().read(cx);
+        (composer.open_picker_notice(cx), composer.open_picker_models(cx).len())
+    });
+    click(cx, "model-chip");
+    assert_eq!(says(cx), (Some("Waking devbox…".to_owned()), 0));
+    stand_in.fail_wake("key_devbox", "Couldn’t wake devbox.");
+    cx.run_until_parked();
+    assert_eq!(says(cx), (Some("Couldn’t wake devbox.".to_owned()), 0));
+    assert_eq!(stand_in.wakes_asked("key_devbox"), 1);
+
+    click(cx, "model-picker-again");
+    assert_eq!(stand_in.wakes_asked("key_devbox"), 2);
+    assert_eq!(says(cx), (Some("Waking devbox…".to_owned()), 0));
+    assert!(!shown(cx, "model-picker-again"));
+    stand_in.finish_wake("key_devbox");
+    cx.run_until_parked();
+    let (notice, models) = says(cx);
+    assert!(notice.is_none() && models > 0, "{notice:?} {models}");
 }
 
 #[gpui::test]

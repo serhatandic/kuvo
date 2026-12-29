@@ -625,7 +625,7 @@ fn a_sleeping_sandbox_result_opens_before_the_window_reaches_it(cx: &mut TestApp
     })]);
     let (workspace, cx) = open(cx, stand_in.clone());
     search(cx, "totals");
-    assert!(stand_in.peer_box("key_devbox").is_none());
+    assert_eq!(stand_in.wakes_asked("key_devbox"), 0, "finding it there wakes nothing");
     click(cx, "search-said/ses_standby");
     assert!(!shown(cx, "search-problem"));
     assert_eq!(opened(&workspace, cx).as_deref(), Some("ses_standby"));

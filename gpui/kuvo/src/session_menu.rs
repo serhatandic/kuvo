@@ -14,7 +14,8 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    ParentElement, Render, Styled, Subscription, Task, WeakEntity, Window, actions, div, px,
+    ParentElement, Render, Styled, Subscription, Task, WeakEntity, Window, actions, div,
+    px,
 };
 use kuvo_box::accounts::Confirm;
 use kuvo_box::session_actions::Actions;
@@ -43,9 +44,21 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// Who says what a row's menu offers: its own computer, or this one's box for one that sleeps
+/// (`from`: that computer), which isn't woken for a menu.
+pub(crate) struct Offers {
+    pub client: BoxClient,
+    pub from: Option<String>,
+}
+
 /// What `of`, a session or a group chat, offers now.
-pub(crate) fn read_actions(client: &BoxClient, of: &str) -> kuvo_box::Result<Actions> {
-    group_chats::reference(of).map_or_else(|| client.session_actions(of), |chat| client.group_chat_actions(&chat))
+pub(crate) fn read_actions(offers: &Offers, of: &str) -> kuvo_box::Result<Actions> {
+    let client = &offers.client;
+    match (group_chats::reference(of), &offers.from) {
+        (Some(chat), _) => client.group_chat_actions(&chat),
+        (None, Some(from)) => client.session_actions_from(of, from),
+        (None, None) => client.session_actions(of),
+    }
 }
 
 fn rename(client: &BoxClient, of: &str, name: &str) -> kuvo_box::Result<()> {
@@ -150,6 +163,10 @@ pub struct SessionMenu {
     pub(crate) title_crowded: bool,
     pub active_popover: Option<ActivePopover>,
     pub action_error: Option<ActionError>,
+    /// Those being deleted once their computer is up: never asked twice.
+    pub(crate) deleting: std::collections::HashSet<String>,
+    /// What each row says while its computer is woken for what was picked in its menu.
+    pub(crate) waking: HashMap<String, String>,
     /// A newer shortcut supersedes the lookup, never an action already sent.
     pub(crate) shortcut_read: Option<Task<()>>,
     pub action_tasks: Vec<Task<()>>,
@@ -318,7 +335,7 @@ pub fn build_menu_items(
             items.push(MenuItem::Separator);
             lined = true;
         }
-        let asks = action.confirm.is_some() || action.id == "rename";
+        let asks = action.confirm.is_some() || matches!(action.id.as_str(), "rename" | "delete");
         let label = if asks {
             format!("{}…", action.label)
         } else {
@@ -434,7 +451,7 @@ pub(crate) fn menu_from_actions(
 /// Loads the computer's actions in place while the menu is open.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_actions_menu(
-    client: BoxClient,
+    offers: Offers,
     session_id: String,
     anchor: PopoverAnchor,
     workspace: WeakEntity<Workspace>,
@@ -455,7 +472,7 @@ pub(crate) fn open_actions_menu(
             let session = session_id.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { read_actions(&client, &session) })
+                .spawn(async move { read_actions(&offers, &session) })
                 .await;
             if let Ok(actions) = &result {
                 let actions = actions.clone();
@@ -618,7 +635,7 @@ impl RenamePopover {
         let session = self.session.clone();
         let client = self.client.clone();
         let return_to = self.return_to.clone();
-        if !self.live {
+        if !self.live && !client.asleep() {
             let target = restore_focus.then_some(return_to).flatten();
             match rename(&client, &session, &next) {
                 Ok(()) => {
@@ -642,10 +659,10 @@ impl RenamePopover {
         let window_handle: AnyWindowHandle = window.window_handle();
         let workspace = self.workspace.clone();
         self._task = Some(cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move { rename(&client, &session, &next) })
-                .await;
+            let result = match client.wake().await {
+                Ok(()) => cx.background_executor().spawn(async move { rename(&client, &session, &next) }).await,
+                Err(error) => Err(error),
+            };
             match result {
                 Ok(_) => {
                     if let Some(target) = restore_focus_flag.get().then_some(return_to).flatten() {
@@ -717,7 +734,7 @@ impl Render for RenamePopover {
                             .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                     )
                     .child(
-                        Button::new("rename-go", "Rename")
+                        Button::new("rename-go", crate::waking::words(&self.client).filter(|_| self.submitting).unwrap_or_else(|| "Rename".into()))
                             .primary()
                             .size(ButtonSize::Small)
                             .loading(self.submitting)
@@ -727,15 +744,37 @@ impl Render for RenamePopover {
     }
 }
 
+/// How deleting one on a computer that slept ended.
+pub(crate) enum Ended {
+    Deleted,
+    /// It asks something else than what was confirmed: nothing is deleted yet.
+    Asks(Confirm),
+    Failed(String),
+}
+
+/// What deleting `session` comes to now, as its own computer says it.
+fn live_confirm(client: BoxClient, session: &str) -> Result<Confirm, String> {
+    let said = read_actions(&Offers { client, from: None }, session).map_err(|error| error.to_string())?;
+    if let Some(held) = said.held {
+        return Err(held);
+    }
+    said.actions.into_iter().find(|action| action.id == "delete").and_then(|action| action.confirm)
+        .ok_or_else(|| kuvo_box::Error::BadAnswer("Kuvo didn’t say what deleting comes to.".into()).to_string())
+}
+
 /// Small popover under a row (or the title bar's "•••") confirming deletion in the box's words.
 pub struct ConfirmDeletePopover {
     session: String,
+    /// The session's title, for what's said of it once this is closed.
+    name: String,
     confirm: Confirm,
     client: BoxClient,
     live: bool,
     focus: FocusHandle,
     error: Option<String>,
     deleting: bool,
+    /// Confirmed while its computer slept, and nothing sent to it yet: Cancel calls it off.
+    waits: Option<Rc<Cell<bool>>>,
     restore_focus: Rc<Cell<bool>>,
     return_to: Option<FocusHandle>,
     workspace: WeakEntity<Workspace>,
@@ -751,6 +790,7 @@ impl Focusable for ConfirmDeletePopover {
 impl ConfirmDeletePopover {
     pub fn new(
         target: PopoverTarget,
+        name: String,
         confirm: Confirm,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -760,12 +800,14 @@ impl ConfirmDeletePopover {
         window.defer(cx, move |window, cx| window.focus(&popover_focus, cx));
         Self {
             session: target.session,
+            name,
             confirm,
             client: target.client,
             live: target.live,
             focus,
             error: None,
             deleting: false,
+            waits: None,
             restore_focus: Rc::new(Cell::new(true)),
             return_to: target.return_to,
             workspace: target.workspace,
@@ -777,28 +819,48 @@ impl ConfirmDeletePopover {
         self.error.as_deref()
     }
 
-    fn cancel(&mut self, restore_focus: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !restore_focus {
-            self.restore_focus.set(false);
+    /// Cancel or Escape: while its computer is being woken, nothing is deleted.
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.waits.take() {
+            Some(called_off) => {
+                called_off.set(true);
+                let session = self.session.clone();
+                self.workspace.update(cx, |workspace, _| workspace.session_menu_mut().deleting.remove(&session)).ok();
+            }
+            None if self.deleting => return,
+            None => {}
         }
-        if self.deleting {
-            return;
-        }
-        let return_to = restore_focus.then(|| self.return_to.clone()).flatten();
+        let return_to = self.return_to.clone();
         self.workspace
-            .update(cx, |workspace, cx| {
-                if let Some(target) = return_to {
-                    workspace.close_session_popover(Some(target), window, cx);
-                } else {
-                    workspace.close_session_popover_no_focus(cx);
-                }
+            .update(cx, |workspace, cx| match return_to {
+                Some(target) => workspace.close_session_popover(Some(target), window, cx),
+                None => workspace.close_session_popover_no_focus(cx),
             })
             .ok();
     }
 
-    fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A press outside: it closes. One confirmed while its computer slept goes on, and its row says
+    /// so meanwhile.
+    fn put_away(&mut self, cx: &mut Context<Self>) {
+        self.restore_focus.set(false);
+        if self.deleting && self.waits.is_none() {
+            return;
+        }
+        let waking = self.deleting.then(|| crate::waking::words(&self.client)).flatten().map(|words| (self.session.clone(), words));
+        self.workspace
+            .update(cx, |workspace, cx| {
+                workspace.session_menu_mut().waking.extend(waking);
+                workspace.close_session_popover_no_focus(cx);
+            })
+            .ok();
+    }
+
+    pub fn confirm_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.deleting {
             return;
+        }
+        if self.confirm.kept || self.client.asleep() {
+            return self.delete_once_up(window, cx);
         }
         let session = self.session.clone();
         let client = self.client.clone();
@@ -852,23 +914,87 @@ impl ConfirmDeletePopover {
             }
         }));
     }
+
+    /// Confirmed from what's kept here: its computer is woken, says itself what deleting comes to,
+    /// and where that's what was confirmed it's deleted, once. Anything else (it may hold the only
+    /// copy of its files) is asked first.
+    fn delete_once_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let called_off = Rc::new(Cell::new(false));
+        self.deleting = true;
+        self.waits = Some(called_off.clone());
+        self.error = None;
+        self.restore_focus.set(true);
+        let (client, session, name, confirmed) = (self.client.clone(), self.session.clone(), self.name.clone(), self.confirm.message.clone());
+        let (workspace, return_to, restore_focus) = (self.workspace.clone(), self.return_to.clone(), self.restore_focus.clone());
+        workspace.update(cx, |workspace, _| workspace.session_menu_mut().deleting.insert(session.clone())).ok();
+        cx.notify();
+        let window_handle: AnyWindowHandle = window.window_handle();
+        // (Not this popover's to drop: closed, it goes on.)
+        cx.spawn(async move |this, cx| {
+            let live = match client.wake().await {
+                Ok(()) => {
+                    let (client, session) = (client.clone(), session.clone());
+                    cx.background_executor().spawn(async move { live_confirm(client, &session) }).await
+                }
+                Err(error) => Err(error.to_string()),
+            };
+            if called_off.get() {
+                return;
+            }
+            let ended = match live {
+                Err(why) => Ended::Failed(why),
+                Ok(live) if live.message != confirmed => Ended::Asks(live),
+                Ok(live) => {
+                    this.update(cx, |this, cx| {
+                        this.waits = None;
+                        cx.notify();
+                    })
+                    .ok();
+                    let session = session.clone();
+                    match cx.background_executor().spawn(async move { delete(&client, &session, live.named.as_deref()) }).await {
+                        Ok(()) => Ended::Deleted,
+                        Err(error) => Ended::Failed(error.to_string()),
+                    }
+                }
+            };
+            let return_to = return_to.filter(|_| restore_focus.get());
+            let _ = window_handle.update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.deletion_ended(&session, &name, &this, ended, return_to, window, cx)).ok();
+            });
+        })
+        .detach();
+    }
+
+    /// Not deleted: what its computer asks, or why.
+    pub(crate) fn take(&mut self, ended: Ended, cx: &mut Context<Self>) {
+        self.deleting = false;
+        self.waits = None;
+        match ended {
+            Ended::Asks(confirm) => self.confirm = confirm,
+            Ended::Failed(why) => self.error = Some(why),
+            Ended::Deleted => {}
+        }
+        cx.notify();
+    }
 }
 
 impl Render for ConfirmDeletePopover {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let c = &theme.colors;
+        let busy = self.deleting;
+        let label = if self.error.is_some() { "Try Again".to_owned() } else { self.confirm.label.clone() };
         div()
             .id("confirm-delete-popover")
             .debug_selector(|| "confirm-delete-popover".into())
             .track_focus(&self.focus)
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.cancel(false, window, cx)))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.put_away(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
-                    this.cancel(true, window, cx);
+                    this.cancel(window, cx);
                 }
             }))
             .w(px(300.))
@@ -884,7 +1010,7 @@ impl Render for ConfirmDeletePopover {
                     .text_color(c.text)
                     .child(self.confirm.title.clone()),
             )
-            .children((!self.confirm.message.is_empty()).then(|| {
+            .child(
                 div()
                     .debug_selector(|| "delete-confirm-message".into())
                     .flex()
@@ -892,8 +1018,8 @@ impl Render for ConfirmDeletePopover {
                     .gap(space::S2)
                     .text_ui(TypeSize::Small)
                     .text_color(c.text_muted)
-                    .children(self.confirm.message.split("\n\n").map(|part| div().child(part.to_owned())))
-            }))
+                    .children(self.confirm.message.split("\n\n").map(|part| div().child(part.to_owned()))),
+            )
             .children(self.error.as_ref().map(|error| kuvo_ui::Notice::said("delete-error", kuvo_ui::Tone::Error, error.clone())))
             .child(
                 div()
@@ -904,14 +1030,14 @@ impl Render for ConfirmDeletePopover {
                     .child(
                         Button::new("delete-cancel", "Cancel")
                             .size(ButtonSize::Small)
-                            .disabled(self.deleting)
-                            .on_click(cx.listener(|this, _, window, cx| this.cancel(true, window, cx))),
+                            .disabled(self.deleting && self.waits.is_none())
+                            .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
                     )
                     .child(
-                        Button::new("delete-go", self.confirm.label.clone())
+                        Button::new("delete-go", crate::waking::words(&self.client).filter(|_| busy).unwrap_or(label))
                             .destructive()
                             .size(ButtonSize::Small)
-                            .loading(self.deleting)
+                            .loading(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.confirm_delete(window, cx))),
                     ),
             )

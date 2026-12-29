@@ -7,12 +7,13 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::BoxClient;
-use kuvo_box::moves::{Beside, Moving, Stays, Target};
+use kuvo_box::moves::{Beside, Companions, Moving, Stays, Target, TheirFiles};
 use kuvo_box::project_place::Landing;
+use kuvo_protocol::bot_words::take_sessions;
 use kuvo_ui::menu::Tooltip;
 use kuvo_ui::small::{Checkbox, spinner};
 use kuvo_ui::theme::space;
-use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconName, IconSize, Meter, Notice, Said, StyledType as _, Tone, TypeSize};
+use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconSize, Meter, Notice, Said, StyledType as _, Tone, TypeSize};
 
 use crate::moves::{Choice, MovesView, Notice as Ended};
 use crate::project_place::ProjectPlace;
@@ -53,7 +54,7 @@ impl Shown<'_> {
         } else if let Some(ended) = ended.filter(|ended| !matches!(ended, Ended::Done { .. })) {
             ending(self.moves, target, ended, view.is_retrying(), cx)
         } else if let Some((choice, slow)) = view.checking(target) {
-            let check = Check { slow, canceling: view.is_canceling(target), words: view.moving(target).and_then(|moving| moving.progress.clone()) };
+            let check = Check { slow, canceling: view.is_canceling(target), words: view.moving(target).and_then(|moving| moving.progress.clone()).or_else(|| view.waking_words(target).map(str::to_owned)) };
             if choice.asks() { question(self.moves, target, choice, Some(check), cx) } else { checking(self.moves, target, choice, check, cx) }
         } else if let Some(moving) = view.trip_under_way(target) {
             under_way(self.moves, target, moving, view.is_canceling(target), self.client, cx)
@@ -159,7 +160,7 @@ fn question(moves: &Entity<MovesView>, target: &Target, choice: &Choice, check: 
     let mut notice = Notice::inline("trip-ask", Tone::Info, title).callout().wraps().detail(detail);
     notice = match check {
         Some(_) => notice.leading(spinner("trip-checking", IconSize::Nav, cx.theme().colors.text_muted)),
-        None => notice.icon(IconName::Computer),
+        None => notice.icon(crate::computers::icon_of(moves.read(cx).nearest(), Some(&place.key))),
     };
     if let Some(boxes) = boxes(moves, target, choice, check.is_some(), cx) {
         notice = notice.below(boxes);
@@ -198,6 +199,72 @@ fn boxes(moves: &Entity<MovesView>, target: &Target, choice: &Choice, fixed: boo
         boxes = boxes.child(div().w_full().min_w_0().flex().flex_col().gap(px(1.)).child(check).children(all));
     }
     Some(boxes.into_any_element())
+}
+
+/// A bot's sessions, in its own confirm: one box for those that can go, counted out of them all,
+/// with what can't go and why under it, and one box for their settings files once it's ticked.
+pub(crate) fn companions(moves: &Entity<MovesView>, choice: &Choice, fixed: bool, cx: &App) -> Option<AnyElement> {
+    let muted = cx.theme().colors.text_muted;
+    let line = |id: &'static str, words: String| div().debug_selector(move || id.into()).w_full().min_w_0().text_ui(TypeSize::Small).text_color(muted).child(words);
+    let changed = choice.ticks.changed;
+    let Some(all) = choice.companions() else {
+        return changed.then(|| line("move-sessions-changed", "Its sessions changed. There are none to take now.".into()).into_any_element());
+    };
+    let any = all.can_go() > 0;
+    let on = choice.ticks.sessions && any;
+    let tick = |id: &'static str, on: bool, change: fn(&mut crate::moves::Ticks, bool)| {
+        let (moves, target) = (moves.clone(), choice.target().clone());
+        Checkbox::new(id, on).disabled(fixed || !any).on_change(move |on, _, cx| moves.update(cx, |moves, cx| moves.tick(&target, |ticks| change(ticks, on), cx)))
+    };
+    let under = |id: &'static str| div().debug_selector(move || id.into()).w_full().min_w_0().pl(UNDER_LABEL).flex().flex_col().text_ui(TypeSize::Small).text_color(muted);
+    let sessions = tick("move-sessions", on, |ticks, on| ticks.sessions = on).label(take_sessions(all.count, all.staying_count));
+    let stays = (all.staying_count > 0).then(|| {
+        let (shown, rest) = staying(all);
+        // (Each why in full where it's cut.)
+        let row = |at: usize, words: String| {
+            let whole = SharedString::from(words.clone());
+            div().id(("move-staying", at)).w_full().min_w_0().line_clamp(2).child(words).tooltip(move |_, cx| Tooltip::label(whole.clone()).build(cx))
+        };
+        under("move-staying").children(shown.into_iter().enumerate().map(|(at, words)| row(at, words))).children(rest.map(|rest| div().child(rest)))
+    });
+    let mut boxes = div().flex().flex_col().gap(space::S2)
+        .children(changed.then(|| line("move-sessions-changed", "Its sessions changed. Look again before it moves.".into())))
+        .child(div().w_full().min_w_0().flex().flex_col().gap(px(1.)).child(sessions).children(stays));
+    if on && !all.settings.is_empty() {
+        let (label, names) = their_files(&all.settings);
+        let check = tick("move-settings", choice.ticks.env, |ticks, on| ticks.env = on).label(format!("Also copy {label}"));
+        let names = names.map(|names| under("move-settings-names").child(names));
+        boxes = boxes.child(div().w_full().min_w_0().flex().flex_col().gap(px(1.)).child(check).children(names));
+    }
+    Some(boxes.into_any_element())
+}
+
+/// `“Invoices” stays. A command is running.`, a line each, and how many more.
+fn staying(all: &Companions) -> (Vec<String>, Option<String>) {
+    // (One more line would only say "and 1 more".)
+    let shown = if all.staying_count <= NAMES + 1 { all.staying.len() } else { NAMES.min(all.staying.len()) };
+    let rest = all.staying_count.saturating_sub(shown);
+    let lines = all.staying[..shown].iter().map(|one| format!("“{}” stays. {}", one.title, one.why)).collect();
+    let rest = match (rest, shown) {
+        (0, _) => None,
+        (1, 0) => Some("1 stays.".into()),
+        (rest, 0) => Some(format!("{rest} stay.")),
+        (1, _) => Some("1 more stays.".into()),
+        (rest, _) => Some(format!("{rest} more stay.")),
+    };
+    (lines, rest)
+}
+
+/// `.env`, `.env from 2 sessions`, or how many there are and, apart, which: one yes for them all.
+fn their_files(of: &[TheirFiles]) -> (String, Option<String>) {
+    let mut names: Vec<String> = Vec::new();
+    for file in of.iter().flat_map(|of| &of.files) {
+        if !names.contains(file) {
+            names.push(file.clone());
+        }
+    }
+    let (label, all) = env_files(&names);
+    (if of.len() > 1 { format!("{label} from {} sessions", of.len()) } else { label }, all)
 }
 
 /// The session stays: Cancel, or Dismiss once it's said why.
@@ -388,6 +455,30 @@ mod tests {
         assert_eq!(others(&[&dark], "Website", false), "Also take “Dark mode for the settings page”");
         assert_eq!(others(&[&dark, &blog], "Website", false), "Also take the 2 other sessions working in Website");
         assert_eq!(others(&[&dark, &blog], "Website", true), "Also bring the 2 other sessions working in Website");
+    }
+
+    #[test]
+    fn a_bots_sessions_are_one_tick_and_those_that_stay_a_line_each() {
+        let label = take_sessions;
+        assert_eq!((label(1, 0), label(3, 0)), ("Also take its session".to_owned(), "Also take its 3 sessions".to_owned()));
+        assert_eq!((label(3, 1), label(9, 8)), ("Also take 2 of its 3 sessions".to_owned(), "Also take 1 of its 9 sessions".to_owned()), "it counts what goes");
+        assert_eq!((label(1, 1), label(3, 3)), ("Also take its session".to_owned(), "Also take its 3 sessions".to_owned()), "none can: the box can't be ticked");
+        let stay = |named: usize, count: usize| {
+            let staying = (0..named).map(|n| kuvo_box::moves::Staying { id: format!("ses_{n}"), title: format!("Work {n}"), why: "A command is running.".into() }).collect();
+            super::staying(&Companions { count, staying_count: count, staying, ..Default::default() })
+        };
+        assert_eq!(stay(1, 1), (vec!["“Work 0” stays. A command is running.".to_owned()], None));
+        assert_eq!((stay(4, 4).0.len(), stay(4, 4).1), (4, None));
+        assert_eq!((stay(5, 9).0.len(), stay(5, 9).1), (3, Some("6 more stay.".into())));
+        assert_eq!(stay(0, 2), (Vec::new(), Some("2 stay.".into())));
+    }
+
+    #[test]
+    fn a_bots_sessions_settings_files_are_one_yes_that_names_them_all() {
+        let of = |id: &str, files: &[&str]| TheirFiles { id: id.into(), title: id.into(), files: files.iter().map(|file| (*file).to_owned()).collect() };
+        assert_eq!(their_files(&[of("a", &[".env"])]), (".env".into(), None));
+        assert_eq!(their_files(&[of("a", &[".env"]), of("b", &[".env"])]), (".env from 2 sessions".into(), None));
+        assert_eq!(their_files(&[of("a", &[".env", ".env.local"]), of("b", &["api/.env"])]), ("3 settings files from 2 sessions".into(), Some(".env, .env.local, api/.env".into())));
     }
 
     #[test]

@@ -338,6 +338,7 @@ impl QueueView {
                     source_tag: "Work Queue".into(),
                     local_path,
                     read,
+                    wakes: None,
                     loader: Some(loader),
                 }
             })
@@ -358,6 +359,7 @@ impl QueueView {
                     source_tag: "Work Queue".into(),
                     local_path,
                     read,
+                    wakes: None,
                     loader: None,
                 });
                 items.len() - 1

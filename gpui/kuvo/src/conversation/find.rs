@@ -502,15 +502,17 @@ impl ConversationView {
         let current = if count == 0 { 0 } else { count - search.at.min(count - 1) };
         let loaded = matches!(search.answer, Answer::Here { whole: false, .. });
         let cant_show = self.going_failed.is_some() && search.show;
+        // (One that sleeps isn't offline: what isn't kept here can't be searched while it does.)
+        let offline = !self.client.asleep();
         let label = if search.words.is_none() {
             String::new()
         } else if cant_show {
-            if self.away.is_some() || self.problem.is_some() { "Offline".into() } else { "Couldn’t show it".into() }
+            if offline && (self.away.is_some() || self.problem.is_some()) { "Offline".into() } else { "Couldn’t show it".into() }
         } else {
             match &search.answer {
                 Answer::None if !self.read || search.slow => "Searching…".into(),
                 Answer::None => String::new(),
-                Answer::Failed if self.away.is_some() || self.problem.is_some() || self.cached => "Offline".into(),
+                Answer::Failed if offline && (self.away.is_some() || self.problem.is_some() || self.cached) => "Offline".into(),
                 Answer::Failed => "Couldn’t search".into(),
                 _ if count == 0 && loaded => "No matches loaded".into(),
                 _ if count == 0 => "No matches".into(),

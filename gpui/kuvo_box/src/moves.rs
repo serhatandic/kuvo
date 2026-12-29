@@ -128,6 +128,58 @@ pub struct Place {
     /// The session's agent isn't signed in there: that comes first.
     #[serde(default, deserialize_with = "crate::models::lenient")]
     pub needs: Option<crate::models::Needs>,
+    /// The sessions a bot started where it is, which can go there with it (none: it has none, or
+    /// one of the two computers can't take them along yet).
+    #[serde(default, deserialize_with = "crate::models::lenient")]
+    pub companions: Option<Companions>,
+}
+
+/// The sessions a bot can take along, as its computer says them for one place.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Companions {
+    /// How many it has, with those that can't go.
+    pub count: usize,
+    /// This list, sent back to take them: refused once it's another.
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default, rename = "stayingCount")]
+    pub staying_count: usize,
+    /// The first of those that can't go.
+    #[serde(default)]
+    pub staying: Vec<Staying>,
+    /// Those with files Git doesn't keep, which go only with a yes.
+    #[serde(default)]
+    pub settings: Vec<TheirFiles>,
+}
+
+impl Companions {
+    /// How many of them can go.
+    pub fn can_go(&self) -> usize {
+        self.count.saturating_sub(self.staying_count)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Staying {
+    pub id: String,
+    pub title: String,
+    pub why: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TheirFiles {
+    pub id: String,
+    pub title: String,
+    pub files: Vec<String>,
+}
+
+/// What a bot takes along, as the person chose it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Taking {
+    /// The list they were shown ([`Companions::revision`]).
+    pub sessions: String,
+    /// Whose settings files go too, by session.
+    pub settings: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -246,9 +298,28 @@ impl BoxClient {
         ))
     }
 
-    /// Starts the move; `along` for a session in a project, which takes its files too.
-    pub fn begin_move(&self, target: &Target, to: &str, along: Option<&Along>) -> Result<Accepted> {
+    /// The same for something on the computer `from`, which sleeps: said by this box from what it
+    /// keeps, so that computer isn't woken for a look ([`crate::boxes::WAITS_FOR_WORK`]). What it
+    /// would ask first isn't among it: that computer says it once one is picked.
+    pub fn move_places_from(&self, target: &Target, from: &str) -> Result<Places> {
+        self.get(&format!(
+            "kuvo/moves/places?kind={}&id={}&from={}",
+            target.kind.query(),
+            query_value(&target.id),
+            query_value(from)
+        ))
+    }
+
+    /// Starts the move; `along` for a session in a project, which takes its files too, `taking` for a
+    /// bot that takes its sessions.
+    pub fn begin_move(&self, target: &Target, to: &str, along: Option<&Along>, taking: Option<&Taking>) -> Result<Accepted> {
         let mut body = json!({ "kind": target.kind, "id": target.id, "to": to, "receipt": true });
+        if let Some(taking) = taking {
+            body["takeSessions"] = json!(taking.sessions);
+            if !taking.settings.is_empty() {
+                body["takeSettings"] = json!(taking.settings);
+            }
+        }
         if let Some(along) = along {
             body["project"] = true.into();
             body["with"] = json!(along.with);
@@ -330,6 +401,19 @@ mod tests {
             matches!(read(json!({"state":"failed","message":"Lab couldn’t take it."})),
             Receipt::Failed { message, .. } if message == "Lab couldn’t take it.")
         );
+    }
+
+    #[test]
+    fn a_place_says_which_of_a_bots_sessions_can_go() {
+        let read = |companions| {
+            let places: Places = serde_json::from_value(json!({"places":[{"key":"lab","name":"Lab","ok":true,"companions":companions}]})).unwrap();
+            places.places[0].companions.clone()
+        };
+        let said = read(json!({"count":3,"stayingCount":1,"revision":"r1","staying":[{"id":"ses_a","title":"Invoices","why":"A command is running."}],
+            "settings":[{"id":"ses_b","title":"Website","files":[".env"]}]})).unwrap();
+        assert_eq!((said.can_go(), said.staying[0].title.as_str(), said.settings[0].files.as_slice()), (2, "Invoices", &[".env".to_owned()][..]));
+        assert_eq!(read(json!({"count":2,"stayingCount":0,"revision":"r2","staying":[]})).unwrap().can_go(), 2);
+        assert!(read(json!(null)).is_none());
     }
 
     #[test]

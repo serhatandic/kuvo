@@ -266,6 +266,7 @@ fn open_pictures(gallery: &[PathBuf], at: usize, client: &BoxClient, return_focu
                 source_tag: "Attachment".into(),
                 local_path: Some(path.clone()),
                 read: crate::pictures::Read::Reading,
+                wakes: None,
                 loader: Some(Arc::new(move || crate::pictures::read(&load_client, &kuvo_box::pictures::Source::Local(load_path.clone())))),
             }
         })

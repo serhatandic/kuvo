@@ -349,14 +349,14 @@ impl CreateProject {
                 (key, name, row.away)
             })
             .collect();
-        let (this, picked) = (cx.entity().downgrade(), self.on.clone());
+        let (this, picked, home) = (cx.entity().downgrade(), self.on.clone(), self.home.clone());
         move |_, cx| {
-            let (rows, this, picked) = (rows.clone(), this.clone(), picked.clone());
+            let (rows, this, picked, home) = (rows.clone(), this.clone(), picked.clone(), home.clone());
             cx.new(|cx| {
                 let mut menu = Menu::new(cx).width(px(240.)).header("Add folders on");
                 for (key, name, away) in rows {
                     let this = this.clone();
-                    let mut entry = MenuEntry::new(name).icon(IconName::Computer).checked(key == picked).disabled(away);
+                    let mut entry = MenuEntry::new(name).icon(crate::computers::icon_of(&home, key.as_deref())).checked(key == picked).disabled(away);
                     if away {
                         entry = entry.detail("Away");
                     }

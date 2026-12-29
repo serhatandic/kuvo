@@ -332,7 +332,7 @@ fn a_turn_whose_start_isnt_loaded_says_so_over_the_steps_it_has(cx: &mut TestApp
 
     // Because its computer is offline: which, and nothing to press.
     let mut away = shown.clone();
-    away.away = Some(Away { computer: AwayComputer { id: "key_pc".into(), name: "Office PC".into() }, last_seen: None, updating: false, back_at: None, standby: false });
+    away.away = Some(Away { computer: AwayComputer { id: "key_pc".into(), name: "Office PC".into() }, last_seen: None, updating: false, back_at: None, standby: false, missing: false });
     take(&view, away, cx);
     assert!(bounds(cx, "away-steps-did30").is_some());
     assert_eq!(at(cx, "steps-did30").origin, line.origin);

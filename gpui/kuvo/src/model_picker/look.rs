@@ -61,7 +61,9 @@ impl Looking {
     }
 
     fn missed(&mut self, error: &Error, client: &BoxClient, press: Press) {
-        if matches!(error, Error::NotRunning(_) | Error::Unreachable(_)) {
+        if client.asleep() && !kuvo_box::boxes::wake_failed(error) {
+            // (It sleeps, and looking doesn't wake it: what it last said stays. A press does.)
+        } else if matches!(error, Error::NotRunning(_) | Error::Unreachable(_)) {
             self.away = Some(if client.here() { "Kuvo isn’t answering".into() } else { format!("{} is offline", client.describe()).into() });
         } else {
             self.problem = Some((press, kuvo_box::accounts::said(error)));
@@ -229,7 +231,7 @@ impl ModelPicker {
             .detail(said.map(|line| line.words(stands.now).0))
             .keys("⌘R")
             // (In words too: a turning icon alone says nothing where motion is reduced.)
-            .note(if turning { Some("Checking…".to_owned()) } else { stands.note().filter(|_| looking.away.is_none() && looking.problem.is_none()) })
+            .note(if turning { Some(self.client.as_ref().filter(|_| looking.sending.is_some()).and_then(crate::waking::words).unwrap_or_else(|| "Checking…".to_owned())) } else { stands.note().filter(|_| looking.away.is_none() && looking.problem.is_none()) })
             .turning(turning);
         Some(if self.can_look(&stands) { refresh.on_click(cx.listener(|this, _, _, cx| this.look_again(cx))) } else { refresh })
     }

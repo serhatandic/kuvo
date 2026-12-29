@@ -77,6 +77,8 @@ pub struct FilesView {
     /// What the box found for the filter's text, and the text it was asked.
     found: Option<(String, Load<Found>)>,
     focus: FocusHandle,
+    /// Its computer is being woken, as its panel says: what can't be read there is still coming.
+    waking: bool,
     _filter: Subscription,
 }
 
@@ -94,7 +96,18 @@ impl FilesView {
             }
             TextFieldEvent::Cancel => this.filter.update(cx, |field, cx| field.set_text("", cx)),
         });
-        FilesView { client, live, place: None, shown: false, generation: None, folders: HashMap::new(), open: HashSet::new(), rows: Default::default(), selected: None, revealing: None, scroll_to: None, awaiting: HashSet::new(), scroll: UniformListScrollHandle::new(), filter, found: None, focus: cx.focus_handle(), _filter: watch }
+        FilesView { client, live, place: None, shown: false, generation: None, folders: HashMap::new(), open: HashSet::new(), rows: Default::default(), selected: None, revealing: None, scroll_to: None, awaiting: HashSet::new(), scroll: UniformListScrollHandle::new(), filter, found: None, focus: cx.focus_handle(), waking: false, _filter: watch }
+    }
+
+    /// Whether its folder was read: there's something to show.
+    pub(crate) fn has_read(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| matches!(self.folders.get(&place.directory), Some(Read::Listed(_))))
+    }
+
+    pub(crate) fn set_waking(&mut self, waking: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.waking, waking) != waking {
+            cx.notify();
+        }
     }
 
     pub fn filter(&self) -> &Entity<TextField> {
@@ -191,20 +204,35 @@ impl FilesView {
         let mut folders: Vec<String> = self.open.iter().cloned().collect();
         folders.sort();
         for folder in std::iter::once(place.directory).chain(folders) {
-            self.read(folder, cx);
+            self.read(folder, false, cx);
         }
         if self.found.is_some() { self.find(cx); }
     }
 
-    fn read(&mut self, folder: String, cx: &mut Context<Self>) {
+    /// `opened`: the user asked for it, so its computer is woken for it where it sleeps. By itself
+    /// the tree wakes nothing, and what showed stays.
+    fn read(&mut self, folder: String, opened: bool, cx: &mut Context<Self>) {
+        if !opened && self.client.asleep() && matches!(self.folders.get(&folder), Some(Read::Listed(_))) {
+            self.awaiting.remove(&folder);
+            return;
+        }
         // What showed stays while it's read again.
         self.folders.entry(folder.clone()).or_insert(Read::Loading);
         self.rebuild();
         let client = self.client.clone();
         let generation = self.generation;
         let asked = folder.clone();
-        run(self, self.live, cx, move || client.folder(&asked), move |this, read, cx| {
-            if this.generation != generation { return; }
+        run(self, self.live, cx, move || {
+            if opened {
+                client.up().map_err(Err)?;
+            }
+            client.folder(&asked)
+        }, move |this, read, cx| {
+            // (Its connection changed since: all of it is read again as it draws.)
+            if this.generation != generation {
+                cx.notify();
+                return;
+            }
             let read = match read {
                 Ok(listed) => Read::Listed(listed),
                 Err(Ok(unreadable)) => Read::Unreadable(unreadable),
@@ -250,7 +278,7 @@ impl FilesView {
         if !self.open.remove(folder) {
             self.open.insert(folder.to_owned());
             if !matches!(self.folders.get(folder), Some(Read::Listed(_))) {
-                self.read(folder.to_owned(), cx);
+                self.read(folder.to_owned(), true, cx);
             }
         }
         self.rebuild();
@@ -262,14 +290,19 @@ impl FilesView {
         if !self.shown { return; }
         let unread: Vec<String> = self.folders.iter().filter(|(_, read)| matches!(read, Read::Failed(_) | Read::Unreadable(_))).map(|(folder, _)| folder.clone()).collect();
         for folder in unread {
-            self.retry(&folder, cx);
+            self.folders.insert(folder.clone(), Read::Loading);
+            self.read(folder, false, cx);
         }
+        if matches!(self.found, Some((_, Load::Failed(_)))) {
+            self.find(cx);
+        }
+        cx.notify();
     }
 
-    /// Reads a folder that couldn't be read again.
+    /// Try Again: reads a folder that couldn't be read again.
     pub fn retry(&mut self, folder: &str, cx: &mut Context<Self>) {
         self.folders.insert(folder.to_owned(), Read::Loading);
-        self.read(folder.to_owned(), cx);
+        self.read(folder.to_owned(), true, cx);
         cx.notify();
     }
 
@@ -378,7 +411,9 @@ impl FilesView {
                 // (In the files' place, at the tree's own row height and indent.)
                 let place = |piece: AnyElement| column_row_of(ColumnRowHeight::Dense).w_full().pl(indent(*depth) + px(18.)).pr(space::S1).child(piece).into_any_element();
                 match read {
-                    Read::Loading => Self::line(format!("note-{folder}")).pl(indent(*depth) + px(18.)).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("tree-loading-{folder}")), "Reading…").compact()).into_any_element(),
+                    // (That it wakes is said once, over the tree.)
+                    Read::Failed(_) if self.waking => Self::line(format!("note-{folder}")).pl(indent(*depth) + px(18.)).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("tree-loading-{folder}")), "Reading…").compact()).into_any_element(),
+                    Read::Loading => Self::line(format!("note-{folder}")).pl(indent(*depth) + px(18.)).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("tree-loading-{folder}")), crate::waking::words(&self.client).unwrap_or_else(|| "Reading…".into())).compact()).into_any_element(),
                     Read::Listed(_) => place(kuvo_ui::Empty::new(SharedString::from(format!("note-{folder}")), "Empty").in_row().into_any_element()),
                     Read::Unreadable(Unreadable { reason, message }) => place(self.unreadable(folder, reason.clone().unwrap_or_else(|| message.clone()), cx)),
                     Read::Failed(why) => place(self.unreadable(folder, why.clone(), cx)),
@@ -418,8 +453,10 @@ impl FilesView {
     fn found_list(&self, query: &str, found: &Load<Found>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let selected_bg = cx.theme().colors.selected;
+        let finding = || div().p(space::S3).child(kuvo_ui::small::LoadingLabel::new("files-finding", "Finding…").compact()).into_any_element();
         match found {
-            Load::Loading => div().p(space::S3).child(kuvo_ui::small::LoadingLabel::new("files-finding", "Finding…").compact()).into_any_element(),
+            Load::Loading => finding(),
+            Load::Failed(_) if self.waking => finding(),
             Load::Failed(why) => div().p(space::S1).child(kuvo_ui::CouldntLoad::new("files-find-failed", format!("Couldn’t search: {why}")).on_retry(cx.listener(|this, _, _, cx| this.find(cx))).dense()).into_any_element(),
             Load::Ready(found) if found.files.is_empty() => div().p(space::S1).child(kuvo_ui::Empty::new("files-found-none", format!("No files match “{query}”.")).dense()).into_any_element(),
             Load::Ready(found) => div()
