@@ -89,8 +89,7 @@ enum Write {
     Detach { done: oneshot::Sender<io::Result<()>> },
 }
 
-/// How long an adapter waits for a child's end, or its handover, to be saved. Its Stop, its other
-/// work and an update wait behind it, so a longer wait is the child's own writer's.
+/// How long an adapter that keeps native replay waits for a child's handover.
 const SAVED_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
 const LET_GO_WITHIN: std::time::Duration = std::time::Duration::from_millis(100);
 
@@ -257,7 +256,6 @@ impl ChildTurn {
         let Some(writes) = &self.writes else {
             return Ok(());
         };
-        let ending = matches!(event, TurnEvent::Finished(_));
         let (done, written) = oneshot::channel();
         if writes
             .send(Write::Event {
@@ -274,11 +272,7 @@ impl ChildTurn {
             // The child stopped locally or was unable to save its conversation.
             return self.saved_or_failed();
         }
-        let written = async { written.await.unwrap_or_else(|_| self.saved_or_failed()) };
-        if ending {
-            return tokio::time::timeout(SAVED_WITHIN, written).await.unwrap_or(Ok(()));
-        }
-        written.await
+        written.await.unwrap_or_else(|_| self.saved_or_failed())
     }
 
     pub async fn detach(mut self) -> io::Result<()> {
@@ -332,6 +326,7 @@ impl ChildTurn {
                 .unwrap_or("build")
                 .to_owned()
         });
+        store.before_child_turn(&id).await?;
         let previous = store.read(&id).await?;
         if let Some(saved) = &previous {
             if saved.parent() != Some(parent) {
@@ -528,6 +523,11 @@ impl ChildTurn {
                                     TurnEvent::Finished(result) => Some(result.outcome.clone()),
                                     _ => None,
                                 };
+                                let mut reply = Some(done);
+                                if ending.is_some() {
+                                    activity.ending();
+                                    writer.child_end = reply.take();
+                                }
                                 let result = writer.apply(&event).await;
                                 let failed = result.is_err();
                                 let mut failure = None;
@@ -536,7 +536,9 @@ impl ChildTurn {
                                     tell_save_failure(feed.as_ref(), &session, &directory, error);
                                     failure = Some(error.to_string());
                                 }
-                                let _ = done.send(result);
+                                if let Some(done) = reply.or_else(|| writer.child_end.take()) {
+                                    let _ = done.send(result);
+                                }
                                 if failed {
                                     if let Some(port) = asks.get() { let _ = port.asks.end().await; }
                                     let failed = Outcome::Failed(crate::session::TurnError {
@@ -563,6 +565,7 @@ impl ChildTurn {
                 }
             };
             inbox.close();
+            activity.ending();
             let event = EventEnvelope {
                 position: None,
                 delivery: Delivery::Live,
@@ -594,7 +597,7 @@ impl ChildTurn {
     }
 }
 
-/// Children whose end wasn't saved in time (`SAVED_WITHIN`), each with what the next resident takes
+/// Children whose end is still waiting for the database, each with what the next resident takes
 /// it up by. Their agent's lines are kept until it is, so a box that stops first loses none.
 pub(crate) struct Ending<C>(Vec<(C, ChildTurn)>);
 
@@ -640,17 +643,19 @@ pub struct ResumeChild {
 impl ResumeChild {
     /// A turn that begins with the message `turn`, in the subagent's line until now.
     pub(crate) async fn start(&self, turn: String) -> io::Result<ChildTurn> {
+        self.store.before_child_turn(&self.id).await?;
         if let Some(input) = self.store.line(&self.id).await?.unwrap_or_default().into_iter().find(|input| input.id == turn) {
             let row = input.row();
             self.store.write_messages(&self.id, vec![row.clone()]).await?;
             self.store.leave_line(&self.id, &turn, row, crate::inbox::Left::Began).await?;
         }
-        let child = Self::start_for(
+        let child = Self::begin(
             self.store.clone(),
             Some(self.feed.clone()),
             &self.id,
             turn,
             true,
+            false,
         )
         .await?;
         child.attach_resumed_asks(self.parent.clone(), self.thread.clone());
@@ -663,6 +668,7 @@ impl ResumeChild {
         turn: String,
         background: bool,
     ) -> io::Result<ChildTurn> {
+        store.before_child_turn(id).await?;
         Self::begin(store, feed, id, turn, background, false).await
     }
 
@@ -675,6 +681,7 @@ impl ResumeChild {
         background: bool,
         gap: bool,
     ) -> io::Result<ChildTurn> {
+        store.before_child_turn(id).await?;
         // (Its end was saved after all, right before the box stopped: what's replayed is there.)
         if store.turn_messages(id, format!("msg_{turn}_")).await?.iter().any(|row| row["type"] == "idle") {
             return Ok(ChildTurn {
@@ -1239,12 +1246,83 @@ mod save_tests {
         resumed.event(words("after")).await.unwrap();
         drop(held);
         resumed.finish(Outcome::Succeeded).await.unwrap();
-        // (It answers after a second, saved or not: a save that found it held tries again a moment on.)
+        // (Its end may still be moving from the journal into the database.)
         let_go(&store).await;
         assert_eq!(saved(&store).await, (vec!["before".into(), "after".into()], 1));
         let rows = store.turn_messages("ses_child", "msg_".into()).await.unwrap();
         assert_eq!(rows.iter().map(|row| row["type"].as_str().unwrap()).collect::<Vec<_>>(),
             ["assistant", "synthetic", "assistant", "idle"]);
+    }
+
+    #[tokio::test]
+    async fn a_damaged_child_end_is_set_aside_and_the_next_turn_can_finish() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _, child) = child_at_work(temp.path()).await;
+        child.detach().await.unwrap();
+        let idle = json!({"type":"idle","id":"msg_old_2","time":{"created":1},"outcome":"succeeded"});
+        for (id, damaged) in [
+            ("ses_child", "{".to_owned()),
+            ("ses_child", json!([{"type":"assistant","id":"msg_old_1"}]).to_string()),
+            ("ses_child", json!([{"type":"assistant"}, idle]).to_string()),
+            ("ses_parent", json!([idle]).to_string()),
+        ] {
+            let folder = temp.path().join(id);
+            let end = folder.join("child-end-v1.json");
+            std::fs::write(&end, &damaged).unwrap();
+            store.recover_child_end(id).await.unwrap();
+            assert!(!end.exists());
+            assert_eq!(std::fs::read_to_string(folder.join("child-end-v1.damaged")).unwrap(), damaged);
+            store.recover_child_end(id).await.unwrap();
+        }
+        let next = ResumeChild::start_for(store.clone(), None, "ses_child", "msg_next".into(), false).await.unwrap();
+        next.event(TurnEvent::StepStarted { model: None }).await.unwrap();
+        next.event(words("Next")).await.unwrap();
+        next.finish(Outcome::Succeeded).await.unwrap();
+        let_go(&store).await;
+        assert!(saved(&store).await.0.contains(&"Next".to_owned()));
+    }
+
+    /// Drop the first runtime while another writer holds the database. No native replay
+    /// is available to the next resident.
+    #[test]
+    fn a_child_without_native_replay_keeps_its_last_words_across_a_crash() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let held = runtime().block_on(async {
+            let (_, _, child) = child_at_work(temp.path()).await;
+            let held = hold_database(temp.path());
+            child.event(words("Last words")).await.unwrap();
+            child.finish(Outcome::Succeeded).await.unwrap();
+            held
+        });
+        drop(held);
+        runtime().block_on(async {
+            let store = SessionStore::new(temp.path().to_owned());
+            store.repair("ses_child").await.unwrap();
+            store.repair("ses_child").await.unwrap();
+            assert_eq!(saved(&store).await, (vec!["Last words".into()], 1));
+            assert_eq!(store.read("ses_child").await.unwrap().unwrap().outcome(), Some("succeeded"));
+        });
+    }
+
+    #[tokio::test]
+    async fn the_next_call_in_a_child_waits_for_its_preceding_end() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _, child) = child_at_work(temp.path()).await;
+        let held = hold_database(temp.path());
+        child.event(words("First")).await.unwrap();
+        child.finish(Outcome::Succeeded).await.unwrap();
+        let next = ResumeChild::start_for(store.clone(), None, "ses_child", "msg_next".into(), false);
+        tokio::pin!(next);
+        assert!(futures_util::poll!(&mut next).is_pending());
+        drop(held);
+        let next = next.await.unwrap();
+        assert_eq!(saved(&store).await, (vec!["First".into()], 1));
+        next.event(TurnEvent::StepStarted { model: None }).await.unwrap();
+        next.event(words("Second")).await.unwrap();
+        next.finish(Outcome::Succeeded).await.unwrap();
+        let_go(&store).await;
+        assert_eq!(saved(&store).await, (vec!["First".into(), "Second".into()], 2));
     }
 
     /// Its agent's lines may go only once its end is saved: a box that stops first takes it up by them.

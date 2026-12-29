@@ -77,6 +77,9 @@ pub(crate) struct Projection {
     summary_reason: &'static str,
     /// A subagent's turn: what it saw isn't its conversation's agent's to note.
     child: bool,
+    /// A parent can release its native replay once the child's final rows
+    /// are durable, even if the transcript database is still busy.
+    pub(crate) child_end: Option<tokio::sync::oneshot::Sender<io::Result<()>>>,
     /// A bot's: its words are told without the mark a note of its begins with (`bot_note`).
     bot: bool,
     pub(crate) delivery: PromptDelivery,
@@ -316,6 +319,7 @@ impl Projection {
             summary: false,
             summary_reason: "manual",
             child,
+            child_end: None,
             bot: input.bot,
             submission: None,
             delivery: match input.kind {
@@ -599,10 +603,11 @@ impl Projection {
         let mut saved = true;
         // (Once its wait has ended, a save its turn waits for is tried for `WRITE_TRY` more.)
         let mut last: Option<tokio::time::Instant> = None;
+        let mut journaled = false;
         let written = rows.is_empty() || loop {
             let began = tokio::time::Instant::now();
             let trying = if self.child || self.waits.is_some() { rows.clone() } else { std::mem::take(&mut rows) };
-            let busy = if self.waits.is_some() { HELD_TRY } else { WRITE_TRY };
+            let busy = if self.waits.is_some() || self.child_end.is_some() { HELD_TRY } else { WRITE_TRY };
             // The idle row uses the same open writer for one final FULL commit.
             // The store closes it with checkpointing enabled.
             let batch = streaming.as_ref().unwrap_or(&self.progress);
@@ -618,6 +623,17 @@ impl Projection {
             if !self.still_held(&error, began) {
                 self.told.clear();
                 return Err(error);
+            }
+            if self.child && held == Held::Finished && !journaled {
+                match self.store.keep_child_end(&self.session, &rows).await {
+                    Ok(()) => {
+                        journaled = true;
+                        if let Some(done) = self.child_end.take() {
+                            let _ = done.send(Ok(()));
+                        }
+                    }
+                    Err(error) => eprintln!("Kuvo could not keep the subagent's pending end: {error}"),
+                }
             }
             match last {
                 Some(until) if tokio::time::Instant::now() < until => {
@@ -651,6 +667,9 @@ impl Projection {
             self.progress.finish();
         }
         if written {
+            if journaled {
+                self.store.forget_child_end(&self.session).await;
+            }
             self.tell();
             Ok(saved)
         } else {
@@ -1891,7 +1910,7 @@ impl Projection {
 
     /// The messages its agent took and that are still in line as its turn ends. Taken isn't read:
     /// one it names once it reads it, and hasn't, it missed, and its next turn is told it. One it
-    /// says nothing of it read, unless the agent went or was stopped with it: then it's asked
+    /// says nothing of but has a receipt for is checked with the agent
     /// (`Service::reconcile_steers`), and the message stays in line until it has answered. What
     /// the agent keeps for its next turn needs no further delivery. The result, with all it missed.
     async fn finish_steers(&mut self, result: &TurnResult) -> io::Result<TurnResult> {
@@ -1912,6 +1931,11 @@ impl Projection {
             if !result.missed.contains(&input.id) && !self.kept.contains(&input.id) {
                 if already || later.contains(&input.id) || self.child {
                     result.missed.push(input.id.clone());
+                } else if waits.is_none() && input.steer_receipt.as_ref().is_some_and(|saved| !saved.receipt.thread.is_empty()) {
+                    // No read event reached us. Even a successful turn doesn't prove the
+                    // agent read this message. Its native receipt can still tell us.
+                    asked.push(input.id);
+                    continue;
                 } else if !answered && !(self.ended_by_agent && match waits {
                     Some(_) => matches!(result.outcome, Outcome::Succeeded),
                     None => !self.recovered,

@@ -122,6 +122,9 @@ pub(super) struct Hello {
 #[derive(Deserialize, Serialize)]
 pub struct Welcome {
     pub hello: String,
+    /// A line and its metadata are accepted as one input.
+    #[serde(default, rename = "notedInput", skip_serializing_if = "std::ops::Not::not")]
+    pub noted_input: bool,
     pub pid: u32,
     pub child: Option<u32>,
     pub generation: u64,

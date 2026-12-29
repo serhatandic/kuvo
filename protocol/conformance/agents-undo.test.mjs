@@ -6,7 +6,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { request, until } from "./adapter.mjs";
+import { boxBinary, request, until } from "./adapter.mjs";
 import { changesFiles, headers, result, scriptedClaude, steps, stopFixtureHolders, streams, texts } from "./claude.mjs";
 
 function gitOnFixture(claude) {
@@ -19,6 +19,68 @@ function gitOnFixture(claude) {
 import { scriptedAcp, providers } from "./acp.mjs";
 import { saveLine } from "./line.mjs";
 import { changeUndoNote, forgetUndoNotes, keepUndoNotesInAgent, undoNoted, undoNotes } from "./undo-store.mjs";
+
+for (const side of ["before", "after"]) test(`Redo across a rollback ${side} the project move commits`, {
+  timeout: 90000, skip: !process.env.KUVO_LEAD_BIN && "Supply a previous debug release as KUVO_LEAD_BIN",
+}, async t => {
+  const box = await scriptedClaude();
+  t.after(() => box.close());
+  gitOnFixture(box);
+  const id = "ses_rollback";
+  const source = path.join(box.home, "chats", id), destination = path.join(box.home, "other");
+  const file = folder => path.join(folder, "a.txt");
+  fs.mkdirSync(source, {recursive:true});
+  const git = (...args) => execFileSync("git", ["-C", source, ...args], {env:box.env});
+  git("init", "-q");
+  fs.writeFileSync(file(source), "before\n");
+  git("add", "a.txt");
+  // Two checkouts share a snapshot store. Restoring into the wrong one
+  // would actually change its matching file, even on the older reader.
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Start");
+  git("worktree", "add", "-q", "--detach", destination);
+  fs.writeFileSync(path.join(box.home, "box", "projects.json"),
+    JSON.stringify({version:1, projects:[{directory:destination, name:"Destination"}]}));
+  box.seed(id, {directory:source, model:"default"});
+  box.script("Change files", changesFiles("Working.", "finish-files", streams("$UUID", [{type:"text", text:"Done."}])));
+  await box.start();
+  await box.prompt(id, "Change files");
+  await until(async () => texts(await box.rows(id)).join("").includes("Working."), "The turn did not start.");
+  fs.writeFileSync(file(source), "after\n");
+  box.go("finish-files");
+  const messageID = (await box.idles(id)).find(row => row.type === "user").id;
+  const session = path.join(box.home, "agents", "sessions", id);
+  await until(() => undoNoted(session, messageID), "The file snapshot did not finish.");
+  const ask = (method, route, body) => request(box.listener, method, box.route(id) + route, body, headers, 45000);
+  const stage = await ask("POST", "/revert/stage", {messageID});
+  assert.equal(stage.status, 200, stage.text);
+  assert.equal(fs.readFileSync(file(source), "utf8"), "before\n");
+  await box.stop();
+  // Only OpenCode conversations can change projects. The completed file
+  // edit used the scripted worker, so this move requires no model or login.
+  const header = path.join(session, "session.json");
+  const saved = JSON.parse(fs.readFileSync(header));
+  saved.model = {providerID:"opencode", id:"test"};
+  delete saved.contextModel;
+  fs.writeFileSync(header, JSON.stringify(saved));
+  box.env.KUVO_TEST_SEND_STOP = `project-${side}-header`;
+  await box.start();
+  await request(box.listener, "POST", `kuvo/sessions/${id}/move`, {directory:destination}, headers, 45000)
+    .then(reply => assert.fail(`Move returned ${reply.status} ${reply.text}`), () => {});
+  await box.stop();
+  delete box.env.KUVO_TEST_SEND_STOP;
+  assert.equal(JSON.parse(fs.readFileSync(path.join(session, "agent.json"))).movingTo, destination);
+  assert.equal(JSON.parse(fs.readFileSync(header)).location.directory, side === "before" ? source : destination);
+  await box.start(boxBinary(process.env.KUVO_LEAD_BIN));
+  if (side === "before") {
+    const redo = await ask("DELETE", "/revert");
+    assert.equal(redo.status, 200, redo.text);
+    assert.equal(fs.readFileSync(file(source), "utf8"), "after\n");
+  } else {
+    assert.equal((await box.session(id)).revert ?? null, null);
+    assert.equal(fs.readFileSync(file(source), "utf8"), "before\n");
+  }
+  assert.equal(fs.readFileSync(file(destination), "utf8"), "before\n");
+});
 
 
 test("Undo and Redo restore the turn's repository files without changing the Git index or unrelated edits", { timeout: 120000 }, async () => {
@@ -478,7 +540,8 @@ test("Stop before a native own turn is taken interrupts it even during repositor
     fs.writeFileSync(path.join(bin,"git"),`#!/bin/sh
 if [ -f "$KUVO_TEST_GIT_GATE/block" ]; then
   for arg in "$@"; do
-    if [ "$arg" = write-tree ]; then
+    # Every snapshot stages its files. An unchanged index can skip write-tree.
+    if [ "$arg" = add ]; then
       : > "$KUVO_TEST_GIT_GATE/started"
       while [ ! -f "$KUVO_TEST_GIT_GATE/release" ]; do sleep 0.02; done
       break
