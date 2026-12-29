@@ -28,14 +28,29 @@ impl Reader {
     pub(super) fn reserve_wake_locked(&self, peer: ComputerKey, newest: Option<u64>) -> bool {
         let heard = self.view().announcement(&encode(&peer)).and_then(|entry| entry.heard);
         let folder = copy_path(&self.run, &peer, "");
-        reserve(&folder, self.now(), newest, heard).unwrap_or_else(|error| {
+        reserve(&folder, self.now(), newest, heard, || kuvo_store::send_order::latest(&self.run)).unwrap_or_else(|error| {
             eprintln!("Keeping the next sandbox start time: {error}");
             false
         })
     }
+
+    /// A send joining a start in progress shares its original deadline.
+    pub(super) fn join_wake_locked(&self, peer: ComputerKey, number: u64) -> io::Result<()> {
+        let mut copies = PeerCopies::open(&copy_path(&self.run, &peer, "")).map_err(io::Error::other)?;
+        if let Some(mut delay) = copies.read(COPY).map_err(io::Error::other)?
+            && delay["number"].as_u64().unwrap_or_default() < number
+        {
+            delay["number"] = json!(number);
+            copies.keep(COPY, &delay, None).map_err(io::Error::other)?;
+        }
+        Ok(())
+    }
 }
 
-fn reserve(folder: &Path, now: i64, newest: Option<u64>, heard: Option<i64>) -> io::Result<bool> {
+fn reserve(
+    folder: &Path, now: i64, newest: Option<u64>, heard: Option<i64>,
+    published: impl FnOnce() -> io::Result<u64>,
+) -> io::Result<bool> {
     let mut copies = PeerCopies::open(folder).map_err(io::Error::other)?;
     let last = copies.read(COPY).map_err(io::Error::other)?
         .and_then(|value| serde_json::from_value::<Delay>(value).ok());
@@ -56,6 +71,10 @@ fn reserve(folder: &Path, now: i64, newest: Option<u64>, heard: Option<i64>) -> 
             attempts = last.attempts.min(MINUTES.len() - 1);
         }
     }
+    // Only demand for this guest can reset a pause. Once admitted, the
+    // attempt covers every existing publication, including another queue
+    // that hasn't yet woken up to report its head after a restart.
+    number = number.max(published()?);
     let delay = Delay {
         attempts: attempts + 1, number, heard, through: now,
         not_before: now.saturating_add(MINUTES[attempts] * 60_000),
@@ -72,7 +91,7 @@ mod tests {
     fn setting_the_clock_back_does_not_grant_new_starts() {
         let run = tempfile::tempdir().unwrap();
         let at = 1_800_000_000_000;
-        let send = |now| reserve(run.path(), now, Some(8), Some(at - 5)).unwrap();
+        let send = |now| reserve(run.path(), now, Some(8), Some(at - 5), || Ok(8)).unwrap();
         assert!(send(at));
         for n in 0..20 {
             assert!(!send(at - 3_600_000 + 3000 * n));
@@ -83,7 +102,7 @@ mod tests {
     #[test]
     fn each_guest_keeps_one_delay_until_new_work_or_contact() {
         let run = tempfile::tempdir().unwrap();
-        let reserve = |folder: &Path, now, newest, heard| reserve(folder, now, Some(newest), heard);
+        let reserve = |folder: &Path, now, newest, heard| reserve(folder, now, Some(newest), heard, || Ok(newest));
         let guest = run.path().join("first");
         let mut now = 1_800_000_000_000;
         // Re-open the database for every request, including a restart

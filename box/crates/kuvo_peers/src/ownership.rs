@@ -110,6 +110,7 @@ pub(crate) struct Wake {
     began: tokio::time::Instant,
     at: i64,
     last_heard: Option<i64>,
+    joined: u64,
     // Shared from before the broker request starts, including while it is in flight.
     accepted: tokio::sync::watch::Receiver<Option<bool>>,
 }
@@ -665,9 +666,15 @@ impl Handle {
         let mut wakes = self.reader.wakes.lock().unwrap();
         wakes.retain(|key, _| view.roster.member(key).is_some());
         let last_heard = view.confirmed_announcement(&encode(&peer)).and_then(|said| said.received_at);
-        if let Some(previous) = wakes.get(&peer).filter(|wake| !wake.answered(last_heard))
+        if let Some(previous) = wakes.get_mut(&peer).filter(|wake| !wake.answered(last_heard))
             && (!previous.refused() || matches!(demand, Demand::Join))
         {
+            if let Demand::Queued { newest } = demand && newest > previous.joined {
+                match self.reader.join_wake_locked(peer, newest) {
+                    Ok(()) => previous.joined = newest,
+                    Err(error) => eprintln!("Keeping the messages waiting for a sandbox: {error}"),
+                }
+            }
             return Some((previous.clone(), None));
         }
         let newest = match demand {
@@ -676,7 +683,10 @@ impl Handle {
         };
         if !self.reader.reserve_wake_locked(peer, newest) && newest.is_some() { return None; }
         let (answer, accepted) = tokio::sync::watch::channel(None);
-        let wake = Wake { began: tokio::time::Instant::now(), at: self.reader.now(), last_heard, accepted };
+        let wake = Wake {
+            began: tokio::time::Instant::now(), at: self.reader.now(),
+            last_heard, joined: newest.unwrap_or_default(), accepted,
+        };
         wakes.insert(peer, wake.clone());
         Some((wake, Some(answer)))
     }
