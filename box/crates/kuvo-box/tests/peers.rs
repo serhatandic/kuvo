@@ -858,6 +858,70 @@ async fn an_open_work_queue_list_by_owner_follows_a_conversation_told_after_its_
     }).await.expect("the open list follows whose the item is");
 }
 
+/// Two residents with a loopback relay. Only the installed agent (a version script)
+/// and its saved sign-in and model list stand in. Neither computer starts a turn.
+#[cfg(unix)]
+#[tokio::test]
+async fn before_sign_in_the_picker_offers_the_other_computers_visible_models_in_order() {
+    use kuvo_agents::catalog::{Model, Models};
+    use std::os::unix::fs::PermissionsExt;
+
+    let _turn = beside_others().await;
+    time::timeout(HUNG, async {
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("a");
+        let b = temp.path().join("b");
+        let listener = relay_socket().await;
+        let url = relay_url(&listener);
+        fixture(&a, &url, 1, Some(2));
+        fixture(&b, &url, 2, Some(1));
+        let _relay = run_relay(listener);
+        let user = support::user_folder(&a);
+        let program = user.join(".local/bin/codex");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "#!/bin/sh\necho codex-cli 1.0.0\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        write(&user, ".codex/auth.json", json!({"OPENAI_API_KEY":"test-only"}));
+        let identity = format!("api-key:{}", hex_of(&Sha256::digest(b"test-only")[..8]));
+        let model = |id: &str, name: &str| Model {
+            id: id.into(), name: name.into(), efforts: vec!["high".into()], ..Model::default()
+        };
+        let saved = Models {
+            complete: true,
+            models: vec![
+                Model { hidden: true, ..model("archive", "Archive Helper") },
+                Model { retiring: true, ..model("early", "Early Preview") },
+                model("zenith", "Zenith"), model("lake", "Lake"),
+            ],
+            ..Models::default()
+        };
+        write(&a, "run/agents/codex/catalogs/codex-cli.json", json!({"identity":identity,"models":saved}));
+        write(&b, "agents/sessions/ses_old/session.json", json!({
+            "id":"ses_old","title":"Earlier","location":{"directory":b},"time":{"created":1,"updated":2},
+            "metadata":{"kuvoAgent":"codex"},"model":{"providerID":"codex-cli","id":"archive"}
+        }));
+        let env = &[("KUVO_TEST_PATH_ONLY", "1")];
+        let (_a, here) = start_with(&a, env).await;
+        let (_b, there) = start_with(&b, env).await;
+        let (status, local) = request(&here, "GET", "kuvo/models/offered", None, true).await;
+        assert_eq!(status, 200, "{local}");
+        let rows = local["models"].as_array().unwrap();
+        assert_eq!(rows[0]["hidden"], true);
+        assert_eq!(rows[1]["retiring"], true);
+        let remote = loop {
+            let (status, reply) = request(&there, "GET", "kuvo/models/offered?signIns=1", None, true).await;
+            assert_eq!(status, 200, "{reply}");
+            if reply["toSignIn"][0]["needs"]["account"]["id"] == "codex-cli" { break reply; }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(remote["startsOn"]["model"], json!({"providerID":"codex-cli","id":"zenith"}));
+        assert_eq!(remote["toSignIn"][0]["models"], json!(&rows[2..]));
+        let (status, old) = request(&there, "GET", "kuvo/sessions/models?sessions=ses_old", None, true).await;
+        assert_eq!(status, 200, "{old}");
+        assert_eq!(old["sessions"]["ses_old"]["name"], "Archive Helper", "{old}");
+    }).await.expect("the signed-in computer's models reached the other picker");
+}
+
 #[tokio::test]
 async fn another_computers_session_is_in_the_first_state_after_restart_and_stays_visible_away() {
     let _turn = beside_others().await;
@@ -2104,6 +2168,71 @@ async fn until_searchable(home: &Path, record: &Value, conversations: usize) {
     }
 }
 
+/// The list capabilities that affect this workload. The older reader takes
+/// acknowledged whole rows and needs the list to fit in the short mail limit.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+enum ListPeer {
+    Short,
+    Current,
+}
+
+#[cfg(unix)]
+impl ListPeer {
+    fn features(self) -> Vec<&'static str> {
+        let mut features = vec![
+            "line.setup-lists", "bots.peer-activity", kuvo_peers::setup_lists::LIST_DELTA_FEATURE,
+            "library", "line.merged-library", "line.merged-outputs", "data.library-change-copy",
+            kuvo_peers::WORK_QUEUE_SNAPSHOTS,
+        ];
+        if matches!(self, Self::Current) {
+            features.extend([
+                "bots.primary", "line.accounts", "line.asked", "line.long-lists",
+                "line.setup-lists-revision", "line.setup-lists-check", "line.setup-list-rows",
+                "line.setup-list-fields", "line.setup-list-chain", "line.activity-revisions",
+                "line.agents-revision", "line.agents-delta",
+            ]);
+        }
+        features
+    }
+}
+
+/// Only the test's three edited conversations. A peer can gather consecutive
+/// edits in one mail. The two local streams should see each edit as it happens.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Default)]
+struct HeaderReads {
+    last: [usize; 3],
+    changes: usize,
+}
+
+#[cfg(unix)]
+impl HeaderReads {
+    fn read(&mut self, id: &str, title: &Value) {
+        let Some(turn) = title.as_str().and_then(|s| s.strip_prefix("At work "))
+            .and_then(|s| s.parse::<usize>().ok()) else { return };
+        let index = turn % 3;
+        if id == format!("ses_fixture{:04}", index + 2) && self.last[index] < turn + 1 {
+            self.last[index] = turn + 1;
+            self.changes += 1;
+        }
+    }
+
+    fn through(&self, end: usize) -> bool {
+        (end.saturating_sub(3)..end).all(|turn| self.last[turn % 3] >= turn + 1)
+    }
+}
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Default)]
+struct HeaderMail {
+    reads: HeaderReads,
+    deltas: usize,
+    whole: usize,
+    fields: usize,
+    bytes: usize,
+}
+
 /// What a computer shaped like the Mini spent (`busy_computer_measured`).
 #[cfg(unix)]
 struct Spent {
@@ -2111,7 +2240,7 @@ struct Spent {
     quiet: f64,
     talking: f64,
     working: f64,
-    /// Median batch cost per header change (s), beyond what it spends quiet meanwhile.
+    /// Raw median batch cost per header change (s), including deferred work.
     per_change: f64,
     /// Memory (MB) at most.
     peak: u64,
@@ -2121,7 +2250,8 @@ struct Spent {
 /// conversation and the list, measured quiet, while its other computer talks, and while three of
 /// its conversations' headers are written again (four a second, three batches of twenty).
 #[cfg(unix)]
-async fn busy_computer_measured(home: &Path, conversations: usize) -> Spent {
+async fn busy_computer_measured(home: &Path, conversations: usize, reader: ListPeer) -> Spent {
+    eprintln!("{reader:?} peer, {conversations} conversations");
     let listener = relay_socket().await;
     let url = relay_url(&listener);
     fixture(home, &url, 1, Some(2));
@@ -2143,32 +2273,47 @@ async fn busy_computer_measured(home: &Path, conversations: usize) -> Spent {
     let mut peer = connecting_client(&url, 2, vec![host(1)]).await;
     let at = system_clock();
     let mail = |value: Value| Envelope(value.as_object().unwrap().clone());
-    // (What a busy computer says as its agents work: its own list, again and again. It's on this
-    // computer's version: it takes this computer's lists as their changes, each acknowledged.)
+    let features = reader.features();
     let announce = |at: i64| mail(json!({"at": at, "agents": {"at": at, "list": [
         {"session": "ses_elsewhere", "kind": "session", "name": format!("At work {at}")},
-    ], "features": [
-        "line.setup-lists", "bots.peer-activity", kuvo_peers::setup_lists::LIST_DELTA_FEATURE,
-        "library", "line.merged-library", "line.merged-outputs", "data.library-change-copy",
-        kuvo_peers::WORK_QUEUE_SNAPSHOTS,
-    ]}}));
+    ], "features": features}}));
+    let (sent, mut received) = tokio::sync::watch::channel(HeaderMail::default());
     let acknowledging = tokio::spawn({
         let (sender, mut events) = (peer.sender.clone(), std::mem::replace(&mut peer.events, mpsc::channel(1).1));
         async move {
             let mut parts = kuvo_peers::parts::Parts::default();
             while let Some(event) = events.recv().await {
                 let Event::Mail { envelope, .. } = event else { continue };
+                // The new reader starts without a saved copy.
+                let mut ack = envelope.0.contains_key("setupListsCheck").then_some(0);
                 for field in ["setupLists", "setupListsDelta"] {
                     let Some(value) = envelope.0.get(field) else { continue };
+                    sent.send_modify(|mail| mail.bytes += envelope.encode().len());
                     let whole = match value.get("part") {
                         Some(part) => parts
                             .add(serde_json::from_value::<kuvo_peers::parts::Part>(part.clone()).unwrap())
                             .map(|body| serde_json::from_slice::<Value>(&body).unwrap()),
                         None => Some(value.clone()),
                     };
-                    if let Some(at) = whole.and_then(|whole| whole["at"].as_i64()) {
-                        let _ = sender.mail(host(1), Envelope(json!({"setupListsAck": at}).as_object().unwrap().clone())).await;
+                    let Some(list) = whole else { continue };
+                    sent.send_modify(|mail| {
+                        if field == "setupLists" { mail.whole += 1 } else { mail.deltas += 1 }
+                        for row in list["sessions"].as_array().into_iter().flatten() {
+                            mail.reads.read(row["id"].as_str().unwrap(), &row["facts"]["title"]);
+                        }
+                        if let Some(fields) = list["sessionFields"].as_object() {
+                            mail.fields += fields.len();
+                            for (id, row) in fields {
+                                mail.reads.read(id, &row["facts"]["title"]);
+                            }
+                        }
+                    });
+                    if list["chain"] != true {
+                        ack = list["at"].as_i64();
                     }
+                }
+                if let Some(at) = ack {
+                    sender.mail(host(1), Envelope(json!({"setupListsAck": at}).as_object().unwrap().clone())).await.unwrap();
                 }
             }
         }
@@ -2179,6 +2324,7 @@ async fn busy_computer_measured(home: &Path, conversations: usize) -> Spent {
     // (only the rows changed, where this computer says them so), and what waits on you. Each read
     // as it comes, as the app reads them: a line not read holds up the next.
     let mut followed = Vec::new();
+    let mut lists = Vec::new();
     for path in [
         "kuvo/work/background/ses_fixture0001/events",
         "kuvo/sessions/list/events",
@@ -2196,10 +2342,21 @@ async fn busy_computer_measured(home: &Path, conversations: usize) -> Spent {
         }
         let mut stream = stream.unwrap_or_else(|| panic!("{path} answered"));
         next_line(&mut stream).await;
+        let track = path.contains("sessions/list").then(|| {
+            let (tx, rx) = tokio::sync::watch::channel(HeaderReads::default());
+            lists.push(rx);
+            tx
+        });
         followed.push(tokio::spawn(async move {
-            let mut line = String::new();
-            while stream.read_line(&mut line).await.is_ok_and(|read| read > 0) {
-                line.clear();
+            loop {
+                let line = next_line(&mut stream).await;
+                if let Some(track) = &track && let Some(rows) = line["sessions"].as_object() {
+                    track.send_modify(|reads| {
+                        for (id, row) in rows {
+                            reads.read(id, &row["title"]);
+                        }
+                    });
+                }
             }
         }));
     }
@@ -2207,11 +2364,10 @@ async fn busy_computer_measured(home: &Path, conversations: usize) -> Spent {
     // it starts (its Work Queue's files kept anew, its usage read, its conversations read for the
     // search) done, however long that takes on a busy computer: measured from then.)
     until_searchable(home, &record, conversations).await;
-    // Startup can pause for three seconds between jobs. Let a whole extra five-second
-    // window pass before sampling idle CPU, which we also subtract from every change.
+    // Startup can pause for three seconds between jobs. Keep the quiet
+    // measurement separate. One tick of ps in a second extrapolated over a
+    // settled batch would subtract about 4 ms from every edit.
     until_quiet(pid, 8).await;
-    // (Second by second: what it spends quiet is the middle second's, so a moment's work of
-    // its own doesn't count as quiet.)
     let mut seconds = Vec::new();
     for _ in 0..5 {
         let then = cpu_seconds(pid);
@@ -2219,8 +2375,6 @@ async fn busy_computer_measured(home: &Path, conversations: usize) -> Spent {
         seconds.push(cpu_seconds(pid) - then);
     }
     let quiet: f64 = seconds.iter().sum();
-    seconds.sort_by(f64::total_cmp);
-    let quiet_second = seconds[2];
     eprintln!("quiet, second by second: {seconds:.2?}");
     // Five seconds of mail that changes nothing here (its list again, as it was): the peers'
     // view isn't told again, and the conversation open in the app doesn't wake for it. It
@@ -2257,10 +2411,12 @@ async fn busy_computer_measured(home: &Path, conversations: usize) -> Spent {
     eprintln!("work on {pid} from now");
     // A single batch can coincide with periodic work. Compare the median at each size,
     // but keep every batch subject to the absolute CPU budget.
+    assert_eq!(lists.len(), 2);
+    let timers = counted(home, pid).await;
+    let initial = *received.borrow();
     let mut working = 0.0_f64;
     let mut costs = [0.0; 3];
     for (batch, cost) in costs.iter_mut().enumerate() {
-        let began = std::time::Instant::now();
         let before = cpu_seconds(pid);
         for turn in batch * 20..(batch + 1) * 20 {
             let n = 2 + turn % 3;
@@ -2268,13 +2424,37 @@ async fn busy_computer_measured(home: &Path, conversations: usize) -> Spent {
                 "id": format!("ses_fixture{n:04}"), "title": format!("At work {turn}"),
                 "time": {"created": 1_700_000_000_000u64 + n as u64}, "location": {"directory": "/scratch/elsewhere"},
             }));
+            // Four header edits per second. Never charge for edits the list skipped.
             time::sleep(Duration::from_millis(250)).await;
+            for list in &mut lists {
+                time::timeout(HUNG, list.wait_for(|seen| seen.through(turn + 1))).await
+                    .unwrap_or_else(|_| panic!("list missed edit {turn}")).expect("list still followed");
+            }
         }
+        // Mail gathers edits for 250 ms. Check the final titles, not how they were batched.
+        time::timeout(HUNG, received.wait_for(|mail| mail.reads.through((batch + 1) * 20))).await
+            .expect("the peer got the three titles").expect("peer still reading");
         // Include deferred work, even if it pauses for a second.
         until_quiet(pid, 3).await;
         let spent = cpu_seconds(pid) - before;
         working = working.max(spent);
-        *cost = (spent - quiet_second * began.elapsed().as_secs_f64()).max(0.0) / 20.0;
+        *cost = spent / 20.0;
+    }
+    let last = *received.borrow();
+    let fields = last.fields - initial.fields;
+    let lines = lists.iter().map(|list| list.borrow().changes).collect::<Vec<_>>();
+    eprintln!("60 edits: local and merged changes {lines:?}, peer saw {} edits in {} deltas ({fields} field edits), {} full lists, {} list envelope bytes",
+        last.reads.changes, last.deltas - initial.deltas, last.whole - initial.whole, last.bytes - initial.bytes);
+    assert_eq!(lines, [60, 60]);
+    assert_eq!(last.whole, initial.whole, "the peer only needs changes");
+    assert_eq!(fields > 0, matches!(reader, ListPeer::Current));
+    if let (Some(before), Some(after)) = (timers, counted(home, pid).await) {
+        let more = |name: &str| after[name].as_u64().unwrap_or(0) - before[name].as_u64().unwrap_or(0);
+        for name in ["peers.view-handed", "peers.lists-gathered", "agents.background-peers-wake", "search.words", "work-queue.round"] {
+            eprintln!("{name}: {}", more(name));
+        }
+        // Queue deadlines and changes in reachability can still fall in a batch.
+        assert!(more("work-queue.round") < 20, "title changes keep waking the Work Queue");
     }
     let mut sorted = costs;
     sorted.sort_by(f64::total_cmp);
@@ -2286,10 +2466,12 @@ async fn busy_computer_measured(home: &Path, conversations: usize) -> Spent {
     }
     let peak = peak.load(std::sync::atomic::Ordering::Relaxed);
     eprintln!(
-        "{conversations} conversations: processor time {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of mail, {working:.2}s at most for 20 changes ({:.1?} ms per change by batch); at most {peak} MB",
-        costs.map(|cost| cost * 1000.0),
+        "{reader:?} peer, {conversations} conversations: {quiet:.2}s over 5s quiet, {talking:.2}s over 10s of mail, {working:.2}s at most for 20 changes, raw {:.2?} ms per change by batch, median {:.2} ms ({:.1}% of one core at 4/s), peak {peak} MB",
+        costs.map(|cost| cost * 1000.0), per_change * 1000.0, per_change * 400.0,
     );
-    drop(resident);
+    // The next size runs alone.
+    let mut resident = resident;
+    resident.kill().await.unwrap();
     Spent { quiet, talking, working, per_change, peak }
 }
 
@@ -2303,48 +2485,49 @@ async fn busy_computer_measured(home: &Path, conversations: usize) -> Spent {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_busy_computer_stays_quiet_while_its_other_computer_talks() {
-    // Run both samples under the same load. Each measures only its own PID.
-    time::timeout(Duration::from_secs(600), async {
-        let small = tempfile::tempdir().unwrap();
-        let large = tempfile::tempdir().unwrap();
-        // Building the two queues and the identical output history touches
-        // independent files. Wait for all three before starting either sample.
-        std::thread::scope(|scope| {
-            scope.spawn(|| busy_computer(small.path(), 200, 1000));
-            scope.spawn(|| busy_computer(large.path(), 2000, 1000));
-            many_outputs(small.path(), 50_000);
-        });
-        // Copy the closed database to the second home and verify both tables.
-        let outputs = Path::new("artifacts").join(kuvo_services::artifacts::database::FILE);
-        fs::create_dir_all(large.path().join("artifacts")).unwrap();
-        let copy = large.path().join(&outputs);
-        fs::copy(small.path().join(outputs), &copy).unwrap();
-        {
-            let db = rusqlite::Connection::open_with_flags(copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-            for table in ["artifact", "version"] {
-                let rows: i64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).unwrap();
-                assert_eq!(rows, 50_000, "{table}");
+    let _turn = measures().await;
+    // Each reader and size gets a fresh home and the same closed output database.
+    let seed = tempfile::tempdir().unwrap();
+    many_outputs(seed.path(), 50_000);
+    let outputs = Path::new("artifacts").join(kuvo_services::artifacts::database::FILE);
+    let mut results = Vec::new();
+    for reader in [ListPeer::Short, ListPeer::Current] {
+        for conversations in [200, 2000, 5000] {
+            let home = tempfile::tempdir().unwrap();
+            busy_computer(home.path(), conversations, 1000);
+            fs::create_dir_all(home.path().join("artifacts")).unwrap();
+            let copy = home.path().join(&outputs);
+            fs::copy(seed.path().join(&outputs), &copy).unwrap();
+            {
+                let db = rusqlite::Connection::open_with_flags(copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+                for table in ["artifact", "version"] {
+                    let rows: i64 = db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).unwrap();
+                    assert_eq!(rows, 50_000, "{table}");
+                }
             }
+            let spent = time::timeout(Duration::from_secs(600), busy_computer_measured(home.path(), conversations, reader))
+                .await.expect("the computer started and was measured");
+            results.push(spent);
         }
-        let (few, Spent { quiet, talking, working, per_change, peak }) = tokio::join!(
-            busy_computer_measured(small.path(), 200),
-            busy_computer_measured(large.path(), 2000),
-        );
+    }
+    // Print all measurements before checking either peer. Above 2,000 the older
+    // reader has a separate size check. Report 5,000 against the same target.
+    for (reader, samples) in [ListPeer::Short, ListPeer::Current].into_iter().zip(results.chunks_exact(3)) {
+        let [few, many, largest] = samples else { unreachable!() };
+        let limit = few.per_change * 2.0 + 0.02;
+        eprintln!("{reader:?} peer: 5,000 took {:.2} ms, 200 to 2,000 growth limit {:.2} ms", largest.per_change * 1000., limit * 1000.);
+        let Spent { quiet, talking, working, per_change, peak } = *many;
         assert!(quiet < 1.0, "{quiet:.2}s of processor time over 5 quiet seconds");
-        // (In a debug build, as tests run: 1.1s and 11s now; 2.7s and 30s before #5165's fixes,
-        // whose release build took 23s, as much as the Mini's 2.7 cores.)
         assert!(talking < 2.0, "{talking:.2}s of processor time over 10 seconds of mail");
         assert!(working < 18.0, "{working:.2}s of processor time for 20 changes at work");
         assert!(peak < 400, "{peak} MB of memory at most");
         assert!(
-            per_change < few.per_change * 2.0 + 0.02,
-            "a header change took {:.1} ms of processor time with 2,000 conversations, {:.1} ms with 200",
+            per_change < limit,
+            "{reader:?} peer: a header change took {:.1} ms of processor time with 2,000 conversations, {:.1} ms with 200",
             per_change * 1000.0,
             few.per_change * 1000.0,
         );
-    })
-    .await
-    .expect("the computer started and was measured");
+    }
 }
 
 /// Open one old item on a computer with thousands of conversations and sixty thousand

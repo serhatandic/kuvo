@@ -58,6 +58,7 @@ bots.page
 bots.peer-activity
 bots.pins
 bots.primary
+bots.requested
 bots.state
 bots.wake-ups
 box.app

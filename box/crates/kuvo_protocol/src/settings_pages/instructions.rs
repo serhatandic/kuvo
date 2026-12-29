@@ -15,5 +15,5 @@ pub fn page(text: &str) -> Value {
 
 /// What an agent may do here by itself (`marks`). Anything not named asks the person.
 pub const MARKS: &[super::marks::Marked] = &[
-    super::marks::asks("instructions", None),
+    super::marks::requested("instructions"),
 ];

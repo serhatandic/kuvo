@@ -103,16 +103,8 @@ pub(crate) fn box_projects(home: &Path) -> Vec<(String, String)> {
         .filter_map(|each| {
             let directory = each["directory"].as_str()?;
             Path::new(directory).is_absolute().then_some(())?;
-            let name = each["name"]
-                .as_str()
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    Path::new(directory)
-                        .file_name()
-                        .map(|name| name.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                });
+            let name = kuvo_store::projects::project_name(each["name"].as_str(), directory)
+                .unwrap_or(directory).to_owned();
             Some((directory.to_owned(), name))
         })
         .collect()

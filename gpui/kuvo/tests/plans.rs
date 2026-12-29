@@ -334,6 +334,7 @@ fn a_sandbox_changing_its_plan_or_billing_at_renewal_says_so(cx: &mut TestAppCon
         Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z").changing(Some("max"), Some("monthly")),
         Sandbox::new("big-builds", "max", "monthly", "ready", "2027-01-14T00:00:00.000Z").changing(None, Some("yearly")),
         Sandbox::new("plain", "starter", "monthly", "ready", "2027-01-03T00:00:00.000Z").changing(Some("pro"), None),
+        Sandbox::new("smaller", "pro", "monthly", "ready", "2027-01-27T00:00:00.000Z").changing(Some("starter"), Some("monthly")),
     ], Licence::Included));
     let (workspace, page, cx) = open(cx, stand_in);
     workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
@@ -343,9 +344,10 @@ fn a_sandbox_changing_its_plan_or_billing_at_renewal_says_so(cx: &mut TestAppCon
         click(cx, &format!("settings-computer-key_sb_{key}"));
         page.read_with(cx, |page, _| page.said("sandbox-plan")).map(|(_, words)| words).unwrap_or_default()
     };
-    assert!(plan(cx, "ci-runner").starts_with("Changes to Large, billed monthly, at renewal"), "plan and billing");
-    assert!(plan(cx, "big-builds").starts_with("Changes to Large, billed yearly, at renewal"), "billing alone");
-    assert!(plan(cx, "plain").starts_with("Changes to Medium at renewal"), "plan alone, as before");
+    assert_eq!(plan(cx, "ci-runner"), "Changes to Large, billed monthly, on 28 December 2026 · includes your work licence");
+    assert_eq!(plan(cx, "big-builds"), "Changes to Large, billed yearly, on 14 January 2027 · includes your work licence");
+    assert_eq!(plan(cx, "plain"), "Changes to Medium on 3 January 2027");
+    assert_eq!(plan(cx, "smaller"), "Changes to Small on 27 January 2027 · includes your work licence until then");
 }
 
 /// Sandboxes are computers: listed among yours with their plan, one getting ready says so; a

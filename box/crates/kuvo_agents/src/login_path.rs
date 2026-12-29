@@ -115,6 +115,8 @@ pub fn agent_environment() -> Environment {
 
 /// Give `env` the PATH agents have: Kuvo's `opencode` for them before the person's.
 pub fn for_agent(env: &mut Environment) {
+    #[cfg(windows)]
+    kuvo_os::git::long_paths(env);
     let home = HOME.read().unwrap_or_else(|poison| poison.into_inner()).clone();
     if let Some(home) = home {
         let path = from_agents::first(&home, env_value(Platform::current(), env, "PATH").unwrap_or_default());

@@ -925,14 +925,8 @@ impl Work {
             } else {
                 ""
             };
-            let base = std::path::Path::new(directory)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let name = each
-                .get("name")
-                .and_then(Value::as_str)
-                .map_or(base, str::to_owned);
+            let name = kuvo_store::projects::project_name(each.get("name").and_then(Value::as_str), directory)
+                .unwrap_or(directory);
             let made = each
                 .get("madeBy")
                 .and_then(|by| by["name"].as_str())

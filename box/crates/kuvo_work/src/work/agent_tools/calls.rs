@@ -235,12 +235,12 @@ impl Work {
         let (Some(calls), Some(tool_is)) = (self.calls.get(), tool_of(tool)) else {
             return Went::Older;
         };
-        let mut lead = caller.lead(self);
-        lead.start = start;
-        let request = Request {
-            tool: tool_is,
-            args,
-            lead,
+        let request = if tool_is == Tool::Bots && args.get("do").is_some_and(|v| v == "requested") {
+            Request::requested_bot(args)
+        } else {
+            let mut lead = caller.lead(self);
+            lead.start = start;
+            Request { tool: tool_is, args, lead }
         };
         let outcome = calls
             .call(

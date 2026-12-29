@@ -8,12 +8,18 @@ import { hmacHex } from "./crypto.ts";
 export const CREEM_STATUSES = ["active", "trialing", "past_due", "unpaid", "paused", "scheduled_cancel", "canceled"] as const;
 export type CreemStatus = (typeof CREEM_STATUSES)[number];
 
+interface SubscriptionItem {
+  id: string;
+  priceId: string | null;
+  productId: string;
+}
+
 export interface CreemSubscription {
   id: string;
   status: CreemStatus;
   productId: string;
   /** Its one item, and how many of the product it bills. Null: Creem didn't say. */
-  itemId: string | null;
+  item: SubscriptionItem | null;
   units: number | null;
   customerId: string;
   periodStart: number | null;
@@ -69,7 +75,7 @@ export interface Creem {
   subscription(id: string): Promise<CreemSubscription>;
   changeProduct(subscriptionId: string, productId: string, behavior: ChangeBehavior): Promise<CreemSubscription>;
   /** Bills `units` of the product from the next renewal. Nothing is charged or refunded now. */
-  setUnits(subscriptionId: string, itemId: string, units: number): Promise<CreemSubscription>;
+  setUnits(subscriptionId: string, item: SubscriptionItem, units: number): Promise<CreemSubscription>;
   /** `scheduled` runs to the end of the paid period; `immediate` ends it now. */
   cancel(subscriptionId: string, mode: "scheduled" | "immediate"): Promise<CreemSubscription>;
   /** A link to Creem's portal: card, invoices, cancel and renew. */
@@ -130,11 +136,13 @@ export function parseSubscription(value: unknown): CreemSubscription {
   const status = j.status;
   if (!CREEM_STATUSES.includes(status as CreemStatus)) throw new Error(`Creem sent an unknown subscription status: ${String(status)}`);
   const item = (Array.isArray(j.items) ? j.items[0] : undefined) as Json | undefined;
+  const itemId = idOf(item);
+  const productId = string(idOf(j.product) ?? idOf(item?.product_id), "subscription product");
   return {
     id: string(j.id, "subscription id"),
     status: status as CreemStatus,
-    productId: string(idOf(j.product) ?? idOf(item?.product_id), "subscription product"),
-    itemId: idOf(item),
+    productId,
+    item: itemId ? { id: itemId, priceId: idOf(item?.price_id), productId } : null,
     units: typeof item?.units === "number" && Number.isSafeInteger(item.units) && item.units > 0 ? item.units : null,
     customerId: string(idOf(j.customer), "subscription customer"),
     periodStart: time(j.current_period_start_date),
@@ -256,10 +264,12 @@ export class CreemClient implements Creem {
     );
   }
 
-  async setUnits(subscriptionId: string, itemId: string, units: number): Promise<CreemSubscription> {
+  async setUnits(subscriptionId: string, item: SubscriptionItem, units: number): Promise<CreemSubscription> {
+    // Keep the price this item already bills, even if the product's default price has changed.
+    const reference = item.priceId === null ? { product_id: item.productId } : { price_id: item.priceId };
     return parseSubscription(
       await this.#call("POST", `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
-        items: [{ id: itemId, units }],
+        items: [{ id: item.id, ...reference, units }],
         update_behavior: "proration-none",
       }),
     );

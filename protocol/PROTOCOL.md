@@ -327,6 +327,10 @@ most: unchanged models never make a mail of their own. A receiver that keeps ano
 changed goes by itself. The same list never goes twice to a computer that has it. A computer tells its
 models as far as it knows them: no agent is started to list them. One that never listed its own is in
 the catalog's `listing`, and is told once something there asks it, such as a picker opened for that computer.
+Within a provider the catalog keeps the sending picker's order. Models marked `hidden` or
+`retiring` can still name an existing conversation. They never enter `toSignIn` or `startsOn`.
+Free models also stay out of sign-in choices. These optional marks are sent only when true.
+Through beta 106, senders sorted the models as text and omitted the marks.
 
 With `line.asked`, `setupLists` also carries `asked`: `{asked: [{action, resource, project?, days}],
 unread?}`, what that computer's agents asked the person most in the last eight days, by day
@@ -1409,6 +1413,13 @@ for clients from before it, says the same as a card). `change` is the question a
 as a new message and wakes the agent, and the old one stays without `change`. A 404 or 409 says why it
 can't be changed. The message that asked carries `metadata.kuvo.asked: [{line, answer}]`: a line that
 shows the message `answer`.
+
+For a verified request to create a bot or replace a job, a live owner with `bots.requested`
+accepts a `bots` call with `do: "requested"`, a request UUID and an action. Only `make` and `job`
+carry `input`. The conversation's computer vouches for the user's words and the check for outside
+steps. A repeated `result` asks what happened by request id. The owner checks a creation before
+Undo (`check`, then `remove` if safe) and restores a job from its own receipt (`undo` or `redo`).
+The asking computer shows the usual line only after confirmation. An older owner keeps the card.
 
 What an agent may do at once (changing or pausing a bot: `bots.by-agents`) asks nothing. Its step
 carries `changed`, one `{id, kind, title, line?, look?, changes, words, open?, undo, at}` for each thing it

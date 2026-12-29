@@ -7,6 +7,7 @@ mod app;
 mod archived;
 pub use app::{AppSettings, PAGE as APP_PAGE};
 mod by_agents;
+pub(crate) use by_agents::is_instructions;
 pub use by_agents::{AgentSettings, Asked, Did, Step, Wanted, is_app};
 mod claude;
 mod computer;
@@ -51,7 +52,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::CHANGED_SINCE;
 use kit::*;
-use kuvo_protocol::settings_pages::marks::{Marked, asks, does, elsewhere, never};
+use kuvo_protocol::settings_pages::marks::{Marked, asks, does, elsewhere, never, requested};
 
 /// The resident serves the pages, the vault's forms. Your Servers'
 /// sign-ins are its flows (`settings.flows`, advertised with the box's routes).

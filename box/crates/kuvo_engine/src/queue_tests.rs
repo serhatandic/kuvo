@@ -1987,7 +1987,7 @@ async fn a_tool_move_adds_one_stable_message_only_to_the_departing_copy() {
     }
     let sessions: Vec<_> = std::iter::once(SESSION.to_owned()).chain((0..2000).map(|n|format!("ses_{n}"))).collect();
     let turns = json!({(SESSION):"msg_turn"});
-    let next = crate::MoveNext { movement:"mov_abcdef123456", at: 1800000000000, destination:"Lab", turns:Some(&turns), then:Some("Finish the report") };
+    let next = crate::MoveNext { movement:"mov_abcdef123456", at: 1800000000000, destination:"Lab", turns:Some(&turns), then:Some("Finish the report"), answers_you: false };
     let snapshot = || super::pack_move(&engine, super::Target(&source), &sessions, Some(next));
     let sent = snapshot().await.unwrap();
     assert_eq!(sent, snapshot().await.unwrap());
@@ -2003,4 +2003,36 @@ async fn a_tool_move_adds_one_stable_message_only_to_the_departing_copy() {
     assert!(waiting[0]["message"]["text"].as_str().unwrap().contains("Finish the report"));
     assert_eq!(waiting[0]["message"]["metadata"]["kuvo"]["person"], false);
     assert!(!engine.queues.get(SESSION).await.unwrap().waiting[0].text.contains("Lab"));
+}
+
+#[tokio::test]
+async fn a_cut_carries_the_queue_it_owns_but_never_a_handoff() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let source = Ran::default();
+    let queued = json!({
+        "id": "msg_waiting", "type": "user", "text": "Later", "delivery": "queue"
+    });
+    source.waiting.lock().unwrap().push(queued.clone());
+    let sessions = [SESSION.to_owned()];
+    let snapshot = || super::pack_move(&engine, super::Target(&source), &sessions, None);
+    assert!(matches!(snapshot().await, Err(crate::MoveEngineError::WaitingQueue)));
+    super::continue_move(&engine, SESSION, "msg_turn").await.unwrap();
+    super::continue_move(&engine, SESSION, "msg_turn").await.unwrap();
+    let sent = snapshot().await.unwrap();
+    let items = sent[SESSION]["waiting"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["message"]["id"], super::move_message_id(SESSION, "msg_turn"));
+    assert_eq!(items[1]["message"]["id"], "msg_waiting");
+    assert_eq!(sent[SESSION]["paused"], false);
+    for (flag, value) in [
+        ("preparing", json!(true)), ("unconfirmed", json!(true)), ("handedOver", json!(true)),
+        ("taken", json!(true)), ("editHold", json!(true)), ("sendNow", json!(true)),
+        ("delivery", json!("steer")), ("type", json!("compaction")),
+    ] {
+        let mut entry = queued.clone();
+        entry[flag] = value;
+        source.waiting.lock().unwrap()[0] = entry;
+        assert!(matches!(snapshot().await, Err(crate::MoveEngineError::WaitingQueue)), "{flag}");
+    }
 }

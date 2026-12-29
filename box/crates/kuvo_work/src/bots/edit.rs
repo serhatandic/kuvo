@@ -802,6 +802,41 @@ impl Bots {
     }
 
     pub(super) async fn delete_named(&self, id: &str, approved: Option<&str>) -> Answer {
+        self.delete_checked(id, approved, false).await
+    }
+
+    /// Undo on the line that created a bot. It says the first chat and
+    /// wake-ups go with it. Further work needs the normal Delete card.
+    pub(crate) async fn undo_creation(&self, id: &str, name: &str) -> Answer {
+        self.delete_checked(id, Some(name), true).await
+    }
+
+    pub(crate) async fn needs_delete_card(&self, here: &BotHere) -> bool {
+        let Some(source) = self.inner.engine.agent_source() else { return true };
+        let session = &here.session;
+        let first = format!("msg_{}begin", here.id.trim_start_matches("bot_"));
+        if self.inner.engine.running_sessions().contains(session)
+            || !matches!(times_of(&here.folder, &here.described), Ok(times) if times.is_empty())
+            || !matches!(self.inner.engine.owner_queue(session).await,
+                Ok(queue) if queue["held"].as_array().is_some_and(Vec::is_empty)
+                    && queue.get("waiting").is_none_or(|rows| rows.as_array().is_some_and(Vec::is_empty)))
+        {
+            return true;
+        }
+        let Ok(rows) = source.recent(session, 32).await else { return true };
+        let Ok(Some(line)) = source.line(session).await else { return true };
+        // Only the automatic first prompt. Work, a second message
+        // (including a queued one) or missing history all ask.
+        let begun = rows.iter().any(|row| row["type"] == "user" && row["id"] == first);
+        !begun || rows.len() == 32 || rows.iter().any(|row| match row["type"].as_str() {
+            Some("user") => row["id"] != first,
+            Some("idle" | "model-switched" | "agent-switched") => false,
+            Some("assistant") => row["content"].as_array().is_none_or(|parts| !parts.is_empty()),
+            _ => true,
+        }) || line.iter().any(|row| row["id"] != first)
+    }
+
+    async fn delete_checked(&self, id: &str, approved: Option<&str>, created: bool) -> Answer {
         let saved = self.delete_intent(id).map_err(|error| (503, error.to_string()))?;
         // A 404 completes a held delete on the sending computer. An unreadable
         // bot is still here, so keep the request pending until it can be read.
@@ -833,6 +868,9 @@ impl Bots {
                 if here.session != session { return no(409, "The bot changed meanwhile."); }
                 if approved.is_some_and(|name| name != here.listed_name()) {
                     return no(409, "This bot was renamed. Check its new name on the card before deleting it.");
+                }
+                if created && self.needs_delete_card(&here).await {
+                    return no(409, "This bot has more work now. Press Undo again to see what deleting it would remove.");
                 }
                 // The backup folder name uses the local calendar and time zone.
                 let when = jiff::Zoned::now().strftime("%Y%m%d-%H%M%S").to_string();

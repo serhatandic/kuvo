@@ -22,6 +22,8 @@ const rid = (prefix: string) => `${prefix}_${randomBytes(9).toString("base64url"
 const iso = (ms: number) => new Date(ms).toISOString();
 /** Done, or not: its answer is lost (502). */
 const LOST = Symbol("lost");
+const NO_PRICE = Symbol("unknown product or price");
+const LIMITED = Symbol("rate limited");
 
 interface Checkout {
   id: string;
@@ -38,6 +40,7 @@ interface Checkout {
 interface Subscription {
   id: string;
   productId: string;
+  priceId: string | null;
   units: number;
   customerId: string;
   email: string;
@@ -66,9 +69,10 @@ export class FakeCreem {
   ignoreImmediateCancel = false;
   /**
    * What happens to the next changes of a subscription (upgrades and quantities), in turn: "refused" (HTTP 400,
-   * nothing done), "lost" (done, but answered 502), "dropped" (answered 502, nothing done), "ok"; then each is done.
+   * nothing done), "limited" (HTTP 429), "lost" (done, but answered 502), "dropped" (answered 502,
+   * nothing done), "ok"; then each is done.
    */
-  changeAnswers: ("ok" | "refused" | "lost" | "dropped")[] = [];
+  changeAnswers: ("ok" | "refused" | "limited" | "lost" | "dropped")[] = [];
   /** Each payment (Creem's transaction), as its search lists them, by id. */
   omitPeriodEnd = false;
   readonly payments = new Map<string, Json>();
@@ -126,6 +130,8 @@ export class FakeCreem {
           await slow.released;
         }
         if (result === LOST) return answer(502, { error: "Bad Gateway" });
+        if (result === NO_PRICE) return answer(404, { error: "Bad Request", message: ["Could not find product or price"] });
+        if (result === LIMITED) return answer(429, { error: "Too Many Requests" });
         return result === null ? answer(404, { error: "Not Found" }) : answer(200, result);
       } catch (error) {
         return answer(400, { error: String(error) });
@@ -223,6 +229,7 @@ export class FakeCreem {
       if (!sub) return null;
       const [item, ...others] = body!.items;
       if (others.length || item.id !== `sitem_${sub.id}` || !(item.units > 0) || body!.update_behavior !== "proration-none") throw new Error("not an update this service makes");
+      if (item.price_id ? item.price_id !== sub.priceId : item.product_id !== sub.productId) return NO_PRICE;
       return this.#change(sub, () => { sub.units = item.units; });
     }
     const action = path.match(/^\/v1\/subscriptions\/([^/]+)\/(upgrade|cancel)$/);
@@ -230,7 +237,7 @@ export class FakeCreem {
       const sub = this.subscriptions.get(action[1]!);
       if (!sub) return null;
       if (action[2] === "upgrade") {
-        return this.#change(sub, () => { sub.productId = body!.product_id; });
+        return this.#change(sub, () => { sub.productId = body!.product_id; sub.priceId = rid("pprice"); });
       } else if (body?.mode === "immediate") {
         if (this.ignoreImmediateCancel) return this.subscriptionObject(sub);
         sub.status = "canceled";
@@ -267,6 +274,7 @@ export class FakeCreem {
   #change(sub: Subscription, make: () => void): unknown {
     const answer = this.changeAnswers.shift() ?? "ok";
     if (answer === "refused") throw new Error("the change is refused");
+    if (answer === "limited") return LIMITED;
     if (answer !== "dropped") make();
     return answer === "ok" ? this.subscriptionObject(sub) : LOST;
   }
@@ -300,6 +308,8 @@ export class FakeCreem {
     object.customer.email = sub.email;
     object.items[0].id = `sitem_${sub.id}`;
     object.items[0].product_id = sub.productId;
+    if (sub.priceId === null) delete object.items[0].price_id;
+    else object.items[0].price_id = sub.priceId;
     object.items[0].units = sub.units;
     object.status = sub.status;
     object.current_period_start_date = iso(sub.periodStart);
@@ -324,6 +334,7 @@ export class FakeCreem {
     const sub: Subscription = {
       id: rid("sub"),
       productId: checkout.productId,
+      priceId: rid("pprice"),
       units: checkout.units,
       customerId: this.customerFor(checkout.email),
       email: checkout.email,

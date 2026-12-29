@@ -398,7 +398,7 @@ describe("the lifecycle of a sandbox's plan", () => {
       const token = await signIn("declined@example.com");
       const { subscriptionId } = await buy(token, "starter");
       creem().changeAnswers = ["refused"];
-      assert.equal((await change(token, subscriptionId, "max")).json.error, "payments_unavailable");
+      assert.equal((await change(token, subscriptionId, "max")).json.error, "subscription_change_refused");
       matches(await overview(), { liveUnits: 1, freeUnits: 3 });
       creem().failing = true;
       assert.equal((await change(token, subscriptionId, "max")).json.error, "payments_unavailable");
