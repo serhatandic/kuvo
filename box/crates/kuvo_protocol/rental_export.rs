@@ -39,6 +39,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         let sandbox = object_in(list_in(fields.0.to_mut(), list).ok_or_else(mismatch)?, "sandbox").ok_or_else(mismatch)?;
         add(sandbox, &[
             ("sleeping", serde_json::json!("bool")),
+            ("savingFiles", serde_json::json!("bool")),
             ("exportUntil", serde_json::json!({"oneOf":["string","null"]})),
             // (Kept past its window as its owner's main computer: deleted then anyway.)
             ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
@@ -50,6 +51,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             ("botStatus", serde_json::json!({"object":{"asleep":"bool","words":"string"}})),
             ("standby", serde_json::json!({"object":{"words":"string"}})),
             ("line", serde_json::json!({"object":{"words":"string","short?":"string","tone":{"oneOf":[{"literal":"quiet"},{"literal":"urgent"}]}}})),
+            ("planOnly", serde_json::json!("bool")),
             ("banner", serde_json::json!({"object":{"title":"string","deletesAt":"string","fileName":"string","exportLabel?":"string","exportNote?":"string","resubscribeLabel?":"string","billingLabel?":"string","heading?":"string"}})),
             ("export", export_shape()),
             ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
@@ -84,6 +86,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         let Some(Shape::Compound(Compound::Object(sandbox))) = choices.to_mut().iter_mut().filter_map(Child::owned_mut).find(|choice| matches!(choice, Shape::Compound(Compound::Object(_)))) else { return Err(mismatch().into()) };
         add(sandbox, &[
             ("sleeping", serde_json::json!("bool")),
+            ("savingFiles", serde_json::json!("bool")),
             ("exportUntil", serde_json::json!({"oneOf":["string","null"]})),
             // (Kept past its window as its owner's main computer: deleted then anyway.)
             ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
@@ -98,6 +101,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         if let Some(listed) = list_in(subscription, "sandboxes") {
             add_fields(listed, &[
                 ("sleeping", serde_json::json!("bool")),
+                ("savingFiles", serde_json::json!("bool")),
                 ("exportUntil", serde_json::json!({"oneOf":["string","null"]})),
             // (Kept past its window as its owner's main computer: deleted then anyway.)
             ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),

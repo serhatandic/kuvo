@@ -18,6 +18,13 @@ use crate::{Engine, attachment_uses::{Uses, named}, attachments::session_folder}
 const TRASH: &str = ".sweep-";
 const TRIES: usize = 5;
 
+/// At most one task waits behind a sweep, even while a long write is settling.
+#[derive(Default)]
+pub(crate) struct Pending {
+    deleted: BTreeSet<String>,
+    queued: bool,
+}
+
 pub type AttachmentRead<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 pub type AttachmentVisitor = Box<dyn FnMut(&[Value]) + Send + 'static>;
 
@@ -71,9 +78,14 @@ async fn sweep(
     }
     // Retry a racing change: the next look reads only what changed. Under sustained writes leave
     // the files for the next sweep.
-    for _ in 0..TRIES {
+    for attempt in 0..TRIES {
         if candidates.is_empty() {
             return Ok(());
+        }
+        // One slow publication must not use every retry. After it settles,
+        // take a fresh inventory before considering any more removals.
+        if attempt != 0 {
+            attachment_changes::wait_for_writers().await;
         }
         let before = attachment_changes::revision();
         let inventory = source.conversations().await?;
@@ -207,16 +219,23 @@ impl Engine {
     /// at once go together, and a failure keeps the files for the next sweep.
     pub(crate) fn deleted_attachments(&self, session: &str) {
         let Some(source) = self.attachment_source.clone() else { return };
-        self.deleted_now.lock().expect("deleted conversations").insert(session.to_owned());
+        {
+            let mut pending = self.deleted_now.lock().expect("deleted conversations");
+            pending.deleted.insert(session.to_owned());
+            if pending.queued { return; }
+            pending.queued = true;
+        }
         let engine = self.clone();
         tokio::spawn(async move {
             let _turn = engine.turn("attachment-retention").await;
-            let deleted = std::mem::take(&mut *engine.deleted_now.lock().expect("deleted conversations"));
-            if !deleted.is_empty()
-                && let Err(error) = sweep(&engine, source.as_ref(), &deleted).await
-            {
+            let deleted = {
+                let mut pending = engine.deleted_now.lock().expect("deleted conversations");
+                pending.queued = false;
+                std::mem::take(&mut pending.deleted)
+            };
+            if let Err(error) = sweep(&engine, source.as_ref(), &deleted).await {
                 eprintln!("Kuvo could not release conversation attachments: {error}");
-                engine.deleted_now.lock().expect("deleted conversations").extend(deleted);
+                engine.deleted_now.lock().expect("deleted conversations").deleted.extend(deleted);
             }
         });
     }

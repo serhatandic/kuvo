@@ -241,6 +241,108 @@ esac
         os.makedirs(folder, exist_ok=True)
         return folder
 
+    def rust_machine(self):
+        df = Path(self.locks) / "df"
+        df.write_text('#!/bin/sh\necho "disk 0 0 ${TEST_SPACE:-64000000}"\n')
+        df.chmod(0o755)
+
+    def test_rust_box_uses_three_distinct_targets_and_respects_pressure(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 5")
+        target = Path(self.locks) / "targets"
+        target.mkdir()
+        (target / "alias").symlink_to(target, target_is_directory=True)
+        def job(name, *args):
+            return self.run_heavy("rust-box", "cargo", "build", "--target-dir", str(target / name), *args)
+        cargo = Path(self.locks) / "cargo"
+        cargo.write_text('#!/bin/sh\nshift 3\nif [ "$#" -gt 0 ]; then exec "$@"; fi\n')
+        cargo.chmod(0o755)
+        with ExitStack() as stack:
+            def hold(name):
+                return Held([HEAVY, "rust-box", "cargo", "build", "--target-dir", str(target / name)], self.env)
+            stack.callback(hold("one").let_go)
+            self.assertEqual(job("alias/one")[0], WAITS)
+            for values in ("12 75 1 10", "12 30 1 3", "12 75 2 3"):
+                self.readings.write_text(values)
+                self.assertEqual(job("two")[0], WAITS)
+            self.readings.write_text("12 75 1 4")
+            self.assertEqual(job("two"), (0, ""))
+            self.assertEqual(job("one")[0], WAITS)
+            stack.callback(hold("two").let_go)
+            stack.callback(hold("three").let_go)
+            self.assertEqual(job("four")[0], WAITS)
+            self.assertIn("slot 3 pid", self.status()["rust-box"])
+
+    def test_rust_box_skips_a_busy_target_but_drains_for_release_and_age(self):
+        self.rust_machine()
+        self.readings.write_text("12 73 1 5")
+        root = Path(self.locks)
+        cargo = root / "cargo"
+        cargo.write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
+        cargo.chmod(0o755)
+        other = ["cargo", "build", "--target-dir", "other", "true"]
+        same = ["cargo", "build", "--target-dir", "same"]
+        order = root / "order"
+        holder = Held([HEAVY, "rust-box", *same], self.env)
+        try:
+            cmd = ["sh", "-c", 'echo "$1" >> "$2"', "sh"]
+            waiting = self.queued("rust-box", [*same, *cmd, "same", order], expected_wait="box compile slot")
+            self.assertEqual(self.run_heavy("rust-box", *other), (0, ""))
+            ticket, = Path(self.queue("rust-box")).glob("outputs-1-*")
+            ticket.write_text(ticket.read_text().rsplit(" ", 1)[0] + " 1\n")
+            self.assertEqual(self.run_heavy("rust-box", *other)[0], WAITS)
+            release = self.queued("rust-box", [*cmd, "release", order],
+                                  KUVO_HEAVY_PRIORITY="high", expected_wait="box compile slot")
+            self.assertEqual(self.run_heavy("rust-box", *other)[0], WAITS)
+        finally:
+            holder.let_go()
+        self.assertEqual(release.wait(timeout=20), 0)
+        self.assertEqual(waiting.wait(timeout=20), 0)
+        self.assertEqual(order.read_text().splitlines(), ["release", "same"])
+
+    def test_rust_box_cannot_overlap_an_unknown_build_or_shared_intermediates(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 3")
+        cargo = Path(self.locks) / "cargo"
+        cargo.write_text('#!/bin/sh\nshift 1\nexec "$@"\n')
+        cargo.chmod(0o755)
+        def probe(**extra):
+            return self.run_heavy("rust-box", "cargo", "check", "true", CARGO_TARGET_DIR="other", **extra)[0]
+        for args, settings in (([], {}), (["cargo", "check"], {"CARGO_TARGET_DIR": "one", "CARGO_BUILD_BUILD_DIR": "build"})):
+            owner = Held([HEAVY, "rust-box", *args], dict(self.env, **settings))
+            try:
+                self.assertEqual(probe(CARGO_BUILD_BUILD_DIR="./build"), WAITS)
+                if args:
+                    self.assertEqual(probe(), 0)
+                    self.assertEqual(probe(KUVO_RELEASE_BUILD="1"), WAITS)
+                    self.assertEqual(probe(TEST_SPACE="40000000"), WAITS)
+                    (Path(self.queue("rust-box")) / "swapping").write_text(f"{int(time.time())}\n")
+                    self.assertEqual(probe(), WAITS)
+            finally:
+                owner.let_go()
+
+    def test_recent_compile_samples_avoid_sleep_but_never_ignore_new_swap(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 5")
+        root = Path(self.locks)
+        queue = Path(self.queue("rust-box"))
+        for name, body in (("cargo", 'shift; exec "$@"'),
+                           ("vm_stat", 'echo "Swapouts: 42."'),
+                           ("sleep", 'if [ "$1" = 3 ]; then touch "$KUVO_HEAVY_DIR/paused"; fi; exec /bin/sleep "$@"')):
+            tool = root / name
+            tool.write_text("#!/bin/sh\n" + body + "\n")
+            tool.chmod(0o755)
+        owner = Held([HEAVY, "rust-box", "cargo", "check"], dict(self.env, CARGO_TARGET_DIR="one"))
+        try:
+            for pages, expected in ((42, 0), (41, WAITS)):
+                (queue / "sample").write_text(f"{int(time.time()) - 1} {pages}\n")
+                code, _ = self.run_heavy("rust-box", "cargo", "check", "true",
+                                         CARGO_TARGET_DIR="two", KUVO_HEAVY_MEMORY="1")
+                self.assertEqual(code, expected)
+                self.assertFalse((root / "paused").exists())
+        finally:
+            owner.let_go()
+
     def test_box_compile_wait_is_announced_once_in_ticket_order(self):
         holder = Held([HEAVY, "rust-box"], self.env)
         order = Path(self.locks) / "order"
@@ -1699,7 +1801,11 @@ class SharedCargoTests(unittest.TestCase):
                                    cwd=Path(HEAVY).parent.parent / "box",
                                    capture_output=True, text=True) if shutil.which("rustup") else None
         if toolchain is None or toolchain.returncode != 0:
-            self.skipTest("pinned Rust toolchain unavailable")
+            cargo = shutil.which("cargo")
+            if not cargo or not shutil.which("rustc"):
+                self.skipTest("Rust toolchain unavailable")
+        else:
+            cargo = toolchain.stdout.strip()
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
             home = root / "home"
@@ -1707,7 +1813,7 @@ class SharedCargoTests(unittest.TestCase):
             env = {k: v for k, v in clean_environment().items()
                    if not k.startswith(("CARGO_", "RUST", "KUVO_"))}
             env.update(HOME=str(home), CARGO_HOME=str(home / ".cargo"),
-                       PATH=str(Path(toolchain.stdout.strip()).parent) + os.pathsep + env["PATH"],
+                       PATH=str(Path(cargo).parent) + os.pathsep + env["PATH"],
                        KUVO_HEAVY_CANONICAL="", KUVO_HEAVY_DIR=str(home),
                        KUVO_HEAVY_MEMORY="0", KUVO_XCODE_CACHE="0")
             common = root / "common"
@@ -1748,6 +1854,39 @@ class SharedCargoTests(unittest.TestCase):
                         '}\n')
 
             yield root, env
+
+    def test_parallel_box_build_reuses_dependencies_then_its_own_fresh_program(self):
+        with self.checkouts() as (root, env):
+            # Control the measurements, but let real Cargo judge the fingerprints.
+            for name, body in (("sysctl", 'printf "12\\n76\\n1\\n{ 5 0 0 }\\n"'), ("df", 'echo "disk 0 0 64000000"')):
+                tool = root / name
+                tool.write_text("#!/bin/sh\n" + body + "\n")
+                tool.chmod(0o755)
+            env.update(PATH=str(root) + os.pathsep + env["PATH"], KUVO_HEAVY_WAIT="0")
+            a, b = (root / name / "box" for name in ("a", "b"))
+            def build(project):
+                result = subprocess.run([project.parent / "scripts/cargo-box.sh", "build", "--offline", "-v"],
+                                        cwd=project, env=env, text=True, capture_output=True, timeout=45)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stderr
+            build(a)
+            build(a)  # seed the other slots from the populated cache
+            # An independent writer on slot one.
+            cargo = root / "fake" / "cargo"
+            cargo.parent.mkdir()
+            cargo.write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
+            cargo.chmod(0o755)
+            owner = Held([HEAVY, "rust-box", str(cargo), "build", "--target-dir", str(a / "target")], env)
+            try:
+                alternate = build(b)
+                self.assertIn("Fresh common", alternate)
+                self.assertIn("heavy-rust-box-2", alternate)
+            finally:
+                owner.let_go()
+            self.assertIn("Fresh probe", build(b))
+            (b / "src/main.rs").write_text('fn main() { println!("new"); }\n')
+            self.assertIn("Compiling probe", build(b))
+            self.assertEqual(subprocess.check_output([b / "target/debug/probe"], text=True), "new\n")
 
     def test_test_binaries_outlive_their_compile_slot(self):
         with self.checkouts() as (root, env), socket.socket() as listener:

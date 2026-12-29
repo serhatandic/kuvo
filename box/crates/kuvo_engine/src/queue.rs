@@ -3372,6 +3372,8 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
         }
     }
     let mut moved = None;
+    let sign_in_failure = failed_end(&page)
+        .filter(|end| matches!(end["error"]["type"].as_str(), Some("signin" | "provider.auth")));
     let saved = engine.queues.get(session).await?;
     // (A stop holds what waits as it's made, so its turn's end, which a coding agent can take a
     // moment to say, holds nothing sent or resumed since: what's next goes, as its line doesn't
@@ -3410,8 +3412,7 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
                 return Ok(());
             }
         }
-        if let Some(end) = failed_end(&page)
-            && matches!(end["error"]["type"].as_str(), Some("signin" | "provider.auth"))
+        if let Some(end) = sign_in_failure
             && saved.stopped.is_none_or(|stopped| stopped < at)
         {
             let ended = end["time"]["created"].as_u64().unwrap_or(at);
@@ -3446,16 +3447,13 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
     let entries = inbox(engine, lease, session)
         .await
         .map_err(io::Error::other)?;
-    let waiting = entries
-        .iter()
-        .filter(|row| row.is_message())
-        .collect::<Vec<_>>();
     match &operation {
         QueueEvent::Discard | QueueEvent::Started | QueueEvent::Reopen | QueueEvent::Model { .. } => {
             unreachable!("handled locally")
         }
         QueueEvent::Prune => {
-            let there = waiting.iter().map(|row| row.id.clone()).collect::<HashSet<_>>();
+            let there = entries.iter().filter(|row| row.is_message())
+                .map(|row| row.id.clone()).collect::<HashSet<_>>();
             engine
                 .queues
                 .put(session, move |state| {
@@ -3466,16 +3464,30 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
                 .await?;
         }
         QueueEvent::Interrupted { .. } | QueueEvent::Failed(_) => {
-            // The failure event can trail a new answer to an earlier question.
-            // That explicit send must survive both inbox reads, including when
-            // it arrives between them. A deliberate Stop still holds messages.
-            let late_answer = |row: &Inbox| matches!(operation, QueueEvent::Failed(_))
-                && row.send_now && row.id.starts_with("msg_ask_");
+            // The person can see the failed turn's end and send the next prompt
+            // before this event arrives. Only hold what waited at that end.
+            // Stop, sign-in and usage limits still apply to the conversation.
+            let failed = matches!(operation, QueueEvent::Failed(_));
+            let ordinary = matches!(operation, QueueEvent::Failed(None)) && sign_in_failure.is_none();
+            let mut waiting_at_end = HashSet::new();
+            if ordinary {
+                for row in &entries {
+                    if row.delivery == Delivery::Steer
+                        && lease.0.waiting_since(session, &row.id).await?.is_some_and(|sent| sent > at)
+                    {
+                        continue;
+                    }
+                    waiting_at_end.insert(row.id.clone());
+                }
+            }
+            // A card answer also goes when it reached the line just before the end.
+            let affected = |row: &Inbox| (!ordinary || waiting_at_end.contains(&row.id))
+                && !(failed && row.send_now && row.id.starts_with("msg_ask_"));
             let mut queued = Vec::new();
-            for item in waiting
+            for item in entries
                 .iter()
-                .filter(|row| row.delivery == Delivery::Steer && !saved.held.contains(&row.id))
-                .filter(|row| !late_answer(row))
+                .filter(|row| row.is_message() && row.delivery == Delivery::Steer)
+                .filter(|row| !saved.held.contains(&row.id) && affected(row))
             {
                 if set_delivery(engine, lease, session, &item.id, Delivery::Queue)
                     .await
@@ -3485,11 +3497,12 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
                 }
             }
             let mut remaining = inbox(engine, lease, session).await.unwrap_or(entries);
-            remaining.retain(|row| !late_answer(row));
+            // The second read can also contain a prompt sent during the first.
+            remaining.retain(affected);
             for summary in remaining.iter().filter(|row| !row.is_message()) {
                 let _ = lease.take_back(engine, session, &summary.id).await;
             }
-            let by = if matches!(operation, QueueEvent::Failed(_)) { HeldBy::Failure } else { HeldBy::Unknown };
+            let by = if failed { HeldBy::Failure } else { HeldBy::Unknown };
             engine
                 .queues
                 .put(session, move |state| state.keep_held(queued, &remaining, by))

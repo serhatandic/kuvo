@@ -306,6 +306,14 @@ The versions before kept both lists whole in `items.json` and `grants.json`, wit
 
 A list's number is the relay's term of its main (`relayTerm` in the leadership; two mains that didn't hear of each other can lead as the same `epoch`, never in one term) and a count, and only goes up. The last 1,000 removals are kept, and every one for 90 days. A password is only ever let go of where the list has its removal, or says another computer alone keeps it. Without a row it stays, unused.
 
+### Turns still being saved
+
+When another writer holds a subagent's database, `agents/sessions/<id>/child-end-v1.json`
+keeps just the unsaved transcript rows through the idle row. The idle ID makes replay safe
+after a second crash. Once the rows are saved the file goes. A damaged file is moved to
+`child-end-v1.damaged`, replacing any previous copy. Older readers ignore these files.
+An incompatible change needs a new name.
+
 ### What Undo notes of a conversation
 
 `agents/sessions/<id>/messages-v1.sqlite` holds a conversation's messages and, from `user_version` 2,
@@ -327,6 +335,11 @@ removes the messages.
 As a conversation moves to another folder on this computer, `movingTo` in its `agent.json` names that
 folder until its notes are gone. It's written before the header with the new place. Cut off in between,
 the notes stay where the header still has the old place, and count for nothing where it has the new one.
+During this window `revertNow`, `revertAt` and `revertFiles` stay in their usual place. Betas 105
+and 106 can redo the staged change with those fields and the cut's file snapshot. The optional
+`movingRedo` object holds `revertTo` only for the source. Without that map at the top level an
+older reader cannot mistake the move for an interrupted Undo and restore files in the destination.
+Once the header moves, the new reader discards all four fields.
 
 Version 1 is the messages alone. A Kuvo that knows only that refuses to write to a database at 2, as it
 would leave the notes behind, and still reads its messages. A newer version is refused the same way.
@@ -875,6 +888,116 @@ Existing `rate_counters` rows with rule `feedback_received` have an empty subjec
 a UTC minute and a count, retained for 30 days. Browser challenges use `web_`
 IDs. Browser session hashes use the `web:` prefix, expire after 12 hours and
 cannot authenticate as app tokens. Existing challenges and sessions keep their format.
+
+### Vault permissions waiting for an answer
+
+The grant intent and its existing grant message carry `itemRevision`, the revision of the
+accepted item when the person answered. A replacement ends that intent even if its grants
+look the same. Beta 105 and 106 skip the field. Without a revision a new allow needs
+an unmodified item. A waiting change without a revision can still withdraw a
+grant or narrow the same permission, also after a rename. An unchanged grant
+can go from Own to Ask, or from a broad scope to a covered recipient with
+no more access. Grant and scope stamps protect later decisions. A new allow
+without a revision is never replayed by an updated computer.
+
+### Usage waiting for the main computer
+
+`run/analytics/daily.json` can also hold `sharing`, a pair of the setup ID and the
+last switch revision seen while sharing was on. Beta 105 and 106 omit it. A cached
+switch supplies the starting point for an older file. A beta day's totals and waiting events without a reliable starting
+point are discarded when the switch may have been off. The main advances the signed
+revision on both changes. An on that skips a revision in that setup clears the
+waiting events, failures, crashes and daily totals before sending resumes. This
+can discard an extra batch if several people chose on. No clock comparison or
+new setup value is involved.
+
+### Settings imported during an update trial
+
+In `box/settings.db`, the `opencode-trial` area of `setting` records the layout and
+SHA-256 digests by setting from the merged 0.7.2 files. It exists only for a first
+import during a trial. The import and receipt commit together. While Kuvo writes
+a projection it also remembers the proposed digests so a stop on either side of
+the rename is safe. Another trial takes only changed or removed settings. An
+ordinary start retires the receipt. A settled beta home has no receipt and its
+older files stay retired.
+
+### Work Queue history
+
+Optional fields `wordsByUser`, `assigneeByUser`, `statusByUser` and `deletedByUser`
+remember the logical time in milliseconds of the latest relevant retired event.
+A positive time means the person, a negative one an agent. The greater absolute
+time wins against another retired or visible event, with ties going to the
+person. The ordinary field stamp still travels with the edit for older peers.
+An absent field leaves only the known history, as on beta 105 and 106.
+Events already lost before upgrading cannot be reconstructed.
+
+### Starting a missing Work Queue empty
+
+The local app can check eligibility at `POST kuvo/work-queue/start-empty` with
+`confirm: false` before offering Start Empty. Only `confirm: true` starts it.
+Only the sole computer in the setup can accept it. It rechecks for a missing
+database and an empty inventory under the writer lock, then clears the existing
+missing flag in the database. The receipt stays in place. No format change.
+
+### Rebuilding the Vault's local records
+
+`POST kuvo/vault/rebuild` is local to the app and requires an unlocked Vault
+and a complete current signed list. Both the preview with `confirm: false` and the
+confirmed rebuild return `unavailable`, a count of distinct items that cannot
+be opened locally at that point. It includes unmatched local value IDs and
+missing copies due here, including those that can still arrive from a peer.
+The local Mac helper lists IDs only via the proof-protected `/vault/ids` call.
+
+Only `confirm: true` publishes a replacement. Its signed heads are checked and
+flushed in `box/vault/rebuilding.db` first. The database and SQLite side files
+move together via `box/vault/setting-aside/` to `box/vault/damaged/` (numbered
+on later rebuilds). A new pair of signed heads uses the existing redo protocol
+above the remembered generations. Local pauses still apply. A sole computer,
+or the named keeper of a local-only item, can match its value by authenticated
+ID, exact fields and SSH public key. When the signed revision is still waiting
+in a sealed change, only settling that change can install the password. A
+different authenticated local revision stays without the list’s permissions
+so a restored main can still receive it. Shared copies with no local proof
+of revision return through ordinary requests.
+Only the signed list can supply permissions for matched items. Unlisted local
+items with intact metadata return without permissions. Rebuilding leaves all
+values in place, including those it cannot match.
+
+A later start keeps the newest archive and retires older ones only if SQLite
+can verify the current schema version, integrity and an empty pending table.
+Unreadable copies, nonempty journals and unknown files stay with the Vault.
+The sealed pending change can be the last place a password exists.
+
+### A waiting integration key that conflicts with a command grant
+
+A rejected replacement uses the existing unlisted local item format with a new
+ID, the proposed revision and no grants. Its durable intent retires only after the
+typed value is safe. A restart recognizes that revision. The setup list, its
+permissions, peer replies and older readers are unchanged.
+
+### Held bot edits during a change of computer identity
+
+A record in `run/bots-held/`, including `refused.json`, may carry `nextSeal`
+beside `seal` during renewal. The existing seal still covers the original edit.
+After verification the new identity signs that edit with a stop reason, so
+changing the link stops it even if Kuvo closes before recording the reason. Finishing or writing again leaves
+the original single-seal shape that beta 105 and 106 read. Unreadable records
+and those whose seals cannot be verified move intact to `run/bots-held/set-aside/`,
+numbered on collision. Nothing goes to a peer.
+
+### Subagent state of a native thread
+
+In `messages-v1.sqlite` the additive `subagent` table has one row per owner and
+child ID. Its integer `position` preserves insertion order without renumbering
+survivors on eviction. When inline entries from a rollback coexist with rows,
+the inline entries are newer and the latest 100 survive. Missing rows are
+logged and the conversation continues with what remains. The thread slot in `agent.json` has a small `subagentRows` reference
+for each map. Rows commit before the reference appears. Fresh threads get new
+owners, and rewinding drops the reference. Retired rows can be reclaimed after
+the new state is saved and all rows go with the conversation. The existing
+`claudeSubagents` and `codexSubagents` objects are still read, kept inline on
+older transcripts during a trial, and always packed inline when moving to
+another computer, including beta 105 and 106.
 
 ## Starts for queued work
 

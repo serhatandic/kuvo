@@ -33,6 +33,9 @@ releases itself. It shares types, rules and test vectors with the desktop.
   is answered in-process; no separate bridge process), services, wake-ups, and OpenCode and browser
   supervision.
 - `hold`: one per agent process, speaking `hold/1`; holders keep agents alive across a resident restart.
+  A welcome with `notedInput: true` lets the controller send a turn's `meta` in the same frame
+  as its input `i`, including the RPC request number. The holder owns both once it reads the
+  complete frame. Older holders still get separate frames.
   When only the socket drops, Codex's, Grok Build's and Antigravity's connection takes the same holder up again
   for up to five seconds (`kuvo_agents/src/rpc/link.rs`), under the generation it already has, so it never
   displaces a newer controller. `hold/1` has no receipt for a line: with a request left that no answer or

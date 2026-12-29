@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import {
-  adminAlertMail, mainComputerHeldMail, paymentFailedMail, planEndedMail, releaseOutMail,
+  adminAlertMail, licencePaidTwiceMail, mainComputerHeldMail, paymentFailedMail, planEndedMail, releaseOutMail,
   rentalExportReminderMail, roomOnWaitlistMail, signInCodeMail,
 } from "../src/mail.ts";
 
@@ -30,6 +30,24 @@ for (const [kind, mail] of Object.entries(messages)) {
     assert.match(mail.html, /prefers-color-scheme:\s*dark/);
   });
 }
+
+it("subscription cards omit the footer row while sign-in keeps its warning", () => {
+  for (const mail of [messages["payment-failed"], licencePaidTwiceMail(to), messages["plan-ended"],
+    planEndedMail(to, null), messages["export-reminder"], messages["main-computer-held"]]) {
+    assert.doesNotMatch(mail.html!, /class="muted footer"|We sent this to/);
+    assert.doesNotMatch(mail.text, /We sent this to/);
+  }
+  assert.match(messages["sign-in"].html!, /If it wasn’t you/);
+});
+
+it("both versions of the ended and reminder emails explain how to get the files back", () => {
+  for (const mail of [messages["plan-ended"], messages["export-reminder"], rentalExportReminderMail(to, "starter", 1)]) {
+    for (const part of [mail.text, mail.html!]) {
+      assert.match(part, /Resubscribe.*export your files in Kuvo/);
+      assert.doesNotMatch(part, /Renew/);
+    }
+  }
+});
 
 it("puts the code first in the subject and in one piece in both bodies", () => {
   const mail = messages["sign-in"];

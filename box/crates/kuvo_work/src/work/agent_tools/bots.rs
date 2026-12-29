@@ -155,6 +155,12 @@ struct Found {
     row: Value,
 }
 
+// Lists keep their standing through a brief disconnect. An action that
+// needs the owner must also heed a disconnect the relay already reported.
+fn offline(view: &kuvo_peers::setup_lists::View, peer: &Member, standing: Standing) -> bool {
+    !view.relay_connected || (view.away(&peer.key) || standing.away()) && !view.wakes_by_itself(&peer.key)
+}
+
 fn text<'a>(args: &'a Map<String, Value>, field: &str) -> Option<&'a str> {
     args.get(field).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
 }
@@ -256,16 +262,20 @@ impl Work {
                     let asking: std::collections::BTreeSet<String> = waiting.borrow().iter().map(|ask| ask.session.clone()).collect();
                     asking.iter().flat_map(|session| proposals.open_with(session, KIND)).map(|open| open.payload).collect()
                 };
-                let deleting = open.iter().any(|payload| payload["do"] == "delete");
+                let mut watch_owner = false;
                 let undos = proposals.undo_payloads(KIND);
                 let mut limit = None;
                 if !open.is_empty() || !undos.is_empty() {
                     let mut now: Vec<Value> = work.all_bots().iter().map(|row| json!([row["id"], row["name"], row["box"]])).collect();
                     for payload in &open {
-                        if payload["do"] == "delete" { now.push(json!(work.deletion_view(payload).stale)); }
-                        if payload["do"] == "job" { now.push(json!(work.job_now(payload))); }
+                        if payload["do"] == "delete" || payload["do"] == "job" {
+                            watch_owner = true;
+                            let view = if payload["do"] == "delete" { work.deletion_view(payload) } else { work.job_view(payload) };
+                            now.push(json!([view.base, view.stale]));
+                        }
                         now.push(json!(work.holds(payload).await));
                         for member in members(payload) {
+                            watch_owner |= member["computer"]["key"].is_string();
                             let ends = work.limit_of(&member);
                             limit = limit.into_iter().chain(ends).min();
                             now.push(json!([work.offline(&member), ends]));
@@ -286,7 +296,7 @@ impl Work {
                         }
                     } => proposals.changed(),
                     heard = waiting.changed() => if heard.is_err() { return },
-                    heard = peers.changed(), if deleting => if heard.is_err() { return },
+                    heard = peers.changed(), if watch_owner => if heard.is_err() { return },
                     heard = changed.changed() => if heard.is_err() { return },
                     heard = sessions.changed_beyond_moments() => if !heard { return },
                     () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::WorkOfferEnd, wait), if limit.is_some() => {},
@@ -310,8 +320,7 @@ impl Work {
     fn offline(&self, payload: &Value) -> Option<String> {
         let member = self.member(payload["computer"]["key"].as_str()?)?;
         let view = self.peers.view();
-        let away = !view.relay_connected || view.standing(member.key, self.peers.now()).away() && !view.wakes_by_itself(&member.key);
-        away.then(|| name_of(&member))
+        offline(&view, &member, view.standing(member.key, self.peers.now())).then(|| name_of(&member))
     }
 
     /// When the usage limit a new bot would start at ends, where this computer knows of one.
@@ -895,19 +904,19 @@ impl Work {
 
     /// The job a card would put another in place of, as it is now: of a bot on another computer, as
     /// it was when it was asked. None: the bot isn't there any more.
-    fn job_now(&self, payload: &Value) -> Option<Value> {
+    fn job_now(&self, payload: &Value) -> Option<(Found, Value)> {
         let id = payload["bot"].as_str()?;
         let row = self.all_bots().into_iter().find(|row| row["id"] == id)?;
-        if row["box"].is_null() { self.list.field_for_agent(id, "job") } else { Some(payload["was"].clone()) }
+        let job = if row["box"].is_null() { self.list.field_for_agent(id, "job")? } else { payload["was"].clone() };
+        Some((self.found(row), job))
     }
 
     fn job_view(&self, payload: &Value) -> View {
         let shown = View { line: Some("Another job".into()), ..View::default() };
-        let row = self.all_bots().into_iter().find(|row| row["id"] == payload["bot"]);
-        let (Some(row), Some(is)) = (row, self.job_now(payload)) else {
+        let Some((found, is)) = self.job_now(payload) else {
             return View { stale: Some(GONE.into()), base: "gone".into(), ..shown };
         };
-        let found = self.found(row);
+        let stale = self.owner_holds(&found, JOB_ASKS);
         let (had, new) = (job_text(&is), job_text(&payload["now"]));
         let clears = new.is_empty();
         let first = |key: &str, title: &str, text: &str, lines| Change { style: Style::Markdown, first: Some(lines), ..line(key, title, text) };
@@ -920,7 +929,8 @@ impl Work {
                 (format!("Give {} another job?", found.name), "It takes the place of the one it has.".into())
             }),
             look: found.row.get("look").cloned(),
-            verb: Some(if clears { "Clear Job" } else { "Change Job" }.into()),
+            verb: stale.is_none().then(|| if clears { "Clear Job" } else { "Change Job" }.into()),
+            stale,
             reject: Some("Keep Its Job".into()),
             named: Some(job_kept(&found.name)),
             base: is.to_string(),
@@ -1136,21 +1146,7 @@ impl Work {
             return View { stale: Some(GONE.into()), base: "gone".into(), ..shown };
         };
         let found = self.found(row);
-        let stale = found.row["box"].as_str().and_then(|key| {
-            let Some(peer) = &found.there else { return Some("Checking where this bot runs.".into()) };
-            let view = self.peers.view();
-            let on = name_of(peer);
-            let standing = view.standing(peer.key, self.peers.now());
-            if !view.relay_connected || standing.away() && !view.wakes_by_itself(&peer.key) {
-                Some(format!("{} is on {on}, which is offline. Delete it when it’s back.", found.name))
-            } else if matches!(standing, Standing::Updating) {
-                Some(format!("{on} is updating. Delete {} when it’s back.", found.name))
-            } else if view.confirmed_announcement(key).is_none() {
-                Some(format!("Waiting for {on} to answer."))
-            } else if !view.advertises(&peer.key, DELETE_NAMED) {
-                Some(format!("Update Kuvo on {on} to check the name before deleting {}.", found.name))
-            } else { None }
-        });
+        let stale = self.owner_holds(&found, DELETE_NAMED);
         let takes: Vec<&str> = found.row["deletes"].as_array().into_iter().flatten().filter_map(|line| line["words"].as_str()).collect();
         let mut changes = vec![Change { style: Style::Text, ..line("deletes", "What goes", &takes.join("\n")) }];
         if let Some(on) = found.row["computer"].as_str() { changes.insert(0, line("computer", "Runs on", on)); }
@@ -1165,6 +1161,25 @@ impl Work {
             changes,
             ..shown
         }
+    }
+
+    fn owner_holds(&self, found: &Found, feature: &str) -> Option<String> {
+        found.row["box"].as_str().and_then(|key| {
+            let Some(peer) = &found.there else { return Some("Checking where this bot runs.".into()) };
+            let view = self.peers.view();
+            let on = name_of(peer);
+            let standing = view.standing(peer.key, self.peers.now());
+            if matches!(standing, Standing::Updating) && view.relay_connected {
+                Some(format!("{on} is updating. Try again when it’s back."))
+            } else if offline(&view, peer, standing) {
+                Some(format!("{} is on {on}, which is offline. Try again when it’s back.", found.name))
+            } else if view.confirmed_announcement(key).is_none() {
+                Some(format!("Waiting for {on} to answer."))
+            } else if !view.advertises(&peer.key, feature) {
+                if feature == JOB_ASKS { return Some(format!("Update Kuvo on {on} to change this bot’s job.")); }
+                Some(format!("Update Kuvo on {on} to check the name before deleting {}.", found.name))
+            } else { None }
+        })
     }
 
     /// The person's yes to one, or to those of a team they left in.

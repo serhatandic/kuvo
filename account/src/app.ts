@@ -25,7 +25,7 @@ import { mainComputerSeen, Rentals } from "./rentals.ts";
 import { alertOverdue } from "./rental-checks.ts";
 import { refundFailedRentals, undoDoubledLicences } from "./refunds.ts";
 import { Analytics } from "./analytics.ts";
-import { secretsEqual } from "./crypto.ts";
+import { secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { checkProviderAccess, checkProviderAlarms, endPause, openPause, openProviderPause } from "./pauses.ts";
@@ -131,6 +131,16 @@ interface Route {
 
 function json(value: unknown, status = 200): Response {
   return Response.json(value, { status });
+}
+
+// A holder already checks whether its session was retired. Tell it if it also missed
+// a change (for example, a refund while its sandbox slept). Room to switch to a
+// different plan matters only when opening Plans, never to a computer at rest.
+const PLAN_REVISION = "kuvo-plan-revision";
+function withPlanRevision(response: Response, subscriptions: ReturnType<typeof listSubscriptions>): Response {
+  const plans = JSON.stringify(subscriptions, (name, value) => name === "changes" ? undefined : value);
+  response.headers.set(PLAN_REVISION, sha256Hex(plans));
+  return response;
 }
 
 function noContent(): Response {
@@ -370,7 +380,8 @@ export async function createService(deps: Deps): Promise<Service> {
        WHERE id = ?3 AND (setup_id IS NULL OR setup_id = ?1) AND holder IS NOT ?2`,
       info[1]!, info[2]!, who.sessionId,
     );
-    return json({ account: { id: who.accountId, email: who.email }, sessionId: who.sessionId });
+    const answer = json({ account: { id: who.accountId, email: who.email }, sessionId: who.sessionId });
+    return c.header(PLAN_REVISION) === "1" ? withPlanRevision(answer, listSubscriptions(deps, who)) : answer;
   });
 
   route("GET", "/v1/sessions", (c) => json({ sessions: listSessions(deps, c.signedIn()) }));
@@ -409,7 +420,11 @@ export async function createService(deps: Deps): Promise<Service> {
     return noContent();
   });
 
-  route("GET", "/v1/subscriptions", (c) => json({ subscriptions: listSubscriptions(deps, c.signedIn()) }));
+  route("GET", "/v1/subscriptions", (c) => {
+    const subscriptions = listSubscriptions(deps, c.signedIn());
+    const answer = json({ subscriptions });
+    return c.header(PLAN_REVISION) === "1" ? withPlanRevision(answer, subscriptions) : answer;
+  });
 
   route("POST", "/v1/subscriptions/:id/cancel", async (c) => json(await cancelSubscription(deps, c.signedIn(), c.param("id"))));
 

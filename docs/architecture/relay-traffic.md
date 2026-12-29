@@ -1040,3 +1040,16 @@ and reset when the copy succeeds, the holder changes or it comes back online.
 If only one row fails validation or a constraint, the holder commits the
 other rows and acknowledges the refused revision. Even after a restart
 the rental sends that conversation again only when it changes.
+
+A Vault grant includes the item revision with the existing request. A 22-character
+revision adds 40 JSON bytes per grant attempt, independent of the list or history
+(`a_lost_grant_reply_never_allows_the_replacement`, 5,001 items). No new messages
+or idle bytes. The signed list and its distribution are unchanged.
+
+When a person’s handoff leaves the last 50 events, the same Work Queue change
+adds 31 JSON bytes for `assigneeByUser`. A peer that needs the full field stamp
+gets 106 additional bytes including the stamp with a 13-digit time and 11-character
+writer. An agent's edit adds one more byte for the minus sign. The other
+three names are shorter. Each field travels only when it changes. No added message or idle traffic. The regression
+`keeping_a_persons_decision_costs_one_field_when_history_moves_on` compares
+both encodings with 3,001 items and 3,000 notes on the edited item.

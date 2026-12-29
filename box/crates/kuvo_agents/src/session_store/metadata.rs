@@ -174,9 +174,6 @@ impl SessionStore {
                 id: session.clone(), fields: std::sync::Arc::new(header.clone()), listed_model: None,
             }, &mut agent)?;
             threads.clear();
-            for key in super::snapshot_notes::REVERT {
-                agent.remove(key);
-            }
             if let Some(entries) = agent.get_mut("kuvoInstructions").and_then(Value::as_object_mut) {
                 entries.remove("kuvo.project-folders");
             }
@@ -185,6 +182,11 @@ impl SessionStore {
             // the next turn can safely hand over in the old directory instead.
             let agent_path = folder.join("agent.json");
             super::carry::place_header(&mut header, std::path::Path::new(&directory), false);
+            // A chat can become a project in its own folder. Its files and
+            // Undo history still belong here, before and after the change.
+            if !elsewhere && let Some(staged) = original.get("revert") {
+                header.insert("revert".into(), staged.clone());
+            }
             if let Some(notes) = header.get_mut("metadata").and_then(|metadata| metadata.get_mut("kuvo")).and_then(Value::as_object_mut) {
                 notes.remove("filed");
             }
@@ -219,11 +221,20 @@ impl SessionStore {
             // (Undo's notes are of the files where it was: they go once it's in the new place, also if
             // Kuvo stops in between.)
             if elsewhere {
+                // A rolled-back reader can redo a staged Undo from revertFiles
+                // and the cut's before tree. It also treats a top-level
+                // revertTo without a staged header as an interrupted Undo
+                // and would restore those paths in the destination.
+                if let Some(to) = agent.shift_remove("revertTo") {
+                    agent.insert(super::undo_rows::MOVING_REDO.into(), serde_json::json!({"revertTo":to}));
+                }
                 agent.insert(super::undo_rows::MOVING.into(), directory.into());
             }
             let moved = files::write_atomic(&agent_path, &serde_json::to_vec(&agent)?).and_then(|()| {
                 #[cfg(test)]
                 super::undo_rows::tests::meanwhile(folder, "before its new place is saved");
+                #[cfg(debug_assertions)]
+                kuvo_store::test_stop::at("project-before-header");
                 files::write_atomic(&folder.join("session.json"), &serde_json::to_vec(&FORMAT.encode(header.clone()))?)
             });
             if let Err(error) = moved {
@@ -243,6 +254,8 @@ impl SessionStore {
             }
             #[cfg(test)]
             super::undo_rows::tests::meanwhile(folder, "before its notes go");
+            #[cfg(debug_assertions)]
+            kuvo_store::test_stop::at("project-after-header");
             if let Err(error) = place.end_move(folder) {
                 eprintln!("Couldn't remove a moved session's older Undo notes: {error}. They go as it's next changed.");
             }
@@ -818,4 +831,69 @@ impl SessionStore {
         })
         .await?
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn child_sessions_survive_restart_without_growing_agent_json() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("agents/sessions");
+    let store = SessionStore::new(root.clone());
+    let id = "ses_children";
+    let header = json!({"id":id,"time":{"created":1},"location":{"directory":temp.path()}});
+    store.create(header.as_object().unwrap().clone()).await.unwrap();
+    let file = root.join(id).join("agent.json");
+    for (provider, key) in [("claude-code", "claudeSubagents"), ("codex-cli", "codexSubagents")] {
+        let mut state = json!({"nativeID":"one", (key):{}});
+        for n in 0..1000 {
+            state[key][format!("child{n}")] = json!({"session": format!("ses_{n}")});
+        }
+        let save = |state: &Value| store.save_state(id, provider, state.as_object().unwrap().clone());
+        save(&state).await.unwrap();
+        let stamp = files::file_stamp(&file).unwrap();
+        assert!(std::fs::metadata(&file).unwrap().len() < 1024);
+        state[key]["next"] = json!({"session":"ses_next"});
+        save(&state).await.unwrap();
+        assert_eq!(files::file_stamp(&file).unwrap(), stamp);
+        let mut packed = super::read_agent(&root.join(id)).unwrap();
+        super::subagents::portable(&root.join(id), &mut packed).unwrap();
+        assert_eq!(packed["threads"][provider]["state"], state);
+        assert!(packed["threads"][provider].get(super::subagents::ROWS).is_none());
+        let restarted = SessionStore::new(root.clone());
+        assert_eq!(restarted.saved_state(id, provider).await.unwrap().unwrap(), *state.as_object().unwrap());
+        state.as_object_mut().unwrap().remove(key);
+        save(&state).await.unwrap();
+        let db = super::open_transcript(&root.join(id).join(TRANSCRIPT)).unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM subagent", [], |row| row.get::<_, usize>(0)).unwrap(), 0);
+        assert_eq!(restarted.saved_state(id, provider).await.unwrap().unwrap(), *state.as_object().unwrap());
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn child_sessions_stay_inline_until_the_trial_is_confirmed() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("agents/sessions");
+    let store = SessionStore::new(root.clone());
+    let id = "ses_children";
+    let header = json!({"id":id,"time":{"created":1},"location":{"directory":temp.path()}});
+    store.create(header.as_object().unwrap().clone()).await.unwrap();
+    // A beta conversation can already have a current transcript and Undo rows.
+    store.undo_place(id).ready(&root.join(id)).unwrap();
+    let trial = temp.path().join("run/previous");
+    files::write_atomic(&trial, b"previous").unwrap();
+    let state = json!({"nativeID":"one","codexSubagents":{"first":{"session":"ses_old"}}});
+    let save = || store.save_state(id, "codex-cli", state.as_object().unwrap().clone());
+    save().await.unwrap();
+    let slot = || super::read_agent(&root.join(id)).unwrap()["threads"]["codex-cli"].clone();
+    assert_eq!(slot()["state"], state);
+    assert!(slot().get(super::subagents::ROWS).is_none());
+    std::fs::remove_file(trial).unwrap();
+    let read = || store.saved_state(id, "codex-cli");
+    assert_eq!(read().await.unwrap().unwrap(), *state.as_object().unwrap());
+    save().await.unwrap();
+    assert!(slot()["state"].get("codexSubagents").is_none());
+    assert_eq!(read().await.unwrap().unwrap(), *state.as_object().unwrap());
 }

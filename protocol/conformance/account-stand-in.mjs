@@ -104,7 +104,7 @@ export async function accountStandIn(t, rental = undefined) {
       subscriptions.push({id:"sub-"+id,kind:sandbox?"sandbox":"licence",status:"active",billing:hold.billing,periodEnd:end,sandbox:sandboxes?.[0]??sandbox,sandboxes,...(sandboxes && {changes:{starter:"room",pro:"room",max:"sold_out"}})});
       if (sandbox && ["pro","max"].includes(sandbox.plan)) subscriptions.filter(s=>s.kind==="licence").forEach(s=>s.status="canceled");
     },
-    endRental(){subscriptions.find(s=>s.sandbox).sandbox.state="ended";},
+    endRental(details){Object.assign(subscriptions.find(s=>s.sandbox).sandbox,{state:"ended"}, details);},
     setSleeping(sleeping){subscriptions.find(s=>s.sandbox).sandbox.sleeping=sleeping;},
     ready(computerKey){Object.assign(subscriptions.find(s=>s.sandbox).sandbox,{state:"ready",computerKey});},
     renew(){

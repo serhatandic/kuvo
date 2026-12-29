@@ -1061,7 +1061,7 @@ impl Actor {
         {
             active.earlier.push(earlier);
         }
-        let mut turn_note=(!compact).then(||{
+        let turn_note=(!compact).then(||{
             let mut note=json!({
                 "session":self.session,"from":from,"turn":active.id,
                 "state":{"model":crate::session::ModelRef{provider:active.provider.clone(),id:active.model.clone(),variant:active.variant.clone()}}
@@ -1071,10 +1071,14 @@ impl Actor {
             }
             note
         });
-        if let Some(note) = &turn_note {
-            process.note_turn(&native, Some(note.clone())).await;
-        }
-        match process.rpc.send("session/prompt", Some(params)).await {
+        let sent = match turn_note {
+            Some(mut note) => {
+                note["sentAt"] = json!(now());
+                process.prompt(&native, params, note).await
+            }
+            None => process.rpc.send("session/prompt", Some(params)).await,
+        };
+        match sent {
             Ok(id) => {
                 // (Its answer comes in order with what it says, as an event.)
                 if let Some(active) = self
@@ -1083,11 +1087,6 @@ impl Actor {
                     .filter(|active| active.prompt == number)
                 {
                     active.request = Some(json!(id));
-                }
-                if let Some(mut note) = turn_note.take() {
-                    note["request"] = json!(id);
-                    note["sentAt"] = json!(now());
-                    process.note_turn(&native, Some(note)).await;
                 }
                 Ok(())
             }

@@ -140,7 +140,8 @@ pub fn reload() {
     }
 }
 
-pub(crate) fn forget(store: &Store) {
-    let _ = store.remove_named("limits.json");
+pub(crate) fn forget(store: &Store) -> std::io::Result<()> {
+    let removed = store.remove_named("limits.json");
     reload();
+    removed
 }

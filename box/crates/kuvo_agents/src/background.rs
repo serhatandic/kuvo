@@ -168,6 +168,7 @@ struct SessionTasks {
 
 struct ChildWork {
     parent: String,
+    ending: bool,
     // Owned by the child writer. Its policy can refer back to this registry.
     permissions: std::sync::Weak<OnceLock<Arc<crate::turn_sink::AskPort>>>,
     helper: Helper,
@@ -185,6 +186,16 @@ pub struct ChildActivity {
 }
 
 impl ChildActivity {
+    pub(crate) fn ending(&self) {
+        self.owner.change(|state| {
+            if let Some(child) = state.children.get_mut(&self.id)
+                && child.helper.order.as_ref() == Some(&self.order)
+            {
+                child.ending = true;
+            }
+        });
+    }
+
     pub fn cancelled(&self) -> tokio_util::sync::CancellationToken {
         self.cancel.clone()
     }
@@ -434,6 +445,7 @@ impl Background {
                 id.into(),
                 ChildWork {
                     parent: parent.into(),
+                    ending: false,
                     permissions: Arc::downgrade(&permissions),
                     helper: Helper {
                         id: id.into(),
@@ -523,6 +535,17 @@ impl Background {
     /// own events).
     pub fn has_child(&self, id: &str) -> bool {
         self.read(|state| state.children.contains_key(id))
+    }
+
+    /// A subsequent call in the same child conversation must not replace
+    /// a writer that is still committing its end.
+    pub(crate) async fn child_end_saved(&self, id: &str) {
+        let mut changes = self.changes();
+        while self.read(|state| state.children.get(id).is_some_and(|child| child.ending)) {
+            if changes.changed().await.is_err() {
+                break;
+            }
+        }
     }
 
     pub(crate) fn stop_child(&self, id: &str) -> bool {

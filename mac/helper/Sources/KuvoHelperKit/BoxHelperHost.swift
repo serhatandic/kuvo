@@ -265,6 +265,10 @@ public final class BoxHelperHost {
             }
             guard read == .missing else { return Self.said(503, "This Mac’s Keychain can’t be read now, so its vault waits. Unlock your Mac, then try again.") }
             return .json(["generations": [String: Int](), "adopt": false])
+        case "/vault/ids":
+            guard vaultProofs.proved(request) else { return HTTPResponse(status: 403) }
+            guard let items = keychain.items("\(prefix).vault") else { return Self.failed }
+            return .json(["ids": items.map(\.account).filter(HostProof.isVaultItem).sorted()])
         case "/vault/get", "/vault/set", "/vault/delete":
             guard vaultProofs.proved(request) else { return HTTPResponse(status: 403) }
             guard let id = given["id"] as? String, HostProof.isVaultItem(id) else { return HTTPResponse(status: 400) }

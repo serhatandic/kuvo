@@ -50,8 +50,8 @@ function calling(toolCallId, name, args) {
 }
 
 /** A computer with a conversation that may use every tool without asking. */
-async function desk(t, { ready = () => {} } = {}) {
-  const { computer, leases, relay } = await bench(t, { agents: true });
+async function desk(t, { ready = () => {}, presenceEvents = false } = {}) {
+  const { computer, leases, relay } = await bench(t, { agents: true, presenceEvents });
   const box = await computer("Studio");
   prepared(box);
   const directory = path.join(box.home, "..", "work");
@@ -1376,9 +1376,13 @@ test("Undo of an untouched team removes the local and remote chats and schedules
   const remote = (await ask("GET", "kuvo/bots", undefined, app)).json.bots.find(row => row.name === "Scout");
   assert.equal(wakesOf(lab.home, remote.id).wakes.length, 1);
   assert.equal(wakesOf(d.box.home, local.id).wakes.length, 1);
-  for (const [home, bot] of [[d.box.home, local], [lab.home, remote]]) {
+  for (const [home, bot, call] of [[d.box.home, local, d.call], [lab.home, remote, ask]]) {
     const rows = () => keptRows(home, bot.session);
     await until(() => rows().at(-1)?.type === "idle", () => JSON.stringify(rows().map(r => r.type)), 30000, 250);
+    // The idle row is saved before the owner clears the live turn.
+    // Undo quite deliberately asks while either bot is still running.
+    await until(async () => !(await call("GET", "kuvo/agents/api/session/active")).json.data[bot.session],
+      `${bot.name} is still running.`, 30000, 250);
     assert.deepEqual(rows().filter(r => r.type === "assistant").flatMap(r => r.content ?? []), []);
   }
   const undo = await d.answer(line, { answer: "undo" });
@@ -1454,7 +1458,7 @@ test("losing each reply and restarting both computers still gives one bot, one j
 });
 
 test("remote Delete waits for the owner and checks the name there", { timeout: 300000 }, async t => {
-  const d = await desk(t);
+  const d = await desk(t, { presenceEvents: true });
   const { lab, ask, resident } = await add(d, "Lab");
   await until(async () => !(await d.agent(propose({ computer: "Lab" })))[0].isError, "No proposal.", 90000, 500);
   assert.equal((await d.yes(await d.card())).status, 200);
@@ -1464,19 +1468,32 @@ test("remote Delete waits for the owner and checks the name there", { timeout: 3
   const [deletion] = await d.agent(["bot_delete", { bot: bot.id }]);
   assert.match(deletion.text, /^Asked the user/);
   const first = await d.card();
+  assert.equal(first.proposal.accept, "Delete");
+  const [replace] = await d.agent(["bot_change", { bot: bot.id, job: "Write a weekly summary." }]);
+  assert.match(replace.text, /nothing changed yet/);
+  const job = (await d.cards()).find(card => card.proposal.accept === "Change Job");
+  assert.ok(job);
   await resident.stop();
-  const away = await until(async () => {
-    const card = await d.card();
-    return !card.proposal.accept && card;
-  }, "Delete still offered while offline.", 90000, 500);
-  assert.match(away.proposal.note, /Lab.*offline/);
-  assert.equal((await d.yes(first)).status, 409);
+  // The relay reports the disconnect. Rows can keep their grace period,
+  // but an action that needs Lab must stop as soon as Studio knows.
+  await until(async () => (await d.call("GET", "kuvo/computers")).json.computers
+    .some(row => row.name === "Lab" && row.reach === "away"), "Studio never heard that Lab left.", 30000);
+  const away = await d.cards();
+  for (const card of [first, job]) {
+    const held = away.find(now => now.id === card.id);
+    assert.ok(!held.proposal.accept, card.proposal.accept + " still offered while offline.");
+    assert.match(held.proposal.note, /Lab.*offline/);
+    assert.equal((await d.yes(card)).status, 409);
+  }
   const back = lab.start();
   const there = lab.connect(await back.ready());
-  const ready = await until(async () => {
-    const card = await d.card();
-    return card.proposal.accept && card;
-  }, "Delete never came back.", 90000, 500);
+  const resumed = await until(async () => {
+    const cards = await d.cards();
+    return cards.length === 2 && cards.every(card => card.proposal.accept) && cards;
+  }, "The bot cards never came back.", 90000, 500);
+  const ready = resumed.find(card => card.id === first.id);
+  const other = resumed.find(card => card.id === job.id);
+  assert.equal((await d.answer(other, { answer: "reject", version: other.proposal.version })).status, 200);
   // The user pressed Delete while it was Scout. Rename it on Lab before the request arrives.
   const address = box => relayAddress(Buffer.from(readJSON(path.join(box.home, "run/link.json")).secret, "base64url"));
   const packets = [];
