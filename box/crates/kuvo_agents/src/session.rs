@@ -894,6 +894,8 @@ pub enum TurnEvent {
     CompactionEnded {
         succeeded: bool,
     },
+    /// The adapter found only a suffix of the turn while replaying it.
+    ReplayGap,
     ReplayCaughtUp,
     /// The title its agent gave the conversation, for one still without one.
     Titled(String),

@@ -6,6 +6,13 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- Stopping one conversation or opening another no longer sends a subagent’s reply to the wrong conversation or hides its permission request.
+- Signing in to Codex no longer holds up other conversations while the list of models loads.
+- After a restart, a subagent can no longer stall a different conversation or send it a reply while its own conversation is being cancelled.
+- You can archive or delete a conversation even if Kuvo can’t recover a message edit after a restart.
+- If Kuvo can’t reopen a conversation after a restart, it tells you after three minutes. You can still archive or delete it.
+- After an update from beta 105 or 106, a Codex message that never started stops showing as working.
+- After a restart, Kuvo keeps each conversation’s questions and replies in order, even when another conversation takes longer to open.
 
 - When a sandbox’s plan ends, its page shows the bots asleep on it and until when everything is kept, with one button to bring it all back at its price. Exporting your files is right under it.
 - Over a chat with a bot on a sandbox whose plan ended, Resubscribe is the main button. If its last payment failed, you can pay it from there.
