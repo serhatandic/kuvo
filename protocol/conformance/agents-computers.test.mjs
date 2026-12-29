@@ -997,14 +997,24 @@ test("an upgrade after beta 106 decided a bot move preserves its last local save
   });
   const begun = await ask("POST", "kuvo/moves", { kind: "bot", id: bot, to: main.key, receipt: true }, app);
   assert.equal(begun.status, 202, begun.text);
-  await until(() => blocked && kept(studio, id), logs, 60000);
+  // The session exists on Studio while it is still staged. Let Studio
+  // commit ownership, but lose its reply to the old computer.
+  const move = begun.json.move.id;
+  const decision = path.join(studio.home, "run/moves/decisions", move + ".json");
+  await until(() => blocked?.id === move && fs.existsSync(decision), logs, 60000);
+  assert.equal(readJSON(decision).as, "switched");
+  assert.ok(kept(studio, id));
   const file = "conversation/document";
   write(path.join(lab.home, "bots", bot, file), "Last local save");
   const restarted = pair.restartLab({ crash: true, binary: boxBinary() });
   release();
   await restarted;
   const journal = path.join(lab.home, "run/moves/left.json");
-  const left = await until(() => fs.existsSync(journal) && readJSON(journal).find(row => row.thing === bot), logs, 60000);
+  // The upgraded source honours the old sentAt. The first retry is due
+  // after STEP_AGAIN, then the reply and retirement still need to finish.
+  const retryAfter = 60_000;
+  const left = await until(() => fs.existsSync(journal) && readJSON(journal).find(row => row.id === move),
+    () => JSON.stringify(moveAt(lab, row => row.id === move)) + logs(), retryAfter + 20_000, 100);
   assert.equal(fs.readFileSync(path.join(left.trash, file), "utf8"), "Last local save");
 });
 
