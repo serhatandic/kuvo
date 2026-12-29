@@ -180,11 +180,14 @@ impl Here {
         self.agents.rows.lock().unwrap().push(json!({"id":id,"title":"One","location":{"directory":folder},"time":{"created":1,"updated":used,"activity":used}}));
     }
 
-    /// The person deletes its last session now, after a question that named what's in its worktree, as
-    /// the engine writes it down.
+    /// A sweep saw it in use before the person deleted its last session.
     async fn lets_go(&self) {
-        // (A sweep saw it in use before: from then on it goes with its last session.)
         self.sweep().await;
+        self.delete_last_session().await;
+    }
+
+    /// Record only what the deletion question can see at this moment.
+    async fn delete_last_session(&self) {
         self.agents.rows.lock().unwrap().clear();
         use kuvo_engine::WorktreeGit;
         let mark = self.records().worktrees.first().and_then(|tree| tree.mark.clone()).unwrap_or_default();
@@ -1358,7 +1361,9 @@ async fn one_set_aside_as_its_last_session_was_deleted_is_kept() {
     here.sweep().await;
     at_step(&here, Step::Renamed, async |_| {}).await;
     here.restarted();
-    here.lets_go().await;
+    // The first sweep on restart would already put the folder back.
+    assert!(!here.root.exists());
+    here.delete_last_session().await;
     assert!(here.records().worktrees[0].named.is_none());
     here.owner.recover().await;
     here.away_alone().await.unwrap();
