@@ -850,6 +850,13 @@ start, including one saved by a previous version. This uses the existing ID
 and save time. The sender ignores earlier `wakeOnConnect` and `.woken` markers.
 Read requests, replies and notices wait for normal presence.
 
+After 24 hours an ordinary letter with `sentTo` waits only for confirmation
+from that computer. The sender keeps the existing record for up to 48 hours
+from publication, then retires it with the usual completion mark. A peer
+that understands `letterReceipt` answers by ID from its existing receipts.
+An older peer ignores the question. An unconfirmed letter never asks for
+a start or resends its body.
+
 ## Read marks on standby
 
 `run/peers/<key>/copies.db` keeps `read-turns-v1` in the existing row format.

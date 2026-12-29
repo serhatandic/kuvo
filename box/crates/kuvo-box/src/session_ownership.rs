@@ -93,11 +93,11 @@ impl SessionOwnership for OwnerPort {
         }
     }
 
-    fn hold(&self, target: ComputerKey, request: OwnedRequest) -> PeerReply<'_> {
+    fn hold(&self, target: ComputerKey, request: OwnedRequest, retry_before: Option<tokio::time::Instant>) -> PeerReply<'_> {
         Box::pin(async move {
             let request = serde_json::to_value(request).and_then(serde_json::from_value)
                 .map_err(|_| refusal(Error::Invalid))?;
-            Err(match self.0.hold_if_rental(target, &request).await {
+            Err(match self.0.hold_behind(target, &request, retry_before).await {
                 CustodyStatus::Held(until) => Unanswered::Custody(until),
                 CustodyStatus::Refused => Unanswered::Refused(refusal(Error::Unreachable)),
                 CustodyStatus::Unknown => Unanswered::Lost(refusal(Error::Unreachable)),

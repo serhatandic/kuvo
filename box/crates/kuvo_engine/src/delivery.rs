@@ -725,7 +725,7 @@ async fn contact_owner(
     let answer = if let Some(until) = behind {
         // Reading the saved draft or its files can itself outlast custody.
         if until <= Instant::now() { return Err(unavailable().into()); }
-        authority.hold(key, request).await?
+        authority.hold(key, request, (!first).then_some(until)).await?
     } else if first {
         authority.request(key, request, OWNER_WAIT).await?
     } else {

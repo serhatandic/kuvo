@@ -8,6 +8,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - Messages for a computer that went offline wait here and go in order when it comes back, saving data while it’s away.
+- After a disconnect, Kuvo checks whether a sleeping sandbox received a message before asking it to start again. Messages stay in order even if the first one takes a long time to confirm.
+- If an agent’s message may have arrived, Kuvo says it couldn’t confirm delivery. It asks the recipient for the receipt when it reconnects.
+- A computer that stops answering checks for bot edits no longer stalls all scheduled bots or keeps a sandbox running.
+
 - A sleeping sandbox shares one start across waiting messages, even after a restart or clock change. Large messages wait for a connection before asking it to wake.
 - Messages to the same conversation keep their order. If one still hasn’t arrived after 24 hours, its sender hears why.
 - A slow check for bot edits no longer holds up scheduled work in other conversations.

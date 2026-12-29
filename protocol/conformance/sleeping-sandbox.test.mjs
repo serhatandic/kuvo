@@ -169,6 +169,25 @@ test("a sender that missed the decision recovers it without a second start", { t
   assert.deepEqual(leases.acks, [leases.acks[0], leases.acks[0]]);
 });
 
+test("a sender restart recovers every held draft by ID before adding a new one", { timeout: 120000 }, async t => {
+  const { desk, guest, leases, start, resume } = await sleepingDocs(t);
+  leases.acceptWakes = true;
+  const operations = [];
+  for (const id of ["first", "second", "third"]) {
+    operations.push(await sendDraft(desk, guest, "msg_" + id, id.repeat(2000)));
+    await until(() => leases.holds === operations.length, "Missing hold for " + id, 15000);
+  }
+  await desk.process.stop();
+  await start(desk);
+  await until(() => leases.receiptRequests > 0, "No check of the held queue", 30000);
+  operations.push(await sendDraft(desk, guest, "msg_fourth", "One more"));
+  await until(() => new Set(leases.holdReceipts.map(r => r.key)).size === 4, "The new draft did not join the queue", 30000);
+  assert.equal(leases.holds, 4, "A draft behind the first one was uploaded again");
+  await resume();
+  await committed(desk, operations);
+  assert.equal(leases.holds, 4);
+});
+
 test("a lost letter receipt after a day is checked without rejection or redelivery", { timeout: 150000 }, async t => {
   const { desk, guest, relay, leases, start, resume, sleep } = await sleepingDocs(t);
   const reconnect = await disconnectSender(t, relay, desk);
