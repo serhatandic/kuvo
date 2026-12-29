@@ -1,36 +1,39 @@
 //! One resident owns the conversation files. Its sweeps read optimistically so even
 //! a slow inventory never holds up a branch. Only detaching a folder is exclusive.
-use std::sync::{
-    RwLock, RwLockReadGuard,
-    atomic::{AtomicU64, Ordering},
-};
-use std::{cell::RefCell, fs, io, path::Path, time::Duration};
+use std::{cell::RefCell, fs, io, path::Path, sync::Mutex, time::Duration};
+use tokio::sync::Notify;
 
 use crate::{format, messages, sqlite, wakes, work_queue};
 
-static CHANGES: RwLock<()> = RwLock::new(());
-static REVISION: AtomicU64 = AtomicU64::new(0);
+struct Changes {
+    writing: usize,
+    revision: u64,
+}
+
+static CHANGES: Mutex<Changes> = Mutex::new(Changes { writing: 0, revision: 0 });
+static IDLE: Notify = Notify::const_new();
 
 pub fn revision() -> u64 {
-    REVISION.load(Ordering::Acquire)
+    CHANGES.lock().expect("attachment changes").revision
 }
 
 #[must_use]
-pub struct Change {
-    _guard: RwLockReadGuard<'static, ()>,
-}
+pub struct Change(());
 
 /// Hold inside the blocking file operation, even if the caller goes away.
 pub fn begin() -> Change {
-    Change {
-        _guard: CHANGES.read().expect("attachment changes"),
-    }
+    CHANGES.lock().expect("attachment changes").writing += 1;
+    Change(())
 }
 
 impl Drop for Change {
     fn drop(&mut self) {
-        // Publish before unlocking, including writes which started before inventory.
-        REVISION.fetch_add(1, Ordering::Release);
+        let mut changes = CHANGES.lock().expect("attachment changes");
+        changes.revision += 1;
+        changes.writing -= 1;
+        if changes.writing == 0 {
+            IDLE.notify_waiters();
+        }
     }
 }
 
@@ -60,8 +63,20 @@ pub fn saving<T>(transaction: impl FnOnce() -> T) -> T {
 
 /// A busy writer or a changed inventory means the caller must scan again.
 pub fn if_unchanged<T>(before: u64, detach: impl FnOnce() -> T) -> Option<T> {
-    let _guard = CHANGES.try_write().ok()?;
-    (revision() == before).then(detach)
+    let changes = CHANGES.lock().expect("attachment changes");
+    (changes.writing == 0 && changes.revision == before).then(detach)
+}
+
+/// A new inventory can account for a racing publication once it has finished.
+/// Never hold the lock while waiting. A branch can start nested writes.
+pub async fn wait_for_writers() {
+    loop {
+        let idle = IDLE.notified();
+        if CHANGES.lock().expect("attachment changes").writing == 0 {
+            return;
+        }
+        idle.await;
+    }
 }
 
 // The same list drives the scan and invalidation during publication. Include

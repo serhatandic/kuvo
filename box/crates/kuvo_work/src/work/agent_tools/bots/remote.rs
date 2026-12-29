@@ -237,7 +237,7 @@ pub(super) fn retry(all: &[Value]) -> Value {
 impl Work {
     pub(super) fn takes_requests(&self, peer: &Member) -> bool {
         let view = self.peers.view();
-        view.relay_connected && view.standing(peer.key, self.peers.now()) == Standing::Live
+        view.relay_connected && !view.away(&peer.key) && view.standing(peer.key, self.peers.now()) == Standing::Live
             && view.confirmed_announcement(&encode(&peer.key)).is_some()
             && view.advertises(&peer.key, REQUESTED_BOTS)
     }

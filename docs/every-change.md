@@ -7,6 +7,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If you turn off a skill and then delete it, you can undo both changes in reverse order.
+- When a computer goes offline, cards wait for it to come back before offering to create or delete a bot there or change its job.
+- Branching a conversation while Kuvo starts no longer leaves unrelated attachments behind when a save takes time.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
 - Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.
