@@ -339,7 +339,7 @@ test("an ordinary day with five messages in two bursts starts a sleeping compute
   }
   assert.deepEqual([looks, reads, renamed, leases.wakes], [30, 288, 10, 2]);
   assert.equal(name(), "Reporter 9", "the last rename waits for actual work");
-  assert.ok(leases.holds > 0);
+  assert.equal(leases.holds, 1);
   t.diagnostic("30 menus, 288 reads, 10 edits and the move added no starts. One desktop draft and four letters took two starts. Hold requests: " + leases.holds);
 });
 

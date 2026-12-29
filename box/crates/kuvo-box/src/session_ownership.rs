@@ -32,7 +32,7 @@ fn unanswered(failed: Failed) -> Unanswered {
     match failed {
         Failed::Unsent(error) => Unanswered::Refused(refusal(error)),
         Failed::Unanswered(error) => Unanswered::Lost(refusal(error)),
-        Failed::Custody => Unanswered::Custody,
+        Failed::Custody(until) => Unanswered::Custody(until),
     }
 }
 
@@ -95,7 +95,7 @@ impl SessionOwnership for OwnerPort {
             let request = serde_json::to_value(request).and_then(serde_json::from_value)
                 .map_err(|_| refusal(Error::Invalid))?;
             Err(match self.0.hold_if_rental(target, &request).await {
-                CustodyStatus::Held => Unanswered::Custody,
+                CustodyStatus::Held(until) => Unanswered::Custody(until),
                 CustodyStatus::Refused => Unanswered::Refused(refusal(Error::Unreachable)),
                 CustodyStatus::Unknown => Unanswered::Lost(refusal(Error::Unreachable)),
             })
@@ -127,13 +127,13 @@ pub(crate) async fn serve(
 ) {
     let mut active = tokio::task::JoinSet::new();
     loop {
-        let incoming = tokio::select! {
-            request = requests.recv(), if active.len() < 16 => match request {
-                Ok(request) => request,
-                Err(_) => break,
-            },
-            _ = active.join_next(), if !active.is_empty() => continue,
-        };
+        // Finishing unrelated requests must not cancel a take that is already
+        // reading the relay's answer. Reap finished tasks between reads.
+        while active.try_join_next().is_some() {}
+        if active.len() >= 16 {
+            active.join_next().await;
+        }
+        let Ok(incoming) = requests.recv().await else { break };
         let handle = handle.clone();
         let engine = engine.clone();
         let sessions = sessions.clone();

@@ -516,7 +516,7 @@ async fn finish(
     let (status, response) = match result {
         Ok(response) => (StatusCode::OK, response),
         Err(Unanswered::Lost(_)) => return Ok(Try::MaybeThere),
-        Err(Unanswered::Custody) => return Ok(Try::Held),
+        Err(Unanswered::Custody(until)) => return Ok(Try::Held(until)),
         Err(Unanswered::Refused(error)) => {
             let response = error.reply();
             if response.status.is_server_error() {
@@ -585,7 +585,7 @@ enum Try {
     /// It went, and no answer came (or one that can't say): it may be there.
     MaybeThere,
     /// The relay holds this operation; later operations can join it in order, not send direct.
-    Held,
+    Held(Instant),
 }
 
 /// Whether its conversation here has the message, waiting in its queue or delivered. Unknown
@@ -1148,16 +1148,17 @@ impl Lanes {
                             .send_modify(|change| *change = change.wrapping_add(1));
                         self.settled.notify_one();
                     }
-                    Tried::Held => {
+                    Tried::Held(until) => {
                         custody_only = true;
-                        retry = Some(Instant::now() + AGAIN);
+                        retry = Some(retry.map_or(until, |earlier: Instant| earlier.min(until)));
                     }
                     Tried::Waiting => {
                         waiting = true;
                         break;
                     }
                     Tried::Again => {
-                        retry = Some(Instant::now() + AGAIN);
+                        let again = Instant::now() + AGAIN;
+                        retry = Some(retry.map_or(again, |earlier| earlier.min(again)));
                         break;
                     }
                 }
@@ -1223,7 +1224,7 @@ impl Lanes {
         .await
         {
             Ok(Try::Settled) => Tried::Sent,
-            Ok(Try::Held) => Tried::Held,
+            Ok(Try::Held(until)) => Tried::Held(until),
             // (Known not there: it's here's again, to change or take back.)
             Ok(Try::NotTaken) if first => {
                 self.untried(key).await;
@@ -1268,7 +1269,7 @@ enum Tried {
     Waiting,
     /// It couldn't go now (no answer, or its record couldn't be read): tried again soon.
     Again,
-    Held,
+    Held(Instant),
 }
 
 impl Delivery {

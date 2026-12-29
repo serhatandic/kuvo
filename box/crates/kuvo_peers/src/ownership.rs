@@ -28,6 +28,8 @@ use crate::{
 };
 
 mod earlier;
+mod held;
+pub(crate) use held::CHECK as CHECK_HELD;
 mod wake_delay;
 
 const MAX_SCOPED_BODY: usize = 128 * 1024;
@@ -96,6 +98,7 @@ pub struct Handle {
     /// A rented computer whose plan ended: it isn't woken (its plan's banner says where it stands).
     rental_ended: Option<Arc<dyn Fn(&str, &ComputerKey) -> bool + Send + Sync>>,
     receive_custody: bool,
+    held: Arc<held::Book>,
     newest: Arc<Mutex<BTreeMap<ComputerKey, u64>>>,
 }
 
@@ -223,7 +226,7 @@ impl WakeStatus {
 pub type CustodyFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CustodyStatus {
-    Held,
+    Held(tokio::time::Instant),
     Refused,
     Unknown,
 }
@@ -347,8 +350,8 @@ pub struct IncomingRequests {
     events: broadcast::Receiver<Arc<RelayEvent>>,
     /// When to ask the relay for what it holds for this computer.
     ask_held: tokio::time::Instant,
-    /// Whether there may be more of it than was taken.
-    held: bool,
+    /// A take covers every notice already received when it started.
+    last_take: Option<tokio::time::Instant>,
 }
 
 /// Tells a rented computer that a message is held for it.
@@ -397,7 +400,7 @@ pub enum Failed {
     #[error(transparent)]
     Unanswered(Error),
     #[error("The relay holds this operation while the computer wakes.")]
-    Custody,
+    Custody(tokio::time::Instant),
 }
 
 /// The answer a request sent waits for.
@@ -502,6 +505,7 @@ impl Handle {
             rental_peer: None,
             rental_ended: None,
             receive_custody: false,
+            held: Arc::default(),
             newest: Arc::default(),
         }
     }
@@ -536,13 +540,18 @@ impl Handle {
         ) || request.validate().is_err()
             || (self.accepted)().id.as_deref() != Some(&request.setup)
             || self.reader.view().roster.member(&peer).is_none()
-            || !self.active_rental(&peer)
         {
             return CustodyStatus::Refused;
         }
-        // Custody is a shortcut for small drafts. The journal can always
-        // hand a larger message or a file directly to the returning owner.
-        if request.needs_direct_delivery() {
+        if let held::Plan::Wait(status) = self.held.plan(peer, request, false, self.answering(&peer), false) {
+            return status;
+        }
+        if !self.active_rental(&peer) {
+            return CustodyStatus::Refused;
+        }
+        // Large drafts, files and drafts too late to join this batch can
+        // still start the guest. They must wait behind earlier operations.
+        if request.needs_direct_delivery() || self.held.batch_ending(peer, request) {
             let newest = self.newest_send(&peer);
             if self.sleeping_rental(&peer)
                 && let Some(wake) = self.attempt(peer, Demand::Queued { newest })
@@ -554,8 +563,12 @@ impl Handle {
         }
         match self.custody.as_ref() {
             Some(custody) => {
+                if !self.may_hold(peer, request) {
+                    return CustodyStatus::Refused;
+                }
                 let status = custody.hold(peer, request).await;
-                if status == CustodyStatus::Held && !self.answering(&peer) {
+                self.held.remember(peer, request, status);
+                if matches!(status, CustodyStatus::Held(_)) && !self.answering(&peer) {
                     self.mark_wake(peer);
                 }
                 // (Not known: the relay may have it, and only its answer was lost.)
@@ -980,20 +993,32 @@ impl Handle {
     ) -> Result<Reply, Failed> {
         // If a rental is asleep, hand off the already-durable operation before waiting on
         // a websocket. Even after custody, keep the local operation as tried until owner ack.
-        let rental = self.custody.is_some()
-            && matches!(
-                &request.action,
-                Action::Deliver { .. } | Action::Submit { .. }
-            )
-            && self.active_rental(&peer);
-        let away = rental
-            && self
-                .members()
-                .iter()
-                .any(|member| member.key == Some(peer) && !member.reachable);
+        let delivery = matches!(&request.action, Action::Deliver { .. } | Action::Submit { .. });
+        // A plan ending (or a plan refresh) cannot undo a previous hold.
+        // Only the decision to start a new one depends on the plan.
+        let checking = if delivery && self.custody.is_some() {
+            // The owner announces this only after subscribing to requests.
+            // The first packet from a starting computer can precede that by seconds.
+            let view = self.reader.view();
+            let ready = view.confirmed_announcement(&encode(&peer))
+                .is_some_and(|said| said.supports("typed.submission-recovery"));
+            match self.held.plan(peer, &request, true, self.answering(&peer), ready) {
+                held::Plan::Send => None,
+                held::Plan::Wait(status) => {
+                    self.address(peer, &request.setup).map_err(Failed::Unsent)?;
+                    return Err(match status {
+                        CustodyStatus::Held(until) => Failed::Custody(until),
+                        _ => Failed::Unanswered(Error::Unreachable),
+                    });
+                }
+                held::Plan::Check(status) => Some(status),
+            }
+        } else { None };
+        let rental = delivery && self.custody.is_some() && self.active_rental(&peer);
+        let away = rental && checking.is_none() && !self.answering(&peer);
         if away {
             match self.hold_if_rental(peer, &request).await {
-                CustodyStatus::Held => return Err(Failed::Custody),
+                CustodyStatus::Held(until) => return Err(Failed::Custody(until)),
                 CustodyStatus::Unknown => return Err(Failed::Unanswered(Error::Unreachable)),
                 CustodyStatus::Refused => return Err(Failed::Unsent(Error::Unreachable)),
             }
@@ -1002,13 +1027,13 @@ impl Handle {
             // Receipt and outcome queries wait for presence too.
             return Err(Failed::Unsent(Error::Unreachable));
         }
-        let held_request = rental.then(|| request.clone());
-        let (relay, mut events, host, mails, awaited) = match self.outgoing(peer, request) {
+        let held_request = (rental && checking.is_none()).then(|| request.clone());
+        let (relay, mut events, host, mails, awaited) = match self.outgoing(peer, request, checking.is_some()) {
             Ok(outgoing) => outgoing,
             Err(error) => {
                 if !away && let Some(request) = &held_request {
                     match self.hold_if_rental(peer, request).await {
-                        CustodyStatus::Held => return Err(Failed::Custody),
+                        CustodyStatus::Held(until) => return Err(Failed::Custody(until)),
                         CustodyStatus::Unknown => return Err(Failed::Unanswered(error)),
                         CustodyStatus::Refused => {}
                     }
@@ -1063,12 +1088,15 @@ impl Handle {
         let result = tokio::time::timeout(wait, answered)
             .await
             .unwrap_or(Err(Failed::Unanswered(Error::Timeout)));
+        if let Some(CustodyStatus::Held(until)) = checking && result.is_err() {
+            return Err(Failed::Custody(until));
+        }
         if (result.is_err() || result.as_ref().is_ok_and(|reply| reply.status == 503))
             && !away
             && let Some(request) = &held_request
         {
             match self.hold_if_rental(peer, request).await {
-                CustodyStatus::Held => return Err(Failed::Custody),
+                CustodyStatus::Held(until) => return Err(Failed::Custody(until)),
                 CustodyStatus::Unknown => return Err(Failed::Unanswered(Error::Unreachable)),
                 CustodyStatus::Refused => {}
             }
@@ -1082,6 +1110,7 @@ impl Handle {
         &self,
         peer: ComputerKey,
         request: Request,
+        checking: bool,
     ) -> Result<
         (
             &RelayHandle,
@@ -1123,10 +1152,13 @@ impl Handle {
                     to: peer,
                     request,
                 };
-                let mails = mail(
-                    "ownerRequest",
-                    serde_json::to_value(&packet).map_err(|_| Error::Invalid)?,
-                )?;
+                // COMPAT(2027-06-25): an older owner can replay its decision only
+                // on the original request. Goes when every supported owner names CHECK_HELD.
+                let mails = if checking && features.iter().any(|name| name == CHECK_HELD) {
+                    mail("custodyCheck", json!(held::Question::new(&packet)))?
+                } else {
+                    mail("ownerRequest", serde_json::to_value(&packet).map_err(|_| Error::Invalid)?)?
+                };
                 (mails, Awaited::Reply { packet, here })
             }
         };
@@ -1173,7 +1205,7 @@ impl Handle {
             handle: self.clone(),
             events,
             ask_held: tokio::time::Instant::now(),
-            held: true,
+            last_take: None,
         })
     }
 
@@ -1190,6 +1222,8 @@ impl Handle {
                 custody
                     .ack(incoming.peer, &incoming.request.operation)
                     .await;
+                self.held.released.notify_one();
+                self.decided(incoming, reply).await;
             }
             return Ok(());
         }
@@ -1293,11 +1327,16 @@ impl IncomingRequests {
                     }
                     Err(broadcast::error::RecvError::Closed) => return Err(Error::Offline),
                 },
+                () = self.handle.held.released.notified(), if self.handle.receive_custody => {
+                    self.ask_held = tokio::time::Instant::now();
+                    continue;
+                }
                 () = tokio::time::sleep_until(self.ask_held), if self.handle.receive_custody && self.handle.custody.is_some() => {
+                    self.last_take = Some(tokio::time::Instant::now());
                     let taken = self.handle.custody.as_ref().expect("checked").take().await;
                     // (One stays held until it's taken in here: asked again for it, and for the next.)
-                    self.held = !matches!(taken, Ok(None));
-                    self.ask_held = tokio::time::Instant::now() + if self.held || !self.handle.all_tell_held() { ASK_HELD } else { ASK_HELD_ANYWAY };
+                    let more = !matches!(taken, Ok(None));
+                    self.ask_held = tokio::time::Instant::now() + if more || !self.handle.all_tell_held() { ASK_HELD } else { ASK_HELD_ANYWAY };
                     if let Ok(Some((peer, request))) = taken
                         && request.validate().is_ok() && matches!(&request.action, Action::Deliver { .. } | Action::Submit { .. })
                         && (self.handle.accepted)().id.as_deref() == Some(&request.setup)
@@ -1309,15 +1348,20 @@ impl IncomingRequests {
             };
             let told = match event.as_ref() {
                 RelayEvent::Connected(_) => true,
-                RelayEvent::Mail { envelope, .. } => envelope.0.contains_key("custodyHeld"),
+                RelayEvent::Mail { envelope, received, .. } => envelope.0.contains_key("custodyHeld")
+                    && self.last_take.is_none_or(|started| *received > started),
                 _ => false,
             };
-            if told && !self.held {
+            if told {
                 self.ask_held = tokio::time::Instant::now();
             }
             let RelayEvent::Mail { key, envelope, .. } = event.as_ref() else {
                 continue;
             };
+            if let Some(question) = decode::<held::Question>(envelope, "custodyCheck") {
+                self.handle.check_held(*key, question).await;
+                continue;
+            }
             let here = self.handle.reader.view().roster.here;
             if let Some((kind, request, replay_only)) =
                 here.and_then(|here| earlier::given(envelope, &here))

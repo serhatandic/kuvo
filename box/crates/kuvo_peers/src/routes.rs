@@ -1717,7 +1717,7 @@ mod stale_tests {
         struct Relay;
         impl Custody for Relay {
             fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> {
-                Box::pin(async { CustodyStatus::Held })
+                Box::pin(async { CustodyStatus::Held(tokio::time::Instant::now() + std::time::Duration::from_secs(300)) })
             }
             fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, crate::ownership::Error>> { unreachable!() }
             fn ack<'a>(&'a self, _: ComputerKey, _: &'a str) -> CustodyFuture<'a, ()> { unreachable!() }
@@ -1731,7 +1731,7 @@ mod stale_tests {
         let handle = Handle::new(peers.reader(), None, devices, move || SetupState {
             id: Some(setup.clone()), grants_current: true, ..Default::default()
         }).with_custody(Some(Arc::new(Relay)), false, move |_, peer| peer == &key);
-        assert_eq!(handle.hold_if_rental(key, &message).await, CustodyStatus::Held);
+        assert!(matches!(handle.hold_if_rental(key, &message).await, CustodyStatus::Held(_)));
         rental.sleeping = Some(true);
         let list = computers(&view, now + 1, Default::default(), &Default::default(), Some(&[rental]), &wake.with_rentals(handle));
         let row = list.computers.iter().find(|row| row.key == id).unwrap();

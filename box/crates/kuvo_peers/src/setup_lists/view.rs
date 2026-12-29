@@ -821,6 +821,9 @@ impl View {
         features.push(kuvo_wire::mail::BYTES);
         features.push(kuvo_wire::mail::PACKED);
         features.push(crate::ownership::TELLS_HELD);
+        if self.submission_recovery {
+            features.push(crate::ownership::CHECK_HELD);
+        }
         features.push(lists::accounts::FEATURE);
         features.push(lists::asked::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);

@@ -688,7 +688,7 @@ impl crate::SessionOwnership for Answering {
         let id = message["draft"]["id"].as_str().unwrap_or_default().to_owned();
         self.held.lock().unwrap().push(id);
         self.change.notify_one();
-        Box::pin(async { Err(crate::Unanswered::Custody) })
+        Box::pin(async { Err(crate::Unanswered::Custody(tokio::time::Instant::now() + Duration::from_secs(5))) })
     }
     fn request(&self, _: crate::ComputerKey, request: crate::OwnedRequest, _: Duration) -> crate::PeerReply<'_> {
         let crate::OwnerAction::Deliver { message } = &request.action else { panic!("not a held message") };
@@ -720,7 +720,7 @@ impl crate::SessionOwnership for Answering {
                     status: 409,
                     body: json!({ "message": "This record is held while its owner changes." }),
                 }),
-                Answers::Custody => Err(crate::Unanswered::Custody),
+                Answers::Custody => Err(crate::Unanswered::Custody(tokio::time::Instant::now() + Duration::from_secs(5))),
                 Answers::Refuses => Ok(crate::OwnedReply {
                     status: 200,
                     body: json!({ "answer": { "error": "Not taken.", "restore": { "text": "Back" } } }),

@@ -6,12 +6,15 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import { createInterface } from 'node:readline';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { admin, boat, call, clock, creem, DAY, db, deliver, mail, minuteJob, pay, registerMachine, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, openLine, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
+import { previousDebugBox } from '../../protocol/conformance/bench.mjs';
 import { thinClient } from '../../protocol/conformance/thin-client.mjs';
 import { agentsOn, providers } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
@@ -40,7 +43,7 @@ function stoppedDisk(sealed) {
 }
 
 useService({}, true, false); // The fixture's resident talks directly to the local HTTP listener.
-test('a rented Rust computer drains only while idle, wakes for a view and accepts held sends after the sender leaves', {timeout:240000}, async t => {
+test('a rented Rust computer drains only while idle, wakes for a draft and accepts held sends after the sender leaves', {timeout:240000}, async t => {
   clock.at=Date.now();
   const binary=boxBinary(); assert.equal(binary.typescript,false);
   const root=fs.realpathSync(scratch());
@@ -113,8 +116,8 @@ test('a rented Rust computer drains only while idle, wakes for a view and accept
   assert.equal(machine.state,'archived','a feed check is not a reason to wake');
   const view=await ask('GET',`kuvo/peer-session/${key}/${session}/messages?limit=100&order=desc`);
   assert.equal(view.status,200,view.text);
-  assert.equal(view.json.away?.wake,'starting',view.text);
-  await until(async()=>{await minuteJob();return machine.state==='ready';},'an explicit view wakes the provider',30000,100);
+  assert.equal(view.json.away?.standby,true,view.text);
+  assert.equal(machine.state,'archived','restoring a cached view is passive');
   const first=await ask('POST',`kuvo/sessions/${session}/delivery?computer=${key}`,{id:'msg_rent1',text:'First held rental send',message:{}});
   assert.equal(first.status,202,first.text);
   // Current desktop uses the scoped submission route rather than the earlier delivery route.
@@ -122,7 +125,8 @@ test('a rented Rust computer drains only while idle, wakes for a view and accept
   assert.equal(second.status,202,second.text);
   const pending=()=>{const db=new DatabaseSync(path.join(relayRoot,'custody.sqlite'),{readOnly:true});try{return db.prepare('SELECT count(*) AS count FROM held WHERE payload IS NOT NULL').get().count;}finally{db.close();}};
   await until(()=>pending()===2,'both sends handed to relay custody',30000,100);
-  await custody.wakePending();await minuteJob();assert.equal(machine.state,'ready');
+  await until(async()=>{await custody.wakePending();await minuteJob();return machine.state==='ready';},
+    'the first held message wakes the provider',30000,100);
   await mainBox.stop(); // no live sender or account owner while the guest accepts the sends
   guestBox=guest.start();guestRecord=await guestBox.ready();
   await until(()=>checks()>asleep,'rental checks again as soon as it wakes',10000,100);
@@ -504,16 +508,25 @@ test('a granted rental joins as "Sandbox", stays on standby until an explicit op
 // A main computer and one granted sandbox that joined it, on a real relay whose lease clock a
 // scenario can move on. `extra` goes to the sandbox's environment; `seedMain` readies the main's
 // folder before it starts.
-async function grantedPair(name, extra={}, seedMain=()=>{}, seedGuest=()=>{}, guestBinary) {
+async function grantedPair(name, extra={}, seedMain=()=>{}, seedGuest=()=>{}, guestBinary, mainBinary, limits={}) {
   clock.at=Date.now();
   const binary=boxBinary(); assert.equal(binary.typescript,false);
   const root=fs.realpathSync(scratch());
   const relayRoot=path.join(root,'relay');
   const skew={ms:0};
-  const leases=new SetupLeases(relayRoot,()=>Date.now()+skew.ms);
-  const custody=new Custody(relayRoot,leases,()=>Date.now(),{},wakeClient(new URL(`${serviceBase()}/v1/rentals/wake-from-relay`),'test-wake-secret-0123456789abcdefgh'));
-  const relayService=createRelay({leases,custody});
-  await new Promise(resolve=>relayService.server.listen(0,'127.0.0.1',resolve));
+  let leases, custody, relayService;
+  const startRelay=async (port=0)=>{
+    leases=new SetupLeases(relayRoot,()=>Date.now()+skew.ms);
+    custody=new Custody(relayRoot,leases,()=>Date.now(),limits,wakeClient(new URL(`${serviceBase()}/v1/rentals/wake-from-relay`),'test-wake-secret-0123456789abcdefgh'));
+    relayService=createRelay({leases,custody});
+    await new Promise(resolve=>relayService.server.listen(port,'127.0.0.1',resolve));
+  };
+  const restartRelay=async()=>{
+    const port=relayService.server.address().port;
+    await relayService.close();
+    await startRelay(port);
+  };
+  await startRelay();
   const relay={url:`ws://127.0.0.1:${relayService.server.address().port}`};
   const children=[], engines=[], homes=[];
   const cleanup=async()=>{
@@ -533,7 +546,7 @@ async function grantedPair(name, extra={}, seedMain=()=>{}, seedGuest=()=>{}, gu
     write(path.join(home,'run','engine.json'),JSON.stringify(engine.record));
     write(path.join(home,'run','link.json'),JSON.stringify(fresh?{phones:[]}:{phones:[],name:label}));
     let running=null;
-    const start=async()=>{running=startBox({binary:fresh && guestBinary ? guestBinary : binary,home,env,relay});children.push(running);running.record=await running.ready();return running;};
+    const start=async()=>{running=startBox({binary:(fresh ? guestBinary : mainBinary) ?? binary,home,env,relay});children.push(running);running.record=await running.ready();return running;};
     const stop=async()=>{if(running){await running.stop();running=null;}};
     const ask=(method,route,body,timeout)=>request(running.record,method,route,body,{'x-kuvo-from':'app'},timeout);
     const link=()=>JSON.parse(fs.readFileSync(path.join(home,'run','link.json'),'utf8'));
@@ -554,7 +567,7 @@ async function grantedPair(name, extra={}, seedMain=()=>{}, seedGuest=()=>{}, gu
     await until(async()=>{await minuteJob();return boat().machines.size===1;},'granted rental made',30000,100);
     const machine=[...boat().machines.values()][0];
     const guest=await computer('Rental',{...machine.env,KUVO_RENTAL_BROKER:serviceBase(),...extra},true);
-    const installer=boxCommand(binary,guest.home,guest.env,relay,['install','--rental-join']);children.push(installer);
+    const installer=boxCommand(guestBinary ?? binary,guest.home,guest.env,relay,['install','--rental-join']);children.push(installer);
     installer.child.stdin.end();
     assert.equal((await installer.exited).code,0,installer.log());
     seedGuest(guest);
@@ -563,8 +576,169 @@ async function grantedPair(name, extra={}, seedMain=()=>{}, seedGuest=()=>{}, gu
     const key=(await guest.ask('GET','kuvo/setup')).json.you.key;
     const row=async()=> (await main.ask('GET','kuvo/computers')).json?.computers?.find(row=>row.key===key);
     await until(async()=> (await row())?.sandbox?.state==='ready','the sandbox joined',30000,100);
-    return {root,relayRoot,leases,custody,skew,main,guest,machine,setup:setup.setup,mainKey:setup.you.key,key,row,cleanup,grant:granted.json.id,relayBytes:()=>relayService.takeCapacity()};
+    return {root,relayRoot,get leases(){return leases;},get custody(){return custody;},restartRelay,skew,main,guest,machine,setup:setup.setup,mainKey:setup.you.key,key,row,cleanup,grant:granted.json.id,relayBytes:()=>relayService.takeCapacity()};
   } catch(error) { await cleanup(); throw error; }
+}
+
+
+// Observe the actual HTTP bodies in both directions. No HTTP headers, TLS or unrelated
+// account/lease requests. Count the encrypted custody notices (including address) separately.
+function measureCustody(pair, lose = {}) {
+  const traffic = {};
+  const seen = new Set();
+  const add = (name, size) => {
+    const cost = traffic[name] ??= {frames:0, bytes:0};
+    cost.frames++;
+    cost.bytes += size;
+  };
+  let repeated = 0, taken = 0;
+  function tapRelay() {
+    const handle = pair.custody.handle.bind(pair.custody);
+    pair.custody.handle = (request, response) => {
+      const chunks = [];
+      request.on('data', chunk => chunks.push(chunk));
+      const end = response.end;
+      response.end = function (body, ...rest) {
+        const bytes = Buffer.concat(chunks);
+        const envelope = JSON.parse(bytes);
+        const message = JSON.parse(envelope.json ?? Buffer.from(envelope.data, 'base64url'));
+        const action = message.action;
+        const answer = JSON.parse(body || '{}');
+        add(action, bytes.length);
+        if (action === 'hold') {
+          if (seen.has(message.id) && response.statusCode === 200) repeated++;
+          if (answer.held) seen.add(message.id);
+          add('hold'+response.statusCode, bytes.length);
+        }
+        const count = answer.messages?.filter(row=>row.payload).length ?? 0;
+        if (lose[action] && (action !== 'take' || count)) {
+          lose[action]--;
+          response.destroy();
+          return response;
+        }
+        add(action+'Reply', Buffer.byteLength(body || ''));
+        taken += count;
+        return end.call(this, body, ...rest);
+      };
+      return handle(request,response);
+    };
+  }
+  const tap = box => {
+    createInterface({input:box.running().child.stderr}).on('line', line=>{
+      const note = line.match(/^relay-frame (?:workQueue\.)?(custodyHeld|custodyCheck|ownerRequest|ownerReply) (\d+)/);
+      if(note) add(note[1] === 'custodyHeld' ? 'notice' : note[1], Number(note[2]));
+    });
+  };
+  tapRelay();
+  tap(pair.main);
+  return {tap, tapRelay, read:()=>({unique:seen.size,repeated,taken,traffic:structuredClone(traffic)})};
+}
+
+// The long run crosses the shared five-minute expiry. The short return happens
+// before it, so it must recover every receipt without sending another body.
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN;
+for (const state of ['asleep','absent','returning','older owner','older sender','restarts','refused']) {
+  const duration = process.env.KUVO_TEST_CUSTODY_TEN_MINUTES ? 600_000 : 30_000;
+  const mixed = state.startsWith('older');
+  const restarts = state === 'restarts';
+  const refused = state === 'refused';
+  const returns = !['asleep','absent'].includes(state);
+  const options = {timeout:duration+210_000, skip:mixed && !previous && 'Set KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN'};
+  test('custody traffic with the recipient '+state, options, async t => {
+    const session='ses_custody_bill';
+    const pair=await grantedPair('custody-'+state.replace(' ','-'), {
+      KUVO_TEST_RENTAL_IDLE_MS:state==='asleep'?'10000':'3600000', KUVO_TEST_RELAY_TRAFFIC:'1',
+    }, main => {main.env.KUVO_TEST_RELAY_TRAFFIC='1';}, guest => guest.agents.seed(session,{directory:guest.home}),
+      state==='older owner' ? await previousDebugBox(previous) : undefined,
+      state==='older sender' ? await previousDebugBox(previous) : undefined, refused ? {setupCount:0} : {});
+    const {main,guest,setup,key,machine,row}=pair;
+    try {
+      await until(async()=> (await main.ask('GET',`kuvo/sessions/${session}/submissions?scope=1`)).json?.currentOwner===key,
+        'the sender knows the conversation',30000,100);
+      if (state==='asleep') {
+        await until(async()=>{clock.at=Date.now();await minuteJob();return machine.state==='archived';},
+          'idle guest stopped by the provider',90000,500);
+      }
+      // In the absent case it disappears while the provider still considers it running.
+      await guest.stop();
+      await until(async()=> (await row())?.reach==='away','recipient away',30000,100);
+      const lose=restarts ? {hold:1, take:1, ack:1} : {};
+      const bill=measureCustody(pair,lose);
+      const ids=[], operations=[];
+      const start=performance.now();
+      const untilTime = async time => {
+        // Measure real delivery retries and expiry across the whole interval.
+        await new Promise(resolve=>setTimeout(resolve, Math.max(0,start+time-performance.now())));
+      };
+      for(let n=0;n<10;n++){
+        const id='msg_custody'+n;
+        ids.push(id);
+        const text=Array.from({length:192},(_,i)=>createHash('sha256').update([id,i].join('-')).digest('hex')).join(' ').slice(0,12*1024);
+        const saved=await main.ask('POST',`kuvo/sessions/${session}/submit`,
+          {id,submission:[setup,key,id].join('.'),text,message:{}});
+        assert.equal(saved.status,202,saved.text);
+        operations.push(saved.json.operation);
+      }
+      if(refused) {
+        await until(()=>bill.read().traffic.hold429?.frames,'the full relay refused custody',30000,100);
+        assert.equal(bill.read().unique,0);
+      } else await until(()=>bill.read().unique===10,()=>`the relay did not accept all ten: ${JSON.stringify(bill.read())}`,30000,100);
+      if(restarts){
+        await untilTime(duration/4);
+        await main.stop();
+        await pair.restartRelay();
+        bill.tapRelay();
+        await main.start();
+        bill.tap(main);
+      }
+      await untilTime(duration/2);
+      t.diagnostic('custody halfway '+state+' '+JSON.stringify(bill.read()));
+      if(returns){
+        clock.at=Date.now();
+        await guest.start();
+        bill.tap(guest);
+        if(restarts){
+          await until(()=>!lose.take,'the first nonempty take lost its answer',30000,100);
+          await guest.stop();
+          await guest.start();
+          bill.tap(guest);
+        }
+      }
+      await untilTime(duration);
+      const result=bill.read();
+      t.diagnostic('custody bill '+state+' '+duration+' '+JSON.stringify(result));
+      if(returns){
+        await until(async()=> (await Promise.all(operations.map(op=>main.ask('GET','kuvo/data/messages/'+op))))
+          .every(reply=>reply.json?.status==='committed'), ()=>`sender got ten owner receipts: ${JSON.stringify(bill.read())}`,90000,200);
+        const users=()=>guest.agents.users(guest.running().record,session);
+        await until(async()=> (await users()).length>=ids.length,'ten messages on the recipient',60000,200);
+        assert.deepEqual(await users(),ids);
+      }
+      const {traffic,repeated,taken}=bill.read();
+      if(refused) {
+        assert.equal(taken,0);
+        assert.equal(traffic.hold.frames,traffic.hold429.frames);
+      } else if(state!=='older sender'){
+        assert.ok(traffic.hold.bytes <= traffic.hold.frames * 17500,'ciphertext is encoded only once');
+        if(!restarts) assert.equal(repeated,0,'never send the content again while the relay still holds it');
+        else {
+          assert.deepEqual(lose,{hold:0,take:0,ack:0});
+          assert.ok(repeated<=11,'one retry after the lost answer and one per message after restart');
+        }
+        if(!returns) assert.equal(traffic.hold.frames,duration===600_000 ? 20 : 10);
+        if(!mixed && !restarts && duration===30_000) {
+          assert.equal(traffic.ownerRequest?.frames ?? 0,0,'no held bodies sent directly');
+          if(returns) {
+            assert.equal(traffic.custodyCheck?.frames,10,'one question per held message');
+            assert.ok(traffic.custodyCheck.bytes <= 3200);
+            assert.ok(traffic.ownerReply.bytes <= 3800);
+            assert.equal(taken,10);
+          }
+        }
+      }
+      if(state!=='older owner') assert.ok(taken<=10,'receiving one must not download the rest of the queue repeatedly');
+    } finally { await pair.cleanup(); }
+  });
 }
 
 // Drive the real updater through selection. The scratch installation uses the native

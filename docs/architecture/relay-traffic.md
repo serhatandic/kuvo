@@ -30,6 +30,28 @@ limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to
 1 GB again. Nothing changes on the first offer or at rest. The transfer test
 `a_restart_receipt_is_constant_size_even_after_a_gigabyte` holds the limit.
 
+### Drafts held for a sleeping computer
+
+The custody cases in `relay/test/rust-rental.test.mjs` use two debug residents, the
+local relay and ten 12 KiB drafts. Set `KUVO_TEST_CUSTODY_TEN_MINUTES=1` for
+the long run. Each request and response body counts once, plus addressed
+custody notices. HTTP headers, TLS and ordinary mail are outside this count.
+The Mac run below compares five-second resends with keeping the expiry in
+memory, before adding the broker outcome to the hold receipt.
+
+| Owner over ten minutes | Earlier frames | Earlier bytes | Frames | Bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Sleeping | 3,615 | 27,999,380 | 40 | 347,580 |
+| Absent | 3,606 | 27,929,672 | 40 | 347,580 |
+| Back halfway | 1,916 | 15,248,177 | 94 | 527,289 |
+
+The first two runs each uploaded ten drafts twice, once per five-minute hold.
+On return the owner downloaded ten payloads, down from 46. The ten questions
+by ID and their replies were another 20 peer frames and 6,359 bytes. The short
+run bounds those at 3,200 and 3,800 bytes respectively. An older owner still
+needs one same-ID request with the draft for each answer. No idle computer
+asks for a receipt.
+
 ### Measuring idle traffic
 
 In the project session pack test, with 2,500 new files and 1,001 commits,

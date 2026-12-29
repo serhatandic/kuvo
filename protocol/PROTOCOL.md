@@ -425,6 +425,13 @@ agents' versions, and tries a failed update again.
     queue. A missing row never proves delivery, including on older feeds without these
     flags. Keep the waiting row until a delivery or transcript entry replaces it, or until
     both a complete queue and a transcript read started afterwards lack its id.
+  - **Held drafts** (`line.custody-check`). After a [relay hold](../relay/README.md), a sender
+    can ask the ready owner with `workQueue.custodyCheck` containing the setup, operation,
+    digest of the original owner request and a fresh nonce. The authenticated sender and
+    all three identifiers must match. The owner answers an earlier or later question with
+    `workQueue.ownerReply`, echoing the nonce and naming the sender. It includes the
+    message ID and acceptance time or the refusal. A relay acknowledgment alone can
+    never confirm delivery. An owner without this capability takes a same-ID request.
   - **Its files** (`delivery.files`). A draft's `files` may name files on that box's own computer
     (`file://`) or carry them (`data:`): at most 50 MB each and 100 MB together. The box keeps its
     own copy of each at once, and the owner gets the message with `kept: {id, size}` for each (`id`:

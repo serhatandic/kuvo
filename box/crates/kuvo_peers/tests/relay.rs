@@ -112,6 +112,35 @@ async fn held_send_survives_temporary_ownership_conflict() {
     wire.send(says(json!({"at": 12, "custodyHeld": true}))).await;
     let told = tokio::time::timeout(Duration::from_secs(2), waiting).await.expect("asked for at once").unwrap();
     assert_eq!(told.request(), &request);
+
+    // A permanent refusal is the owner's decision. It is recovered by id,
+    // without echoing the draft, and only for the matching intent.
+    handle.reply(&told, Reply { status: 403, body: json!({
+        "message":"access ended", "restore":{"text":"private draft"},
+    }) }).await.unwrap();
+    assert!(custody.0.lock().unwrap().is_none());
+    let nonce = encode(&[4; 16]);
+    for (digest, token) in [
+        (encode(&[0; 32]), encode(&[3; 16])),
+        (encode(&kuvo_wire::json::digest(&json!(request))), nonce.clone()),
+    ] {
+        wire.send(says(json!({"at":12, "workQueue":{"custodyCheck":{
+            "setup":request.setup, "operation":request.operation, "digest":digest, "nonce":token,
+        }}}))).await;
+    }
+    let reply = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            tokio::select! {
+                _ = incoming.recv() => panic!("a question was mistaken for a submission"),
+                mail = wire.mailed("workQueue") => if let Some(reply) = mail.get("ownerReply") {
+                    return reply.clone();
+                },
+            }
+        }
+    }).await.expect("the owner returned the refusal");
+    assert_eq!(reply, json!({"to":encode(&peer),"setup":request.setup,
+        "nonce":nonce, "operation":request.operation,
+        "reply":{"status":403, "body":{"message":"access ended"}}}));
 }
 
 #[tokio::test]

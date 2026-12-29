@@ -10,7 +10,8 @@ use kuvo_wire::{
     mail::Envelope,
 };
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::{Arc, Mutex}, time::Duration};
+use tokio::time::Instant;
 
 const DOMAIN: &[u8] = b"kuvo-link custody v1\0";
 const LIMIT: usize = 24 * 1024;
@@ -28,6 +29,8 @@ impl Current {
             seed: identity.seed,
             endpoint: current.endpoint.clone(),
             http: current.http.clone(),
+            head: Mutex::default(),
+            cutoffs: Mutex::default(),
         }));
     }
 }
@@ -54,6 +57,18 @@ impl ownership::Custody for Current {
     }
 }
 
+#[derive(Clone, serde::Serialize, PartialEq)]
+struct Head {
+    sender: String,
+    id: String,
+    expires: u64,
+}
+
+enum Taking {
+    Open(Head),
+    Releasing(Head),
+}
+
 struct Client {
     setup: String,
     computer: String,
@@ -61,6 +76,8 @@ struct Client {
     seed: [u8; 32],
     endpoint: reqwest::Url,
     http: reqwest::Client,
+    head: Mutex<Option<Taking>>,
+    cutoffs: Mutex<BTreeMap<u64, Instant>>,
 }
 
 pub(crate) fn client(
@@ -87,6 +104,8 @@ pub(crate) fn client(
         seed: identity.seed,
         endpoint,
         http,
+        head: Mutex::default(),
+        cutoffs: Mutex::default(),
     });
     Some(Arc::new(Current(tokio::sync::watch::Sender::new(client))))
 }
@@ -102,18 +121,29 @@ fn http(name: &str) -> Option<reqwest::Client> {
         .ok()
 }
 
+/// The relay checked the signed timestamp within 30 seconds of its clock.
+/// Therefore at most this much time can be left when the reply arrives.
+/// Remember one monotonic deadline for the whole batch, including a retry
+/// after a lost answer. A local clock ahead of the relay cannot cause a loop.
+fn cutoff(batch: &mut BTreeMap<u64, Instant>, at: u64, expires: u64, now: Instant) -> CustodyStatus {
+    let left = expires.saturating_sub(at.saturating_sub(30_000)).min(300_000);
+    if left == 0 {
+        return CustodyStatus::Unknown;
+    }
+    batch.retain(|_, until| *until > now);
+    let until = batch.entry(expires).or_insert(now + Duration::from_millis(left));
+    CustodyStatus::Held(*until)
+}
+
 impl Client {
-    fn signed(&self, mut body: Value) -> Option<reqwest::RequestBuilder> {
+    fn signed(&self, mut body: Value, at: u64) -> Option<reqwest::RequestBuilder> {
         body["setup"] = json!(self.setup);
         body["computer"] = json!(self.computer);
-        body["at"] = json!(crate::lease::wall());
+        body["at"] = json!(at);
         let data = serde_json::to_vec(&body).ok()?;
         let signature = SigningKey::from_bytes(&self.seed).sign(&[DOMAIN, &data].concat());
-        Some(
-            self.http
-                .post(self.endpoint.clone())
-                .json(&json!({"data":encode(&data),"signature":encode(&signature.to_bytes())})),
-        )
+        let envelope = json!({"json":String::from_utf8(data).ok()?,"signature":encode(&signature.to_bytes())});
+        Some(self.http.post(self.endpoint.clone()).json(&envelope))
     }
     async fn read(mut response: reqwest::Response) -> Option<Value> {
         const MAX_REPLY: usize = 400 * 1024;
@@ -134,7 +164,7 @@ impl Client {
     }
     async fn send(&self, body: Value) -> Option<Value> {
         Self::read(
-            self.signed(body)?
+            self.signed(body, crate::lease::wall())?
                 .send()
                 .await
                 .ok()?
@@ -143,10 +173,16 @@ impl Client {
         )
         .await
     }
-    async fn remove(&self, peer: ComputerKey, operation: &str) {
-        let _ = self
-            .send(json!({"action":"ack","sender":encode(&peer),"id":operation}))
-            .await;
+    async fn release(&self, head: Head) -> bool {
+        // Only a committed operation or an explicit discard reaches this point.
+        // Until then the next take (including after restart) must include the body.
+        *self.head.lock().unwrap() = Some(Taking::Releasing(head.clone()));
+        let released = self.send(json!({"action":"ack","sender":head.sender,"id":head.id}))
+            .await.is_some_and(|reply| reply["acknowledged"] == true);
+        if released {
+            *self.head.lock().unwrap() = None;
+        }
+        released
     }
 }
 
@@ -174,7 +210,8 @@ impl ownership::Custody for Client {
             if sealed.len() > LIMIT {
                 return CustodyStatus::Refused;
             }
-            let Some(request) = self.signed(json!({"action":"hold","recipient":encode(&peer),"id":request.operation,"payload":encode(&sealed)})) else { return CustodyStatus::Refused };
+            let at = crate::lease::wall();
+            let Some(request) = self.signed(json!({"action":"hold","recipient":encode(&peer),"id":request.operation,"payload":encode(&sealed)}), at) else { return CustodyStatus::Refused };
             let Ok(response) = request.send().await else {
                 return CustodyStatus::Unknown;
             };
@@ -182,11 +219,11 @@ impl ownership::Custody for Client {
                 return CustodyStatus::Refused;
             }
             if response.status().is_success()
-                && Self::read(response)
-                    .await
-                    .is_some_and(|answer| answer["held"] == true)
+                && let Some(answer) = Self::read(response).await
+                && answer["held"] == true
+                && let Some(expires) = answer["expires"].as_u64()
             {
-                CustodyStatus::Held
+                cutoff(&mut self.cutoffs.lock().unwrap(), at, expires, Instant::now())
             } else {
                 CustodyStatus::Unknown
             }
@@ -194,15 +231,35 @@ impl ownership::Custody for Client {
     }
     fn take(&self) -> ownership::CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, ownership::Error>> {
         Box::pin(async move {
-            let answer = self.send(json!({"action":"take"})).await;
-            let rows = answer.as_ref().and_then(|answer| answer["messages"].as_array()).ok_or(ownership::Error::Offline)?;
-            for row in rows {
+            // A lost ack can leave the committed head at the relay. Release
+            // it by marker and fetch the next row without waiting a retry.
+            // Bound the work even if the relay keeps returning the same row.
+            for _ in 0..2 {
+                let held = match &*self.head.lock().unwrap() {
+                    Some(Taking::Releasing(head)) => Some(head.clone()),
+                    _ => None,
+                };
+                let answer = self.send(json!({"action":"take","head":held})).await;
+                let rows = answer.as_ref().and_then(|answer| answer["messages"].as_array()).ok_or(ownership::Error::Offline)?;
+                if rows.is_empty() {
+                    *self.head.lock().unwrap() = None;
+                    return Ok(None);
+                }
+                // Always examine just the head, even with an older relay.
+                let row = &rows[0];
                 let (Some(peer), Some(id)) = (
                     row["sender"].as_str().and_then(decode_exact::<32>),
                     row["id"].as_str(),
                 ) else {
-                    continue;
+                    return Err(ownership::Error::Invalid);
                 };
+                let expires = row["expires"].as_u64().ok_or(ownership::Error::Invalid)?;
+                let head = Head { sender:encode(&peer), id:id.to_owned(), expires };
+                if held.as_ref() == Some(&head) {
+                    if !self.release(head).await { return Err(ownership::Error::Offline) }
+                    continue;
+                }
+                if !row["payload"].is_string() { return Err(ownership::Error::Invalid) }
                 let request = row["payload"]
                     .as_str()
                     .and_then(decode)
@@ -224,12 +281,13 @@ impl ownership::Custody for Client {
                             ownership::Action::Deliver { .. } | ownership::Action::Submit { .. }
                         )
                 }) {
+                    *self.head.lock().unwrap() = Some(Taking::Open(head));
                     return Ok(Some((peer, request)));
                 }
                 // An authenticated sender gave a malformed envelope; it cannot be an owner request.
-                self.remove(peer, id).await;
+                if !self.release(head).await { return Err(ownership::Error::Offline) }
             }
-            Ok(None)
+            Err(ownership::Error::Invalid)
         })
     }
     fn ack<'a>(
@@ -237,12 +295,35 @@ impl ownership::Custody for Client {
         peer: ComputerKey,
         operation: &'a str,
     ) -> ownership::CustodyFuture<'a, ()> {
-        Box::pin(self.remove(peer, operation))
+        Box::pin(async move {
+            let head = match &*self.head.lock().unwrap() {
+                Some(Taking::Open(head)) if head.sender == encode(&peer) && head.id == operation => head.clone(),
+                _ => return,
+            };
+            self.release(head).await;
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fast_clock_never_reopens_a_live_hold() {
+        use super::*;
+        let now = Instant::now();
+        let mut batch = BTreeMap::new();
+        let expires = 1_800_000_300_000;
+        let held = CustodyStatus::Held(now + Duration::from_secs(300));
+        assert_eq!(cutoff(&mut batch, expires - 290_000, expires, now), held);
+        // Even the last operation in a batch has the first one's cutoff.
+        assert_eq!(cutoff(&mut batch, expires, expires, now + Duration::from_secs(290)), held);
+        // The first answer after restarting at the same point can be late,
+        // but it must still cover the remaining ten seconds.
+        let fresh = &mut BTreeMap::new();
+        assert_eq!(cutoff(fresh, expires, expires, now), CustodyStatus::Held(now + Duration::from_secs(30)));
+        assert_eq!(cutoff(fresh, expires + 30_001, expires, now), CustodyStatus::Unknown);
+    }
+
     #[test]
     fn it_names_itself_to_the_relay() {
         use std::io::{Read, Write};

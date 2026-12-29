@@ -18,7 +18,7 @@ pub enum Unanswered {
     /// It went, and no answer came back: it may be there.
     Lost(Refusal),
     /// The relay durably accepted the operation, not the owner.
-    Custody,
+    Custody(tokio::time::Instant),
 }
 
 impl From<Refusal> for Unanswered {
