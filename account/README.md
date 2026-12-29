@@ -944,8 +944,10 @@ for plain exports and receives HTTP 426 `export_update_required` for sealed snap
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is
 made (or the hold carried its setup), seals a private installer invitation to the claimed guest key
-and passes only that opaque invitation through `bind`, then confirms the key once it sees it in
-the accepted roster. While `phase` is `checking_join`, the holder confirms an outstanding
+and passes only that opaque invitation through `bind`, then confirms the key after activation.
+For a provisional member, a new main can repeat `bind` with `resume:true` for the exact
+setup and key, including during `checking_join`. This keeps the disk and leaves the
+join pending. While `phase` is `checking_join`, the holder confirms an outstanding
 join as usual or sends `POST .../bind {setupId, computerKey, cancelled:true}` after the
 main has invalidated the unused invitation. Only the exact pending key can be released.
 The service keeps its old identity across restarts until the decision. Deploy the

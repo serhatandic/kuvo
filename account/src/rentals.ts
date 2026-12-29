@@ -223,7 +223,11 @@ export class Rentals {
           body.computerKey !== row.guest_key || body.invitation !== undefined) throw new ApiError("invalid_request");
       this.update(id, "phase='deleting', guest_key=NULL, invitation=NULL, invitation_until=NULL, claim_hash=NULL, claim_until=0");
     } else if (body.invitation !== undefined) {
-      if (row.phase === "checking_join" || row.joined_at !== null || !row.guest_key || body.computerKey !== row.guest_key) throw new ApiError("invalid_request");
+      // A provisional member can still need its reply from a new main.
+      // A delayed ordinary bind cannot restart delivery after a failure.
+      // Refreshing this exact key leaves both the phase and its disk alone.
+      if ((row.phase === "checking_join" && (body.resume !== true || !row.invitation)) ||
+          row.joined_at !== null || !row.guest_key || body.computerKey !== row.guest_key) throw new ApiError("invalid_request");
       const invitation = string(body.invitation, 64_000);
       const until = body.invitationUntil === undefined ? this.deps.clock.now() + 10 * MINUTE : integer(body.invitationUntil);
       if (until <= this.deps.clock.now() || until > this.deps.clock.now() + 30 * MINUTE) throw new ApiError("invalid_request");

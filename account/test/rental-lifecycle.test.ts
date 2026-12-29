@@ -370,7 +370,18 @@ for (const joined of [true, false]) it(`a failed invited machine waits for its s
   assert.notEqual((await send("bind",{...cancel,computerKey:"another"})).status,200);
   assert.notEqual((await send("bind",{setupId, computerKey, invitation:"late"})).status,200);
   if (joined) {
+    // The guest can still be retrying a provisional join at the new main.
+    // Refresh only that invitation. No other key or setup can take it.
+    const resume = {setupId, computerKey, invitation:"resumed", resume:true};
+    assert.notEqual((await send("bind",{...resume,computerKey:"another"})).status,200);
+    assert.notEqual((await send("bind",{...resume,setupId:"another"})).status,200);
+    const offer = await send("bind",resume);
+    assert.equal(offer.status,200);
+    assert.equal(offer.json.phase,"checking_join");
+    assert.equal(offer.json.joined,false);
+    assert.ok(offer.json.invitationUntil > 0);
     assert.equal((await send("joined",{setupId,computerKey})).status,200);
+    assert.notEqual((await send("bind",resume)).status,200);
     assert.notEqual((await send("bind",cancel)).status,200);
     await minuteJob();
     assert.equal(boat().calls.some(c => c.method === "DELETE"), false);
