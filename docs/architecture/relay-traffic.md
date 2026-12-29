@@ -1001,8 +1001,9 @@ revision adds 40 JSON bytes per grant attempt, independent of the list or histor
 (`a_lost_grant_reply_never_allows_the_replacement`, 5,001 items). No new messages
 or idle bytes. The signed list and its distribution are unchanged.
 
-When a person’s handoff leaves the last 50 events, the same Work Queue change
-adds 31 JSON bytes for `assigneeByUser`. A peer that needs the full field stamp
+A superseded handoff leaving the last 50 Work Queue events adds 0 bytes to
+either encoding. When the latest handoff leaves, the same change adds 31 JSON
+bytes for `assigneeByUser` if a person made it. A peer that needs the full field stamp
 gets 106 additional bytes including the stamp with a 13-digit time and 11-character
 writer. An agent's edit adds one more byte for the minus sign. The other
 three names are shorter. Each field travels only when it changes. No added message or idle traffic. The regression
