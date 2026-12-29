@@ -15,7 +15,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError, type ErrorCode } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
-import { PLAN_IDS, PLANS, WITH_LICENCE, WITH_LICENCE_NEXT, type Billing, type PlanId, type Product } from "./plans.ts";
+import { EXPORT_DAYS, PLAN_IDS, PLANS, WITH_LICENCE, WITH_LICENCE_NEXT, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
 import { asksHeard } from "./heard.ts";
 import { CHECKOUT_WAIT, createHold, endSandbox, licenceOnSale, planFits, recordSale, renewingSandboxes, reservationOf, resumable, salesState, upgradeRoom, type HoldView, type ReservationView } from "./sales.ts";
@@ -541,7 +541,7 @@ function alertLateSale(deps: Deps, subscriptionId: string, made: boolean): void 
 
 /** With rentals on, the rental's expiry clock owns its mails (also where Creem's event is missed). */
 function tellSandboxEnded(deps: Deps, accountId: string, sandboxId: string, plan: PlanId): void {
-  if (!deps.providers.enabled()) post(deps, randomId("plan-ended"), planEndedMail(accountRow(deps, accountId).email, plan), { tells: { of: "sandbox_ended", sandbox: sandboxId } });
+  if (!deps.providers.enabled()) post(deps, randomId("plan-ended"), planEndedMail(accountRow(deps, accountId).email, { plan, remaining: EXPORT_DAYS }), { tells: { of: "sandbox_ended", sandbox: sandboxId } });
 }
 
 async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
