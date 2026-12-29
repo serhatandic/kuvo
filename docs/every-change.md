@@ -35,6 +35,13 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.
 - You can move a bot or session and remove a project while its sandbox is on standby. You can cancel a question or mark conversations read without waking it. Insights includes the last usage the sandbox sent before sleeping.
 - A delayed read mark no longer holds up work on a sandbox.
+- When a sandbox’s plan ends, its page shows the bots asleep on it and until when everything is kept, with one button to bring it all back at its price. Exporting your files is right under it.
+- Over a chat with a bot on a sandbox whose plan ended, Resubscribe is the main button. If its last payment failed, you can pay it from there.
+- Kuvo Account lists a sandbox whose plan ended and until when it’s kept.
+- The mails about an ended sandbox say that everything on it is kept, for how many days, and that resubscribing brings it back as it was.
+- When a session’s turn fails, a long reason wraps inside the chat instead of running past both edges, and you can select and copy it.
+- Plan usage keeps updating on every computer when the provider moves a reset time slightly earlier or later.
+
 - New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
 
 - Your computers check for changes to sandbox plans without asking each other for the whole list every few seconds.

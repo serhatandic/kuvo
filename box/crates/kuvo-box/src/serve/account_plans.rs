@@ -1068,7 +1068,7 @@ impl Account {
                             Answer::unavailable()
                         } else if rows && cache.known.digest.is_some()
                             && (cache.answer.is_some() || cache.known.signed_in == Some(false)) {
-                            Answer { status: 200, value: json!({"rows":cache.known.rows,"digest":cache.known.digest}) }
+                            Answer { status: 200, value: json!({"rows":rows_for_peers(&cache.known.rows),"digest":cache.known.digest}) }
                         } else if let Some(plans) = &cache.answer {
                             Answer { status: 200, value: plans.value.clone() }
                         } else if cache.known.signed_in == Some(false) {
@@ -1841,7 +1841,7 @@ impl Account {
         let given = self.enrolled(&scope).names;
         let exports_here = self.export_offer(scope.as_deref());
         let availability = self.availability_for(&rows);
-        let on_sale = |plan: &str| availability.as_ref().is_some_and(|available| available["sales"] == "open"
+        let on_sale = |plan: &str| availability.as_ref().map(|available| available["sales"] == "open"
             && available["plans"].as_array().is_some_and(|plans| plans.iter().any(|p| p["id"] == plan && p["available"] == true)));
         let plan_name = |plan: &str| super::rental_shown::plan_name(availability.as_ref(), plan);
         let listed = |key: &str| listed_name(&view.roster, key);
@@ -1855,6 +1855,7 @@ impl Account {
             resubscribe: &on_sale,
             plan_name: &plan_name,
             price: &|plan, billing| availability.as_ref().and_then(|available| super::rental_shown::price(available, plan, billing)),
+            cost: &|plan, billing| availability.as_ref().and_then(|available| super::rental_shown::cost(available, plan, billing)),
             includes_licence: &|plan| availability.as_ref()?["plans"].as_array()?.iter().find(|p| p["id"] == plan)?["includesLicence"].as_bool(),
             export: &|id| self.exports.shown(id),
         };
@@ -2212,6 +2213,16 @@ fn rentals_of_subscription(sub: &Value) -> Option<Vec<Rental>> {
         Some(listed) => listed.iter().map(|sandbox| rental_of(sub, sandbox)).collect(),
         None => Some(vec![rental_from_subscription(sub)?]),
     }
+}
+
+/// The rows as another computer takes them. Released ones read them strictly, so what they don't
+/// know stays here (each says a price only where it knows one).
+fn rows_for_peers(rows: &Option<Vec<Rental>>) -> Option<Vec<Rental>> {
+    let mut rows = rows.clone();
+    for rental in rows.iter_mut().flatten() {
+        rental.resumes_on_grant = None;
+    }
+    rows
 }
 
 fn rental_from_subscription(sub: &Value) -> Option<Rental> {
@@ -2648,6 +2659,19 @@ mod tests {
         let mut retyped = subscription("sub_1", "pro", "ready");
         retyped["sandbox"]["state"] = json!(3);
         assert_eq!(conform("GET", "kuvo/account/subscriptions", json!({"subscriptions":[retyped]})), None);
+    }
+
+    /// Your other computers read these rows strictly, released ones too: what they don't know isn't
+    /// sent, so a row is the same bytes as before.
+    #[test]
+    fn rows_for_other_computers_have_only_what_released_ones_know() {
+        let mut ended = subscription("sub_1", "pro", "ended");
+        let before = rentals_from(&json!({ "subscriptions": [ended.clone()] }));
+        ended["sandbox"]["resumesOnGrant"] = json!(true);
+        let now = rentals_from(&json!({ "subscriptions": [ended] }));
+        assert_eq!(now.as_ref().unwrap()[0].resumes_on_grant, Some(true), "known here");
+        let sent = |rows| serde_json::to_string(&super::rows_for_peers(&rows)).unwrap();
+        assert_eq!(sent(now), serde_json::to_string(&before).unwrap());
     }
 
     /// A checkout the service refuses says why: an open checkout and the hourly limit each have

@@ -4,6 +4,7 @@ import {
   adminAlertMail, licencePaidTwiceMail, mainComputerHeldMail, paymentFailedMail, planEndedMail, releaseOutMail,
   rentalExportReminderMail, roomOnWaitlistMail, signInCodeMail,
 } from "../src/mail.ts";
+import { EXPORT_DAYS } from "../src/plans.ts";
 
 const to = "lea@example.com";
 const code = "R7KT38NJ";
@@ -14,7 +15,7 @@ const messages = {
   "waitlist": roomOnWaitlistMail(to, "starter"),
   "release": releaseOutMail(to, "linux", { website: new URL("https://kuvo.run"), unsubscribe: "https://kuvo.run/unsubscribe/123" }),
   "payment-failed": paymentFailedMail(to, null, portal),
-  "plan-ended": planEndedMail(to, "pro"),
+  "plan-ended": planEndedMail(to, { plan: "pro", remaining: EXPORT_DAYS }),
   "export-reminder": rentalExportReminderMail(to, "max", 2),
   "main-computer-held": mainComputerHeldMail(to, "starter", Date.UTC(2027, 0, 1)),
   "admin-alert": adminAlertMail(to, "test <alert>", "abc\n<account> & 123"),
@@ -43,10 +44,14 @@ it("subscription cards omit the footer row while sign-in keeps its warning", () 
 it("both versions of the ended and reminder emails explain how to get the files back", () => {
   for (const mail of [messages["plan-ended"], messages["export-reminder"], rentalExportReminderMail(to, "starter", 1)]) {
     for (const part of [mail.text, mail.html!]) {
-      assert.match(part, /Resubscribe.*export your files in Kuvo/);
+      assert.match(part, /Resubscribe in Kuvo.*it comes back as it was, or export your files\. After that, it('|&#39;)s deleted\./);
       assert.doesNotMatch(part, /Renew/);
     }
   }
+  assert.ok(messages["plan-ended"].text.includes(`Everything on it is kept for ${EXPORT_DAYS} days. `));
+  assert.ok(planEndedMail(to, { plan: "pro", remaining: 1 }).text.includes("Everything on it is kept for 1 day. "));
+  assert.ok(messages["export-reminder"].text.includes("Everything on it is kept for 2 days more. "));
+  assert.ok(rentalExportReminderMail(to, "starter", 1).text.includes("Everything on it is kept for 1 day more. "));
 });
 
 it("puts the code first in the subject and in one piece in both bodies", () => {

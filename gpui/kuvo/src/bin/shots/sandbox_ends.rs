@@ -8,10 +8,9 @@ use kuvo::Workspace;
 use kuvo::area::Area;
 use kuvo::plans::page::Choice;
 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
-use kuvo::stand_in::{Replies, StandIn};
+use kuvo::stand_in::{Replies, StandIn, ended};
 use kuvo_box::BoxClient;
-use kuvo_ui::{Appearance, Theme};
-use serde_json::json;
+use kuvo_ui::{Appearance, TextSize, Theme};
 
 use super::NOW;
 
@@ -20,23 +19,33 @@ const PICTURES: &[&str] = &[
     "arriving", "arriving-late", "arriving-late-narrow", "granted", "getting-ready",
     // To a plan without the work licence.
     "change-licence",
-    // Its plan ended: its files being saved, then there to export; another computer beside it, and
-    // a narrow window.
-    "ended-saving", "ended-saving-narrow", "ended-export", "ended-from-storage",
+    // Its plan ended: its page in every state, a narrow window, from a tab it no longer has, over a
+    // conversation on it, and in Kuvo Account.
+    "ended-bots", "ended-two-days", "ended-last-day", "ended-no-bots", "ended-one-bot", "ended-many-bots", "ended-yearly", "ended-given",
+    "ended-saving", "ended-exporting", "ended-verifying", "ended-saved", "ended-failed", "ended-payment", "ended-stuck", "ended-unknown",
+    "ended-main", "ended-elsewhere", "ended-before", "ended-bots-narrow", "ended-many-bots-narrow", "ended-failed-narrow",
+    "ended-from-storage", "ended-chat", "ended-chat-payment", "ended-chat-exporting", "ended-chat-narrow", "ended-account",
+    // Any number of bots, any names, the smallest window, the largest text, two of them at once.
+    "ended-two-bots", "ended-three-bots", "ended-five-bots", "ended-six-bots", "ended-hundred", "ended-hundred-narrow", "ended-five-bots-narrow",
+    "ended-long-names", "ended-long-names-narrow", "ended-other-names", "ended-same-names", "ended-no-look", "ended-long-sandbox", "ended-long-sandbox-narrow",
+    "ended-hundred-smallest", "ended-long-names-smallest", "ended-hundred-larger-smallest", "ended-long-names-larger", "ended-two-sandboxes", "ended-two-sandboxes-other",
+    "ended-chat-long-sandbox", "ended-chat-long-sandbox-narrow",
 ];
 
+/// The state a picture of an ended sandbox shows.
+fn ended_state(picture: &str) -> &str {
+    match picture.trim_start_matches("ended-").trim_end_matches("-narrow").trim_end_matches("-smallest").trim_end_matches("-larger").trim_end_matches("-other") {
+        "from-storage" | "chat" | "account" => "bots",
+        state => state.trim_start_matches("chat-"),
+    }
+}
+
 fn cloud(picture: &str) -> Cloud {
-    let row = json!({ "reach": "away", "atWork": [], "working": 0, "actions": [] });
     let sandbox = |name, state| Sandbox::new(name, "pro", "monthly", state, "2027-01-27T00:00:00.000Z");
-    let saving = json!({ "planOnly": true, "savingFiles": true, "line": { "words": "Ended · Saving files…", "tone": "quiet" },
-        "banner": { "title": "Plan ended for Sandbox", "exportNote": "Kuvo is saving your files for export.", "deletesAt": "", "fileName": "" } });
-    let export = json!({ "planOnly": true, "line": { "words": "Ended · 12 days to export", "short": "12 days to export", "tone": "quiet" },
-        "banner": { "title": "Plan ended — Sandbox deletes on 18 December 2026 (12 days left)", "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
     match picture {
         "granted" => Cloud { granted: Some("starter"), ..Cloud::signed_in(Vec::new(), Licence::None) },
         "change-licence" => Cloud::signed_in(vec![sandbox("Sandbox", "ready")], Licence::Included),
-        saves if saves.starts_with("ended-saving") => Cloud::signed_in(vec![sandbox("Sandbox", "ended").saying(saving, row)], Licence::Included),
-        ended if ended.starts_with("ended") => Cloud::signed_in(vec![sandbox("Sandbox", "ended").saying(export, row)], Licence::Included),
+        _ if picture.starts_with("ended") => ended::cloud(ended_state(picture)),
         _ => Cloud::signed_in(vec![sandbox("Sandbox", "ready")], Licence::None),
     }
 }
@@ -62,6 +71,21 @@ fn plays(cx: &mut HeadlessAppContext, window: WindowHandle<Workspace>, mac: &Sta
             window.update(cx, |app, window, cx| app.show_setting("box/key_sb_Sandbox/storage", window, cx))?;
             cx.run_until_parked();
         }
+        "ended-account" => {
+            window.update(cx, |app, window, cx| app.show_setting("yours/account", window, cx))?;
+            cx.run_until_parked();
+        }
+        chat if chat.starts_with("ended-chat") => {
+            window.update(cx, |app, window, cx| app.open_session_now("ses_recipes", window, cx))?;
+            cx.run_until_parked();
+            window.update(cx, |app, _, cx| {
+                let view = app.conversation().expect("the conversation").clone();
+                let conversation = ended::conversation(view.read(cx).client(), "ses_recipes");
+                view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+            })?;
+            cx.run_until_parked();
+        }
+        "ended-two-sandboxes-other" => place(cx, "computer:key_sb_Sandbox 2")?,
         ended if ended.starts_with("ended") => place(cx, "computer:key_sb_Sandbox")?,
         _ => {
             place(cx, if picture == "change-licence" { "plans:sub_Sandbox" } else { "plans" })?;
@@ -97,7 +121,8 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
         if !only.is_empty() && !only.iter().any(|only| *only == slug || only == "sandbox-moments") {
             continue;
         }
-        let room = if picture.ends_with("-narrow") { (760., 720.) } else { (1240., 820.) };
+        let room = if picture.ends_with("-narrow") { (720., 720.) } else if picture.ends_with("-smallest") { (720., 480.) } else { (1240., 820.) };
+        cx.update(|cx| TextSize::set(if picture.contains("-larger") { TextSize::Larger } else { TextSize::Default }, cx));
         for appearance in [Appearance::Light, Appearance::Dark] {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
             let mac = StandIn::at(Replies::Never, NOW);
@@ -124,5 +149,6 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
             cx.run_until_parked();
         }
     }
+    cx.update(|cx| TextSize::set(TextSize::Default, cx));
     Ok(())
 }

@@ -883,7 +883,7 @@ unless it says root):
 13. **Keep-alive**: while it works, `boat ls` shows its stop time about two hours ahead, moving on.
 14. **Revoke → export → delete**: `POST /v1/admin/grants/<id>/revoke`. It stops within a minute
     and the owner gets the "has ended" mail; `GET /v1/admin/grants` shows phase `export`. Computers
-    lists it "Ended · 3 days to export" ("Deletes in 1 day" on its last day); its page's Export Data saves it to a file and says
+    lists it "Plan ended · 3 days left" (in red on its last day); its page's Export Data saves it to a file and says
     "✓ Saved (…, verified)". Also check the export by `boat` (`GET /sandboxes/<id>/snapshots/latest`
     is `completed` and every download host matches `BOAT_EXPORT_HOSTS`; a refused host is named in
     the account log). Once retention and the final checks finish, verify that
@@ -920,7 +920,7 @@ ended plan's data can be exported, or null. While its erase is held because it's
 main computer, the sandbox also says `erasesAt` (ISO), when it's erased anyway; null otherwise. An
 ended one says `resumable`: whether Resubscribe brings it back now (its machine kept, its old plan
 over for good, and its grant still standing or its plan on sale), apart from whether a new one is on
-sale.
+sale; and `resumesOnGrant`: whether that's on its grant, with nothing to pay.
 
 `GET /v1/rentals/:id/export?format=chunks-v2` (an ended plan's stopped machine, inside its export
 window) gives the files the owner's box downloads, whatever provider holds the disk, naming none:

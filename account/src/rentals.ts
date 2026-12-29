@@ -394,6 +394,9 @@ export class Rentals {
     const computer = publicKey(body.computerKey);
     const row = this.deps.db.get<Row>(`${SELECT} WHERE r.setup_id=? AND r.guest_key=? AND r.joined_at IS NOT NULL`, setup, computer);
     if (!row) throw new ApiError("not_found");
+    if (typeof body.held === "boolean") {
+      console.log(`${new Date(this.deps.clock.now()).toISOString()} ${row.id} ${body.held ? "held message" : "plain wake"}`);
+    }
     if (!this.paid(row)) throw new ApiError("subscription_ended");
     return this.requestWake(row.id);
   }
@@ -617,9 +620,11 @@ export class Rentals {
     const day = now >= ended + lastDay * DAY ? lastDay : 0;
     if (now < ended + EXPORT && day > row.reminder_day) {
       const account = this.deps.db.get<{email:string}>("SELECT email FROM accounts WHERE id=?", row.account_id);
+      // (As the date is when it's sent: a day late, it says a day less.)
+      const remaining = Math.ceil((ended + EXPORT - now) / DAY);
       // (Worth having only while there's something left to export.)
       if (account) this.deps.db.transaction(() => {
-        post(this.deps, `kuvo-export-${id}-${ended}-${day}`, day === 0 ? planEndedMail(account.email, row.plan) : rentalExportReminderMail(account.email, row.plan, EXPORT_DAYS - day),
+        post(this.deps, `kuvo-export-${id}-${ended}-${day}`, day === 0 ? planEndedMail(account.email, { plan: row.plan, remaining }) : rentalExportReminderMail(account.email, row.plan, remaining),
           { tells: { of: "rental_ended", sandbox: id, ended }, within: (day === 0 ? lastDay : EXPORT_DAYS) * DAY - Math.max(0, now - ended) });
         this.update(id, "reminder_day=?", day);
       });

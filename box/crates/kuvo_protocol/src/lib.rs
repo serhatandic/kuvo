@@ -5,6 +5,7 @@ extern crate kuvo_log;
 
 pub mod activity;
 pub mod approval;
+pub mod asleep;
 pub mod bot_words;
 pub mod bot_memory;
 pub mod bot_page;

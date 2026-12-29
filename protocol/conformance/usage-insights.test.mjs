@@ -130,10 +130,10 @@ test('two computers keep one account ring and never replace it with a peer’s o
   const http=await import('node:http');
   const now=Date.now();
   const reset=Math.floor(now/1000)+7200;
-  let first=17;
+  let first=17, firstReset=reset;
   const provider=http.createServer((req,res)=>{
     const isFirst=req.headers.authorization==='Bearer fixture-first';
-    const body={plan_type:'plus',rate_limit:{primary_window:{used_percent:isFirst?first:99,limit_window_seconds:18000,reset_at:isFirst?reset:reset-3600}}};
+    const body={plan_type:'plus',rate_limit:{primary_window:{used_percent:isFirst?first:99,limit_window_seconds:18000,reset_at:isFirst?firstReset:reset-3600}}};
     res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify(body));
   });
   await new Promise(resolve=>provider.listen(0,'127.0.0.1',resolve));
@@ -173,9 +173,14 @@ test('two computers keep one account ring and never replace it with a peer’s o
   };
   assert.ok(await until(()=>agrees(main),()=> 'Studio did not keep one accepted window: '+JSON.stringify(last),10000,250));
   assert.ok(await until(()=>agrees(call),()=> 'Lab did not merge the account consistently: '+JSON.stringify(last),10000,250));
+  // A second earlier is still the same window, unlike Lab's hour-earlier reading.
   first=18;
-  await refresh(main);
-  await until(async()=>{const data=await view(call);return data.rows.find(r=>r.id===original.id)?.rings?.short?.used===0.18;},'Fresh peer reading did not reach Lab',30000,250);
+  firstReset=reset-1;
+  const current=data=>data.rows.find(r=>r.id===original.id)?.rings?.short;
+  const updated=current(await refresh(main));
+  assert.deepEqual([updated.used,updated.resetsAt],[0.18,reset*1000]);
+  const received=await until(async()=>{const ring=current(await view(call));return ring?.used===0.18&&ring;},'Fresh peer reading did not reach Lab',30000,250);
+  assert.equal(received.resetsAt,reset*1000);
   await resident.stop();
   resident=lab.start();
   call=lab.connect(await resident.ready());

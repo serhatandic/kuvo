@@ -15,7 +15,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError, type ErrorCode } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
-import { PLAN_IDS, PLANS, WITH_LICENCE, WITH_LICENCE_NEXT, type Billing, type PlanId, type Product } from "./plans.ts";
+import { EXPORT_DAYS, PLAN_IDS, PLANS, WITH_LICENCE, WITH_LICENCE_NEXT, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
 import { asksHeard } from "./heard.ts";
 import { CHECKOUT_WAIT, createHold, endSandbox, licenceOnSale, planFits, recordSale, renewingSandboxes, reservationOf, resumable, salesState, upgradeRoom, type HoldView, type ReservationView } from "./sales.ts";
@@ -541,7 +541,7 @@ function alertLateSale(deps: Deps, subscriptionId: string, made: boolean): void 
 
 /** With rentals on, the rental's expiry clock owns its mails (also where Creem's event is missed). */
 function tellSandboxEnded(deps: Deps, accountId: string, sandboxId: string, plan: PlanId): void {
-  if (!deps.providers.enabled()) post(deps, randomId("plan-ended"), planEndedMail(accountRow(deps, accountId).email, plan), { tells: { of: "sandbox_ended", sandbox: sandboxId } });
+  if (!deps.providers.enabled()) post(deps, randomId("plan-ended"), planEndedMail(accountRow(deps, accountId).email, { plan, remaining: EXPORT_DAYS }), { tells: { of: "sandbox_ended", sandbox: sandboxId } });
 }
 
 async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
@@ -968,6 +968,8 @@ export interface SandboxView {
   erasesAt?: string | null;
   /** Ended: whether Resubscribe brings it back now (apart from whether a new one is on sale). */
   resumable?: boolean;
+  /** Ended: whether that's on its grant, with nothing to pay. */
+  resumesOnGrant?: boolean;
   /** Cancelled by itself, while others go on with the subscription: when it ends. */
   endsAt: string | null;
   pendingPlan: PlanId | null;
@@ -999,11 +1001,14 @@ export interface SubscriptionView {
  * Whether Resubscribe brings the account's ended sandbox back now: its machine kept and its old plan
  * over for good, and room for it: on its grant while that stands (sales paused or not), else on sale.
  */
-function resumableNow(deps: Deps, accountId: string, sandboxId: string, plan: PlanId): boolean {
+function resumableNow(deps: Deps, accountId: string, sandboxId: string, plan: PlanId): { resumable: boolean; resumesOnGrant: boolean } {
+  const no = { resumable: false, resumesOnGrant: false };
   let grantId: string | null;
-  try { grantId = resumable(deps, accountId, sandboxId, plan).grantId; } catch (error) { if (error instanceof ApiError) return false; throw error; }
+  try { grantId = resumable(deps, accountId, sandboxId, plan).grantId; } catch (error) { if (error instanceof ApiError) return no; throw error; }
   const state = salesState(deps);
-  return grantStands(deps, grantId, plan) ? PLANS[plan].units <= state.freeUnits : salesOpen(deps, "rentals", accountId) && planFits(state, plan);
+  const onGrant = grantStands(deps, grantId, plan);
+  const comesBack = onGrant ? PLANS[plan].units <= state.freeUnits : salesOpen(deps, "rentals", accountId) && planFits(state, plan);
+  return { resumable: comesBack, resumesOnGrant: comesBack && onGrant };
 }
 
 function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
@@ -1053,7 +1058,7 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
         ...(state === "starting" && rentals && deps.clock.now() - making > SLOW_AFTER ? { slow: true } : {}),
         ...(state === "failed" && rental?.refund === "done" ? { refunded: true } : {}),
         ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil, erasesAt,
-          resumable: sandbox.state === "ended" && resumableNow(deps, row.account_id, sandbox.id, sandbox.plan) } : {}),
+          ...(sandbox.state === "ended" ? resumableNow(deps, row.account_id, sandbox.id, sandbox.plan) : { resumable: false }) } : {}),
         endsAt: endsAt === null ? null : new Date(endsAt).toISOString(),
         pendingPlan: sandbox.pending_plan,
         pendingBilling: sandbox.pending_billing,

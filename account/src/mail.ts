@@ -1,7 +1,7 @@
 // Sending mail: one small interface, the messages the service sends, and the senders.
 
 import type { Config } from "./config.ts";
-import { EXPORT_DAYS, LICENCE, PLANS, type PlanId } from "./plans.ts";
+import { LICENCE, PLANS, type PlanId } from "./plans.ts";
 import { RELEASE_LISTS, type ReleaseList } from "./release-lists.ts";
 
 export interface Mail {
@@ -236,11 +236,15 @@ export function licencePaidTwiceMail(to: string): Mail {
   });
 }
 
-export function planEndedMail(to: string, plan: PlanId | null): Mail {
+const days = (count: number) => `${count} day${count === 1 ? "" : "s"}`;
+
+/** `remaining`: the days a sandbox is still kept for, as it's sent; none for a licence, which keeps nothing. */
+export function planEndedMail(to: string, ended: { plan: PlanId; remaining: number } | null): Mail {
+  const plan = ended?.plan ?? null;
   const name = subscriptionName(plan);
   const subject = `Your ${name} has ended`;
-  const body = plan
-    ? `The sandbox is stopped. Its files are kept for ${EXPORT_DAYS} days. Resubscribe in that time and it comes back as it was, or export your files in Kuvo.`
+  const body = ended
+    ? `Everything on it is kept for ${days(ended.remaining)}. Resubscribe in Kuvo in that time and it comes back as it was, or export your files. After that, it's deleted.`
     : "You can still use Kuvo for free for personal projects.";
   return cardMail({ to, subject, text: `${subject}.\n\n${body}\n` }, {
     kind: "plan-ended", body,
@@ -249,9 +253,9 @@ export function planEndedMail(to: string, plan: PlanId | null): Mail {
 
 export function rentalExportReminderMail(to: string, plan: PlanId, remaining: number): Mail {
   const name = subscriptionName(plan);
-  const time = `${remaining} day${remaining === 1 ? "" : "s"}`;
-  const body = `Your ${name} is stopped. Its files are kept for ${time} more. Resubscribe or export your files in Kuvo before then.`;
-  return cardMail({ to, subject: `${time} left to export your ${name}`, text: `${body}\n` }, {
+  const subject = `${days(remaining)} left to export your ${name}`;
+  const body = `Everything on it is kept for ${days(remaining)} more. Resubscribe in Kuvo and it comes back as it was, or export your files. After that, it's deleted.`;
+  return cardMail({ to, subject, text: `${subject}.\n\n${body}\n` }, {
     kind: "export-reminder", body,
   });
 }

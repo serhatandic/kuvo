@@ -853,9 +853,15 @@ An ended plan stays listed while its data can be exported, with
 this box holds the account, else `exportNote`; `resubscribeLabel` only where the plan is on sale to the
 account (sales open and the plan available, as a grant makes it) and its subscription was cancelled;
 `billingLabel` instead where it's unpaid or paused (the billing action); `heading` (drawn under its name on
-its page, in red) only in its last days and not while an export runs. Listed past its window, the
-service is keeping it as its owner's main computer: its line, banner and heading say that and how to
-hand main back (no past day, nothing to export or buy). The panel's Files, file and
+its page, in red) only in its last days and not while an export runs. `banner.title` with `banner.words`
+under it is said over its conversations. `banner.page` is its computer's whole page: the `line` under its
+name, `title` and `words`, the `bots` asleep there as it last told of them, the one used last first (the first five of
+`botCount`, which `title` counts too; nothing is asked of it for them), its one strong `button` (`does`:
+`resubscribe` or `billing`; pressed only once `ready`), and `export`, or the `note` why there's none here. How
+an export goes is `sandbox.export`, drawn in that button's place. Listed past its window, the
+service is keeping it as its owner's main computer: its line, banner, heading and page say that and how to
+hand main back (no past day, nothing to export or buy). Among the account's subscriptions its `paid`
+says until when it's kept, with `ended`. The panel's Files, file and
 terminal tabs say a wake as the conversation does. A granted plan has `sandbox.grant`
 (on its subscription's sandbox too), and no Change or Cancel is drawn for it; nor for an ended one. Any other has
 `sandbox.planLine` (its plan, price and renewal), `notice` where something needs doing (with the

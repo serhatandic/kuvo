@@ -1608,22 +1608,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "r5065-renewal-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-standby-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-waking-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "r5065-ended", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "r5065-ended-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-exporting", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-exporting-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "r5065-verifying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-saved", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-export-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-deletes", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "r5065-deletes-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-granted", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-waking", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_waking) },
     Screen { slug: "r5065-delayed", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_delayed) },
     Screen { slug: "r5065-wake-failed", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_wake_failed) },
     Screen { slug: "r5065-files-waking", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_files_waking) },
     Screen { slug: "r5065-terminal-wake-failed", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_terminal_wake_failed) },
-    Screen { slug: "r5065-ended-conversation", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_ended_conversation) },
     // A session's project put on another computer: getting it ready with the .env choice, a key missing, and
     // its changes brought back, as its box says them (`project` on its page).
     Screen { slug: "project-place-ready", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -4140,27 +4130,10 @@ fn r5065_cloud(slug: &str) -> kuvo::stand_in::cloud::Cloud {
     use serde_json::json;
     let standby = (json!({ "standby": { "words": "Standby · wakes automatically" } }),
         json!({ "reach": "away", "title": "Available", "reachTitles": { "away": "Available", "connecting": "Waking…" }, "detail": "Standby · wakes automatically", "atWork": [], "working": 0 }));
-    let ended = |line: &str, tone: &str, banner: &str, export: Option<serde_json::Value>| {
-        let line_words = export.as_ref().filter(|export| matches!(export["state"].as_str(), Some("exporting" | "verifying"))).and_then(|export| export["short"].as_str().map(str::to_owned)).unwrap_or_else(|| line.to_owned());
-        let short = line.strip_prefix("Ended · ").filter(|_| line_words == line);
-        let mut said = json!({ "exportUntil": "2026-12-18T09:00:00.000Z", "line": { "words": line_words, "tone": tone },
-            "banner": { "title": banner, "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
-        if let Some(short) = short { said["line"]["short"] = json!(short); }
-        if tone == "urgent" && export.is_none() { said["banner"]["heading"] = json!(line); }
-        if let Some(export) = export { said["export"] = export; }
-        (said, json!({ "reach": "away", "title": line_words, "reachTitles": { "away": line_words }, "atWork": [], "working": 0 }))
-    };
-    let twelve = "Plan ended — Sandbox deletes on 18 December 2026 (12 days left)";
     let (state, (said, row)) = match slug {
         "r5065-renewal-failed" => ("renewal_failed", (json!({}), json!({}))),
         "r5065-standby" | "r5065-standby-page" => ("ready", standby),
         "r5065-waking-row" => ("ready", (json!({}), json!({ "reach": "connecting", "title": "Waking…", "reachTitles": { "away": "Waking…", "connecting": "Waking…" }, "atWork": [], "working": 0 }))),
-        "r5065-ended" | "r5065-ended-page" | "r5065-ended-conversation" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, None)),
-        "r5065-exporting" | "r5065-exporting-row" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "exporting", "words": "Exporting… 1.4 / 4.2 GB", "short": "Exporting… 33%", "doneBytes": 1_400_000_000u64, "totalBytes": 4_200_000_000u64, "cancelLabel": "Cancel" })))),
-        "r5065-verifying" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "verifying", "words": "Verifying…", "short": "Verifying…", "doneBytes": 4_200_000_000u64, "totalBytes": 4_200_000_000u64, "cancelLabel": "Cancel" })))),
-        "r5065-saved" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "saved", "words": "✓ Saved (4.2 GB, verified)", "short": "Exported", "doneBytes": 4_200_000_000u64, "totalBytes": 4_200_000_000u64, "path": "/Users/sam/Downloads/Sandbox-export-2026-12-06.tar", "revealLabel": "Reveal in Finder" })))),
-        "r5065-export-failed" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "failed", "words": "Download failed", "short": "Export failed", "doneBytes": 900_000_000u64, "totalBytes": 4_200_000_000u64, "retryLabel": "Try Again" })))),
-        "r5065-deletes" | "r5065-deletes-page" => ("ended", ended("Deletes in 2 days", "urgent", "Plan ended — Sandbox deletes on 8 December 2026 (2 days left)", None)),
         _ => ("ready", (json!({ "granted": true, "grant": { "title": "Medium sandbox · Complimentary grant", "words": "Managed outside billing, no renewal or charge." } }), json!({}))),
     };
     Cloud::signed_in(vec![
@@ -4215,9 +4188,6 @@ fn r5065_files_waking(workspace: &mut Workspace, _: &mut Window, cx: &mut Contex
 fn r5065_terminal_wake_failed(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_panel(Kind::Terminal(0), cx);
     r5065_conversation_of(workspace, "ses_signup", r5065_wake("retry", "Couldn’t wake Sandbox", Some("Try Again")), cx);
-}
-fn r5065_ended_conversation(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
-    r5065_conversation(workspace, None, cx);
 }
 /// A rented sandbox's page.
 fn c2a_sandbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {

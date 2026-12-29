@@ -48,6 +48,10 @@ neither the desktop app nor another computer receives the credentials. See [agen
   reading, but not a turn's own reading (only a refused sign-in does) and not a reader that has
   nothing to ask on that computer. After a reset, show waiting for
   a reading, not the old percentage.
+- **Reset times:** for the same account and limit, a reset up to five minutes earlier or later
+  belongs to the same window. Each computer keeps the reset it already showed while accepting
+  newer readings and sharing warning history. Compare with that fixed time on every read.
+  A small shift alone never proves an early refill.
 - **Errors and scheduling:** distinguish expired sign-in, network, invalid response, rate limit
   and refused request, and primary from optional requests. One refresh schedule, bounded calls,
   Retry-After honoured (including forced refresh), provider minimum intervals kept where the maker

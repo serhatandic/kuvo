@@ -54,9 +54,11 @@ it('a held encrypted send wakes the rental after its sender leaves, and the rece
     return {status:response.status,json:await response.json() as any};
   }
   assert.equal((await request(sender,senderKey,'/setup-lease',{action:'claim',term:0,bootstrap:true,high:0,roster:{[senderKey]:keyText(sender.publicKey),[receiverKey]:keyText(receiver.publicKey)}})).status,200);
+  const log = t.mock.method(console, 'log', () => {});
+  const heldAt = new Date(clock.now()).toISOString();
   const ciphertext = Buffer.concat([Buffer.from([5,0,0,0,0]),randomBytes(150)]).toString('base64url');
   assert.equal((await request(sender,senderKey,'/custody',{action:'hold',recipient:receiverKey,id:'operation_1',payload:ciphertext})).status,201);
-  // No sender is needed after receipt. Wake delivery runs from the durable relay row.
+  // Wait for the single broker call already in progress.
   await custody.wakePending(); await minuteJob();
   assert.equal(machine.state,'ready');
   const received=await request(receiver,receiverKey,'/custody',{action:'take'});
@@ -65,4 +67,11 @@ it('a held encrypted send wakes the rental after its sender leaves, and the rece
   assert.equal(received.json.messages[0].payload,ciphertext);
   assert.equal((await request(receiver,receiverKey,'/custody',{action:'ack',sender:senderKey,id:'operation_1'})).status,200);
   assert.deepEqual((await request(receiver,receiverKey,'/custody',{action:'take'})).json.messages,[]);
+  clock.advance(10_000);
+  const now = new Date(clock.now()).toISOString();
+  assert.equal((await request(sender,senderKey,'/custody',{action:'wake',recipient:receiverKey,held:true,kind:'private text'})).status,202);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+    [`${heldAt} ${sandboxId} held message`],
+    [`${now} ${sandboxId} plain wake`],
+  ]);
 });
