@@ -51,6 +51,17 @@ pub const READ_PROJECT: &str = "sessions.read.project";
 /// remove another computer's project.
 pub const REMOVE_REMOTE: &str = "projects.remove.remote";
 
+/// This box keeps what's read of a computer that sleeps, until that one is awake.
+pub const READ_MARKS: &str = "sandbox.read-marks";
+
+/// Who says what removing a project on another computer comes to: that computer (woken before it's
+/// asked), or this one's box from what it keeps, for one that sleeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemovalSaid {
+    Live,
+    Kept,
+}
+
 /// Which computer's project Remove Project is for, as this client's box is asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectOn<'a> {
@@ -109,6 +120,16 @@ impl BoxClient {
         self.get(&route(session, "actions"))
     }
 
+    /// The same for a session on the computer `from`, which sleeps: said by this box from the row
+    /// it keeps, so that computer isn't woken for a menu ([`crate::boxes::WAITS_FOR_WORK`]).
+    pub fn session_actions_from(&self, session: &str, from: &str) -> Result<Actions> {
+        let mut said: Actions = self.get(&format!("{}?from={}", route(session, "actions"), crate::paths::query_value(from)))?;
+        for confirm in said.actions.iter_mut().filter_map(|action| action.confirm.as_mut()) {
+            confirm.kept = true;
+        }
+        Ok(said)
+    }
+
     /// Pins it to the top of the lists, or takes it off: the session as it is now.
     pub fn pin_session(&self, session: &str, pinned: bool) -> Result<Value> {
         self.change(session, "pin", json!({ "pinned": pinned }))
@@ -130,6 +151,20 @@ impl BoxClient {
         let answer: Value = self.value(&Request::post(route, json!({})))?;
         let read = answer["read"].as_u64().ok_or_else(|| Error::BadAnswer("The computer didn’t say how many conversations were read.".into()))?;
         Ok(ReadAll { read })
+    }
+
+    /// The same for the computer `on`, which sleeps: counted here at once, and it goes along the
+    /// next time that one is awake ([`READ_MARKS`]).
+    pub fn read_all_later(&self, on: &str, project: Option<&str>) -> Result<()> {
+        let project = project.map(|project| format!("&project={}", crate::paths::query_value(project))).unwrap_or_default();
+        let _: Value = self.value(&Request::post(format!("kuvo/sessions/read?computer={}{project}", crate::paths::query_value(on)), json!({})))?;
+        Ok(())
+    }
+
+    /// [`BoxClient::read_session`] for one on the computer `on`, which sleeps ([`READ_MARKS`]).
+    pub fn read_session_later(&self, session: &str, on: &str) -> Result<bool> {
+        let answer: Value = self.value(&Request::post(format!("{}?computer={}", route(session, "read"), crate::paths::query_value(on)), json!({})))?;
+        answer["read"].as_bool().ok_or_else(|| Error::BadAnswer("The computer didn’t say whether the conversation was read.".into()))
     }
 
     /// Archives it, or brings it back.
@@ -154,8 +189,14 @@ impl BoxClient {
     }
 
     /// Ask the computer holding the project for the confirmation and any folder choice.
-    pub fn project_removal(&self, directory: &str, on: ProjectOn) -> Result<Removal> {
-        self.get(&self.removal_route("kuvo/projects/remove", directory, on)?)
+    pub fn project_removal(&self, directory: &str, on: ProjectOn, said: RemovalSaid) -> Result<Removal> {
+        let route = self.removal_route("kuvo/projects/remove", directory, on)?;
+        // (Asked for by name: a kept answer can't say what deleting the folder would lose.)
+        self.get(&match (on, said) {
+            (ProjectOn::Here, _) => route,
+            (_, RemovalSaid::Live) => format!("{route}&confirm=live"),
+            (_, RemovalSaid::Kept) => format!("{route}&confirm=kept"),
+        })
     }
 
     /// `route` for `directory`, naming its computer where this box can take it there.

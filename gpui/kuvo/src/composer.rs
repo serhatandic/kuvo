@@ -347,6 +347,11 @@ pub struct Composer {
     last_model_name: Option<(ModelRef, String)>,
     model_unread: bool,
     model_read_pending: bool,
+    /// Said by the open picker while its computer is woken for a list never read here, or that it
+    /// didn't wake.
+    models_wake: Option<SharedString>,
+    models_unwoken: bool,
+    _models_wake: Option<Task<()>>,
     deferred_context: Option<Option<ContextSize>>,
     /// Messages sent from here that the conversation doesn't have yet, in the order sent.
     outgoing: Vec<Outgoing>,
@@ -776,6 +781,9 @@ impl Composer {
             last_model_name: None,
             model_unread: false,
             model_read_pending: false,
+            models_wake: None,
+            models_unwoken: false,
+            _models_wake: None,
             deferred_context: None,
             outgoing: Vec::new(),
             taken_back: HashSet::new(),
@@ -1028,6 +1036,7 @@ impl Composer {
         self.here = None;
         self.catalog = None;
         self.models = Models::default();
+        (self.models_wake, self._models_wake) = (None, None);
         self.computer = self.runs_on_name(key.as_deref()).into();
         cx.emit(ComposerEvent::RunsOn(key));
         cx.notify();
@@ -1060,15 +1069,15 @@ impl Composer {
                 (key, name, said, row.away)
             })
             .collect();
-        let (this, picked) = (cx.entity().downgrade(), self.on.clone());
+        let (this, picked, home) = (cx.entity().downgrade(), self.on.clone(), self.home.clone());
         move |cx| {
-            let (rows, this, picked) = (rows.clone(), this.clone(), picked.clone());
+            let (rows, this, picked, home) = (rows.clone(), this.clone(), picked.clone(), home.clone());
             cx.new(|cx| {
                 let mut menu = Menu::new(cx).width(px(240.)).header("Runs on");
                 for (key, name, said, away) in rows {
                     let this = this.clone();
                     let checked = key == picked;
-                    let mut entry = MenuEntry::new(name).icon(IconName::Computer).checked(checked).disabled(away);
+                    let mut entry = MenuEntry::new(name).icon(crate::computers::icon_of(&home, key.as_deref())).checked(checked).disabled(away);
                     if let Some(said) = said {
                         entry = entry.detail(said);
                     }
@@ -1111,6 +1120,11 @@ impl Composer {
         }
     }
 
+    /// The icon beside a computer's name in Runs on, by its key (none: this one's).
+    pub fn computer_icon(&self, key: Option<&str>) -> IconName {
+        crate::computers::icon_of(&self.home, key)
+    }
+
     /// Where the session in this conversation can go: Runs on's menu under it (none in a new one).
     fn session_runs_on_menu(&self) -> Option<impl Fn(&mut Window, &mut App) -> Entity<Menu> + 'static> {
         let Target::Session { id, .. } = &self.target else { return None };
@@ -1133,7 +1147,7 @@ impl Composer {
             return None;
         }
         let computer = self.session_runs_on();
-        let chip = Button::new("runs-on-chip", computer.clone()).ghost().size(ButtonSize::Small).icon(IconName::Computer);
+        let chip = Button::new("runs-on-chip", computer.clone()).ghost().size(ButtonSize::Small).icon(self.computer_icon(self.session_on.as_deref()));
         let selected = div().debug_selector(|| "runs-on-chip".into());
         if goes.project && !self.client.advertises(kuvo_box::moves::PROJECTS) {
             return Some(selected.child(chip.said().tooltip(format!("Runs on {computer}"))).into_any_element());
@@ -1161,7 +1175,7 @@ impl Composer {
                 .disabled(self.home.gate().is_held() || self.sending)
                 .ghost()
                 .size(ButtonSize::Small)
-                .icon(IconName::Computer)
+                .icon(self.computer_icon(self.on.as_deref()))
                 .tooltip(if self.target == Target::NewBot { "Runs on: the computer the bot works on" } else { "Runs on: the computer the session works on" }),
         );
         let build = self.runs_on_menu(cx);
@@ -1278,7 +1292,8 @@ impl Composer {
         if matches!(self.target, Target::GroupChat { .. }) { return None; }
         let model = self.model();
         if self.models.offered.is_none() && model.is_none() && !matches!(self.target, Target::Session { .. }) {
-            return None;
+            // (Of one that sleeps, never read here: opening it asks.)
+            return self.client.asleep().then(|| "Model".to_owned());
         }
         if self.needs_model() {
             let action = self.models.state.as_ref().and_then(|state| state.action.as_ref()).filter(|action| action.kind == "choose");
@@ -1399,6 +1414,9 @@ impl Composer {
             }
             let choose = match &state { Some(Said::Is(state)) => state.choose, _ => false };
             self.wants_sign_ins |= lacks_a_start(&self.target, self.picked.as_ref(), offered, choose);
+        }
+        if offered.is_some() {
+            self.models_wake = None;
         }
         let mut said_all = said_all;
         // The box alone confirms the list, including an incomplete answer.
@@ -1544,7 +1562,35 @@ impl Composer {
         {
             return Some(away.clone().into());
         }
-        (!self.can_pick()).then(|| "Finding where this conversation runs…".into())
+        (!self.can_pick()).then(|| "Finding where this conversation runs…".into()).or_else(|| self.models_wake.clone())
+    }
+
+    /// The picker opened on a computer that sleeps, whose models were never read here: it's woken
+    /// for them, once. Where that failed, Try Again there or opening it again wakes it again.
+    fn wake_for_models(&mut self, cx: &mut Context<Self>) {
+        let Some(waking) = crate::waking::words(&self.client).filter(|_| self.models.offered.is_none()) else { return };
+        self.models_wake = Some(waking.into());
+        self.models_unwoken = false;
+        let client = self.client.clone();
+        self._models_wake = Some(cx.spawn(async move |this, cx| {
+            let woken = client.wake().await;
+            this.update(cx, |this, cx| {
+                // (Another computer was picked meanwhile.)
+                if !this.client.same_connection(&client) {
+                    return;
+                }
+                match woken {
+                    // (What it says stays until its models are here.)
+                    Ok(()) => this.read_models_with(true, cx),
+                    Err(error) => {
+                        this.models_wake = Some(kuvo_box::accounts::said(&error).into());
+                        this.models_unwoken = true;
+                        this.tell_picker(cx);
+                    }
+                }
+            })
+            .ok();
+        }));
     }
 
     /// What the open picker says instead of its list (tests): none where it lists the models, or
@@ -1588,7 +1634,20 @@ impl Composer {
     fn tell_picker(&self, cx: &mut Context<Self>) {
         let Some(picker) = self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok()) else { return };
         let notice = self.picker_notice();
-        picker.update(cx, |picker, cx| picker.set_notice(notice, cx));
+        let retry = (self.models_unwoken && notice.is_some() && notice == self.models_wake).then(|| {
+            let this = cx.entity().downgrade();
+            Rc::new(move |_: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| {
+                    this.wake_for_models(cx);
+                    this.tell_picker(cx);
+                })
+                .ok();
+            }) as crate::model_picker::OnAction
+        });
+        picker.update(cx, |picker, cx| {
+            picker.set_notice(notice, cx);
+            picker.set_notice_retry(retry, cx);
+        });
     }
 
     /// The open picker draws the same confirmed catalog as its composer.
@@ -2125,6 +2184,9 @@ impl Composer {
             draft.files = carried.get().cloned().unwrap_or_default();
             let sent = delivery.send(&session, &draft, None);
             sent.map_err(|error| match &error {
+                // (Its computer didn't wake, so nothing went. Asked again only by the user: a wake
+                // that failed is never tried again by itself.)
+                error if kuvo_box::boxes::wake_failed(error) => NotNow::Refused(error.to_string()),
                 // (Its box said no, in its words: asking again gives the same answer.)
                 kuvo_box::Error::Refused(refusal) if (400..500).contains(&refusal.status) && !matches!(refusal.status, 408 | 425 | 429) && !refusal.older_box => NotNow::Refused(error.to_string()),
                 kuvo_box::Error::NotFound => NotNow::Refused(error.to_string()),
@@ -3135,6 +3197,7 @@ impl Composer {
 
     /// The picker, as it opens: what the box offers, the model now marked, your stars.
     fn model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<ModelPicker> {
+        self.wake_for_models(cx);
         let catalog = self.catalog();
         let starred = self.models.offered.as_ref().and_then(|offered| offered.starred.clone());
         let notice = self.picker_notice();

@@ -129,7 +129,6 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   let custodyRequests = 0;
   const custodySweep = options.custody ? setInterval(() => {
     try { options.custody!.expire(); } catch { log('Could not expire relay custody.'); }
-    void options.custody!.wakePending().catch(() => {});
   }, 5_000) : undefined;
   custodySweep?.unref();
   const leaseSweep = options.leases ? setInterval(() => {

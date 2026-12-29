@@ -230,16 +230,37 @@ impl Request {
         }
     }
 
-    /// A direct request needs the computer awake on both sides of the call.
-    /// Browsing saved lists, stopping all work and polling a move do not.
-    pub(crate) fn needs_computer(&self) -> bool {
-        match self.tool {
-            Tool::ListSessions | Tool::StopWork => false,
-            Tool::Computers => matches!(self.args.get("do").and_then(Value::as_str), Some("place" | "move")),
-            Tool::ListModels | Tool::ListProjects | Tool::StartSession | Tool::Bots | Tool::Settings
-            | Tool::StopSession | Tool::CompactSession | Tool::SwitchModel | Tool::ResumeSession
-            | Tool::AnswerAsk => true,
+    pub(crate) fn feature(&self) -> &'static str {
+        if self.tool == Tool::Bots && self.args.get("do").is_some_and(|v| v == "requested") {
+            REQUESTED_BOTS
+        } else {
+            self.tool.feature()
         }
+    }
+
+    /// Classify every tool before admission. A list, status or saved read never
+    /// starts a guest or extends its idle time. A move here already names its target.
+    pub(crate) fn needs_computer(&self) -> bool {
+        let action = self.args.get("do").and_then(Value::as_str);
+        match self.tool {
+            Tool::ListSessions | Tool::ListModels | Tool::ListProjects | Tool::StopWork => false,
+            Tool::Computers => action == Some("move"),
+            // Undo's "check" also cancels a creation that hasn't arrived.
+            // A "result" lookup after an uncertain delivery is only a read.
+            Tool::Bots if action == Some("requested") => matches!(
+                self.args.get("action").and_then(Value::as_str),
+                Some("make" | "job" | "check" | "remove" | "undo" | "redo")
+            ),
+            Tool::Bots => matches!(action, Some("make" | "replace" | "change" | "delete" | "undo")),
+            Tool::Settings => matches!(action, Some("change" | "apply" | "undo")),
+            Tool::StartSession | Tool::StopSession | Tool::CompactSession | Tool::SwitchModel
+            | Tool::ResumeSession | Tool::AnswerAsk => true,
+        }
+    }
+
+    pub(crate) fn waits_for_presence(&self) -> bool {
+        matches!(self.tool, Tool::StopSession | Tool::CompactSession | Tool::SwitchModel | Tool::AnswerAsk)
+            && !self.unbound_answer()
     }
 
     /// An id-less answer belongs only to the current live call.
@@ -1508,6 +1529,34 @@ pub fn note_homes<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_immediate_operation_needs_a_start() {
+        use Tool::*;
+        for (tool, action, wakes) in [
+            (ListSessions, "", false), (ListProjects, "", false), (ListModels, "", false),
+            (Bots, "read", false), (Settings, "read", false), (Computers, "stands", false), (Computers, "place", false),
+            (StartSession, "", true), (ResumeSession, "", true), (Computers, "move", true),
+            (Bots, "delete", true), (Settings, "apply", true),
+        ] {
+            let request = Request {
+                tool, args: Map::from_iter([("do".into(), json!(action))]),
+                lead: Lead { name: "Lee".into(), free: false, rules: vec![], bot: None, start: None },
+            };
+            assert_eq!(request.needs_computer(), wakes, "{tool:?} {action}");
+        }
+    }
+
+    #[test]
+    fn a_requested_bot_needs_its_owner_except_for_receipt_lookups() {
+        for action in ["make", "job", "check", "remove", "undo", "redo", "result", "unknown"] {
+            let request = Request::requested_bot(Map::from_iter([
+                ("do".into(), json!("requested")), ("action".into(), json!(action)),
+            ]));
+            assert_eq!(request.needs_computer(), !matches!(action, "result" | "unknown"), "{action}");
+            assert_eq!(request.feature(), REQUESTED_BOTS);
+        }
+    }
 
     #[test]
     fn requested_bot_mail_cost() {

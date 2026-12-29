@@ -39,7 +39,10 @@ pub mod removed;
 mod process_users;
 pub mod resident;
 pub mod roster;
+mod mailbox;
 pub mod rpc;
+#[cfg(test)]
+mod recovery_cases;
 pub mod runtime;
 pub mod runtime_packages;
 pub mod scratch;

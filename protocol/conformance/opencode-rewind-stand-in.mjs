@@ -38,6 +38,18 @@ let sequence = prior.sequence;
 const keep = () => fs.writeFileSync(saved, JSON.stringify({sessions: [...sessions], sequence}));
 function heard(value) { fs.appendFileSync(file, JSON.stringify(value) + "\n"); }
 function publish(type, data) {
+  // The HTTP history is authoritative even if the feed drops this event.
+  if (["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"].includes(type)) {
+    const record = sessions.get(data.sessionID);
+    const answer = record?.messages.findLast(row => row.type === "assistant");
+    if (answer) {
+      const prior = record.messages.slice(0, record.messages.indexOf(answer));
+      answer.parentID = prior.findLast(row => row.type === "user" || row.type === "synthetic")?.id;
+      answer.outcome = type.split(".").at(-1);
+      answer.error = data.error;
+      keep();
+    }
+  }
   for (const stream of streams) stream.write(`data: ${JSON.stringify({ type, data })}\n\n`);
 }
 // The event feed breaks: what's said until the box listens again reaches nobody.

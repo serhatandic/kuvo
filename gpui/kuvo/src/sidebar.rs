@@ -1060,7 +1060,11 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
     let bot = (section == "by-bots").then(|| facts.as_ref().and_then(|facts| facts.bot.as_deref()).and_then(|bot| workspace.bot_name(bot, cx))).flatten();
     let opens = on.as_ref().is_none_or(|on| on.opens());
     let target = kuvo_box::moves::Target::new(kuvo_box::moves::Kind::Chat, id);
-    let move_status = workspace.moves().read(cx).row_status(&target, cx);
+    let move_status = workspace.moves().read(cx).row_status(&target, cx).or_else(|| {
+        // (Its computer woken for what was picked in its menu.)
+        let words = workspace.session_menu().waking.get(id)?.clone();
+        Some(div().truncate().text_role(TextRole::RowDetail).text_color(cx.theme().colors.text_muted).child(words).into_any_element())
+    });
     // Its pull request's one mark, a small pin, then its state or its time. Under the pointer the
     // row's buttons take the time's place, and the marks stay beside them.
     let pull = facts.as_ref().and_then(|facts| facts.pull.as_ref());

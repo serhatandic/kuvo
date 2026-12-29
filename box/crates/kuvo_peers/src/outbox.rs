@@ -15,7 +15,8 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 const DAY: u64 = 86_400_000;
-const LETTER_MEMORY: u64 = 2 * DAY;
+// A receipt can still resolve a late replay after the sending window closes.
+const RECEIPT_MEMORY: u64 = 2 * DAY;
 pub(crate) const NOTE_MEMORY: u64 = 30 * DAY;
 const RETRY_EVERY: u64 = 60_000;
 /// A letter that can't be read this long after it was written isn't one still being written.
@@ -23,7 +24,6 @@ const WRITTEN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 /// How long a delivered letter's mark (`.done`) is kept. It keeps the same letter from being queued
 /// again, which nothing does past the 30 days a note is tried for.
 const DONE_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 24 * 60 * 60);
-const EXPIRED: &str = "It couldn't get there in two days of trying.";
 
 #[derive(Serialize, Deserialize)]
 struct Failure {
@@ -124,6 +124,30 @@ pub struct Letter {
     pub other: Map<String, Value>,
 }
 
+impl Letter {
+    fn work(&self) -> bool {
+        self.read.is_none() && self.note.is_none() && self.answers.is_none()
+    }
+
+    fn outside_window(&self, now: u64) -> bool {
+        self.at.is_none_or(|at| now.abs_diff(at) > DAY)
+    }
+
+    // sentTo is saved before the handoff. From then on an absent receipt
+    // cannot tell us that the original did not arrive.
+    pub(crate) fn confirming(&self, now: u64) -> bool {
+        self.sent_to.is_some() && self.work() && self.outside_window(now)
+    }
+
+    fn expiry_reason(&self) -> &'static str {
+        if self.work() && self.at.is_some() {
+            "It couldn't get there within 24 hours."
+        } else {
+            "It's too old to deliver."
+        }
+    }
+}
+
 /// Plain signed letter fields after the peer mail envelope has authenticated its sender.
 #[derive(Debug, Clone, Deserialize)]
 pub struct IncomingLetter {
@@ -136,7 +160,7 @@ impl IncomingLetter {
     /// Stale or malformed letters are answered without reserving a delivery ID.
     pub fn refusal(&self, now: u64) -> Option<Delivered> {
         let note = self.letter.note.is_some();
-        let old = self.letter.at.is_none_or(|at| now.abs_diff(at) > DAY);
+        let old = self.letter.outside_window(now);
         let session = self.letter.to.strip_prefix("ses_").is_some_and(|value| {
             (1..=60).contains(&value.len())
                 && value.bytes().all(|byte| byte.is_ascii_alphanumeric())
@@ -208,6 +232,8 @@ pub enum Settlement {
 pub struct Pending {
     pub id: Id,
     pub letter: Letter,
+    /// The newest send behind this letter, even if it cannot go first.
+    pub(crate) newest: Option<u64>,
 }
 
 pub struct Outbox {
@@ -254,7 +280,14 @@ impl Outbox {
         {
             return Ok(false);
         }
-        write(&self.pending(id), letter)?;
+        if letter.work() {
+            let order = kuvo_store::send_order::begin(&self.run).map_err(|source| storage(&self.run, source))?;
+            let mut saved = letter.clone();
+            saved.other.insert("queueNumber".into(), json!(order.number));
+            write(&self.pending(id), &saved)?;
+        } else {
+            write(&self.pending(id), letter)?;
+        }
         Ok(true)
     }
 
@@ -291,6 +324,18 @@ impl Outbox {
     }
 
     pub fn due(&mut self, now: u64, online: bool) -> Result<Vec<Pending>, Error> {
+        let mut due = self.fronts(now, online)?;
+        due.retain(|each| !each.letter.confirming(now) && self.can_try(&each.id, now));
+        Ok(due)
+    }
+
+    pub(crate) fn can_try(&self, id: &Id, now: u64) -> bool {
+        self.tries.get(id.as_str()).is_none_or(|last| now.saturating_sub(*last) >= RETRY_EVERY)
+    }
+
+    /// Keep the newest demand visible even during an older letter's retry
+    /// interval. Only the front letter itself can go on the wire.
+    pub(crate) fn fronts(&mut self, now: u64, online: bool) -> Result<Vec<Pending>, Error> {
         let mut due = Vec::new();
         self.others.clear();
         if self.forgot.is_none_or(|at| at.elapsed().as_millis() >= u128::from(DAY)) {
@@ -326,19 +371,38 @@ impl Outbox {
                 }
                 Err(error) => return Err(error),
             };
-            if expired(&letter, now) {
-                self.fail(&id, letter, Some(EXPIRED.to_owned()), false)?;
-            } else if online
-                && self
-                    .tries
-                    .get(id.as_str())
-                    .is_none_or(|last| now.saturating_sub(*last) >= RETRY_EVERY)
-            {
-                due.push(Pending { id, letter });
+            if letter.confirming(now) {
+                // The delivery window is closed. The only thing that can
+                // still go is a question to the original destination.
+                if online { due.push(Pending { id, letter, newest: None }); }
+            } else if expired(&letter, now) {
+                let why = letter.expiry_reason();
+                self.fail(&id, letter, Some(why.to_owned()), false)?;
+            } else if online {
+                let newest = letter.work().then(|| letter.other.get("queueNumber")
+                    .and_then(Value::as_u64).unwrap_or_default());
+                due.push(Pending { id, letter, newest });
             }
         }
-        due.sort_by(|a, b| (a.letter.at, a.id.as_str()).cmp(&(b.letter.at, b.id.as_str())));
-        Ok(due)
+        // Older versions have only a timestamp. They precede numbered work.
+        due.sort_by(|a, b| (a.newest.unwrap_or(0), a.letter.at, a.id.as_str())
+            .cmp(&(b.newest.unwrap_or(0), b.letter.at, b.id.as_str())));
+        // An earlier letter stays at the front even while waiting for a
+        // retry. Reads, answers and notices have their own lifetimes.
+        let mut heads = HashMap::new();
+        let mut ready: Vec<Pending> = Vec::new();
+        for each in due {
+            if let Some(at) = each.newest {
+                let pair = (each.letter.from.clone(), each.letter.to.clone());
+                let first = *heads.entry(pair).or_insert(ready.len());
+                if first < ready.len() {
+                    ready[first].newest = ready[first].newest.max(Some(at));
+                    continue;
+                }
+            }
+            ready.push(each);
+        }
+        Ok(ready)
     }
 
     /// Records which peer a receipt may come from before returning the letter to send. The owner
@@ -356,12 +420,7 @@ impl Outbox {
         let Some(mut letter) = self.letter(id)? else {
             return Ok(None);
         };
-        if expired(&letter, now)
-            || self
-                .tries
-                .get(id.as_str())
-                .is_some_and(|last| now.saturating_sub(*last) < RETRY_EVERY)
-        {
+        if expired(&letter, now) || !self.can_try(id, now) {
             return Ok(None);
         }
         // (Said as it first goes: it may be there already when it goes again, under the same id.)
@@ -399,6 +458,9 @@ impl Outbox {
         if letter.sent_to.as_deref() != Some(keys::encode(from).as_str()) {
             return Ok(Settlement::Ignored);
         }
+        if !receipt.ok && letter.confirming(now) {
+            return Ok(Settlement::Ignored);
+        }
         if !receipt.ok && receipt.retry == Some(true) && !expired(&letter, now) {
             if letter.note.is_some()
                 && let Some(next) = receipt.lives.as_deref().and_then(keys::decode_exact::<32>)
@@ -417,7 +479,7 @@ impl Outbox {
         let id = &receipt.id;
         let result = if !receipt.ok {
             let (why, said) = if receipt.retry == Some(true) {
-                (EXPIRED, false)
+                (letter.expiry_reason(), false)
             } else {
                 let words = receipt.why.as_deref().filter(|why| !why.is_empty());
                 (
@@ -603,11 +665,6 @@ impl Outbox {
                 && letter.read.is_none()
                 && !letter.other.contains_key("call")
             {
-                let notice_id: Id = format!(
-                    "ltr_{}",
-                    &keys::encode(&Sha256::digest(format!("{} not delivered", id.as_str())))[..22]
-                )
-                .try_into()?;
                 let name = if context.conversation.is_empty() {
                     "that chat"
                 } else {
@@ -625,31 +682,52 @@ impl Outbox {
                     None => ".".into(),
                 };
                 let text = format!("[Not delivered] {line}{suffix}");
-                let note = json!({
-                    "from":"Your other computers", "words":text, "line":line, "delivery":"queue",
-                    "sendResult": kuvo_engine::SendResult::failed(name),
-                });
-                self.enqueue(
-                    &notice_id,
-                    &Letter {
-                        to: sender.to_owned(),
-                        text,
-                        at: Some(now),
-                        peer: Some(keys::encode(own)),
-                        note: note.as_object().cloned(),
-                        from: None,
-                        sent_to: None,
-                        wait: false,
-                        answers: None,
-                        read: None,
-                        refused: false,
-                        other: Map::new(),
-                    },
-                )?;
+                self.notice(own, now, &id, sender, &line, text, kuvo_engine::SendResult::failed(name))?;
             }
             write(&self.done(&id), &now)?;
             remove(&path)?;
         }
+        Ok(())
+    }
+
+    /// The notice has its own stable ID. A crash before or after asking
+    /// for the receipt can neither duplicate the notice nor resend the text.
+    pub(crate) fn unconfirmed(
+        &mut self, own: &[u8; 32], now: u64, pending: &Pending, context: FailureContext,
+    ) -> Result<bool, Error> {
+        let Pending { id, letter, .. } = pending;
+        if let Some(sender) = letter.from.as_deref() {
+            let name = if context.conversation.is_empty() { "that chat" } else { &context.conversation };
+            let text = format!("Delivery of your message to {name} couldn't be confirmed.");
+            self.notice(own, now, id, sender, &text, text.clone(), kuvo_engine::SendResult::pending(name))?;
+        }
+        if letter.at.is_none_or(|at| now.abs_diff(at) > RECEIPT_MEMORY) {
+            write(&self.done(id), &now)?;
+            remove(&self.pending(id))?;
+            self.tries.remove(id.as_str());
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn notice(
+        &mut self, own: &[u8; 32], now: u64, id: &Id, sender: &str,
+        line: &str, text: String, result: kuvo_engine::SendResult,
+    ) -> Result<(), Error> {
+        // Keep the notice key used by previous releases.
+        let notice_id: Id = format!(
+            "ltr_{}",
+            &keys::encode(&Sha256::digest(format!("{} not delivered", id.as_str())))[..22]
+        ).try_into()?;
+        let note = json!({
+            "from":"Your other computers", "words":text, "line":line, "delivery":"queue",
+            "sendResult": result,
+        });
+        self.enqueue(&notice_id, &Letter {
+            to: sender.to_owned(), text, at: Some(now), peer: Some(keys::encode(own)),
+            note: note.as_object().cloned(), from: None, sent_to: None,
+            wait: false, answers: None, read: None, refused: false, other: Map::new(),
+        })?;
         Ok(())
     }
 
@@ -701,7 +779,9 @@ impl Outbox {
     fn forget_done(&self) -> Result<(), Error> {
         for file in fs::read_dir(&self.sending).map_err(|source| storage(&self.sending, source))? {
             let path = file.map_err(|source| storage(&self.sending, source))?.path();
-            if path.extension().is_none_or(|extension| extension != "done") || path.with_extension("json").exists() {
+            if !matches!(path.extension().and_then(|s| s.to_str()), Some("done" | "woken"))
+                || path.with_extension("json").exists()
+            {
                 continue;
             }
             // (A time that can't be read, or is still to come, isn't known to be old.)
@@ -757,11 +837,12 @@ fn expired(letter: &Letter, now: u64) -> bool {
     if news_in(letter).is_some_and(|news| news.iter().all(|line| session_news::too_old(line.ended, now))) {
         return true;
     }
+    if letter.work() { return letter.outside_window(now); }
     now.saturating_sub(letter.at.unwrap_or(now)) > memory(letter.note.is_some())
 }
 
 fn memory(note: bool) -> u64 {
-    if note { NOTE_MEMORY } else { LETTER_MEMORY }
+    if note { NOTE_MEMORY } else { RECEIPT_MEMORY }
 }
 
 /// Peer mail capability: a letter longer than one mail comes whole, in `letterPart`s.
@@ -1125,6 +1206,36 @@ fn remove(path: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_temporary_refusal_keeps_the_next_letter_in_order() {
+        let home = tempfile::tempdir().unwrap();
+        let mut out = Outbox::open(home.path()).unwrap();
+        let now = 1_800_000_000_000;
+        let id = |c: &str| Id::try_from(format!("ltr_{}", c.repeat(22))).unwrap();
+        let (first, second, other) = (id("a"), id("b"), id("c"));
+        for (n, key, sender) in [(0_u64, &first, "lead"), (1, &second, "lead"), (2, &other, "other")] {
+            let letter: Letter = serde_json::from_value(json!({
+                "at":now+n, "to":"ses_docs", "from":sender, "text":"Message"
+            })).unwrap();
+            out.enqueue(key, &letter).unwrap();
+        }
+        let guest = [7; 32];
+        out.attempt(&first, &guest, now + 3).unwrap().unwrap();
+        let mut reply = Delivered { id:first.clone(), ok:false, retry:Some(true), why:None, answer:None, lives:None };
+        out.settle(&guest, &reply, now + 4).unwrap();
+        let ids = |out: &mut Outbox, at| out.due(at, true).unwrap().into_iter().map(|each| each.id).collect::<Vec<_>>();
+        assert_eq!(ids(&mut out, now + 5), [other.clone()]);
+        let waiting = out.fronts(now + 5, true).unwrap();
+        assert_eq!(waiting[0].id, first);
+        assert_eq!(waiting[0].newest, Some(2));
+        drop(out);
+        let mut out = Outbox::open(home.path()).unwrap();
+        assert_eq!(ids(&mut out, now + 6), [first, other.clone()]);
+        reply.ok = true;
+        out.settle(&guest, &reply, now + 7).unwrap();
+        assert_eq!(ids(&mut out, now + 8), [second, other]);
+    }
 
     #[test]
     fn ask_turn_mail_cost() {

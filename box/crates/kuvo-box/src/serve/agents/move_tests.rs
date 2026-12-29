@@ -274,11 +274,13 @@ async fn a_saved_local_note_waits_for_agents_to_attach_without_spending_a_retry(
                 "note":{"from":"Your other computers", "words":"A saved note.", "delivery":"queue"},
             }),
         );
+        // No receipt is sent for either marker. Give each a conversation
+        // of its own so the first cannot hold the second in its lane.
         let marker = |index: u64| {
             write_letter(
                 &sending.join(format!("ltr_marker{index}.json")),
                 json!({
-                    "to":"ses_other", "peer":encode(&peer), "text":"Observe the outbox round.",
+                    "to":format!("ses_other{index}"), "peer":encode(&peer), "text":"Observe the outbox round.",
                     "at":now - 3 + index,
                 }),
             );

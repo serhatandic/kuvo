@@ -171,12 +171,26 @@ pub(crate) fn typed<T: serde::de::DeserializeOwned>(answer: Value) -> Result<T, 
         .map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))
 }
 
+pub(crate) type StandbyMenu = Arc<dyn Fn(&str, &str) -> Option<Value> + Send + Sync>;
+
+impl Engine {
+    pub fn with_standby_menu(mut self, read: impl Fn(&str, &str) -> Option<Value> + Send + Sync + 'static) -> Self {
+        self.standby_menu = Some(Arc::new(read));
+        self
+    }
+}
+
 pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut Registry) {
     let local = engine.clone();
     routes.register::<actions::Spec, _, _>(Access::Any, move |call| {
         let engine = local.clone();
         async move {
             let id = id(&call)?;
+            if let Some(from) = crate::query(&call.request.path, "from") {
+                let menu = engine.standby_menu.as_ref().and_then(|read| read(&from, &id))
+                    .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "This conversation’s menu hasn’t arrived here."))?;
+                return Ok(RouteReply::json::<200>(typed(menu)?));
+            }
             let fence = crate::session_move::action_state(&engine, &id).await?;
             let Some((source, header)) = engine.agent_session(&id).await? else {
                 if let Some((computer, name)) = fence.elsewhere {

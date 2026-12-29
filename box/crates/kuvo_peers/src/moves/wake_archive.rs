@@ -4,7 +4,7 @@
 use std::{
     collections::HashSet,
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -193,10 +193,28 @@ impl<'a> Staging<'a> {
         if kind.is_dir() && entry.size() == 0 {
             files::create_private_dirs(&path)?;
         } else if kind.is_file() {
+            // Bind the extracted file to the verified bundle before arrival
+            // can rewrite local bot settings. A short write cannot become
+            // the expected contents of a later activation.
+            use sha2::{Digest, Sha256};
+            let mut expected = Sha256::new();
+            let size = entry.size();
             files::write_generated_new(&path, |out| {
-                io::copy(entry, out)?;
+                let mut buf = vec![0; 65536];
+                let mut copied = 0;
+                loop {
+                    let n = entry.read(&mut buf)?;
+                    if n == 0 { break; }
+                    expected.update(&buf[..n]);
+                    out.write_all(&buf[..n])?;
+                    copied += n as u64;
+                }
+                if copied != size { return Err(invalid_tree()); }
                 Ok(())
             })?;
+            let mut actual = Sha256::new();
+            io::copy(&mut kuvo_os::files::open_plain(&path)?, &mut actual)?;
+            if actual.finalize() != expected.finalize() { return Err(invalid_tree()); }
         } else if entry.size() == 0 && (kind.is_symlink() || kind.is_hard_link()) {
             let link = entry.link_name()?.ok_or_else(invalid_tree)?;
             if kind.is_symlink() {

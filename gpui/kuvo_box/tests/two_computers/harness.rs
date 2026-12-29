@@ -346,10 +346,20 @@ impl TwoComputers {
         TwoComputers::with_env(chrome, agent_update, search, None, None)
     }
 
+    /// B a sandbox A rents, awake: `sleep` puts it on standby, and each start it's asked for is
+    /// counted (`starts`).
+    pub fn with_sandbox() -> TwoComputers {
+        TwoComputers::run("../../gpui/kuvo_box/tests/two_computers/sleeping-sandbox.mjs", None, false, None, None, None)
+    }
+
     fn with_env(chrome: Option<&Path>, agent_update: bool, search: Option<&str>, analytics: Option<&str>, agent_on_b: Option<&str>) -> TwoComputers {
+        TwoComputers::run("../../protocol/conformance/two-computers.mjs", chrome, agent_update, search, analytics, agent_on_b)
+    }
+
+    fn run(script: &str, chrome: Option<&Path>, agent_update: bool, search: Option<&str>, analytics: Option<&str>, agent_on_b: Option<&str>) -> TwoComputers {
         let slot = PairSlot::take();
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let script = manifest.join("../../protocol/conformance/two-computers.mjs");
+        let script = manifest.join(script);
         let binary = std::env::var_os("KUVO_TEST_BOX_BIN").map(PathBuf::from).unwrap_or_else(|| manifest.join("../../box/target/debug/kuvo-box"));
         assert!(binary.exists(), "No box at {}: build it with scripts/cargo-box.sh build -p kuvo-box", binary.display());
         // (Only a development build sends to a test's own server; a release one would reach ours.)
@@ -500,6 +510,34 @@ impl TwoComputers {
     /// What it answered, where it answers something (`agents.sent`, the messages its agent read).
     pub fn agents(&self, on: &str, call: &str, args: Value) -> Value {
         self.command(on, call, args, ANSWERING)
+    }
+
+    /// The sandbox (`with_sandbox`) falls asleep, and A knows.
+    pub fn sleep(&self) {
+        self.command("B", "sandbox.sleep", json!([]), RESTARTING);
+    }
+
+    /// How often a start of the sandbox was asked for so far.
+    pub fn starts(&self) -> u64 {
+        self.command("B", "sandbox.starts", json!([]), ANSWERING).as_u64().expect("a count")
+    }
+
+    /// The sandbox runs again, as after a start that was asked for.
+    pub fn start_sandbox(&self) {
+        self.command("B", "sandbox.start", json!([]), RESTARTING);
+    }
+
+    /// The app on A opened again: its computers are read anew, by a client that knows none yet.
+    pub fn app_again(&self) -> Boxes {
+        Boxes::new(Options {
+            nearest: Some(Arc::new(LocalServer::recorded(self.a.home.clone(), Speaker::App, "A"))),
+            keeper: Arc::new(MemoryKeeper::default()),
+            dial: self.dial.clone(),
+            name: "Kuvo test on A".into(),
+            app: env!("CARGO_PKG_VERSION").into(),
+            kept: None,
+            timing: Default::default(),
+        })
     }
 
     /// Computer `on`'s Work Queue as it's saved: `call` is `queue.<function>` of `queue-store.mjs`.

@@ -1,7 +1,7 @@
 //! Whose wake-ups and watches a home keeps (`wakes/wakes.db`), and which of them may go now.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -48,6 +48,19 @@ impl Places {
             Some(session) => Some(session.clone()),
             None => Some(text(&self.bots.join(&place.id).join("session")).trim().to_owned()).filter(|session| !session.is_empty()),
         }
+    }
+
+    /// Some conversations still have their own wake-ups from before
+    /// they belonged to a bot. Both places wait for the same edit check.
+    pub(super) fn bot_sessions(&self) -> BTreeMap<String, String> {
+        names(&self.bots).into_iter()
+            .filter(|id| crate::bots::here::bot_id(id))
+            .filter_map(|id| {
+                let session = text(&self.bots.join(&id).join("session"));
+                let session = session.trim();
+                (!session.is_empty()).then(|| (session.to_owned(), id))
+            })
+            .collect()
     }
 
     /// The conversations that live on another computer for now.
@@ -107,6 +120,32 @@ impl Places {
         Ok(self.all()?.into_iter().filter(|(place, _)| place.hold.is_none()).collect())
     }
 
+    /// Only runnable work can keep a rental awake. Apply a bot's edit
+    /// check to its own place and to jobs still filed under its session.
+    pub(super) fn runnable(&self, checked: Option<&std::collections::HashSet<String>>, now: i64) -> Kept<Option<i64>> {
+        let active = self.active()?;
+        let owners = self.bot_sessions();
+        self.database.read(|tables| {
+            let mut next = None;
+            for (place, session) in active {
+                let bot = owners.get(&session).or_else(|| place.session.is_none().then_some(&place.id));
+                let checking = bot.is_some_and(|id| checked.is_none_or(|held| held.contains(id)));
+                // This round only checks work already due. A heartbeat
+                // during the check must still tell the broker when to return.
+                let retry = place.retry.map_or(0, |retry| retry.0);
+                let wake = if checking && retry <= now {
+                    tables.next_due_after(&place.id, now)?
+                } else {
+                    tables.next_due(&place.id)?.map(|at| at.max(retry))
+                };
+                let watch = (!checking && tables.count(&place.id)?.1 > 0).then_some(now + 60);
+                next = next.into_iter().chain(wake).chain(watch).min();
+            }
+            Ok(next)
+        })
+    }
+
+    #[cfg(test)]
     /// When the next wake-up goes (s): the earliest of every place not held, past a retry's wait.
     pub(crate) fn next_due(&self) -> Kept<Option<i64>> {
         let mut soonest = None;

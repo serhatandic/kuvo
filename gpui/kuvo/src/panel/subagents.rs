@@ -122,6 +122,33 @@ impl SubagentsView {
         }));
     }
 
+    /// Read again where it couldn't be (its computer is back: woken).
+    pub(crate) fn retry_unread(&mut self, cx: &mut Context<Self>) {
+        if !self.on_screen {
+            return;
+        }
+        if let Some((_, transcript)) = self.opened.clone() {
+            transcript.update(cx, |transcript, cx| transcript.retry_unread(cx));
+        }
+        if self.list.ready().is_some() {
+            return;
+        }
+        self.list = Load::Loading;
+        self._follow = None;
+        self._task = None;
+        self.on_screen = false;
+        self.set_shown(true, cx);
+        cx.notify();
+    }
+
+    /// Whether what its tab is on was read: the subagent open, else the list.
+    pub(crate) fn has_read(&self, cx: &App) -> bool {
+        match &self.opened {
+            Some((_, transcript)) => transcript.read(cx).read.ready().is_some(),
+            None => self.list.ready().is_some(),
+        }
+    }
+
     fn take(&mut self, read: Result<Subagents, String>, cx: &mut Context<Self>) {
         match read {
             Ok(list) => {
@@ -389,6 +416,19 @@ impl Transcript {
                 }
             }
         }));
+    }
+
+    /// Read again where it couldn't be (its computer is back: woken).
+    pub(crate) fn retry_unread(&mut self, cx: &mut Context<Self>) {
+        if self.read.ready().is_some() || !self.on_screen {
+            return;
+        }
+        self.read = Load::Loading;
+        self._follow = None;
+        self._task = None;
+        self.on_screen = false;
+        self.set_shown(true, cx);
+        cx.notify();
     }
 
     fn take(&mut self, update: ConversationUpdate, cx: &mut Context<Self>) {

@@ -898,7 +898,7 @@ impl Bots {
             let features = Self::features_of(&view, &held.to);
             let takes = |feature: &str| features.iter().any(|each| each == feature);
             if !view.relay_connected || peer.and_then(Member::host).is_none()
-                || peer.is_some_and(|peer| view.away(&peer.key))
+                || peer.is_some_and(|peer| view.away(&peer.key) || view.on_standby(&peer.key, now))
             {
                 // Forget only this recipient's throttle while it is actually away;
                 // the next reach event sends it immediately, not every agents heartbeat.
@@ -977,6 +977,7 @@ impl Bots {
         self.state().not_there.lock().expect("not there").remove(&held.bot);
         self.state().sent.lock().expect("sent").remove(&held.bot);
         drop(_lock);
+        self.wakes().bot_edit_finished(&held.bot);
         self.changed();
     }
 
@@ -986,66 +987,70 @@ impl Bots {
     /// the normal ownership, authorization and receipt checks.
     /// `first`: this computer just started or woke, so its connection may only be on its way, and
     /// is waited for a moment.
-    pub(crate) async fn scheduled_deletes(&self, first: bool) -> HashSet<String> {
-        let mut blocked = HashSet::new();
+    pub(crate) async fn scheduled_deletes(&self, first: bool) -> Option<HashSet<String>> {
+        let guest = kuvo_os::rental::wake_stamp().is_some();
         let view = self.inner.peers.view();
-        // Disconnection is not a deletion. Local intents are checked under
-        // the firing locks even when there is no relay or no peer reply.
-        // So while this computer is offline, a bot deleted on another one still does what's due.
-        if !view.relay_connected && !first { return blocked; }
+        // A sender can leave before either the edit or its receipt arrives.
+        // Only a fresh answer can defer this round.
+        let mut blocked = HashSet::new();
+        if !view.relay_connected && !first { return Some(blocked); }
         let mut waiting: HashMap<_, _> = view.roster.members.iter()
+            .filter(|peer| !view.on_standby(&peer.key, self.inner.peers.now()))
             .filter_map(Member::host).map(|host| (host.key, host.address)).collect();
-        if waiting.is_empty() { return blocked; }
+        if waiting.is_empty() { return Some(blocked); }
         let Some(mut events) = self.state().reach.get().and_then(|reach| reach.relay.subscribe())
-            else { return blocked };
+            else { return Some(blocked) };
         let request = new_edit_id();
         // Older peers send the edit itself on reconnect instead of answering.
-        let budget = if waiting.keys().any(|key| view.lacks(key, BOT_DELETE_CHECK)) {
+        let budget = if guest {
+            // One bounded round, including joining and sending. Give a
+            // starting computer time to read its edits and answer once.
+            Duration::from_secs(10)
+        } else if waiting.keys().any(|key| view.lacks(key, BOT_DELETE_CHECK)) {
             Duration::from_secs(5)
         } else if first {
             Duration::from_secs(3)
         } else {
             Duration::from_secs(1)
         };
-        let check = async {
-            let mut reader = self.inner.peers.clone();
-            if !reader.view().relay_connected {
+        let deadline = Instant::now() + budget;
+        let mut reader = self.inner.peers.clone();
+        if !reader.view().relay_connected {
+            let joined = tokio::time::timeout(budget, async {
                 tokio::select! {
                     () = connected(&mut events) => {},
                     () = async { while !reader.view().relay_connected && reader.changed().await.is_ok() {} } => {},
                 }
+            }).await;
+            if joined.is_err() { return Some(blocked); }
+        }
+        for key in waiting.keys() {
+            if tokio::time::timeout_at(deadline, self.mail(&encode(key), json!({"askBotDeletes": request}))).await.is_err() {
+                break;
             }
-            let mut ask = true;
-            while !waiting.is_empty() {
-                if std::mem::take(&mut ask) {
-                    for key in waiting.keys() {
-                        self.mail(&encode(key), json!({"askBotDeletes": request})).await;
-                    }
+        }
+        while !waiting.is_empty() {
+            let event = match tokio::time::timeout_at(deadline, events.recv()).await {
+                Ok(Ok(event)) => event,
+                Ok(Err(_)) => return None,
+                Err(_) => break,
+            };
+            match event.as_ref() {
+                RelayEvent::Unreachable(address) | RelayEvent::Gone { address, .. } => {
+                    waiting.retain(|_, peer| peer != address);
                 }
-                let Ok(event) = events.recv().await else { break };
-                match event.as_ref() {
-                    RelayEvent::Unreachable(address) | RelayEvent::Gone { address, .. } => {
-                        waiting.retain(|_, peer| peer != address);
-                    }
-                    // (A computer that wakes ends its old connection first, and the question with it.)
-                    RelayEvent::Disconnected(_) => {
-                        connected(&mut events).await;
-                        ask = true;
-                    }
-                    RelayEvent::Mail { key, envelope, .. } if waiting.contains_key(key) => {
-                        let Some(answer) = envelope.0.get("botDeletes") else { continue };
-                        if answer["request"] != request { continue; }
-                        let Some(ids) = answer["ids"].as_array() else { continue };
-                        blocked.extend(ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned));
-                        waiting.remove(key);
-                    }
-                    _ => {}
+                RelayEvent::Disconnected(_) => return None,
+                RelayEvent::Mail { key, envelope, .. } if waiting.contains_key(key) => {
+                    let Some(answer) = envelope.0.get("botDeletes") else { continue };
+                    if answer["request"] != request { continue; }
+                    let Some(ids) = answer["ids"].as_array() else { continue };
+                    blocked.extend(ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned));
+                    waiting.remove(key);
                 }
+                _ => {}
             }
-        };
-        // Keep confirmed IDs even if another peer never replies.
-        let _ = tokio::time::timeout(budget, check).await;
-        blocked
+        }
+        Some(blocked)
     }
 
     async fn take_mail(&self, sender: String, payload: &Map<String, Value>) {
@@ -1061,8 +1066,12 @@ impl Bots {
         if let Some(request) = payload.get("askBotDeletes").and_then(Value::as_str).filter(|id| is_edit(id))
             && let Some(link) = self.link()
         {
+            // A guest's first scheduled round must also wait for job and model changes.
+            // This answer only defers a run. The signed edit still decides what changes.
+            let guest = view.roster.members.iter().any(|peer|
+                encode(&peer.key) == sender && view.wakes_by_itself(&peer.key));
             let ids: Vec<_> = self.all_held(&link).into_iter()
-                .filter(|held| held.to == sender && held.deletes() && Self::stopped_why(held, &link).is_none())
+                .filter(|held| held.to == sender && (guest || held.deletes()) && Self::stopped_why(held, &link).is_none())
                 .map(|held| held.bot).collect();
             self.mail(&sender, json!({"botDeletes": {"request": request, "ids": ids}})).await;
             if !ids.is_empty() { self.send_held_soon(); }
@@ -1353,12 +1362,16 @@ impl Bots {
         {
             return;
         }
-        let answer = |status: u16, message: Option<String>| {
+        let settled = |status: u16| status != 409 && status < 500 && (status != 404 || given["delete"] == true);
+        let answer = async |status: u16, message: Option<String>| {
             let mut edited = json!({ "id": id, "bot": bot, "status": status });
             if let Some(message) = message {
                 edited["message"] = json!(message);
             }
-            json!({ "botEdited": edited })
+            self.mail(sender, json!({ "botEdited": edited })).await;
+            if settled(status) {
+                self.wakes().bot_edit_finished(bot);
+            }
         };
         let now = now_ms();
         let key = format!("{sender} {id}");
@@ -1369,32 +1382,31 @@ impl Bots {
             Ok(kept) => kept,
             Err(error) => {
                 eprintln!("Kuvo could not read the bot edit receipts: {error}");
-                return self.mail(sender, answer(503, Some("Couldn't read previous edit receipts. Try again.".into()))).await;
+                return answer(503, Some("Couldn't read previous edit receipts. Try again.".into())).await;
             }
         };
         let pending = self.state().pending_receipts.lock().expect("pending receipts").get(&key).cloned();
         if let Some(taken) = pending {
             let message = taken["message"].as_str().map(str::to_owned);
             let status = taken["status"].as_u64().unwrap_or(200) as u16;
-            let answer = match self.keep_taken(&key, taken, now) {
-                Ok(()) => answer(status, message),
+            return match self.keep_taken(&key, taken, now) {
+                Ok(()) => answer(status, message).await,
                 Err(error) => {
                     eprintln!("Kuvo could not keep a bot edit receipt: {error}");
-                    answer(503, Some("Couldn't keep the edit receipt. Try again.".into()))
+                    answer(503, Some("Couldn't keep the edit receipt. Try again.".into())).await
                 }
             };
-            return self.mail(sender, answer).await;
         }
         if let Some(kept) = kept.get(&key) {
             let message = kept["message"].as_str().map(str::to_owned);
             let status = kept["status"].as_u64().unwrap_or(200) as u16;
-            return self.mail(sender, answer(status, message)).await;
+            return answer(status, message).await;
         }
         // Bound unsaved receipts without dropping any; an existing receipt
         // must be saved before this computer can accept more at the limit.
         let full = self.state().pending_receipts.lock().expect("pending receipts").len() >= MOST_TAKEN;
         if full {
-            return self.mail(sender, answer(503, Some("Previous edit receipts couldn't be kept. Try again.".into()))).await;
+            return answer(503, Some("Previous edit receipts couldn't be kept. Try again.".into())).await;
         }
         let scope = given.get("scope").filter(|_| scoped);
         let Some(link) = self.link() else { return };
@@ -1437,14 +1449,10 @@ impl Bots {
             PairingState::Allowed => {}
             PairingState::Checking if scoped => return,
             PairingState::Checking => {
-                return self
-                    .mail(sender, answer(403, Some(SUBMITTER_UNKNOWN.into())))
-                    .await;
+                return answer(403, Some(SUBMITTER_UNKNOWN.into())).await;
             }
             PairingState::Revoked => {
-                return self
-                    .mail(sender, answer(403, Some(SUBMITTER_REVOKED.into())))
-                    .await;
+                return answer(403, Some(SUBMITTER_REVOKED.into())).await;
             }
         }
         let admit = || matches!(authority(), PairingState::Allowed);
@@ -1470,7 +1478,7 @@ impl Bots {
             Err((status, message)) => (status, Some(message)),
         };
         // (Not one it couldn't do now, nor a change for a bot not here yet.)
-        if status != 409 && status < 500 && !(status == 404 && given["delete"] != true) {
+        if settled(status) {
             let mut taken = json!({ "until": now + TAKEN_MEMORY, "status": status });
             if let Some(message) = &message {
                 taken["message"] = json!(message);
@@ -1481,7 +1489,7 @@ impl Bots {
                 message = Some("Couldn't keep the edit receipt. Try again.".into());
             }
         }
-        self.mail(sender, answer(status, message)).await;
+        answer(status, message).await;
     }
 
     /// Only what was given after it last changed here (a change made here meanwhile stays), and

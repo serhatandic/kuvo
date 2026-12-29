@@ -104,7 +104,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
             let client = BoxClient::new(mac.clone());
             if away {
                 client.connect().expect("the stand-in answers");
-                client.begin_move(&Target::new(Kind::Chat, SESSION), PC, Some(&Default::default())).expect("it goes");
+                client.begin_move(&Target::new(Kind::Chat, SESSION), PC, Some(&Default::default()), None).expect("it goes");
                 mac.trip_ends(json!({ "state": "done", "message": "It’s there." }));
                 if state == "home-away" {
                     pc.trip_refused("key_stand_in", "This Mac isn’t connected.");

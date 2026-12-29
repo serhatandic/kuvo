@@ -40,7 +40,7 @@ test("the recorded beta sessions and saved queue open through the resident", {
   assert.equal(queue.waiting.length, 2);
   assert.equal(queue.waiting[0].id, "msg_goldenqueued");
   assert.equal(queue.waiting[0].text, "Keep this queued message.");
-  assert.match(queue.waiting[1].text, /\[Not delivered\].*two days of trying/);
+  assert.match(queue.waiting[1].text, /\[Not delivered\].*within 24 hours/);
 
   const expected = ["plain", "in worktree", "chat (fork #1)", "git edit", "chat"];
   let latest;

@@ -454,6 +454,8 @@ pub struct Workspace {
     bot_reminder_task: Option<Task<()>>,
     /// Remove Project's confirm, while it's open.
     pub(crate) removing_project: Option<crate::remove_project::Removing>,
+    /// Removals confirmed and then closed while their computer is woken, by their project's key.
+    pub(crate) removals_under_way: HashMap<String, crate::remove_project::Removing>,
     /// How many times Remove Project was asked for: only the last one's confirm opens.
     pub(crate) removals_asked: u64,
     /// The area open, the areas' views (kept while hidden), and the accounts' rings.
@@ -872,6 +874,7 @@ impl Workspace {
             add_key: None,
             bot_reminder_task: None,
             removing_project: None,
+            removals_under_way: HashMap::new(),
             removals_asked: 0,
             area: Area::Sessions,
             areas,

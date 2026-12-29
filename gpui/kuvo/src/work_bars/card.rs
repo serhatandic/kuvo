@@ -733,8 +733,13 @@ impl ActivityCard {
                 let local_path = (here && artifact.gone.is_none() && !artifact.path.is_empty())
                     .then(|| std::path::PathBuf::from(&artifact.path));
                 let load_client = client.clone();
+                let owner = artifact.computer.as_ref().filter(|computer| !computer.here).map(|computer| client.peer_for_owner(&computer.id, &computer.name));
+                // (Away because it sleeps: read once it's been woken for it.)
+                let slept = owner.clone().filter(|owner| owner.asleep());
                 let loader: std::sync::Arc<dyn Fn() -> crate::pictures::Read + Send + Sync> =
                     std::sync::Arc::new(move || {
+                        let mut artifact = artifact.clone();
+                        artifact.away &= slept.as_ref().is_none_or(|owner| owner.asleep());
                         match load_client.artifact_bytes(&artifact) {
                             Ok(bytes) => crate::pictures::shown(bytes),
                             Err(kuvo_box::Error::NotFound) => crate::pictures::Read::Missing,
@@ -756,6 +761,7 @@ impl ActivityCard {
                     source_tag: "Pictures".into(),
                     local_path,
                     read: crate::pictures::Read::Reading,
+                    wakes: owner,
                     loader: Some(loader),
                 }
             })

@@ -88,7 +88,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
     let place = place.expect("A");
     let another = client.add_agent_account("codex-cli")?;
     let page = client.start_sign_in(Side::Agents, &another, "chatgpt", None, Some(&session))?;
-    let refused = client.begin_move(&target, &place.key, None).err().ok_or_else(|| anyhow::anyhow!("moved with a sign-in's page open"))?;
+    let refused = client.begin_move(&target, &place.key, None, None).err().ok_or_else(|| anyhow::anyhow!("moved with a sign-in's page open"))?;
     anyhow::ensure!(refused.refusal().is_some_and(|refusal| refusal.message == SIGNING_IN), "{refused:?}");
     let moves = cx.update(|cx| workspace.read(cx).moves().clone());
     cx.update_window(window, |_, window, cx| moves.update(cx, |moves, cx| {

@@ -88,6 +88,18 @@ pub struct Preview {
     pub rendered_capped: bool,
 }
 
+impl Preview {
+    /// It couldn't be read: `why`.
+    pub fn failed(why: String) -> Preview {
+        Preview { read: Load::Failed(why), drawing: Drawing::Unknown, cut: String::new(), source_capped: false, rendered_capped: false }
+    }
+
+    /// Whether it shows the file, not that it couldn't be read.
+    fn is_shown(&self) -> bool {
+        matches!(self.read, Load::Ready(_)) && !matches!(self.drawing, Drawing::Picture(Read::Failed { .. }))
+    }
+}
+
 /// Avoid iterating or laying out a multi-megabyte single line, as well as a very long file.
 fn cut(text: &str) -> (&str, bool) {
     let end = text.floor_char_boundary(text.len().min(TEXT_MOST));
@@ -121,6 +133,10 @@ pub fn read(
     source_mode: bool,
     before: Option<&Preview>,
 ) -> Option<Preview> {
+    // Its computer sleeps: what showed stays.
+    if client.asleep() && before.is_some_and(Preview::is_shown) {
+        return None;
+    }
     let uri = crate::image_viewer::file_uri(path);
     let blank = |read, drawing| Preview {
         read,

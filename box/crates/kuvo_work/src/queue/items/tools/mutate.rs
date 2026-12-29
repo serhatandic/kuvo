@@ -474,7 +474,7 @@ impl Writer {
                 format!("Added #{number} \"{}\" as {where_}{linked}. Refer to it as #{number}.", item.title)
             } else {
                 let (computer, _) = writer.computer_words();
-                format!("Added \"{}\" as {where_}. It has no number yet: {computer} gets one from the user's main computer, which isn't answering now. Name it as {} meanwhile.", item.title, item.id)
+                format!("Added \"{}\" as {where_}. {computer} will get its number from the user's main computer when they connect. Name it as {} meanwhile.", item.title, item.id)
             });
             if let Some(number) = number {
                 answer["queueNumber"] = number.into();

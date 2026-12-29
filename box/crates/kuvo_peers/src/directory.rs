@@ -210,6 +210,9 @@ pub struct Look {
     pub paint: Option<String>,
 }
 
+/// The most agents a computer tells the others of: its bots first, the latest first among them.
+pub const MOST_TOLD: usize = 120;
+
 /// The material that is none: a look that names it goes back to flat colour.
 pub const FLAT: &str = "flat";
 
@@ -884,7 +887,7 @@ impl Announcement {
                     Some("session" | "bot")
                 )
         });
-        list.truncate(120);
+        list.truncate(MOST_TOLD);
         for row in list {
             let fields = row.as_object_mut()?;
             if fields

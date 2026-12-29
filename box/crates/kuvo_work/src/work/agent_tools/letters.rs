@@ -523,12 +523,34 @@ impl Work {
     /// even if the final flush returned an error.
     fn leave_letter_as(&self, id: String, letter: Value) -> Result<String, LetterSaveError> {
         let folder = self.home.join("run/outbox/sending");
-        kuvo_store::files::create_private_dirs(&folder).map_err(LetterSaveError::Before)?;
+        kuvo_store::files::private_folder(&folder).map_err(LetterSaveError::Before)?;
         let mut letter = letter;
+        let path = folder.join(format!("{id}.json"));
+        let _publication = if letter.get("delivery").is_some() {
+            // A replay has its original position even if the clock changed.
+            let published = || -> std::io::Result<bool> {
+                Ok(path.try_exists()? || path.with_extension("done").try_exists()?
+                    || path.with_extension("failed").try_exists()?)
+            };
+            if published().map_err(LetterSaveError::Before)? { return Ok(id); }
+            let order = kuvo_store::send_order::begin(&self.home.join("run")).map_err(LetterSaveError::Before)?;
+            if published().map_err(LetterSaveError::Before)? { return Ok(id); }
+            letter["queueNumber"] = json!(order.number);
+            Some(order)
+        } else { None };
         letter["at"] = json!(kuvo_store::now_ms());
         let bytes = serde_json::to_vec(&letter).map_err(|error| LetterSaveError::Before(error.into()))?;
-        kuvo_store::files::write_secret(&folder.join(format!("{id}.json")), &bytes)
-            .map_err(LetterSaveError::Uncertain)?;
+        // Recovery reuses the saved operation ID. A resident may already
+        // have stamped the letter with its destination or settled it.
+        if letter.get("delivery").is_none() {
+            kuvo_store::files::write_atomic(&path, &bytes).map_err(LetterSaveError::Uncertain)?;
+            return Ok(id);
+        }
+        match kuvo_store::files::write_new(&path, &bytes) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(LetterSaveError::Uncertain(error)),
+        }
         Ok(id)
     }
 
@@ -1037,21 +1059,12 @@ impl Work {
                         "{name}'s computer runs an older Kuvo, which can't say how a turn ended. Read the conversation without stopped: its end says an error where there was one."
                     ));
                 }
-                // A read travels by letter, outside the work call queue. Wake before leaving
-                // the letter so a failed wake never queues a read for some later day.
-                let asleep = if view.advertises(&peer.key, kuvo_peers::manage::RENTAL_GUEST_FEATURE) {
-                    let why = format!("Kuvo couldn't reach {} to read {name}'s conversation. Try again in a moment.", name_of(&peer));
-                    if let Some(calls) = self.calls.get() && !calls.wake_for(peer.key, "letters-read").await {
-                        return refused(why);
-                    }
-                    why
+                let asleep = if view.wakes_by_itself(&peer.key) {
+                    format!("{} is on standby. Its conversation can be read when it wakes.", name_of(&peer))
                 } else {
-                    format!(
-                        "{} isn't answering (it may be asleep, off or offline), so {name}'s conversation can't be read now. Try again later.",
-                        name_of(&peer)
-                    )
+                    format!("{} isn't answering (it may be asleep, off or offline), so {name}'s conversation can't be read now. Try again later.", name_of(&peer))
                 };
-                if self.peers.view().away(&peer.key) {
+                if view.away(&peer.key) || self.standby_copy(&peer).is_some() {
                     return refused(asleep);
                 }
                 let read = match query {

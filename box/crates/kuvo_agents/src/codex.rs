@@ -784,36 +784,27 @@ impl Adoption for Codex {
             else {
                 return Ok(());
             };
-            let result = async {
-                let active = record.turns()?;
-                for (session, snapshot) in saved {
-                    let parent_active = active.values().any(|turn| &turn.session == session);
-                    if parent_active && thread::child_checkpoints(snapshot).is_empty() {
-                        continue;
+            let active = record.turns()?;
+            for (session, snapshot) in saved {
+                let parent_active = active.values().any(|turn| &turn.session == session);
+                if parent_active && thread::child_checkpoints(snapshot).is_empty() { continue; }
+                let Some(server) = self.shared.mail.process(session) else { continue };
+                let restored = match store.context(session, &self.shared.program.provider).await {
+                    Ok(Some(context)) if context.state.get("codexThread").is_some_and(Value::is_string) =>
+                        self.conversation(context).await.restore_idle(
+                            snapshot.clone(), store.clone(), self.feed.clone(), parent_active,
+                        ).await.is_ok(),
+                    _ => false,
+                };
+                if !parent_active {
+                    if restored {
+                        self.shared.listen(server.id, session);
+                    } else {
+                        self.shared.discard_mail(server.id, session).await;
                     }
-                    let Some(context) = store
-                        .context(session, &self.shared.program.provider)
-                        .await?
-                    else {
-                        continue;
-                    };
-                    self.conversation(context)
-                        .await
-                        .restore_idle(
-                            snapshot.clone(),
-                            store.clone(),
-                            self.feed.clone(),
-                            parent_active,
-                        )
-                        .await?;
                 }
-                Ok(())
             }
-            .await;
-            for server in self.shared.all_running().await {
-                server.ready("background");
-            }
-            result
+            Ok(())
         })
     }
 

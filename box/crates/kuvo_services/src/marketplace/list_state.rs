@@ -149,6 +149,8 @@ impl MarketplaceService {
             if setup.behind || !available { c.confirmed = None; }
             if c.confirmed.as_deref() == Some(setup.primary.as_str()) {
                 ListState::Confirmed
+            } else if main.as_ref().is_some_and(|c| c.standby) {
+                ListState::Checking(name)
             } else if c.unanswered || (!available && c.since.elapsed() >= LOOK_FOR_MAIN) {
                 ListState::Unanswered(name)
             } else {

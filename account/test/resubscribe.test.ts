@@ -223,7 +223,8 @@ it("paid after sales closed, the owner hears a sandbox was made only when one wa
 it("with sales paused, a grant's ended sandbox says it can come back, though its plan isn't on sale again", async () => {
   db().run("UPDATE owner_settings SET new_rentals = 'off'");
   await setCapacity(10);
-  assert.equal((await admin("POST", "/pauses", { reason: "not on sale yet" })).status, 201);
+  const pause = await admin("POST", "/pauses", { reason: "not on sale yet" });
+  assert.equal(pause.status, 201);
   const grant = await admin("POST", "/grants", { email: "owner@example.com", plan: "starter" });
   assert.equal(grant.status, 201, grant.text);
   const token = await signIn("owner@example.com");
@@ -247,12 +248,18 @@ it("with sales paused, a grant's ended sandbox says it can come back, though its
   const now = (await call("GET", "/v1/availability", { token })).json;
   assert.equal(now.sales, "paused");
   assert.equal(now.plans[0].available, false);
-  assert.equal(ended.sandbox.resumable, true);
+  assert.deepEqual([ended.sandbox.resumable, ended.sandbox.resumesOnGrant], [true, true], "with nothing to pay");
   assert.equal(db().get<{ n: number }>("SELECT COUNT(*) AS n FROM grants")!.n, 1);
   // Revoked, it would be paid for, and sales are paused: it can't.
   assert.equal((await admin("POST", `/grants/${grant.json.id}/revoke`, {})).status, 200);
-  assert.equal((await subscriptions(token))[0].sandbox.resumable, false);
+  const revoked = (await subscriptions(token))[0].sandbox;
+  assert.deepEqual([revoked.resumable, revoked.resumesOnGrant], [false, false]);
   assert.equal((await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", resubscribe: sandboxId } })).json.error, "sales_paused");
+  // On sale again, it comes back for its price: never said as free.
+  db().run("UPDATE owner_settings SET new_rentals = ?1", deps().config.creem.mode);
+  assert.equal((await admin("POST", `/pauses/${pause.json.pauses[0].id}/end`)).status, 200);
+  const onSale = (await subscriptions(token))[0].sandbox;
+  assert.deepEqual([onSale.resumable, onSale.resumesOnGrant], [true, false]);
 });
 
 it("a cancelled grant is reusable only once the old disk is gone", async () => {

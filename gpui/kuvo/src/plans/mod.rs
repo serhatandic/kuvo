@@ -152,6 +152,11 @@ impl Account {
         self.subscriptions.iter().flat_map(|subscription| subscription.rentals().map(move |sandbox| (subscription, sandbox))).filter(|(_, sandbox)| sandbox.state != "ended").collect()
     }
 
+    /// Those of ended plans, while everything on them is still kept.
+    pub fn ended_sandboxes(&self) -> impl Iterator<Item = &Rental> {
+        self.subscriptions.iter().flat_map(Subscription::rentals).filter(|sandbox| sandbox.paid.as_ref().is_some_and(|paid| paid.ended))
+    }
+
     pub fn subscription(&self, id: &str) -> Option<&Subscription> {
         self.subscriptions.iter().find(|subscription| subscription.id == id)
     }

@@ -26,13 +26,6 @@ use super::server::{Server, Shared, lock};
 
 const ASK: Duration = Duration::from_secs(30);
 
-pub(super) enum Heard {
-    Taken,
-    /// The account's, and each turn under way's too.
-    Everyone(String),
-    No,
-}
-
 #[derive(Default)]
 pub(super) struct Account {
     logins: Plain<HashMap<String, Arc<Login>>>,
@@ -100,18 +93,16 @@ impl Account {
 
     pub fn server_stopped(&self, _server: u64) {}
 
-    /// What's for the account, not a thread: true when it's taken here. The plan's windows go to
-    /// the turns under way too.
+    /// Return the current sign-in when a plan update also belongs to live turns.
     pub async fn heard(
         &self,
         shared: &Arc<Shared>,
         server: &Server,
         method: &str,
         params: &Value,
-    ) -> Heard {
+    ) -> Option<String> {
         match method {
             "account/login/completed" => {
-                let _used = shared.using();
                 let login = params["loginId"]
                     .as_str()
                     .and_then(|id| lock(&self.logins).remove(id));
@@ -134,7 +125,7 @@ impl Account {
                     *lock(&login.status) = status;
                     login.finished.notify_waiters();
                 }
-                Heard::Taken
+                None
             }
             "account/updated" => {
                 let identity = shared.program.server_sign_in().await;
@@ -148,11 +139,11 @@ impl Account {
                 if !noted {
                     self.changed();
                 }
-                Heard::Taken
+                None
             }
             "account/rateLimits/updated" => {
                 let Some((mark, _)) = shared.program.plan_proof().await else {
-                    return Heard::Taken;
+                    return None;
                 };
                 let identity = Some(mark.clone());
                 let snapshot = &params["rateLimits"];
@@ -179,13 +170,11 @@ impl Account {
                     if changed && !noted && previous.is_object() {
                         self.changed();
                     }
-                    return Heard::Everyone(mark);
+                    return Some(mark);
                 }
-                Heard::Taken
+                None
             }
-            // A spawned agent's thread: subagents are row 4.6's.
-            "thread/started" => Heard::Taken,
-            _ => Heard::No,
+            _ => None,
         }
     }
 
@@ -962,5 +951,20 @@ mod tests {
             LimitScope::Model
         );
         assert!(account.limit_of(&json!({}), "gpt-y").is_none());
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Account {
+    pub(super) fn pending_login(&self, shared: &Arc<Shared>, server: &Arc<Server>) {
+        let id = String::from("test");
+        lock(&self.logins).insert(id.clone(), Arc::new(Login {
+            id, server: server.clone(), account: Arc::downgrade(shared),
+            status: Plain::new(Status::Pending { page: Page {
+                url: String::new(), instructions: String::new(), mode: Mode::Auto,
+                accepts_code: false, user_code: None, message: None,
+            }}),
+            finished: tokio::sync::Notify::new(),
+        }));
     }
 }

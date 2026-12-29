@@ -5,7 +5,7 @@
 //! One is marked as being sent, sent, and then settled with its next time in one transaction, all in
 //! its turn: a change that must not cross it (a cancel, a bot's delete) waits for that turn.
 
-use std::{collections::BTreeSet, fs, path::Path, time::SystemTime};
+use std::{collections::{BTreeMap, BTreeSet}, fs, path::Path, time::SystemTime};
 
 use kuvo_engine::{Unreachable, WakeDelivered, WakeEngine};
 use kuvo_store::wakes::{self as kept, Alert, Database, Observation, Place, Sent, Waits, Wake, Watch, from_files};
@@ -148,11 +148,20 @@ enum Went {
     Waits,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Jobs {
+    Conversations,
+    Bots,
+    #[cfg(test)]
+    All,
+}
+
 pub(crate) struct Round<'a, R: Reach> {
     pub places: &'a Places,
     pub turn: &'a tokio::sync::Mutex<()>,
     pub reach: &'a R,
     pub now: i64,
+    pub(super) jobs: Jobs,
     /// Bot and conversation IDs held for this round only.
     pub held: BTreeSet<String>,
 }
@@ -160,19 +169,22 @@ pub(crate) struct Round<'a, R: Reach> {
 impl<R: Reach> Round<'_, R> {
     /// Whether `place` is looked at in this round. A delete cannot commit while its bot is
     /// unreadable: that bot's work waits too, with any its conversation has of its own.
-    fn looks_at(&self, place: &Place, session: &str, unreadable: &BTreeSet<String>) -> bool {
-        ![place.id.as_str(), session].iter().any(|id| self.held.contains(*id) || unreadable.contains(*id))
+    fn looks_at(&self, place: &Place, session: &str, bots: &BTreeMap<String, String>, unreadable: &BTreeSet<String>) -> bool {
+        let owner = bots.get(session);
+        let is_bot = place.session.is_none() || owner.is_some();
+        let included = match self.jobs {
+            Jobs::Conversations => !is_bot,
+            Jobs::Bots => is_bot,
+            #[cfg(test)]
+            Jobs::All => true,
+        };
+        included && ![place.id.as_str(), session].into_iter().chain(owner.map(String::as_str))
+            .any(|id| self.held.contains(id) || unreadable.contains(id))
     }
 
-    fn unreadable(&self) -> BTreeSet<String> {
-        use crate::bots::here::{BotHere, bot_id};
-
-        let bots = &self.places.bots;
-        names(bots).into_iter()
-            .filter(|id| bot_id(id) && BotHere::read(bots, id).is_none())
-            .flat_map(|id| [text(&bots.join(&id).join("session")).trim().to_owned(), id])
-            .filter(|id| !id.is_empty())
-            .collect()
+    fn unreadable(&self, bots: &BTreeMap<String, String>) -> BTreeSet<String> {
+        bots.values().filter(|id| crate::bots::here::BotHere::read(&self.places.bots, id).is_none())
+            .cloned().collect()
     }
 
     /// Each due wake-up sent, place by place. False where one's couldn't be read or saved: what's
@@ -184,7 +196,8 @@ impl<R: Reach> Round<'_, R> {
             return true;
         }
         expire_trash(&self.places.home.join("trash"));
-        let unreadable = self.unreadable();
+        let bots = self.places.bot_sessions();
+        let unreadable = self.unreadable(&bots);
         let places = match self.places.all() {
             Ok(places) => places,
             Err(error) => {
@@ -194,7 +207,7 @@ impl<R: Reach> Round<'_, R> {
         };
         let mut whole = true;
         for (place, session) in places {
-            if !self.looks_at(&place, &session, &unreadable) {
+            if !self.looks_at(&place, &session, &bots, &unreadable) {
                 continue;
             }
             match self.place(&place, &session).await {
@@ -377,9 +390,10 @@ impl<R: Reach> Round<'_, R> {
     /// Each place's watches that are due: what changed wakes its conversation with what its check
     /// prints now; one that can't go is told at the next round.
     pub async fn watches(&self, env: &kuvo_os::platform::Environment) {
-        let unreadable = self.unreadable();
+        let bots = self.places.bot_sessions();
+        let unreadable = self.unreadable(&bots);
         for (place, session) in self.places.active().unwrap_or_default() {
-            if !self.looks_at(&place, &session, &unreadable) {
+            if !self.looks_at(&place, &session, &bots, &unreadable) {
                 continue;
             }
             let watches = match self.places.database.read(|tables| tables.watches(&place.id)) {

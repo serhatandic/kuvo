@@ -27,11 +27,13 @@ pub mod bots;
 pub mod browser;
 pub mod cloud;
 mod contract;
+pub mod ended;
 pub mod first_jobs;
 pub mod first_run;
 pub mod permissions;
 pub mod proposals;
 mod shown;
+mod sleeping;
 pub mod pulls;
 pub mod git;
 pub mod moves;
@@ -132,9 +134,8 @@ struct State {
     peers: HashMap<String, StandIn>,
     /// A retained client sees the same connection until the peer is replaced, as with Boxes.
     transport: std::sync::Weak<StandIn>,
-    /// Your other computers asleep on standby, by key: reached once its box wakes one (as it does
-    /// when asked what a session can start in there, `kuvo/projects/startable`).
-    asleep: HashMap<String, StandIn>,
+    /// Your computers that sleep, and their wakes (`sleeping.rs`).
+    sleeping: sleeping::Sleeping,
     /// It serves the setup's lists (`line.setup-lists`): its own rows and its peers'.
     setup_lists: bool,
     /// Its lists are behind your other computers': it finds a conversation there only where it's
@@ -166,6 +167,14 @@ struct State {
     setup_projects_unrecorded: bool,
     older: bool,
     move_scenario: Option<moves::Scenario>,
+    /// The sessions its bot Mira can take along, as its places say them (`companions`).
+    move_sessions: Option<Value>,
+    /// The same as others keep them while it sleeps (none: they only know that it has some).
+    move_sessions_kept: Option<Value>,
+    /// What's said of them once it's there.
+    moved_with: Option<String>,
+    /// It refuses a move, in these words.
+    moves_refused: Option<String>,
     /// Projects' sessions can go to its other computers (`trips`).
     trips: Option<trips::Trips>,
     /// It's from before worktrees were put away (Storage has other rows).
@@ -436,7 +445,7 @@ impl StandIn {
         stand_in.fill(now);
         let devbox = StandIn::machine(replies, "devbox");
         devbox.fill_machine(now);
-        stand_in.state().peers.insert("key_devbox".into(), devbox);
+        stand_in.add_peer("key_devbox", devbox);
         stand_in
     }
 
@@ -491,7 +500,7 @@ impl StandIn {
 
     /// One of your machines' boxes, as this app reaches it from another computer: a Linux
     /// machine with settings of its own (its browser's, one account).
-    fn machine(replies: Replies, name: &str) -> StandIn {
+    pub fn machine(replies: Replies, name: &str) -> StandIn {
         let stand_in = Self::empty(replies);
         {
             let mut state = stand_in.state();
@@ -594,9 +603,11 @@ impl StandIn {
         let peers: Vec<(String, StandIn)> = state.peers.iter().map(|(key, peer)| (key.clone(), peer.clone())).collect();
         let standing = state.setup_standing.clone();
         sessions.extend(state.setup_kept.iter().cloned());
+        let read = state.sleeping.reads.clone();
         drop(state);
         for (key, peer) in peers {
-            let (line, name) = { let peer = peer.state(); (peer.line(true), peer.name()) };
+            let (mut line, name) = { let peer = peer.state(); (peer.line(true), peer.name()) };
+            sleeping::count_reads(&read, &key, &mut line["sessions"]);
             let (more, more_projects) = rows(&line, &json!({ "id": key, "name": name }), standing.get(&key).copied(), false);
             sessions.extend(more);
             projects.extend(more_projects);
@@ -610,7 +621,7 @@ impl StandIn {
     fn runs_on(&self) -> Value {
         let state = self.state();
         let mut computers = vec![json!({ "computer": { "id": "key_stand_in", "name": state.name() }, "here": true, "offered": { "models": [], "known": { "engine": true, "agents": true } }, "agents": [] })];
-        let mut peers: Vec<(String, StandIn)> = state.peers.iter().chain(&state.asleep).filter(|_| !state.areas.computers_alone).map(|(key, peer)| (key.clone(), peer.clone())).collect();
+        let mut peers: Vec<(String, StandIn)> = state.peers.iter().filter(|_| !state.areas.computers_alone).map(|(key, peer)| (key.clone(), peer.clone())).collect();
         peers.sort_by(|a, b| a.0.cmp(&b.0));
         let standing = state.setup_standing.clone();
         drop(state);
@@ -699,15 +710,8 @@ impl StandIn {
 
     /// Another of your computers, `peer`, by its key.
     pub fn add_peer(&self, key: &str, peer: StandIn) {
+        peer.is_peer_of(self, key);
         self.state().peers.insert(key.to_owned(), peer);
-    }
-
-    /// Your computer `key` is a rented one asleep on standby: not reached until its box wakes it.
-    pub fn peer_asleep(&self, key: &str) {
-        let mut state = self.state();
-        if let Some(peer) = state.peers.remove(key) {
-            state.asleep.insert(key.to_owned(), peer);
-        }
     }
 
     /// It reaches none of your other computers' boxes, as the app does for now against a real one.
@@ -928,6 +932,19 @@ impl StandIn {
     /// still working there, say), as its box says it.
     pub fn keep_project_folders(&self, why: &str) {
         self.state().folders_kept = Some(why.to_owned());
+    }
+
+    /// `session` had a worktree of its own, removed since; its changes are kept, and deleting it
+    /// says they go too.
+    pub fn keep_worktree_changes(&self, session: &str) {
+        let folder = format!("/home/sam/.worktrees/{session}");
+        self.set_facts(session, |facts| facts["directory"] = json!(folder));
+        self.state().kept_worktree_changes.insert(folder);
+    }
+
+    /// The project at `directory` is gone from it.
+    pub fn drop_project(&self, directory: &str) {
+        self.state().projects.remove(directory);
     }
 
     /// It answers a bot's job fields with a bare 404 (as a way there that doesn't know the route
@@ -1290,7 +1307,7 @@ impl StandIn {
         for (key, name, step) in [("key_studio","studio-mini",steps[2]), ("key_old","old-mini", steps[3])] {
             let peer = self.peer_box(key).unwrap_or_else(|| Self::machine(self.inner.replies, name));
             peer.set_down(step == "off");
-            self.state().peers.insert(key.into(), peer);
+            self.add_peer(key, peer);
         }
         let rows = keys.iter().zip(steps).map(|(key, step)| (*key, row(step))).collect();
         let done = steps.iter().filter(|step| **step == "done").count();
@@ -4693,6 +4710,31 @@ impl State {
         })
     }
 
+    /// What Remove Project asks of the one at `directory` (`kept`: why its folder can't be deleted).
+    fn removal_said(&self, directory: &str, kept: Option<&str>) -> Value {
+        let computer = self.name();
+        let name = self.projects.get(directory).and_then(|project| project["name"].as_str())
+            .unwrap_or_else(|| directory.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(directory));
+        let body = match kept {
+            Some(why) => format!("Its sessions are archived. {why}"),
+            None => format!("Its sessions are archived. The folder {directory} on {computer} and its files stay on disk."),
+        };
+        let mut said = json!({
+            "computer": computer,
+            "confirm": { "title": format!("Remove {name} on {computer}?"), "body": body, "button": "Remove" },
+        });
+        if kept.is_none() {
+            said["deleteFolder"] = json!({
+                "directory": directory,
+                "label": "Also delete the source folder",
+                "button": "Remove and Delete Folder",
+                "body": format!("Its sessions are archived. The source folder {directory} on {computer} and its files are moved to the Trash."),
+                "can": true,
+            });
+        }
+        said
+    }
+
     fn session_actions_response(&self, session: &str) -> (u16, Value) {
         let Some(facts) = self.sessions.get(session) else {
             return (404, json!({ "message": "There’s no such session." }));
@@ -5063,7 +5105,7 @@ impl StandIn {
                 return answer(status, value);
             }
         }
-        if let Some((status, value)) = trips::answer(&mut state, request).or_else(|| moves::answer(&mut state, request)) {
+        if let Some((status, value)) = sleeping::answer(&mut state, request).or_else(|| trips::answer(&mut state, request)).or_else(|| moves::answer(&mut state, request)) {
             return answer(status, value);
         }
         if (method, route) == ("GET", "kuvo/computers/stale") {
@@ -5419,27 +5461,7 @@ impl StandIn {
             let Some(directory) = query(path, "directory").map(decoded).filter(|directory| whole_folder(directory)) else {
                 return answer(400, json!({ "message": "Say which folder (directory)." }));
             };
-            let computer = state.name();
-            let name = state.projects.get(&directory).and_then(|project| project["name"].as_str()).map(str::to_owned)
-                .unwrap_or_else(|| directory.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or(&directory).to_owned());
-            let body = match &state.folders_kept {
-                Some(why) => format!("Its sessions are archived. {why}"),
-                None => format!("Its sessions are archived. The folder {directory} on {computer} and its files stay on disk."),
-            };
-            let mut said = json!({
-                "computer": computer,
-                "confirm": { "title": format!("Remove {name} on {computer}?"), "body": body, "button": "Remove" },
-            });
-            if state.folders_kept.is_none() {
-                said["deleteFolder"] = json!({
-                    "directory": directory,
-                    "label": "Also delete the source folder",
-                    "button": "Remove and Delete Folder",
-                    "body": format!("Its sessions are archived. The source folder {directory} on {computer} and its files are moved to the Trash."),
-                    "can": true,
-                });
-            }
-            return answer(200, said);
+            return answer(200, state.removal_said(&directory, state.folders_kept.as_deref()));
         }
         // Remove Project, as the box does it (`DELETE kuvo/projects`): its sessions archived, the
         // project off the list; nothing on disk is touched (its folder, picked, is only said to go
@@ -5679,6 +5701,7 @@ impl StandIn {
                 }
                 if state.has_group_chats() { features.extend([kuvo_box::group_chats::FEATURE, kuvo_box::group_chats::MANAGE_FEATURE]); }
                 features.push("box.tray");
+                features.push(kuvo_box::boxes::WAITS_FOR_WORK);
                 if state.settings.used_elsewhere.is_some() || state.sign_ins_wait() { features.push(kuvo_box::accounts::SIGN_IN_WAITS); }
                 features.extend(state.queue.features());
                 if state.output_kind_filter { features.push("outputs.kind"); }
@@ -5693,6 +5716,7 @@ impl StandIn {
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
                 features.push("sessions.unread");
+                features.push(kuvo_box::session_actions::READ_MARKS);
                 features.extend([kuvo_box::sessions::SUB_SESSIONS, kuvo_box::sessions::BY_BOTS]);
                 features.push(kuvo_box::background::PAGES);
                 features.push(kuvo_box::notices::RETAINED);
@@ -5774,12 +5798,7 @@ impl StandIn {
             }
             ("GET", ["kuvo", "projects", "startable"]) => {
                 let computer = query(path, "computer").map(decoded);
-                // (One asleep on standby is woken for it, and answers once it's back.)
-                if let Some(computer) = &computer
-                    && let Some(woken) = state.asleep.remove(computer)
-                {
-                    state.peers.insert(computer.clone(), woken);
-                }
+                // (One that sleeps isn't woken for it: its projects as they're kept here.)
                 match computer.and_then(|computer| state.startable.get(&computer).cloned()) {
                     Some(projects) => answer(200, json!({ "projects": projects })),
                     None => answer(503, json!({ "message": "That computer isn’t answering." })),
@@ -5832,6 +5851,11 @@ impl StandIn {
                     }
                     Some((since, false)) => away["lastSeen"] = json!(since),
                     None => {}
+                }
+                // (A rented one asleep is on standby, not away, as its box says it.)
+                if self.state().sleeps(&computer) {
+                    away["standby"] = json!(true);
+                    if kept.is_none() { away["missing"] = json!(true); }
                 }
                 answer(200, json!({ "data": kept.unwrap_or_else(|| json!([])), "away": away }))
             }
@@ -6263,6 +6287,10 @@ impl StandIn {
                 if State::is_subagent(facts) {
                     return answer(409, json!({ "message": "Only a conversation of its own moves into a project." }));
                 }
+                if !state.projects.contains_key(&directory) {
+                    return answer(404, json!({ "message": "That project isn’t on this computer anymore." }));
+                }
+                let facts = state.sessions.get_mut(&session).expect("found above");
                 facts["kind"] = json!("project");
                 facts["project"] = json!(directory);
                 facts["directory"] = json!(directory);
@@ -7035,8 +7063,12 @@ impl Transport for StandIn {
         if self.state().down {
             return Err(kuvo_box::Error::Unreachable("ssh: connect to host 192.168.1.101 port 22: No route to host".into()));
         }
+        self.answers_asleep()?;
         if let Some(answer) = kuvo_box::line::by_routes::send(request) {
             return answer;
+        }
+        if let Some(woken) = self.wakes_by_route(request) {
+            return Ok(woken);
         }
         let held = self.held();
         if let Some(strict) = held {
@@ -7065,8 +7097,25 @@ impl Transport for StandIn {
         Some(transport)
     }
 
+    fn asleep(&self) -> bool {
+        self.is_asleep()
+    }
+
+    fn rented(&self, key: &str) -> bool {
+        self.rents(key)
+    }
+
+    fn waking(&self) -> bool {
+        self.is_waking()
+    }
+
+    fn wake(&self) -> Option<kuvo_box::boxes::Wake> {
+        self.wake_for_work()
+    }
+
     /// A terminal's socket, as its engine opens one: what its shell printed so far first.
     fn socket(&self, request: &Request) -> Result<Socket> {
+        self.answers_asleep()?;
         let mut state = self.state();
         state.seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
         if state.down {
@@ -7109,6 +7158,7 @@ impl Transport for StandIn {
     }
 
     fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> Result<Stream> {
+        self.answers_asleep()?;
         let held = self.held();
         if let Some(strict) = held {
             contract::request(request, strict);
@@ -7123,7 +7173,8 @@ impl Transport for StandIn {
     }
 
     fn describe(&self) -> String {
-        NAME.into()
+        let state = self.state();
+        if state.elsewhere { state.name() } else { NAME.into() }
     }
 }
 

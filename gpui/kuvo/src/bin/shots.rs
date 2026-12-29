@@ -538,6 +538,7 @@ fn model_picker_away(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
         updating: false,
         back_at: None,
         standby: false,
+        missing: false,
     });
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
     model_picker(workspace, window, cx);
@@ -1273,6 +1274,29 @@ const SCREENS: &[Screen] = &[
     // Another computer's project, removed from here (#5451): there, and away.
     Screen { slug: "remove-project-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
     Screen { slug: "remove-project-elsewhere-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(remove_project_elsewhere) },
+    // A rented computer that sleeps: what was confirmed wakes it, it didn’t wake, and it’s up and says
+    // something else than what was confirmed (`asleep_asks`, `asleep_confirms`).
+    Screen { slug: "asleep-move-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-move-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-move-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-move-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-move-sessions-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-move-sessions-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    // The side panel beside a sleeping sandbox's conversation, and Runs on with it.
+    Screen { slug: "standby-panel-open", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(standby_panel_open) },
+    Screen { slug: "standby-panel-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "standby-panel-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "standby-runs-on", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(runs_on_open) },
+    Screen { slug: "asleep-remove-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-remove-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-remove-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-remove-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-delete-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-delete-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-delete-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-models-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-models-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asleep-models-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "chat-move-to-project", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "bot-delete-row-hover", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "titlebar-wide", width: 1920., height: 900., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -1292,6 +1316,18 @@ const SCREENS: &[Screen] = &[
     // (#989) Mira busy: every computer's reason the same, said once over them.
     Screen { slug: "bot-move-menu-busy", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_menu) },
     Screen { slug: "bot-move-confirm", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_confirm) },
+    // A bot with sessions of its own, which it can take along: each state of its tick.
+    Screen { slug: "bot-move-sessions-off", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-on", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-one", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-staying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-many", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-all-stay", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-settings", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-changed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-none-left", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-sending", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions) },
+    Screen { slug: "bot-move-sessions-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_sessions_done) },
     // #5645: a bot with two side chats: they come along, said in the sheet; a computer too old to
     // take them says so in the menu.
     Screen { slug: "bot-move-sides-confirm-5645", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_confirm) },
@@ -1608,22 +1644,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "r5065-renewal-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-standby-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-waking-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "r5065-ended", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "r5065-ended-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-exporting", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-exporting-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "r5065-verifying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-saved", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-export-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
-    Screen { slug: "r5065-deletes", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
-    Screen { slug: "r5065-deletes-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-granted", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-waking", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_waking) },
     Screen { slug: "r5065-delayed", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_delayed) },
     Screen { slug: "r5065-wake-failed", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_wake_failed) },
     Screen { slug: "r5065-files-waking", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_files_waking) },
     Screen { slug: "r5065-terminal-wake-failed", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_terminal_wake_failed) },
-    Screen { slug: "r5065-ended-conversation", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_ended_conversation) },
     // A session's project put on another computer: getting it ready with the .env choice, a key missing, and
     // its changes brought back, as its box says them (`project` on its page).
     Screen { slug: "project-place-ready", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2110,6 +2136,9 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "insights-loading", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computers-updating", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computer-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-asleep", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-asleep-late", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "insights-asleep-never", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computers-away", width: 1280., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-computers-away-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "insights-narrow", width: 720., height: 960., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2825,6 +2854,58 @@ fn bot_move_place(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
 fn bot_move_menu(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bots(workspace, window, cx);
     kuvo::moves::MovesView::open_settings_menu(workspace.moves(), MoveTarget::new(MoveKind::Bot, "bot_mira"), workspace.box_name().to_string(), window, cx);
+}
+
+/// Mira's sessions as the screen `slug` has them.
+fn mira_sessions(slug: &str) -> serde_json::Value {
+    let command = "A command is running.";
+    let stays = |title: &str, why: &str| serde_json::json!({ "id": format!("ses_{title}"), "title": title, "why": why });
+    let said = |count: usize, staying: Vec<serde_json::Value>, staying_count: usize| serde_json::json!({ "count": count, "stayingCount": staying_count, "revision": slug, "staying": staying });
+    match slug.trim_start_matches("bot-move-sessions-") {
+        "one" => said(1, vec![], 0),
+        "staying" | "done" => said(3, vec![stays("Reconcile the invoices export", command)], 1),
+        "many" => said(48, vec![stays("Reconcile the invoices export", command), stays("Move posts 15 to 22 to the new editor", "It waits for your answer."), stays("Shorter words on the class page", command), stays("Check the site on a phone and a wide window", command), stays("Which hero photo for the winter sale?", "It waits for your answer.")], 11),
+        "all-stay" => said(2, vec![stays("Reconcile the invoices export", command), stays("Which hero photo for the winter sale?", "It waits for your answer.")], 2),
+        "settings" => {
+            let mut said = said(3, vec![], 0);
+            said["settings"] = serde_json::json!([{ "id": "ses_a", "title": "Website", "files": [".env", ".env.local"] }, { "id": "ses_b", "title": "Billing", "files": ["api/.env"] }]);
+            said
+        }
+        _ => said(3, vec![], 0),
+    }
+}
+
+fn bot_move_sessions(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_move_confirm(workspace, window, cx);
+}
+
+fn bot_move_sessions_done(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    bot_move_confirm(workspace, window, cx);
+    workspace.moves().clone().update(cx, |view, cx| {
+        view.tick_sessions(false, cx);
+        view.submit(window, cx);
+    });
+    bell_listing(workspace, cx, vec![]);
+    workspace.toggle_notifications(cx);
+}
+
+/// What's ticked and pressed once its confirm is open.
+fn bot_move_sessions_states(workspace: &mut Workspace, stand_in: &StandIn, slug: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = workspace.moves().clone();
+    view.update(cx, |view, cx| match slug.trim_start_matches("bot-move-sessions-") {
+        "off" | "all-stay" => {}
+        "settings" => view.tick_sessions(true, cx),
+        "sending" => {
+            view.tick_sessions(false, cx);
+            view.show_sending(cx);
+        }
+        "changed" | "none-left" => {
+            view.tick_sessions(false, cx);
+            stand_in.set_move_sessions(if slug.ends_with("changed") { mira_sessions("bot-move-sessions-staying") } else { serde_json::Value::Null });
+            view.submit(window, cx);
+        }
+        _ => view.tick_sessions(false, cx),
+    });
 }
 
 fn bot_move_confirm(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -3774,9 +3855,82 @@ fn devbox_away(stand_in: &StandIn, asleep: bool) {
         );
         sandbox.key = Some("key_devbox".into());
         stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+    } else {
+        stand_in.peer_box("key_devbox").expect("devbox").set_down(true);
     }
-    stand_in.peer_box("key_devbox").expect("devbox").set_down(true);
     stand_in.bot_computer_away("bot_mira", Some(NOW - 3. * 3_600_000.));
+}
+/// How devbox's wakes end in a picture: on its way for good, or refused.
+fn devbox_wakes(stand_in: &StandIn, state: &str) {
+    if state.starts_with("unwoken") {
+        stand_in.refuse_wakes(Some("Couldn’t wake devbox."));
+    } else {
+        stand_in.hold_wakes();
+    }
+}
+/// devbox went to sleep after its bot's page was read here.
+fn asleep_after(workspace: &mut Workspace, stand_in: &StandIn, cx: &mut Context<Workspace>) {
+    devbox_away(stand_in, true);
+    workspace.read_bots_at_once(cx);
+    workspace.read_at_once(cx);
+}
+/// It's up, as the lists hear a moment after its wake ended.
+fn asleep_no_more(workspace: &mut Workspace, stand_in: &StandIn, cx: &mut Context<Workspace>) {
+    use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+    let mut sandbox = Sandbox::new("devbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z");
+    sandbox.key = Some("key_devbox".into());
+    stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+    stand_in.bot_computer_away("bot_mira", None);
+    workspace.read_bots_at_once(cx);
+    workspace.read_at_once(cx);
+}
+/// What's asked of a rented computer that sleeps, by a screen's name (`asleep-move-waking`).
+fn asleep_asks(workspace: &mut Workspace, slug: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    match slug.split('-').nth(1) {
+        Some("move") => {
+            let (client, target) = (workspace.client().clone(), MoveTarget::new(MoveKind::Bot, "bot_mira"));
+            let place = client.move_places_from(&target, "key_devbox").expect("move places").places.remove(0);
+            workspace.moves().update(cx, |view, cx| view.pick_asleep(client.peer("key_devbox").expect("devbox"), target, place, window, cx));
+        }
+        Some("remove") => workspace.ask_remove_project("key_devbox:/home/sam/billing", window, cx),
+        Some("models") => workspace.landing().clone().update(cx, |landing, cx| landing.pick_computer(Some("key_devbox".into()), cx)),
+        _ => workspace.trigger_session_action("ses_invoices", "delete", kuvo::session_menu::PopoverAnchor::Row("session-project:ses_invoices".into()), window, cx),
+    }
+}
+/// Its question, which wakes nothing, answered.
+fn asleep_confirms(workspace: &mut Workspace, slug: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    match slug.split('-').nth(1) {
+        Some("move") => {
+            let view = workspace.moves().clone();
+            if slug.starts_with("asleep-move-sessions") {
+                view.update(cx, |view, cx| view.tick_sessions(false, cx));
+            }
+            window.defer(cx, move |window, cx| view.update(cx, |view, cx| view.submit(window, cx)));
+        }
+        Some("remove") => {
+            workspace.pick_delete_folder(slug.ends_with("-again"), cx);
+            workspace.remove_project(cx);
+        }
+        Some("models") => {
+            let landing = workspace.landing().clone();
+            window.defer(cx, move |window, cx| {
+                landing.update(cx, |landing, cx| landing.open_model_picker(window, cx));
+            });
+        }
+        _ => {
+            if let Some(kuvo::session_menu::ActivePopover::Delete { view, .. }) = &workspace.session_menu().active_popover {
+                let view = view.clone();
+                window.defer(cx, move |window, cx| view.update(cx, |view, cx| view.confirm_delete(window, cx)));
+            }
+        }
+    }
+}
+/// What only it knows, and says once it’s up.
+fn devbox_knows_more(stand_in: &StandIn) {
+    let owner = stand_in.peer_box("key_devbox").expect("devbox");
+    owner.set_move_scenario(MoveScenario::SideChats);
+    owner.keep_project_folders("Its folder stays: a session is still working there.");
+    owner.keep_worktree_changes("ses_invoices");
 }
 fn bot_on_devbox_setup(stand_in: &StandIn, state: &str) {
     let owner = mira_on_devbox(stand_in);
@@ -3798,7 +3952,10 @@ fn bot_on_devbox_setup(stand_in: &StandIn, state: &str) {
         }
         "failed" => owner.bots_readable(false),
         "away-none" => devbox_away(stand_in, false),
-        "waking-none" | "unwoken-none" => devbox_away(stand_in, true),
+        "waking-none" | "unwoken-none" => {
+            devbox_away(stand_in, true);
+            devbox_wakes(stand_in, state);
+        }
         _ => {}
     }
 }
@@ -3809,6 +3966,7 @@ fn bot_on_devbox_states(workspace: &mut Workspace, stand_in: &StandIn, slug: &st
     page.update(cx, |page, cx| page.show_tab(tab, cx));
     if matches!(state, "away" | "away-many" | "away-empty" | "asleep" | "waking" | "unwoken") {
         devbox_away(stand_in, !state.starts_with("away"));
+        devbox_wakes(stand_in, state);
         workspace.read_bots_at_once(cx);
         workspace.read_at_once(cx);
     }
@@ -4140,27 +4298,10 @@ fn r5065_cloud(slug: &str) -> kuvo::stand_in::cloud::Cloud {
     use serde_json::json;
     let standby = (json!({ "standby": { "words": "Standby · wakes automatically" } }),
         json!({ "reach": "away", "title": "Available", "reachTitles": { "away": "Available", "connecting": "Waking…" }, "detail": "Standby · wakes automatically", "atWork": [], "working": 0 }));
-    let ended = |line: &str, tone: &str, banner: &str, export: Option<serde_json::Value>| {
-        let line_words = export.as_ref().filter(|export| matches!(export["state"].as_str(), Some("exporting" | "verifying"))).and_then(|export| export["short"].as_str().map(str::to_owned)).unwrap_or_else(|| line.to_owned());
-        let short = line.strip_prefix("Ended · ").filter(|_| line_words == line);
-        let mut said = json!({ "exportUntil": "2026-12-18T09:00:00.000Z", "line": { "words": line_words, "tone": tone },
-            "banner": { "title": banner, "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
-        if let Some(short) = short { said["line"]["short"] = json!(short); }
-        if tone == "urgent" && export.is_none() { said["banner"]["heading"] = json!(line); }
-        if let Some(export) = export { said["export"] = export; }
-        (said, json!({ "reach": "away", "title": line_words, "reachTitles": { "away": line_words }, "atWork": [], "working": 0 }))
-    };
-    let twelve = "Plan ended — Sandbox deletes on 18 December 2026 (12 days left)";
     let (state, (said, row)) = match slug {
         "r5065-renewal-failed" => ("renewal_failed", (json!({}), json!({}))),
         "r5065-standby" | "r5065-standby-page" => ("ready", standby),
         "r5065-waking-row" => ("ready", (json!({}), json!({ "reach": "connecting", "title": "Waking…", "reachTitles": { "away": "Waking…", "connecting": "Waking…" }, "atWork": [], "working": 0 }))),
-        "r5065-ended" | "r5065-ended-page" | "r5065-ended-conversation" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, None)),
-        "r5065-exporting" | "r5065-exporting-row" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "exporting", "words": "Exporting… 1.4 / 4.2 GB", "short": "Exporting… 33%", "doneBytes": 1_400_000_000u64, "totalBytes": 4_200_000_000u64, "cancelLabel": "Cancel" })))),
-        "r5065-verifying" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "verifying", "words": "Verifying…", "short": "Verifying…", "doneBytes": 4_200_000_000u64, "totalBytes": 4_200_000_000u64, "cancelLabel": "Cancel" })))),
-        "r5065-saved" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "saved", "words": "✓ Saved (4.2 GB, verified)", "short": "Exported", "doneBytes": 4_200_000_000u64, "totalBytes": 4_200_000_000u64, "path": "/Users/sam/Downloads/Sandbox-export-2026-12-06.tar", "revealLabel": "Reveal in Finder" })))),
-        "r5065-export-failed" => ("ended", ended("Ended · 12 days to export", "quiet", twelve, Some(json!({ "state": "failed", "words": "Download failed", "short": "Export failed", "doneBytes": 900_000_000u64, "totalBytes": 4_200_000_000u64, "retryLabel": "Try Again" })))),
-        "r5065-deletes" | "r5065-deletes-page" => ("ended", ended("Deletes in 2 days", "urgent", "Plan ended — Sandbox deletes on 8 December 2026 (2 days left)", None)),
         _ => ("ready", (json!({ "granted": true, "grant": { "title": "Medium sandbox · Complimentary grant", "words": "Managed outside billing, no renewal or charge." } }), json!({}))),
     };
     Cloud::signed_in(vec![
@@ -4191,6 +4332,7 @@ fn r5065_conversation_of(workspace: &mut Workspace, session: &str, wake: Option<
         updating: false,
         back_at: None,
         standby: true,
+        missing: false,
     });
     conversation.wake = wake;
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
@@ -4207,6 +4349,33 @@ fn r5065_delayed(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Wor
 fn r5065_wake_failed(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     r5065_conversation(workspace, r5065_wake("retry", "Couldn’t wake Sandbox", Some("Try Again")), cx);
 }
+/// Beside a sleeping sandbox's conversation: the tab that's there as the panel opens.
+fn standby_panel_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.open_read_at_once("ses_invoices", window, cx);
+    workspace.panel().clone().update(cx, |panel, cx| panel.restore_tab(Kind::Terminal(0), cx));
+    workspace.toggle_panel(cx);
+}
+/// A terminal opened there while its conversation wakes it, and once that couldn't be done.
+fn standby_panel(workspace: &mut Workspace, stand_in: &StandIn, slug: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let owner = kuvo_box::BoxClient::new(stand_in.peer_box("key_devbox").expect("devbox"));
+    workspace.open_read_at_once("ses_invoices", window, cx);
+    let view = workspace.conversation().expect("the conversation").clone();
+    // (Read as it stood before it slept.)
+    stand_in.finish_wake("key_devbox");
+    let mut conversation = kuvo::conversation::read_now(&owner, "ses_invoices").expect("the conversation");
+    devbox_away(stand_in, true);
+    conversation.away = Some(kuvo_box::messages::Away {
+        computer: kuvo_box::messages::AwayComputer { id: "key_devbox".into(), name: "devbox".into() },
+        last_seen: None,
+        updating: false,
+        back_at: None,
+        standby: true,
+        missing: false,
+    });
+    conversation.wake = if slug.ends_with("-failed") { r5065_wake("retry", "Couldn’t wake devbox", Some("Try Again")) } else { r5065_wake("starting", "Waking devbox…", None) };
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+    workspace.show_panel(Kind::Terminal(0), cx);
+}
 /// Its Files and terminal tabs say it wakes as its conversation does.
 fn r5065_files_waking(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_panel(Kind::Files, cx);
@@ -4215,9 +4384,6 @@ fn r5065_files_waking(workspace: &mut Workspace, _: &mut Window, cx: &mut Contex
 fn r5065_terminal_wake_failed(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_panel(Kind::Terminal(0), cx);
     r5065_conversation_of(workspace, "ses_signup", r5065_wake("retry", "Couldn’t wake Sandbox", Some("Try Again")), cx);
-}
-fn r5065_ended_conversation(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
-    r5065_conversation(workspace, None, cx);
 }
 /// A rented sandbox's page.
 fn c2a_sandbox(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -8442,6 +8608,30 @@ fn main() -> anyhow::Result<()> {
                 });
             },
             "settings-a-unreached" => stand_in.forget_peers(),
+            _ if screen.slug.starts_with("standby-") => {
+                stand_in.share_setup_lists();
+                // (Its conversation was read here before it slept.)
+                kuvo::conversation::read_now(&kuvo_box::BoxClient::new(stand_in.clone()), "ses_invoices").expect("the conversation");
+                devbox_away(&stand_in, true);
+                stand_in.hold_wakes();
+            },
+            _ if screen.slug.starts_with("asleep-") => {
+                stand_in.share_setup_lists();
+                if screen.slug.starts_with("asleep-move-") {
+                    // (Its page is read here before it sleeps: `asleep_after`.)
+                    bot_on_devbox_setup(&stand_in, "asleep");
+                    let owner = stand_in.peer_box("key_devbox").expect("devbox");
+                    owner.set_move_scenario(MoveScenario::Ready);
+                    if screen.slug.starts_with("asleep-move-sessions") {
+                        owner.set_move_sessions(mira_sessions(if screen.slug.ends_with("-again") { "bot-move-sessions-staying" } else { "bot-move-sessions-on" }));
+                        owner.keep_move_sessions(mira_sessions("bot-move-sessions-on"));
+                    }
+                }
+                if !screen.slug.starts_with("asleep-move-") {
+                    devbox_away(&stand_in, true);
+                }
+                stand_in.hold_wakes();
+            },
             _ if screen.slug.starts_with("bot-move-") => {
                 stand_in.set_move_scenario(match screen.slug {
                     "bot-move-moving" | "bot-move-place-moving" | "bot-move-place-pinned-moving" => MoveScenario::Copying,
@@ -8450,6 +8640,9 @@ fn main() -> anyhow::Result<()> {
                     "bot-move-sides-confirm-5645" | "bot-move-sides-menu-5645" => MoveScenario::SideChats,
                     _ => MoveScenario::Ready,
                 });
+                if screen.slug.starts_with("bot-move-sessions-") {
+                    stand_in.set_move_sessions(mira_sessions(screen.slug));
+                }
                 if screen.slug.starts_with("bot-move-place-pinned") {
                     stand_in.change_bots(|bots| bots.pins = Some(vec!["bot_mira".into(), "bot_docs".into()]));
                 }
@@ -8716,6 +8909,10 @@ fn main() -> anyhow::Result<()> {
             // (Another computer's latest on its way, and those that are offline.)
             "insights-computers-updating" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersUpdating),
             "insights-computer-away" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersAway(1)),
+            // (A rented one that sleeps: all it used is here, or is from when it was last heard.)
+            "insights-asleep" => stand_in.set_insights(kuvo::stand_in::insights::Sample::Full),
+            "insights-asleep-late" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputerAsleep { heard: true }),
+            "insights-asleep-never" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputerAsleep { heard: false }),
             "insights-computers-away" | "insights-computers-away-narrow" => stand_in.set_insights(kuvo::stand_in::insights::Sample::ComputersAway(2)),
             "bot-chat-computer-away" | "bot-chat-computer-updating" | "bot-chat-computer-back" => {
                 stand_in.share_setup_lists();
@@ -9734,6 +9931,77 @@ fn main() -> anyhow::Result<()> {
                     cx.run_until_parked();
                 }
             }
+            if screen.slug.starts_with("bot-move-sessions-") && screen.slug != "bot-move-sessions-done" {
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| bot_move_sessions_states(workspace, &stand_in, screen.slug, window, cx));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+            }
+            if matches!(screen.slug, "standby-panel-waking" | "standby-panel-failed") {
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| standby_panel(workspace, &stand_in, screen.slug, window, cx));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                // (Its waiting words come after a moment, on the real clock.)
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
+            if screen.slug.starts_with("asleep-") {
+                if screen.slug.starts_with("asleep-move-") {
+                    cx.update_window(any, |root, window, cx| {
+                        root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| pick(workspace, Area::Bots, "elsewhere:bot_mira", window, cx));
+                    })?;
+                    cx.run_until_parked();
+                    cx.update_window(any, |root, _, cx| {
+                        root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_after(workspace, &stand_in, cx));
+                    })?;
+                    cx.run_until_parked();
+                }
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_asks(workspace, screen.slug, window, cx));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                if screen.slug.ends_with("-again") && screen.slug != "asleep-move-sessions-again" {
+                    devbox_knows_more(&stand_in);
+                }
+                if screen.slug == "asleep-move-sessions-idle" {
+                    cx.update_window(any, |root, _, cx| root.downcast::<Workspace>().expect("the workspace").read(cx).moves().clone().update(cx, |view, cx| view.tick_sessions(false, cx)))?;
+                }
+                if !screen.slug.ends_with("-idle") {
+                    cx.update_window(any, |root, window, cx| {
+                        root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_confirms(workspace, screen.slug, window, cx));
+                        window.refresh();
+                    })?;
+                }
+                cx.run_until_parked();
+                match screen.slug.rsplit('-').next() {
+                    Some("failed") => stand_in.fail_wake("key_devbox", "Couldn’t wake devbox."),
+                    Some("again") => stand_in.finish_wake("key_devbox"),
+                    _ => {}
+                }
+                cx.run_until_parked();
+                if screen.slug.starts_with("asleep-move-") && screen.slug.ends_with("-again") {
+                    cx.update_window(any, |root, _, cx| {
+                        root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| asleep_no_more(workspace, &stand_in, cx));
+                    })?;
+                    cx.run_until_parked();
+                }
+                if screen.slug == "asleep-move-failed" {
+                    cx.update_window(any, |root, _, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| {
+                        bell_listing(workspace, cx, vec![]);
+                        workspace.toggle_notifications(cx);
+                    }))?;
+                }
+                cx.advance_clock(std::time::Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
             if screen.slug.starts_with("bot-on-devbox-") {
                 cx.update_window(any, |root, window, cx| {
                     root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| bot_on_devbox_states(workspace, &stand_in, screen.slug, cx));
@@ -10533,7 +10801,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                         looked("blocked");
                         says("releaseCheckProblem", serde_json::json!("There isn’t room on this computer for the update."));
                     }
-                    "offline" => stand_in.peer_asleep("key_studio"),
+                    "offline" => stand_in.peer_box("key_studio").expect("studio-mini").set_down(true),
                     "asleep" => {
                         use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
                         let sandbox = Sandbox::new("Sandbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z")

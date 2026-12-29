@@ -1781,68 +1781,132 @@ struct CarriedWaiting {
     message: Prompt,
 }
 
+fn move_message_id(session: &str, turn: &str) -> String {
+    format!("msg_{}", &hex::encode(Sha256::digest(format!("move/{session}/{turn}")))[..32])
+}
+
+impl Queue {
+    fn move_message(&mut self, id: String, text: String, at: u64) {
+        let mut prompt = Prompt { id: id.clone(), text: text.clone(), ..Default::default() };
+        prompt.mark_person(false);
+        self.waiting.insert(0, Waiting {
+            id: id.clone(), text, at, prompt: Arc::new(prompt), ..Default::default()
+        });
+        // Without a rank, messages already in the agent's line precede
+        // everything kept here, including the work they were waiting for.
+        self.order.insert(0, id);
+    }
+
+    /// A recovered agent can have moved an item between the line and the
+    /// resident queue. Both owners use these same ranks on release.
+    fn rank_move(&mut self, waiting: &[String], cut: Option<String>) {
+        self.order = waiting.to_vec();
+        if let Some(id) = cut.filter(|id| self.contains(id)) {
+            self.order.retain(|other| *other != id);
+            self.order.insert(0, id);
+        }
+    }
+
+    /// Only edit the snapshot. If the move fails, a cut resumes locally
+    /// with its original instruction and a completed turn stays quiet.
+    fn going_on(&mut self, session: &str, next: crate::MoveNext<'_>) {
+        let cut = next.turns.and_then(|turns| turns[session].as_str()).map(|turn| move_message_id(session, turn));
+        let interrupted = self.waiting.iter().position(|row| Some(&row.id) == cut.as_ref());
+        if interrupted.is_none() && next.then.is_none() { return; }
+        let work = next.then.unwrap_or("Continue the work you were doing from where you stopped.");
+        let text = format!("First tell the user you’re now working on {}. Then go on with the job. {work}", next.destination);
+        let row = if let Some(index) = interrupted {
+            let row = &mut self.waiting[index];
+            Arc::make_mut(&mut row.prompt).text = text.clone();
+            row.text = text;
+            row
+        } else {
+            let id = move_message_id(session, next.movement);
+            if self.contains(&id) { return; }
+            self.move_message(id, text, next.at);
+            &mut self.waiting[0]
+        };
+        // This is Kuvo's instruction, never a new request from the person.
+        // A bot continuing its own job still owes them its answer.
+        if next.answers_you {
+            Arc::make_mut(&mut row.prompt).metadata = Some(json!({"kuvo":{"person":false,"answersYou":true}}));
+        }
+    }
+}
+
 /// Keep the continuation in the queue owned by the conversation. Cancellation
 /// releases it here, a switch releases it there. Its id is stable across retries.
-pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str) -> io::Result<()> {
+pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str, waiting: Option<&[String]>) -> io::Result<()> {
     let _guard = engine.turn(session).await;
-    let id = format!(
-        "msg_{}",
-        &hex::encode(Sha256::digest(format!("move/{session}/{turn}")))[..32]
-    );
-    let text = "Your turn was interrupted. Continue the work you were doing from where you stopped.".to_owned();
-    let mut prompt = Prompt {
-        id: id.clone(),
-        text: text.clone(),
-        delivery: Delivery::Queue,
-        files: Vec::new(),
-        send_now: false,
-        metadata: None,
-    };
-    prompt.mark_person(false);
-    engine
-        .queues
-        .put(session, move |state| {
-            // Keep the continuation under the existing hold. Only its owner can resume it.
-            if !state.contains(&id) {
-                let next = Waiting {
-                    id: id.clone(),
-                    text,
-                    at: disk::now(),
-                    prompt: Arc::new(prompt),
-                    ..Default::default()
-                };
-                state.waiting.insert(0, next);
-                if !state.order.is_empty() {
-                    state.order.insert(0, id);
-                }
-            }
-        })
-        .await
-        .map(drop)
+    let id = move_message_id(session, turn);
+    let waiting = waiting.map(<[String]>::to_vec);
+    engine.queues.put(session, move |state| {
+        if !state.contains(&id) {
+            state.move_message(id.clone(), "Your turn was interrupted. Continue the work you were doing from where you stopped.".into(), disk::now());
+        }
+        if let Some(waiting) = waiting { state.rank_move(&waiting, Some(id)); }
+    }).await.map(drop)
 }
 
 pub(crate) async fn pack_move(
     engine: &Engine,
     target: Target<'_>,
     sessions: &[String],
+    next: Option<crate::MoveNext<'_>>,
 ) -> Result<BTreeMap<String, Value>, MoveEngineError> {
     let mut packed = BTreeMap::new();
-    for session in sessions {
-        let state = engine
+    for (index, session) in sessions.iter().enumerate() {
+        let mut state = engine
             .queues
             .get(session)
             .await
             .map_err(MoveEngineError::UnreadableQueue)?;
-        let entries = inbox(engine, target, session).await?;
+        let mut entries = inbox(engine, target, session).await?;
         if entries.iter().any(|entry| entry.unconfirmed || entry.preparing || entry.send_now)
             || state.waiting.iter().any(|row| row.send_now)
         {
             return Err(MoveEngineError::WaitingQueue);
         }
-        if !state.is_paused() && !entries.is_empty() {
+        // Check ownership *before* adding any instruction to the snapshot.
+        // The reservation owns the idle line too. Keep the turn check
+        // for older journals. Ordinary steers still belong to the agent.
+        let reserved = next.and_then(|next| next.waiting).and_then(|lines| lines.get(session));
+        let owns_line = reserved.is_some() || state.in_turn() || next.is_some_and(|next| {
+            next.turns.is_some_and(|turns| turns[session].is_string())
+        });
+        if reserved.is_some() {
+            // The provider uses a steer to wake an idle agent. Once the
+            // move owns it, that result must queue behind the cut and
+            // the approved ranks, even when it arrived during the copy.
+            for entry in &mut entries {
+                if entry.is_routine() && entry.metadata().is_some_and(|m| m["kuvo"]["nativeCompletion"] == true) {
+                    entry.delivery = Delivery::Queue;
+                }
+            }
+        }
+        if !state.is_paused() && entries.iter().any(|entry| {
+            !owns_line || !entry.is_queued() || !entry.is_message()
+                || entry.handed_over || entry.taken || entry.edit_hold || entry.turn_wait.is_some()
+        }) {
             return Err(MoveEngineError::WaitingQueue);
         }
-        if !state.is_paused() && state.waiting.is_empty() {
+        if let Some(mut next) = next {
+            // The explicit job belongs only to the root. Each side or
+            // companion still gets its own cut and destination, if any.
+            if index != 0 {
+                next.then = None;
+                next.answers_you = false;
+            }
+            // Preserve the approved order across a runtime handover. The
+            // continuation, if present, always precedes these ranks.
+            if let Some(order) = reserved.filter(|order| !order.is_empty()) {
+                let cut = next.turns.and_then(|turns| turns[session].as_str())
+                    .map(|turn| move_message_id(session, turn));
+                state.rank_move(order, cut);
+            }
+            if !next.destination.is_empty() { state.going_on(session, next); }
+        }
+        if !state.is_paused() && state.waiting.is_empty() && entries.is_empty() {
             continue;
         }
         if state

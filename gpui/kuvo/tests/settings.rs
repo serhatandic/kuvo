@@ -842,7 +842,7 @@ fn a_computer_a_search_couldnt_ask_says_how_it_stands(cx: &mut TestAppContext) {
     assert_eq!(told(cx), vec!["Connecting to devbox…".to_owned()]);
     // Its plan ended: nothing is missing.
     let mut ended = kuvo::stand_in::cloud::Sandbox::new("devbox", "pro", "monthly", "ended", "2027-01-02T00:00:00.000Z")
-        .saying(json!({ "planOnly": true, "line": { "words": "Ended · 3 days to export", "tone": "quiet" } }), json!({ "reach": "away", "actions": [] }));
+        .saying(json!({ "planOnly": true, "line": { "words": "Plan ended · 3 days left", "tone": "quiet" } }), json!({ "reach": "away", "actions": [] }));
     ended.key = Some("key_devbox".into());
     stand_in.cloud(kuvo::stand_in::cloud::Cloud::signed_in(vec![ended], kuvo::stand_in::cloud::Licence::Included));
     assert_eq!(told(cx), Vec::<String>::new());
@@ -4311,17 +4311,21 @@ fn sleeping_sandbox_keeps_a_change_when_waking_fails(cx: &mut TestAppContext) {
     park(cx);
     let view = settings(&workspace, cx);
     let before = view.read_with(cx, |view, _| view.row_detail("row-fetches"));
+    home.refuse_wakes(Some("Couldn’t wake devbox."));
     click(cx, "row-fetches-switch");
     let pending = view.read_with(cx, |view, _| view.row_detail("row-fetches"));
     assert_ne!(pending, before);
-    cx.executor().advance_clock(std::time::Duration::from_secs(130));
+    assert_eq!(home.seen_at("POST", WAKE).len(), 1);
+    cx.executor().advance_clock(std::time::Duration::from_secs(600));
     park(cx);
+    assert_eq!(home.seen_at("POST", WAKE).len(), 1, "never again by itself");
     assert!(peer.seen_at("PATCH", "kuvo/settings/worktrees").is_empty());
     assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-fetches")), pending);
-    home.manage_refused("Couldn’t wake devbox");
     click(cx, "settings-stale-retry");
+    assert_eq!(home.seen_at("POST", WAKE).len(), 2);
     assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-fetches")), pending);
     assert!(peer.seen_at("PATCH", "kuvo/settings/worktrees").is_empty());
+    home.refuse_wakes(None);
     click(cx, "settings-stale-retry");
     assert_eq!(home.seen_at("POST", WAKE).len(), 3);
     sandbox_reach(&home, "connected");

@@ -670,16 +670,16 @@ async fn publish_round(
             })
         });
         let away = view.away(&peer.key);
-        if refresh.heartbeat && (stale || away) {
+        // A departing peer announces itself on return. Keep the old forced
+        // handshake for a new local connection or explicit Connect, including
+        // when both sides have a saved unreachable observation.
+        if away && (!forced || view.reach.departed(&peer_id) && !refresh.reach.contains(&peer.key)) {
+            continue;
+        }
+        if refresh.heartbeat && stale && !away {
             let _ = relay
                 .mail(host.clone(), envelope(json!({"at": now, "ask": "agents"})))
                 .await;
-        }
-        // While the relay says the peer is away, probe with just the request above.
-        // Explicit connect/wake still announces us. Its first authenticated mail
-        // clears away and forces a complete refresh, including edits made meanwhile.
-        if away && !forced {
-            continue;
         }
         // COMPAT(2027-06-25): 0.8.0-beta.103 and earlier read only a whole announcement.
         // Goes when all supported peers and rollback releases name it.

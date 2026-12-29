@@ -96,6 +96,8 @@ pub struct MarketplaceComputer {
     pub here: bool,
     pub available: bool,
     pub present: bool,
+    /// Direct changes can wake it. Reads still require ordinary availability.
+    pub standby: bool,
     pub supports_skill_removal: bool,
     pub supports_integrations: bool,
     pub supports_vault_key: bool,
@@ -148,7 +150,7 @@ pub struct StandalonePeers;
 
 impl MarketplacePeers for StandalonePeers {
     fn computers(&self, here_name: &str) -> Vec<MarketplaceComputer> {
-        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, present: true, supports_skill_removal: true, supports_integrations: true, supports_vault_key: true, supports_fleet: true, supports_remote_sign_in: true, supports_app_snapshot: true, supports_token_copy: true, supports_switch: true }]
+        vec![MarketplaceComputer { key: "here".into(), name: here_name.into(), here: true, available: true, present: true, standby: false, supports_skill_removal: true, supports_integrations: true, supports_vault_key: true, supports_fleet: true, supports_remote_sign_in: true, supports_app_snapshot: true, supports_token_copy: true, supports_switch: true }]
     }
     fn peer_bots(&self) -> HashMap<String, Vec<AgentBotRef>> { HashMap::new() }
     fn forward<'a>(&'a self, _: &'a str, _: PeerAct) -> PeerActFuture<'a> {
@@ -1047,8 +1049,8 @@ impl MarketplaceService {
             if matches!(item, "remove-skill-everywhere" | "restore-skill") && !p.supports_skill_removal {
                 return no(409, &format!("{}, your main computer, needs a newer version of Kuvo to remove or restore skills for all your computers. Try again after Kuvo updates automatically.", p.name));
             }
-            if !p.present { return no(409, &format!("{}, your main computer, isn’t answering, so nothing was changed. Try again once it’s back.", p.name)); }
-            if !p.available { return no(409, &format!("{}, your main computer, needs a newer version of Kuvo for Marketplace changes. Try again after Kuvo updates automatically.", p.name)); }
+            if !p.present && !p.standby { return no(409, &format!("{}, your main computer, isn’t answering, so nothing was changed. Try again once it’s back.", p.name)); }
+            if !p.available && !p.standby { return no(409, &format!("{}, your main computer, needs a newer version of Kuvo for Marketplace changes. Try again after Kuvo updates automatically.", p.name)); }
             let removal = (item == "remove-app").then(|| str_at(&body, "id").to_owned());
             let mut body = body;
             let github = body["skill"]["origin"] == "github" || item == "restore-skill";

@@ -76,9 +76,10 @@ pub enum Entry {
     /// the next change stands right after it.
     Changed { key: String, record: Box<kuvo_box::asks::ProposalRecord>, joined: bool, ends_turn: bool, at: f64 },
     /// How a turn ended, at its end, where its box words it (stopped, or failed): its `line`, in
-    /// the box's words, and whether it's said as a failure (`danger`). A finished turn shows
+    /// the box's words, and whether it's said as a failure (`danger`); nothing to see where the
+    /// message it stopped in has `said` why already. A finished turn shows
     /// nothing there (the user, 11-17: no "Worked for" line).
-    TurnEnd { id: String, line: String, detail: Option<String>, danger: bool, actions: Vec<kuvo_box::messages::StopAction>, at: f64 },
+    TurnEnd { id: String, line: String, detail: Option<String>, danger: bool, actions: Vec<kuvo_box::messages::StopAction>, at: f64, said: bool },
     /// A turn that ended at its agent's usage limit, as its box words it (#5631): its title, the
     /// account, how it goes on (`detail`: while its conversation is held, as its queue says it, if
     /// it's the newest, `live`; else once it went on, `past`), and the agent's own words of it,
@@ -564,7 +565,10 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
             }
             Message::Idle { id, end, .. } => {
                 summarizing = None;
-                end.as_ref().and_then(|end| end.line.clone().map(|line| Entry::TurnEnd { id: id.clone(), line, detail: end.detail.clone(), actions: end.actions.clone(), danger: end.tone.as_deref() == Some("danger"), at }))
+                end.as_ref().and_then(|end| end.line.clone().map(|line| {
+                    let danger = end.tone.as_deref() == Some("danger");
+                    Entry::TurnEnd { id: id.clone(), line, detail: end.detail.clone(), actions: end.actions.clone(), danger, at, said: danger && end.actions.is_empty() && said_why(&rows) }
+                }))
             }
             _ => None,
         };
@@ -731,6 +735,13 @@ impl Turn {
 fn says_why(idle: &Message) -> bool {
     let Message::Idle { end: Some(end), .. } = idle else { return false };
     end.limit.is_some() || end.line.is_some() && end.tone.as_deref() != Some("danger")
+}
+
+/// Whether the turn that ends after `rows` has said why it stopped, in the message it stopped in.
+fn said_why(rows: &[Entry]) -> bool {
+    rows.iter().rev()
+        .take_while(|row| !matches!(row, Entry::Group { .. } | Entry::TurnEnd { .. } | Entry::Limit { .. }) && !matches!(row, Entry::Message(message) if matches!(&**message, Message::User(_))))
+        .any(|row| matches!(row, Entry::Words { error: true, step, .. } if step.stopped().is_some()))
 }
 
 /// The last tool step of `items`, where it didn't work: its agent said and did nothing after it.
@@ -1118,9 +1129,11 @@ pub fn render(
             from_agents(key, &sent_letters(step, *part), step.time.created, open, toggle, around, &sel, looks, cx)
         }
         Entry::TurnEnd { actions, .. } if !actions.is_empty() => own,
-        Entry::TurnEnd { .. } if bot.is_some_and(|row| row.said) => div().into_any_element(),
-        Entry::TurnEnd { id, line, danger: true, .. } if bot.is_some() => Notice::inline(SharedString::from(format!("ended-{id}")), Tone::Error, line.clone()).into_any_element(),
-        Entry::TurnEnd { line, danger, .. } => turn_end(line, *danger, bot.is_none(), cx),
+        Entry::TurnEnd { said: true, .. } => div().into_any_element(),
+        Entry::TurnEnd { id, line, danger: true, .. } => Notice::inline(SharedString::from(format!("ended-{id}")), Tone::Error, line.clone())
+            .selectable(Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), &[NOTICE])).into_any_element(),
+        Entry::TurnEnd { line, .. } if bot.is_some() => bot_turn_end(line.clone(), cx),
+        Entry::TurnEnd { line, .. } => quiet_line(line.clone(), cx),
         Entry::Limit { id, title, account, detail, words, .. } => limit_row(id, title, account.as_deref(), detail.as_deref(), words.as_deref(), open, toggle, cx),
         Entry::Group { key, chat } => {
             let now = (around.group_chat)(&chat.group_chat, cx);
@@ -1159,7 +1172,8 @@ pub fn render(
         }
     };
     let gap = match entry {
-        _ if bot.is_some_and(|row| row.said || wordless(entry)) => px(0.),
+        Entry::TurnEnd { said: true, .. } => px(0.),
+        _ if bot.is_some() && wordless(entry) => px(0.),
         Entry::Group { .. } if bot.is_some_and(|row| row.listed) => px(0.),
         _ if bot.is_some_and(|row| row.next == Next::Message) => space::S6,
         _ if bot.is_some_and(|row| row.next == Next::Its) => PARAGRAPHS,
@@ -1313,8 +1327,6 @@ pub struct BotRow {
     pub next: Next,
     /// A group chat's line, with another right under it.
     pub listed: bool,
-    /// Its turn's end, which the message has said more of already (why its agent stopped).
-    pub said: bool,
     /// The last visible row of this message, including any pictures or cards.
     pub end: Option<usize>,
     /// Only on that last row.
@@ -1364,16 +1376,15 @@ pub fn bot_rows(rows: &[Entry], there: impl Fn(usize) -> bool, unread: impl Fn(&
         Entry::Words { .. } => !wordless(&rows[ix]),
         Entry::Steps { ended_on, .. } => ended_on.is_some() || there(ix),
         Entry::Proposed { .. } => there(ix),
+        Entry::TurnEnd { said, .. } => !said,
         _ => true,
     };
     let close = |stands: &mut Vec<BotRow>, turn: &mut Vec<usize>, running: bool| {
         let turn = std::mem::take(turn);
-        for (n, &ix) in turn.iter().enumerate() {
+        for &ix in &turn {
             stands[ix].inset = true;
-            stands[ix].said = matches!(&rows[ix], Entry::TurnEnd { danger: true, actions, .. } if actions.is_empty())
-                && turn[..n].iter().any(|&before| matches!(&rows[before], Entry::Words { error: true, step, .. } if step.stopped().is_some()));
         }
-        let seen: Vec<usize> = turn.iter().copied().filter(|&ix| shows(ix) && !stands[ix].said).collect();
+        let seen: Vec<usize> = turn.iter().copied().filter(|&ix| shows(ix)).collect();
         let mut starts = Vec::new();
         for (n, &ix) in seen.iter().enumerate() {
             // (Not where a summary, or something of yours, stands between them.)
@@ -1450,7 +1461,6 @@ pub fn bot_rows(rows: &[Entry], there: impl Fn(usize) -> bool, unread: impl Fn(&
     close(&mut stands, &mut turn, false);
     let mut under: Option<usize> = None;
     for ix in (0..rows.len()).rev().filter(|&ix| shows(ix)) {
-        if stands[ix].said { continue; }
         if stands[ix].inset && under.is_some_and(|under| stands[under].first) {
             stands[ix].next = Next::Message;
         } else if stands[ix].footer.is_some() && matches!(rows[ix], Entry::Words { .. }) {
@@ -1617,6 +1627,7 @@ pub fn units(entry: &Entry, open: &HashSet<Fold>, items: Option<&Items>) -> Vec<
     match entry {
         Entry::Outgoing { failed: Some(why), .. } => result.extend(Notice::units(&[NOTICE], "Not sent", why)),
         Entry::Words { step, error: true, .. } => stopped_units(step, &mut result),
+        Entry::TurnEnd { line, danger: true, said: false, actions, .. } if actions.is_empty() => result.extend(Notice::units(&[NOTICE], line, "")),
         _ => {}
     }
     result
@@ -3552,10 +3563,10 @@ fn limit_row(id: &str, title: &str, account: Option<&str>, detail: Option<&str>,
         .into_any_element()
 }
 
-fn turn_end(line: &str, danger: bool, centred: bool, cx: &App) -> AnyElement {
-    let c = &cx.theme().colors;
-    let color = if danger { c.danger } else { c.text_faint };
-    div().flex().when(centred, |d| d.justify_center()).when(!centred, |d| d.h(TextRole::Reading.line_height()).items_center()).text_ui(TypeSize::Caption).text_color(color).child(line.to_owned()).into_any_element()
+/// How a bot's turn ended, where nothing went wrong: under its words, as tall as a line of them.
+fn bot_turn_end(line: String, cx: &App) -> AnyElement {
+    div().w_full().min_w_0().min_h(TextRole::Reading.line_height()).flex().items_center().text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_faint)
+        .child(div().min_w_0().max_w_full().child(line)).into_any_element()
 }
 
 /// What you answered, under what you were asked, with the way to change it.
@@ -3836,8 +3847,7 @@ mod tests {
             conversation.catch_up(serde_json::from_value(json!([end, failed])).unwrap(), None, &[], Some(false));
             let (rows, _) = bot_entries(conversation);
             let stands = bot_rows(&rows, |_| false, |_| false);
-            let end = rows.iter().position(|row| row.key() == "end").unwrap();
-            assert_eq!(stands[end].said, said, "{error}");
+            assert_eq!(rows.iter().any(|row| matches!(row, Entry::TurnEnd { said: true, .. })), said, "{error}");
             assert_eq!(faces(&rows, &stands).0.len(), 1);
         }
     }
@@ -4050,9 +4060,9 @@ mod tests {
         ]), false, None));
         let ends: Vec<&Entry> = rows.iter().filter(|row| matches!(row, Entry::TurnEnd { .. })).collect();
         assert_eq!(ends, [
-            &Entry::TurnEnd { actions: vec![], detail: None, id: "i1".into(), line: "Halted by you".into(), danger: false, at: 2. },
-            &Entry::TurnEnd { actions: vec![], detail: None, id: "i2".into(), line: "It broke".into(), danger: true, at: 4. },
-            &Entry::TurnEnd { actions: vec![], detail: None, id: "i4".into(), line: "The turn didn’t finish".into(), danger: true, at: 7. },
+            &Entry::TurnEnd { actions: vec![], detail: None, id: "i1".into(), line: "Halted by you".into(), danger: false, at: 2., said: false },
+            &Entry::TurnEnd { actions: vec![], detail: None, id: "i2".into(), line: "It broke".into(), danger: true, at: 4., said: false },
+            &Entry::TurnEnd { actions: vec![], detail: None, id: "i4".into(), line: "The turn didn’t finish".into(), danger: true, at: 7., said: false },
         ]);
         let mut running = conversation(json!([{ "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Go" }]), true, None);
         running.working_title = Some("Busy".into());

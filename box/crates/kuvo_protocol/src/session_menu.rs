@@ -12,6 +12,19 @@ pub struct Standing {
     pub can_move: bool,
 }
 
+pub const UNDO: &str = "This can’t be undone.";
+
+pub fn delete_title(title: &str) -> String {
+    let name = if title.is_empty() { "New Session" } else { title };
+    format!("Delete “{name}”?")
+}
+
+/// The owner may add consequences to this question, including files it would
+/// delete. A preview from a list can never authorize that deletion.
+pub fn delete_question(title: &str) -> Value {
+    json!({"title": delete_title(title), "label": "Delete", "message": UNDO})
+}
+
 /// Its actions, in order, Delete last with `confirm` (its question, in the box's words).
 pub fn actions(standing: Standing, confirm: Value) -> Vec<Value> {
     let mut menu = Vec::new();

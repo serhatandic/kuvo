@@ -16,12 +16,41 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   // Actions nobody gets an answer to.
   const unheard = new Set();
   const calls = [];
-  let wakes = 0;
+  let wakes = 0, acceptWakes = false;
+  const wakeTimes = [], held = new Map(), holdReceipts = [];
+  let holds = 0, starts = 0, wakeRequests = 0, receiptRequests = 0, dropAck = false;
+  let receipts = true;
+  const acks = [];
+  const waking = new Map();
+  function broker({ setup, recipient }) {
+    const key = setup + ":" + recipient;
+    const prior = waking.get(key);
+    if (prior?.until > now()) return prior.wake;
+    wakes++;
+    if (acceptWakes) starts++;
+    wakeTimes.push(Date.now());
+    const wake = acceptWakes ? "accepted" : "refused";
+    waking.set(key, { until: now() + 10000, wake });
+    return wake;
+  }
   const removals = new Map();
   let keepsRemovals = true, losesDone = false;
   return {
     calls, unheard,
     get wakes() { return wakes; },
+    wakeTimes, holdReceipts,
+    get starts() { return starts; },
+    get wakeRequests() { return wakeRequests; },
+    // Jump past the ten-second broker coalescing window without changing the lease clock.
+    nextWakeWindow() { waking.clear(); },
+    get receiptRequests() { return receiptRequests; },
+    expireHolds() { for (const row of held.values()) row.expires = now(); },
+    withoutReceipts() { receipts = false; },
+    loseFirstAck() { dropAck = true; },
+    acks,
+    get taken() { return [...held.values()].filter(row => !row.payload).length; },
+    get holds() { return holds; },
+    set acceptWakes(value) { acceptWakes = value; },
     /** What's left for removed computers, by setup and computer: `{ sign, operation, note, done, completed }`. */
     removals,
     /** From here on as a relay from before it kept any. */
@@ -44,7 +73,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         fs.writeFileSync(path.join(home, "run/test-setup-clock.json"), JSON.stringify({ offset }));
       }
     },
-    restart() { graceUntil = now() + 120_000; },
+    restart() { waking.clear(); graceUntil = now() + 120_000; },
     disconnect(computer) {
       offline.add(computer);
       return () => offline.delete(computer);
@@ -53,8 +82,69 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
       if (request.url === "/custody") {
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
-        const { data } = JSON.parse(Buffer.concat(chunks));
-        if (JSON.parse(Buffer.from(data, "base64url")).action === "wake") wakes++;
+        const { data, json } = JSON.parse(Buffer.concat(chunks));
+        const call = JSON.parse(json ?? Buffer.from(data, "base64url"));
+        const answer = value => response.writeHead(200).end(JSON.stringify(value));
+        for (const [key, row] of held) if (row.expires <= now()) held.delete(key);
+        const key = sender => [call.setup, sender, call.id].join(":");
+        if (call.action === "hold") {
+          holds++;
+          const prior = held.get(key(call.computer));
+          if (prior && prior.recipient !== call.recipient) return response.writeHead(409).end();
+          // A refusal still leaves the payload in custody. Duplicate holds never ask again.
+          if (!prior) {
+            const batch = [...held.values()].filter(row => row.setup === call.setup && row.sender === call.computer
+              && row.recipient === call.recipient && row.payload);
+            const expires = Math.min(now() + 300000, ...batch.map(row => row.expires));
+            const wake = call.wake === false ? "unavailable" : broker(call);
+            held.set(key(call.computer), { ...call, sender: call.computer, expires, wake });
+          }
+          const { expires, wake } = held.get(key(call.computer));
+          holdReceipts.push({ key: key(call.computer), expires, duplicate: !!prior });
+          return response.writeHead(prior ? 200 : 201).end(JSON.stringify({ held: true, expires, ...(receipts && { wake }) }));
+        }
+        if (call.action === "take") {
+          const messages = [...held.values()].filter(m => m.setup === call.setup && m.recipient === call.computer && m.payload)
+            .map(({ sender, id, payload, expires }) => ({ sender, id, payload, expires }));
+          if ("head" in call) {
+            messages.splice(1);
+            const m = messages[0];
+            if (m && m.sender === call.head?.sender && m.id === call.head.id && m.expires === call.head.expires) delete m.payload;
+          }
+          return answer({ messages });
+        }
+        if (call.action === "receipt") {
+          receiptRequests++;
+          if (!receipts) return response.writeHead(400).end("{}");
+          const row = held.get(key(call.computer));
+          if (row?.recipient !== call.recipient) return answer({ state: "missing" });
+          if (row.payload) return answer({ state: "held", expires: row.expires });
+          return answer({ state: "taken", receipt: row.receipt });
+        }
+        if (call.action === "ack") {
+          acks.push(call.receipt);
+          if (dropAck) {
+            dropAck = false;
+            return response.destroy();
+          }
+          const row = held.get(key(call.sender));
+          if (row?.recipient === call.computer && row.payload) {
+            if (receipts && call.receipt) {
+              const bytes = Buffer.from(call.receipt, "base64url");
+              if (bytes.length < 53 || bytes.length > 4096 || bytes[0] !== 5 || bytes.readUInt32BE(1) !== 0)
+                return response.writeHead(400).end();
+              row.receipt = call.receipt;
+              row.expires = now() + 86400000;
+            }
+            delete row.payload;
+          }
+          return answer({ acknowledged: true });
+        }
+        if (call.action === "wake") {
+          wakeRequests++;
+          if (broker(call) === "accepted") return response.writeHead(202).end(JSON.stringify({ accepted: true }));
+          return response.writeHead(503).end();
+        }
         return response.writeHead(404).end();
       }
       if (request.url !== "/setup-lease") return response.writeHead(404).end();

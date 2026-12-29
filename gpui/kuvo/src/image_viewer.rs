@@ -55,6 +55,9 @@ pub struct ViewerItem {
     pub read: Read,
     /// Optional background loader invoked when `read` is [`Read::Reading`] or retried.
     pub loader: Option<Arc<dyn Fn() -> Read + Send + Sync>>,
+    /// The computer it's read from, woken for the one looked at where it sleeps (none: it's kept
+    /// here). Those beside it wait until it's up.
+    pub wakes: Option<kuvo_box::BoxClient>,
 }
 
 impl ViewerItem {
@@ -218,7 +221,7 @@ impl ImageViewer {
             pan: None,
         });
         window.focus(&self.focus, cx);
-        self.ensure_loaded(active, cx);
+        self.ensure_loaded(active, true, cx);
         self.prefetch_filmstrip(cx);
         cx.notify();
     }
@@ -265,7 +268,7 @@ impl ImageViewer {
             session.save_error = None;
             (session.on_change.clone(), session.items[index].id.clone())
         };
-        self.ensure_loaded(index, cx);
+        self.ensure_loaded(index, true, cx);
         self.prefetch_filmstrip(cx);
         if let Some(on_change) = on_change {
             on_change(Some(&active_id), window, cx);
@@ -282,12 +285,12 @@ impl ImageViewer {
         if session.items.get(index).is_some_and(|item| item.loader.is_some()) {
             session.items[index].read = Read::Reading;
             session.loading.remove(&index);
-            self.ensure_loaded(index, cx);
+            self.ensure_loaded(index, true, cx);
             cx.notify();
         }
     }
 
-    fn ensure_loaded(&mut self, index: usize, cx: &mut Context<Self>) {
+    fn ensure_loaded(&mut self, index: usize, looked_at: bool, cx: &mut Context<Self>) {
         let Some(session) = &mut self.session else {
             return;
         };
@@ -299,6 +302,14 @@ impl ImageViewer {
         }
         let Some(loader) = item.loader.clone() else {
             return;
+        };
+        let wakes = item.wakes.clone().filter(|client| client.asleep());
+        if wakes.is_some() && !looked_at {
+            return;
+        }
+        let loader = move || match wakes.map(|client| client.up()) {
+            Some(Err(error)) => Read::Failed { why: error.to_string(), again: true },
+            _ => loader(),
         };
         if !self.live {
             let result = loader();
@@ -344,7 +355,7 @@ impl ImageViewer {
             filmstrip_range(session.active, session.items.len())
         };
         for index in range {
-            self.ensure_loaded(index, cx);
+            self.ensure_loaded(index, false, cx);
         }
     }
 

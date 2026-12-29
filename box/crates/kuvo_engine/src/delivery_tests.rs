@@ -590,6 +590,7 @@ enum Answers {
     /// It went, and the answer was lost: it may be there.
     Lost,
     Custody,
+    ExpiredOnceLet,
     /// No answer yet: the try stays out.
     Never,
     /// It took it.
@@ -683,12 +684,12 @@ impl crate::SessionOwnership for Answering {
             }
         })))
     }
-    fn hold(&self, _: crate::ComputerKey, request: crate::OwnedRequest) -> crate::PeerReply<'_> {
+    fn hold(&self, _: crate::ComputerKey, request: crate::OwnedRequest, _: Option<tokio::time::Instant>) -> crate::PeerReply<'_> {
         let crate::OwnerAction::Deliver { message } = &request.action else { panic!("not a held message") };
         let id = message["draft"]["id"].as_str().unwrap_or_default().to_owned();
         self.held.lock().unwrap().push(id);
         self.change.notify_one();
-        Box::pin(async { Err(crate::Unanswered::Custody) })
+        Box::pin(async { Err(crate::Unanswered::Custody(tokio::time::Instant::now() + Duration::from_secs(5))) })
     }
     fn request(&self, _: crate::ComputerKey, request: crate::OwnedRequest, _: Duration) -> crate::PeerReply<'_> {
         let crate::OwnerAction::Deliver { message } = &request.action else { panic!("not a held message") };
@@ -720,7 +721,11 @@ impl crate::SessionOwnership for Answering {
                     status: 409,
                     body: json!({ "message": "This record is held while its owner changes." }),
                 }),
-                Answers::Custody => Err(crate::Unanswered::Custody),
+                Answers::ExpiredOnceLet => {
+                    self.gate.notified().await;
+                    Err(crate::Unanswered::Custody(tokio::time::Instant::now()))
+                }
+                Answers::Custody => Err(crate::Unanswered::Custody(tokio::time::Instant::now() + Duration::from_secs(5))),
                 Answers::Refuses => Ok(crate::OwnedReply {
                     status: 200,
                     body: json!({ "answer": { "error": "Not taken.", "restore": { "text": "Back" } } }),
@@ -1271,6 +1276,29 @@ async fn a_sleeping_computers_held_messages_all_reach_custody_in_order() {
         let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
         assert_eq!(receipt["status"], "pending");
     }
+}
+
+#[tokio::test]
+async fn expiry_during_the_head_check_never_renews_a_follower_alone() {
+    let other = Answering::new(&[Answers::Custody]);
+    let (_home, dispatcher) = held_for(other.clone());
+    hold(&dispatcher, "msg_head", "First").await;
+    until_asked(&other, 1).await;
+    hold(&dispatcher, "msg_next", "Second").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while other.held.lock().unwrap().is_empty() {
+            other.change.notified().await;
+        }
+    }).await.unwrap();
+    other.held.lock().unwrap().clear();
+    *other.answers.lock().unwrap() = [Answers::ExpiredOnceLet, Answers::Takes].into();
+    let before = other.asked().len();
+    other.computers_changed();
+    until_asked(&other, before + 1).await;
+    other.gate.notify_one();
+    until_asked(&other, before + 3).await;
+    assert!(other.held.lock().unwrap().is_empty(), "the second message went ahead of the expired first one");
+    assert_eq!(&other.asked()[before..], ["msg_head", "msg_head", "msg_next"]);
 }
 
 /// A message held in custody for a sleeping computer, which refused it once awake: the refusal

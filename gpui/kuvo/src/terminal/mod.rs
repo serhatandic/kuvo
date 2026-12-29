@@ -49,6 +49,8 @@ const SCROLLBACK: usize = 10_000;
 /// Where a terminal stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalState {
+    /// Nothing was asked of its computer yet, which sleeps.
+    NotStarted,
     /// Its shell is being made, and its socket opened.
     Starting,
     Running,
@@ -116,6 +118,8 @@ pub struct TerminalView {
     state: TerminalState,
     /// It ran: an end is "This terminal ended", not "couldn't start".
     started: bool,
+    /// Its computer came back while its shell was being made: one that fails is made once more.
+    again: bool,
     title: SharedString,
     focus: FocusHandle,
     shown: bool,
@@ -142,15 +146,24 @@ impl TerminalView {
     /// shell made at once. `live`: off the window's thread, as the app runs; otherwise each request
     /// is answered at once (tests and shots, against the stand-in), and nothing waits on a clock.
     pub fn new(client: BoxClient, live: bool, directory: Option<String>, cx: &mut Context<Self>) -> TerminalView {
+        let mut view = Self::not_started(client, live, directory, cx);
+        view.start(cx);
+        view
+    }
+
+    /// One whose computer isn't asked for a shell yet: a tab from last time, or on a computer that
+    /// sleeps. It's made as it shows once that's up; its panel wakes it for what the user opens.
+    pub fn not_started(client: BoxClient, live: bool, directory: Option<String>, cx: &mut Context<Self>) -> TerminalView {
         let asked = Asked::default();
         let config = Config { osc52: alacritty_terminal::term::Osc52::OnlyCopy, scrolling_history: SCROLLBACK, ..Config::default() };
         let term = Term::new(config, &Cells { rows: 24, cols: 80 }, asked.clone());
-        let mut view = TerminalView {
+        TerminalView {
             client,
             live,
             directory,
-            state: TerminalState::Starting,
+            state: TerminalState::NotStarted,
             started: false,
+            again: false,
             title: "Terminal".into(),
             focus: cx.focus_handle(),
             shown: true,
@@ -165,9 +178,7 @@ impl TerminalView {
             selecting: false,
             scrolled: 0.,
             _reader: None,
-        };
-        view.start(cx);
-        view
+        }
     }
 
     /// Whether it's on screen: hidden, it keeps its shell and reads what it prints, only not drawn.
@@ -176,6 +187,14 @@ impl TerminalView {
             self.shown = on_screen;
             cx.notify();
         }
+        if on_screen && self.state == TerminalState::NotStarted && !self.client.asleep() {
+            self.start(cx);
+        }
+    }
+
+    /// Whether it has something to show: a shell that ran, or runs.
+    pub(crate) fn has_run(&self) -> bool {
+        self.started
     }
 
     /// Its tab's name: the shell's, as the engine says what runs in it ("zsh"); "Terminal" until
@@ -219,6 +238,7 @@ impl TerminalView {
                 self.tell_size(cx);
                 self.read(connection, cx);
             }
+            Err(_) if std::mem::take(&mut self.again) => self.start(cx),
             Err(PtyError::NotHereYet(why)) => self.state = TerminalState::Unavailable(why),
             Err(PtyError::Failed(why)) => self.state = TerminalState::Ended(why),
         }
@@ -479,10 +499,15 @@ impl TerminalView {
         cx.emit(TerminalEvent::Restart);
     }
 
-    /// Its shell made again where it never started (its computer is back: woken, #5065).
-    pub fn start_if_never_started(&mut self, cx: &mut Context<Self>) {
-        if !self.started && matches!(self.state, TerminalState::Unavailable(_) | TerminalState::Ended(_)) {
-            self.try_again(cx);
+    /// Its shell made again where it never started (its computer is back: woken, #5065). `up`: its
+    /// box says so; otherwise one that sleeps again is left alone.
+    pub fn start_if_never_started(&mut self, up: bool, cx: &mut Context<Self>) {
+        if self.started || !up && self.client.asleep() {
+            return;
+        }
+        match self.state {
+            TerminalState::Starting => self.again = true,
+            _ => self.try_again(cx),
         }
     }
 
@@ -564,7 +589,9 @@ impl Render for TerminalView {
             return root;
         }
         match self.state.clone() {
-            TerminalState::Starting => root.child(kuvo_ui::small::LoadingLabel::new("terminal-starting", "Starting…").fill()),
+            // (Its panel says so, with the way to wake it.)
+            TerminalState::NotStarted => root,
+            TerminalState::Starting => root.child(kuvo_ui::small::LoadingLabel::new("terminal-starting", crate::waking::words(&self.client).unwrap_or_else(|| "Starting…".into())).fill()),
             TerminalState::Unavailable(why) => root.child(kuvo_ui::CouldntLoad::new("terminal-unavailable", "No Terminal Here Yet").then(why).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).quiet()),
             TerminalState::Ended(why) if !self.started => root.child(kuvo_ui::CouldntLoad::new("terminal-failed", "The Terminal Couldn’t Start").then(why).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).quiet()),
             state => {
