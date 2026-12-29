@@ -41,12 +41,28 @@ async function requireLocalCodes({ file, typescript }) {
 
 // The local setup port is compiled only into debug builds, even after stripping.
 // Check before the scenario starts any computer with a stand-in agent.
-export async function previousDebugBox(file) {
+export async function previousDebugBox(file, variable = "KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN") {
+  assert.ok(file, `Supply a debug build in ${variable}.`);
   const previous = boxBinary(file);
   assert.notEqual(previous.file, boxBinary().file, "The previous debug build must be different from the box under test.");
   assert.equal(await setupCodeSupport(previous.file), "debug",
-    "Set KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN to a debug build of the previous release for this system.");
+    `Set ${variable} to a debug build of that release for this system.`);
   return previous;
+}
+
+// A compatibility boundary stays on its named release when the lead moves on.
+// Inspect debug support only in selected tests, never during test discovery.
+export function namedBeta(variable, { debug = false } = {}) {
+  const file = process.env[variable];
+  const skip = `Supply the named ${debug ? "debug build" : "release executable"} in ${variable}.`;
+  try {
+    if (!file || !fs.statSync(file).isFile()) return { skip };
+    fs.accessSync(file, fs.constants.X_OK);
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "EACCES") return { skip };
+    throw error;
+  }
+  return { skip: false, load: () => debug ? previousDebugBox(file, variable) : boxBinary(file) };
 }
 
 /**
