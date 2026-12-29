@@ -394,6 +394,9 @@ export class Rentals {
     const computer = publicKey(body.computerKey);
     const row = this.deps.db.get<Row>(`${SELECT} WHERE r.setup_id=? AND r.guest_key=? AND r.joined_at IS NOT NULL`, setup, computer);
     if (!row) throw new ApiError("not_found");
+    if (typeof body.held === "boolean") {
+      console.log(`${new Date(this.deps.clock.now()).toISOString()} ${row.id} ${body.held ? "held message" : "plain wake"}`);
+    }
     if (!this.paid(row)) throw new ApiError("subscription_ended");
     return this.requestWake(row.id);
   }

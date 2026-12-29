@@ -136,6 +136,14 @@ function signedBy(sign: string, domain: string, bytes: Buffer, signature: string
 
 export class SetupLeases {
   private readonly removals: Removals;
+  private readonly membership = new Set<(setup: string, member: string) => void>();
+
+  /** Retire the old membership after removal and before admitting its key again. */
+  onMembershipChange(listener: (setup: string, member: string) => void) {
+    this.membership.add(listener);
+    return () => this.membership.delete(listener);
+  }
+
   private readonly graceUntil: number;
   private readonly disk: Disk;
   // Routine renewals not on disk, the one renewed longest ago first.
@@ -253,7 +261,16 @@ export class SetupLeases {
     if (first) this.kept += 1;
     this.saving += 1;
     let published = false;
+    const changing = certain !== undefined && certain.roster !== updated.roster && this.membership.size > 0;
     try {
+      if (changing) {
+        // A prior process may have stopped after saving a removal but
+        // before clearing custody. Fail the grant if cleanup cannot finish.
+        for (const member of Object.keys(updated.roster)) {
+          if (certain.roster[member]) continue;
+          for (const notify of this.membership) notify(setup, member);
+        }
+      }
       await this.write(async () => {
         const file = join(this.folder, setup + '.json');
         await this.disk.stage(file + '.tmp', JSON.stringify(updated));
@@ -263,6 +280,15 @@ export class SetupLeases {
       this.inDoubt.delete(setup);
       this.renewals.delete(setup);
       if (first) this.warnIfHalfFull();
+      if (changing) {
+        for (const [member, sign] of Object.entries(certain.roster)) {
+          if (updated.roster[member] === sign) continue;
+          for (const notify of this.membership) {
+            try { notify(setup, member); }
+            catch { this.log('Could not clear custody for a removed member.'); }
+          }
+        }
+      }
     } catch (error) {
       if (!published && !doubted) {
         this.inDoubt.delete(setup);
