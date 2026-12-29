@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use gpui::{Background, Bounds, Hsla, PathBuilder, Pixels, Point, Window, point, px};
 
-use super::look::{Shape, body};
+use super::look::{Shape, body, edge};
 use super::motion::{DOT_PERIOD, Pose};
 use crate::theme::BotTone;
 
@@ -302,18 +302,60 @@ pub(super) fn draw_bot(
 ) {
     let size = f32::from(bounds.size.width);
     let paint = body(shape, color, tone, pose.color).opacity(pose.alpha);
+    let edge = edge(color, tone, pose.color).map(|edge| edge.opacity(pose.alpha));
     let placed = Placed::new(bounds, shape, pose);
     if let Some((background, halo)) = cutout.filter(|(_, h)| *h > 0.) {
         draw(&placed.ring(shape, halo), background);
     }
     for part in &placed.parts {
         let points: Vec<_> = part.form.outline(shape).iter().map(|&p| placed.map(part, p)).collect();
-        draw(&points, paint.opacity(part.opacity));
+        fill_body(&points, paint.opacity(part.opacity), edge.map(|edge| edge.opacity(part.opacity)), &mut draw);
     }
     eyes(shape, color, pose, size, |points, _| {
         let points: Vec<_> = points.into_iter().map(|p| placed.map(&placed.parts[0], p)).collect();
         draw(&points, tone.eye.opacity(pose.alpha));
     });
+}
+
+/// How wide a light body's edge is all round in points, and how much more it is underneath, in parts of
+/// the body's size: lit from above, whichever way it leans.
+const EDGE: f32 = 0.8;
+const SHADE: [f32; 2] = [0.009, 0.026];
+
+/// Fills a body, with the shade along its edge where it has one.
+pub(super) fn fill_body(points: &[Point<Pixels>], paint: Hsla, edge: Option<Hsla>, draw: &mut impl FnMut(&[Point<Pixels>], Hsla)) {
+    let Some(edge) = edge else { return draw(points, paint) };
+    draw(points, edge);
+    // (Half of the shade between them, so it turns instead of ending in a line.)
+    draw(&lit(points, SHADE[0]), Hsla { a: 1., ..edge }.blend(Hsla { a: 0.6, ..paint }).opacity(paint.a));
+    draw(&lit(points, SHADE[1]), paint);
+}
+
+/// The part of a body within its shaded edge.
+fn lit(points: &[Point<Pixels>], shade: f32) -> Vec<Point<Pixels>> {
+    let at = |i: usize| (f32::from(points[i % points.len()].x), f32::from(points[i % points.len()].y));
+    let n = points.len();
+    let (mut least, mut most) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
+    let mut area = 0.;
+    for i in 0..n {
+        let ((x, y), (u, v)) = (at(i), at(i + 1));
+        (least, most) = ((least.0.min(x), least.1.min(y)), (most.0.max(x), most.1.max(y)));
+        area += x * v - u * y;
+    }
+    let size = (most.0 - least.0).max(most.1 - least.1);
+    // (A dot of a symbol, a spark: never more edge than body.)
+    let (all, under) = (EDGE.min(size * 0.12), shade * size);
+    // Over a few points, as an outline's corners are sharper than its edge is wide.
+    let step = (n / 60).max(1);
+    (0..n)
+        .map(|i| {
+            let ((x, y), (a, b), (c, d)) = (at(i), at(i + n - step), at(i + step));
+            let long = (c - a).hypot(d - b).max(1e-6) * area.signum();
+            let (nx, ny) = ((d - b) / long, (a - c) / long);
+            let by = all + under * (1. + ny);
+            point(px(x - nx * by), px(y - ny * by))
+        })
+        .collect()
 }
 
 /// One transform for the silhouette, sparks, symbols and eyes. Include the

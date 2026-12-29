@@ -381,7 +381,7 @@ mod tests {
             let c = &theme.colors;
             for (row, behind) in [("a row", c.sidebar), ("a hovered row", c.sidebar.blend(c.hover)), ("a selected row", c.sidebar.blend(c.selected)), ("a page", c.surface)] {
                 let [r, g, b] = rgb(behind);
-                for (material, side, color) in [Material::Plush, Material::Sticker, Material::Matrix].into_iter().flat_map(|m| [24., 40.].into_iter().flat_map(move |side| ["sky", "coral", "indigo", "graphite"].map(|color| (m, side, color)))) {
+                for (material, side, color) in [Material::Plush, Material::Sticker, Material::Matrix].into_iter().flat_map(|m| [24., 40.].into_iter().flat_map(move |side| ["sky", "coral", "indigo", "graphite", "white"].map(|color| (m, side, color)))) {
                     let motion = Motion::settled_in(seed_of("bot_ada"), "calm", State::Idle, Manner::at(side));
                     let drawing = Drawing::new(Shape::Squircle, color, material, &motion.pose(side), side, 2., &c.art.bot).unwrap();
                     let picture = drawing.picture(0.);

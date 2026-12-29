@@ -55,6 +55,7 @@ bots.memory
 bots.memory.remove
 bots.now
 bots.page
+bots.paint
 bots.peer-activity
 bots.pins
 bots.primary

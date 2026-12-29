@@ -60,7 +60,7 @@ impl Bots {
             let Some(name) = word(&data["name"]) else {
                 continue;
             };
-            let look = kuvo_peers::directory::Look::kept(data.get("look"), data.get("material")).filter(Value::is_object);
+            let look = kuvo_peers::directory::Look::kept(data.get("look"), data.get("material"), data.get("paint")).filter(Value::is_object);
             let bot = Bot {
                 id: id.into(),
                 name,

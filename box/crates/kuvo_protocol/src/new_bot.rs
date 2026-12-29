@@ -57,10 +57,11 @@ pub fn free_name<'a>(name: &str, taken: impl IntoIterator<Item = &'a str>) -> St
 }
 
 /// Another color and shape: neither is `now`'s, and none of `taken` has the two together (while
-/// there are any left). `seed` picks among them. None: there's nothing else to have.
+/// there are any left), and a color that's only ever picked is none. `seed` picks among them. None: there's nothing else to have.
 pub fn another_look(colors: &[String], shapes: &[String], taken: &[(String, String)], now: Option<(&str, &str)>, seed: u64) -> Option<(String, String)> {
     let all: Vec<(String, String)> = colors
         .iter()
+        .filter(|color| crate::bot_look::given_by_itself(color))
         .flat_map(|color| shapes.iter().map(move |shape| (color.clone(), shape.clone())))
         .filter(|(color, shape)| now.is_none_or(|now| color != now.0 && shape != now.1))
         .collect();
@@ -102,11 +103,11 @@ mod tests {
     #[test]
     fn another_look_is_never_the_one_shown_nor_one_a_bot_has() {
         let list = |all: &[&str]| all.iter().map(|each| (*each).to_owned()).collect::<Vec<_>>();
-        let (colors, shapes) = (list(&["mint", "sky", "pink"]), list(&["round", "gem", "bloom"]));
+        let (colors, shapes) = (list(&["mint", "sky", "pink", "white"]), list(&["round", "gem", "bloom"]));
         let taken = vec![("sky".to_owned(), "gem".to_owned())];
         for seed in 0..40 {
             let (color, shape) = another_look(&colors, &shapes, &taken, Some(("mint", "round")), seed).expect("one");
-            assert!(color != "mint" && shape != "round" && (color.as_str(), shape.as_str()) != ("sky", "gem"), "{color} {shape}");
+            assert!(color != "white" && color != "mint" && shape != "round" && (color.as_str(), shape.as_str()) != ("sky", "gem"), "{color} {shape}");
         }
         // Every pair is a bot's already: still another one.
         let every: Vec<_> = colors.iter().flat_map(|color| shapes.iter().map(move |shape| (color.clone(), shape.clone()))).collect();

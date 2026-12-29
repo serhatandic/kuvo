@@ -11,9 +11,11 @@ mod material;
 pub mod motion;
 pub mod paint;
 mod picture;
+mod swatch;
 
 pub use face::{Face, Look, Nod};
 pub use gaze::Gaze;
-pub use look::{Material, Shape, face_fill};
+pub use look::{Material, Shape};
 pub use motion::{Glyph, Manner, Motion, Pose, State, seed_of};
 pub use picture::{Pace, Wears, paint_bot, pictures_drawn, pictures_kept};
+pub use swatch::{swatch, swatch_rows};

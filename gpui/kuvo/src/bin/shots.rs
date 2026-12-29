@@ -3505,7 +3505,7 @@ fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
     });
     match state {
         "looks" => new.update(cx, |new, cx| {
-            new.pick_look(LookPart::Color("coral"), cx);
+            new.pick_look(LookPart::Color(if std::env::var_os("SHOTS_WHITE").is_some() { "white" } else { "coral" }), cx);
             new.pick_look(LookPart::Shape("bloom"), cx);
             new.open_looks(window, cx);
         }),
@@ -7346,8 +7346,13 @@ macro_rules! setup_screens {
     }};
 }
 
-/// With `SHOTS_MATERIALS`, the bots are made of each material in turn.
+/// With `SHOTS_MATERIALS`, the bots are made of each material in turn; the ones `SHOTS_WHITE` names
+/// (`bot_mira,bot_docs:plush`) are white.
 fn mix_materials(stand_in: &StandIn) {
+    for bot in std::env::var("SHOTS_WHITE").unwrap_or_default().split(',') {
+        let (id, material) = bot.split_once(':').map_or((bot, None), |(id, material)| (id, Some(material)));
+        stand_in.paint_white(id, material);
+    }
     if std::env::var_os("SHOTS_MATERIALS").is_some() {
         stand_in.mix_materials();
     }
