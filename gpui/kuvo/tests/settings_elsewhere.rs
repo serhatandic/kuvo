@@ -17,7 +17,7 @@ use harness::TwoComputers;
 use kuvo::areas::Reading;
 use kuvo::confirm_you::{Answer, SeeValues};
 use kuvo::settings::form::FormEvent;
-use kuvo::settings::{Act, At, Pick, SettingsView};
+use kuvo::settings::{Act, At, Pick, SettingsView, copies};
 use kuvo_box::BoxClient;
 use kuvo_box::areas::Computer;
 use kuvo_box::local::{LocalServer, Speaker};
@@ -55,6 +55,9 @@ fn a_setting_only_on_b_is_found_from_as_page_and_opens_on_bs(cx: &mut TestAppCon
     cx.executor().allow_parking();
     let two = TwoComputers::start();
     let client = two.app();
+    let folder = tempfile::tempdir().unwrap();
+    let kept = folder.path().join(copies::FOLDER);
+    cx.update(|cx| copies::init(Some(kept.clone()), cx));
     let line = "trees-of-b";
     two.trees_of_b();
     cx.update(|cx| {
@@ -63,6 +66,7 @@ fn a_setting_only_on_b_is_found_from_as_page_and_opens_on_bs(cx: &mut TestAppCon
     });
     let computers = client.computers().expect("your computers, as A lists them");
     let b_name = computers.iter().find(|computer| computer.key == two.b.key).expect("B among them").name.clone();
+    let (again, mut away) = (client.clone(), computers.clone());
     let (host, cx) = cx.add_window_view(|_, cx| {
         let settings = cx.new(|cx| SettingsView::new(client, true, cx));
         cx.subscribe(&settings, |host: &mut Host, _, pick: &Pick, cx| host.settings.update(cx, |settings, cx| settings.set_place(&pick.place, cx))).detach();
@@ -94,6 +98,25 @@ fn a_setting_only_on_b_is_found_from_as_page_and_opens_on_bs(cx: &mut TestAppCon
     assert_eq!(view.read_with(cx, |view, _| view.computer_name()), b_name);
     assert!(!view.read_with(cx, |view, _| view.is_searching()));
     until(cx, "its row on screen", Duration::from_secs(10), |cx| cx.debug_bounds("row-worktrees-folder").is_some());
+
+    // Each tab of B's is kept here as B said it, within what a sandbox's first read may cost.
+    let size = |tab: &str| std::fs::metadata(kept.join(&two.b.key).join(format!("{tab}.json"))).map_or(0, |file| file.len());
+    for tab in ["overview", "projects", "advanced"] {
+        view.update(cx, |view, cx| view.set_place(&format!("box/{}/{tab}", two.b.key), cx));
+        until(cx, tab, Duration::from_secs(30), |_| size(tab) > 0);
+    }
+    let sizes = ["sections", "overview", "projects", "advanced"].map(size);
+    println!("kept of B: {sizes:?} bytes");
+    assert!(sizes.iter().sum::<u64>() < 16_000, "{sizes:?}");
+    // The app opened again, B gone: its page as it was, with nothing asked of it.
+    away.iter_mut().filter(|computer| computer.key == two.b.key).for_each(|computer| computer.reach = "away".into());
+    let view = cx.update(|_, cx| cx.new(|cx| SettingsView::new(again, true, cx)));
+    view.update(cx, |view, cx| {
+        view.set_computers(Reading::Ready(away), cx);
+        view.set_place(&format!("box/{}/storage", two.b.key), cx);
+        view.shown(cx);
+    });
+    until(cx, "B's Storage from what's kept here", Duration::from_secs(10), |cx| view.read_with(cx, |view, _| view.page_words().contains(line)));
 }
 
 fn click(cx: &mut VisualTestContext, selector: &str) {

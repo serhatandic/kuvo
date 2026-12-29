@@ -100,7 +100,8 @@ preserves the next attempt time. An empty queue has no retry timer.
 | Requested creation or job replacement and its Undo | Action | Wakes the owner for the change. Looking up the outcome of an earlier request never starts it |
 | Work Queue changes on main, shared settings, bot pins | Action | Waits through the existing queue or setup replication |
 | Session management, archive, queue and wake-up changes | Action | Wakes for direct owner writes including cancellations |
-| Work Queue summary, attachment discovery, settings and archived lists | Look | Never. Use saved copies where available |
+| Work Queue summary, attachment discovery and archived lists | Look | Never. Use saved copies where available |
+| Its page in Settings | Look | Never. The app shows what each tab last said, kept on its device ([formats](stored-formats.md)). A tab it never read has one Wake button, which is an action |
 | Per-computer accounts, Marketplace writes and sign-in | Action | Wakes on the immediate lane. Sign-in status and automatic checks never wake |
 | Library list and outputs, Vault activity and Marketplace browsing | Look | Never. Report missing copies separately |
 | Hide a Library item, change a single-holder Vault item or copy a token | Action | Wakes when the holder is required. Secrets stay on the existing protected lane |

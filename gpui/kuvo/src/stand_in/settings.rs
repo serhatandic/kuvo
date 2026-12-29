@@ -153,7 +153,8 @@ pub struct Everywhere {
 pub struct Away {
     pub key: String,
     pub name: String,
-    pub keeps_awake: bool,
+    /// (None: it isn't one that Kuvo keeps awake, as a rented one.)
+    pub keeps_awake: Option<bool>,
     pub other_computers: bool,
     /// The rows changed since it was last here.
     pub waiting: Vec<String>,
@@ -167,6 +168,8 @@ pub struct Computer {
     pub done_with: Option<u64>,
     /// It's your only computer.
     pub alone: bool,
+    /// It's a rented sandbox.
+    pub rented: bool,
     /// Why no coding agent can work there.
     pub idle: Option<kuvo_protocol::settings_pages::computer::NoAgent>,
     pub browser: Option<kuvo_protocol::settings_pages::computer::UnprotectedBrowser>,
@@ -184,7 +187,7 @@ pub struct Computer {
 
 impl Default for Computer {
     fn default() -> Computer {
-        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, browser: None, keeps_awake: true, battery: false, awake_on_battery: true, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
+        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, rented: false, idle: None, browser: None, keeps_awake: true, battery: false, awake_on_battery: true, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
     }
 }
 

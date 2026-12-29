@@ -3080,6 +3080,11 @@ impl StandIn {
         self.state().settings.approval.full_access = full_access;
     }
 
+    /// Whether your other computers can start work here.
+    pub fn set_other_computers(&self, allowed: bool) {
+        self.state().settings.approval.other_computers = allowed;
+    }
+
     /// The mode a new conversation here starts in, as if it were the one picked last.
     pub fn set_first_mode(&self, approval: &str) {
         self.state().settings.approval.default = approval.to_owned();

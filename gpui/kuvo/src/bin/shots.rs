@@ -1643,6 +1643,23 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "r5065-standby", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-renewal-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-standby-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
+    // A rented sandbox's page, the same one however it stands (`-unread`: nothing of it was read
+    // here before), and an ordinary computer's that's away or being reached.
+    Screen { slug: "sandbox-page-asleep", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-storage-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-waking-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-slow", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-unwoken", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-unwoken-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-connecting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-woken", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-awake", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-ended", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-away-connecting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-waking-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-granted", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-waking", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_waking) },
@@ -4308,6 +4325,56 @@ fn r5065_cloud(slug: &str) -> kuvo::stand_in::cloud::Cloud {
         Sandbox::new("Sandbox", "pro", "monthly", state, "2027-01-02T00:00:00.000Z").saying(said, row),
         Sandbox::new("Sandbox 2", "starter", "monthly", "ready", "2027-01-05T00:00:00.000Z"),
     ], Licence::Included)
+}
+
+/// devbox as a rented sandbox that stands as `state`.
+fn sandbox_page_stands(stand_in: &StandIn, state: &str) {
+    use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+    use serde_json::json;
+    if state == "ended" {
+        return stand_in.cloud(kuvo::stand_in::ended::cloud("bots"));
+    }
+    let waking = |words: &str| (json!({ "botStatus": { "asleep": false, "words": words } }), json!({ "reach": "connecting", "title": "Waking…", "reachTitles": { "connecting": "Waking…", "away": "Waking…" } }));
+    let (said, row) = match state {
+        "awake" | "woken" => (json!({}), json!({ "reach": "connected" })),
+        "waking" | "waking-unread" => waking("Waking Sandbox…"),
+        "slow" => waking("Taking longer than usual…"),
+        "updating" | "connecting" => (json!({}), json!({ "reach": "connecting", "title": "Connecting…" })),
+        _ => (json!({ "standby": { "words": "Standby · wakes automatically" }, "botStatus": { "asleep": true, "words": "Asleep on Sandbox" } }), json!({ "reach": "away", "title": "Available" })),
+    };
+    let mut sandbox = Sandbox::new("Sandbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z").saying(said, row);
+    sandbox.key = Some("key_devbox".into());
+    sandbox.row["name"] = json!("Sandbox");
+    stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+}
+/// Its page read while it was awake, for those that show it as it was.
+fn sandbox_page_read(workspace: &mut Workspace, stand_in: &StandIn, state: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    if state.contains("unread") || matches!(state, "woken" | "ended" | "away" | "away-connecting") {
+        return;
+    }
+    sandbox_page_stands(stand_in, "awake");
+    workspace.read_at_once(cx);
+    account_read(workspace, cx);
+    pick(workspace, Area::Settings, "computer:key_devbox", window, cx);
+}
+/// Its page as it stands.
+fn sandbox_page(workspace: &mut Workspace, stand_in: &StandIn, state: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let key = match state { "ended" => "computer:key_sb_Sandbox", "away" | "away-connecting" => "computer:key_studio", _ => "computer:key_devbox" };
+    match state {
+        "away" | "away-connecting" => {
+            if state == "away-connecting" { stand_in.row_says("key_studio", serde_json::json!({ "reach": "connecting", "title": "Connecting…" })); }
+        }
+        _ => sandbox_page_stands(stand_in, state),
+    }
+    if state == "updating" { stand_in.fleet_phase(3); }
+    if state == "woken" { stand_in.peer_box("key_devbox").expect("devbox").hold_settings_tabs(true); }
+    if state.starts_with("unwoken") { stand_in.refuse_wakes(Some("Couldn’t wake Sandbox")); }
+    workspace.read_at_once(cx);
+    account_read(workspace, cx);
+    pick(workspace, Area::Settings, key, window, cx);
+    let view = workspace.area_view(workspace.area()).and_then(|view| view.read(cx).settings().cloned()).expect("Settings");
+    if state == "storage-unread" { view.update(cx, |view, cx| view.set_place("storage", cx)); }
+    if state.starts_with("unwoken") { view.update(cx, |view, cx| view.try_again(cx)); }
 }
 
 /// #5065: the rented sandbox's page.
@@ -8535,6 +8602,25 @@ fn main() -> anyhow::Result<()> {
                     stand_in.setup_update(serde_json::json!({ "state": "ready", "version": "0.8.1", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [] }));
                 }
             },
+            _ if screen.slug.starts_with("sandbox-page-") => {
+              let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+              for computer in [&stand_in, &devbox] {
+                  computer.show_vault();
+                  computer.set_other_computers(true);
+                  for (section, page) in kuvo::stand_in::settings::described_pages(Storage::Usual) {
+                      computer.add_settings_section(section, page);
+                  }
+              }
+              devbox.set_computer(|computer| {
+                  computer.rented = true;
+                  computer.disk = Some(kuvo_protocol::settings_pages::storage::Disk { free: 61_000_000_000, total: 100_000_000_000, almost_full: false });
+              });
+              stand_in.set_everywhere(|said| {
+                use kuvo::stand_in::settings::Away;
+                let away = |key: &str, name: &str, keeps_awake| Away { key: key.into(), name: name.into(), keeps_awake, other_computers: true, waiting: Vec::new() };
+                said.aways = vec![away("key_devbox", "Sandbox", None), away("key_studio", "studio-mini", Some(true))];
+              });
+            },
             _ if screen.slug.starts_with("r5065-") => stand_in.cloud(r5065_cloud(screen.slug)),
             "settings-a-search-apart" => {
                 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
@@ -9934,6 +10020,17 @@ fn main() -> anyhow::Result<()> {
             if screen.slug.starts_with("bot-move-sessions-") && screen.slug != "bot-move-sessions-done" {
                 cx.update_window(any, |root, window, cx| {
                     root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| bot_move_sessions_states(workspace, &stand_in, screen.slug, window, cx));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+            }
+            if let Some(state) = screen.slug.strip_prefix("sandbox-page-") {
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| sandbox_page_read(workspace, &stand_in, state, window, cx));
+                })?;
+                cx.run_until_parked();
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| sandbox_page(workspace, &stand_in, state, window, cx));
                     window.refresh();
                 })?;
                 cx.run_until_parked();

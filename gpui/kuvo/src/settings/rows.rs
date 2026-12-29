@@ -140,6 +140,8 @@ pub enum Act {
     Shortcuts(String),
     /// What couldn't be read on the page, asked again.
     ReadAgain,
+    /// The rented sandbox shown is woken, to read what isn't known of it.
+    Wake,
     Folder { at: At, words: kuvo_box::settings_pages::Folder },
     Replacing { row: String, on: bool },
     /// Opens the address the box named: a web page, or (from its own computer's box alone) what

@@ -536,6 +536,8 @@ pub struct Workspace {
     computers_reachability: Reachability,
     /// When the kept list was last known to be what the box says.
     computers_checked: Option<f64>,
+    /// The sandboxes asked for their Settings pages since they were last away ([`Workspace::keep_settings_pages`]).
+    pages_asked: HashSet<String>,
     /// Whether one of them is still to erase itself.
     erasing: bool,
     /// How this computer's own Kuvo stands, where this app can start it.
@@ -930,6 +932,7 @@ impl Workspace {
             computers: Reading::NotYet,
             computers_reachability: Reachability::Unanswered,
             computers_checked: None,
+            pages_asked: HashSet::new(),
             erasing: false,
             this_kuvo: None,
             _this_kuvo: Vec::new(),

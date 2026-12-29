@@ -1517,7 +1517,7 @@ fn sheet_keyed(content: AnyElement, id: impl Into<gpui::ElementId>, dismiss: imp
 }
 
 /// What a computer's head says under its name: what it runs and what's at work, or how it stands.
-fn head_line(page: gpui::Entity<crate::computers::ComputersView>, said: crate::computers::Head, cx: &App) -> AnyElement {
+fn head_line(page: gpui::Entity<crate::computers::ComputersView>, said: crate::computers::Head, retry: Option<gpui::Div>, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     let dot = || div().text_color(c.text_faint).child("·");
     let words = (!said.words.is_empty()).then(|| div().debug_selector(|| "computer-head-line".into()).when(said.urgent, |d| d.text_color(c.danger)).child(said.words.clone()));
@@ -1532,7 +1532,7 @@ fn head_line(page: gpui::Entity<crate::computers::ComputersView>, said: crate::c
     let asking = said.asking.map(|words| {
         div().debug_selector(|| "computer-head-asking".into()).flex().items_center().gap(space::S2).child(spinner("computer-head-spin", IconSize::SMALL, c.text_muted)).child(words)
     });
-    let after: Vec<gpui::Div> = work.into_iter().chain(asking).collect();
+    let after: Vec<gpui::Div> = work.into_iter().chain(asking).chain(retry).collect();
     div()
         .min_h(ButtonSize::Small.height())
         .flex()
@@ -1576,7 +1576,7 @@ fn head_menu(page: gpui::Entity<crate::computers::ComputersView>, menu: Vec<crat
 /// A computer's page head: its name and what it is, then its tabs along the top.
 fn computer_head(head: super::Head, computer: Option<String>, said: Option<(gpui::Entity<crate::computers::ComputersView>, crate::computers::Head)>, renames: Option<gpui::Entity<crate::computers::ComputersView>>, cx: &mut Context<SettingsView>) -> AnyElement {
     let c = cx.theme().colors.clone();
-    let super::Head { name, tabs, open, line } = head;
+    let super::Head { name, tabs, open, line, retry } = head;
     let tabbed = !tabs.is_empty();
     // (On its page, its name is changed in place.)
     let renaming = renames.as_ref().and_then(|page| page.read(cx).renaming_field());
@@ -1598,6 +1598,12 @@ fn computer_head(head: super::Head, computer: Option<String>, said: Option<(gpui
         _ => div().debug_selector(|| "computer-head-name".into()).min_w_0().truncate().text_ui(TypeSize::Title).medium().text_color(c.text).child(name).into_any_element(),
     };
     // (Under its name: the quiet line while it isn't answering, #994.)
+    let retry = retry.map(|label| {
+        div().debug_selector(|| "settings-stale-retry".into()).child(
+            Button::new("settings-stale-retry", label).ghost().hanging().regular().size(ButtonSize::Small).label_size(TypeSize::Body).label_color(c.accent_text)
+                .on_click(cx.listener(|this, _, _, cx| this.try_again(cx))),
+        )
+    });
     let line = line.map(|(line, retrying)| crate::stale::bar("settings-stale", &line, retrying, cx.listener(|this, _, _, cx| this.try_again(cx)), cx));
     let tabs = tabs.into_iter().map(|(id, title)| {
         let place = box_key(computer.as_deref().unwrap_or_default(), &id);
@@ -1616,7 +1622,7 @@ fn computer_head(head: super::Head, computer: Option<String>, said: Option<(gpui
                 .child(div().min_h(ButtonSize::Medium.height()).flex().items_center().gap(space::S2)
                     .child(div().flex_1().min_w_0().flex().items_center().child(name))
                     .children(menu.map(|(page, menu)| head_menu(page, menu))))
-                .children(said.map(|(page, said)| head_line(page, said, cx))),
+                .children(said.map(|(page, said)| head_line(page, said, retry, cx))),
         )
         .children(line)
         .children(tabbed.then(|| kuvo_ui::UnderlineTabs::new("settings-tabs").tabs(tabs)))

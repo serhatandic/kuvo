@@ -187,6 +187,16 @@ A change now costs
 a hint and a round trip per member. The member needs the rows for standby and
 routing work even when the app is closed. A sleeping member receives nothing.
 
+### A sandbox's Settings pages, kept in the app
+
+The app reads the pages of an awake sandbox that was never opened on this device once: its list of
+sections, then Overview, Projects and Advanced. Between two real computers that was 7,089 bytes of
+JSON (5,083 + 730 + 487 + 789), over the app's own connection to it. They stay on the device, so
+later opens while it sleeps, restarts and further wakes ask nothing for them. A page that's read
+because someone opens it is the read it always was. Nothing is sent at rest or to another computer.
+Storage isn't read ahead: asking for it has the sandbox measure everything Kuvo takes there.
+`settings_elsewhere.rs` holds the four files under 16,000 bytes.
+
 ### Measuring idle traffic
 
 In the project session pack test, with 2,500 new files and 1,001 commits,

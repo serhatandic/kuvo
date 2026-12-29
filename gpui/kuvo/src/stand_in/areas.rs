@@ -1706,15 +1706,33 @@ pub fn stale(areas: &Areas, more: Vec<Value>, now: f64, query: &dyn Fn(&str) -> 
             let Some(seen) = query("seen").filter(|seen| matches!(seen.as_str(), "failed" | "slow" | "never")) else {
                 return (400, json!({ "message": "Say what was seen: failed, slow or never." }));
             };
-            if computer["sandbox"].get("standby").is_some() {
+            // (As `rented_line` in the box words them.)
+            let rented = &computer["sandbox"];
+            let waking = rented["botStatus"].get("words").filter(|_| rented["botStatus"]["asleep"] == json!(false));
+            if rented.get("standby").is_some() || waking.is_some() {
                 let never = seen == "never";
                 let name = computer["name"].as_str().unwrap();
-                let waking = format!("Waking {name}…");
-                let mut line = json!({"computer":key, "name":name, "writes":!never, "retrying":waking,
-                    "state": if never { "wake" } else { "standby" }, "words": if never { waking.as_str() } else { "Asleep" }});
-                if query("tried").as_deref() == Some("1") {
+                let stands = if rented["botStatus"].is_object() { "Asleep" } else { "On standby" };
+                let mut line = json!({"computer":key, "name":name, "writes":!never, "retrying":format!("Waking {name}…"),
+                    "state": if never { "wake" } else { "standby" },
+                    "words": if never { stands.to_owned() } else { format!("{stands} · Showing last known settings") }});
+                if never {
+                    line["detail"] = json!(format!("Shows once {name} is awake."));
+                    line["retry"] = json!("Wake");
+                }
+                if let Some(waking) = waking {
+                    line["words"] = waking.clone();
+                    line.as_object_mut().expect("a line").remove("retry");
+                } else if query("tried").as_deref() == Some("1") {
                     line["words"] = json!(format!("Couldn’t wake {name}"));
                     line["retry"] = json!("Retry");
+                }
+                return (200, json!({"lines":[line]}));
+            }
+            if rented["state"] == json!("ready") && computer["reach"] == json!("connecting") {
+                let mut line = json!({"computer":key, "name":computer["name"], "state":"connecting", "writes":false, "words":"Connecting…"});
+                if seen == "never" {
+                    line["detail"] = json!(format!("Shows once {} is back.", computer["name"].as_str().unwrap()));
                 }
                 return (200, json!({"lines":[line]}));
             }
