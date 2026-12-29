@@ -206,14 +206,14 @@ impl Server {
     fn owner(&self, method: &str, params: &Value) -> Option<String> {
         let mut children = lock(&self.children);
         if method == "thread/started" {
+            // Only a spawned thread has an owner here. Its start must also
+            // reach that owner: it says whether the child takes messages.
             let thread = &params["thread"];
-            if let (Some(child), Some(parent)) = (thread["id"].as_str(),
-                thread.pointer("/source/subAgent/thread_spawn/parent_thread_id").and_then(Value::as_str))
-            {
-                let root = children.get(parent).cloned().unwrap_or_else(|| parent.into());
-                children.insert(child.into(), root.clone());
-                return Some(root);
-            }
+            let child = thread["id"].as_str()?;
+            let parent = thread.pointer("/source/subAgent/thread_spawn/parent_thread_id")?.as_str()?;
+            let root = children.get(parent).cloned().unwrap_or_else(|| parent.into());
+            children.insert(child.into(), root.clone());
+            return Some(root);
         }
         let native = params["threadId"].as_str().or_else(|| params["conversationId"].as_str())?;
         let root = children.get(native).cloned().unwrap_or_else(|| native.into());
@@ -926,8 +926,6 @@ impl Shared {
                 params,
                 sequence,
             } => {
-                // owner() has already recorded any spawned thread.
-                if method == "thread/started" { return; }
                 let everyone = thread.is_none()
                         && matches!(
                             method.as_str(),

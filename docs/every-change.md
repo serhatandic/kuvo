@@ -13,6 +13,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A permission says “Needs your OK” in the line under a chat, a question still “Needs your answer”. Steps that fail no longer show there.
 - Standby headings in conversations and side panels now use the same capitals as other headings.
 - Suggested replies take timing into account so you’re less likely to be prompted to ask for a result the agent just promised.
+- You can send another message to a Codex subagent that accepts direct messages, even after a restart.
 - After a reconnect, OpenCode restores missing reply text and permission requests from subagents.
 - Stop can interrupt a long OpenCode history check. If Kuvo can’t confirm that a subagent stopped, it tells you within three minutes.
 - OpenCode keeps the last words of a long reply when a child finishes or the connection drops.
