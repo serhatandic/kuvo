@@ -43,6 +43,8 @@ def read(starts):
 def begin(starts, checkout):
     begun = read(starts)
     begun.append({"since": time.time(), "tree": tree_of(checkout)})
+    # (A checkout that never built has no target folder yet.)
+    starts.parent.mkdir(parents=True, exist_ok=True)
     starts.write_text(json.dumps(begun[-20:]) + "\n")
 
 
