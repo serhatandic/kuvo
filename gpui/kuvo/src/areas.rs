@@ -220,6 +220,8 @@ pub struct AreaView {
     _computers_page: Vec<gpui::Subscription>,
     area: Area,
     in_column: InColumn,
+    /// Where the live faces of its rows are drawn: over the column's list.
+    faces: Option<crate::bot_face::layer::FaceLayer>,
     client: BoxClient,
     moves: Option<gpui::Entity<crate::moves::MovesView>>,
     /// The window's, which opens a group chat's menu and what it asks.
@@ -421,7 +423,7 @@ impl AreaView {
                 group_chats::Event::Session(id) => cx.emit(Go::Session(id.clone())),
             }));
         }
-        AreaView { group_chats, moves: None, workspace: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, window_away: false, arrived: None, left: Default::default(), followed_meanwhile: None, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, switching: false, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_on_computer: on_computer, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default(), on_top: Default::default() }
+        AreaView { group_chats, moves: None, workspace: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, window_away: false, arrived: None, left: Default::default(), followed_meanwhile: None, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), faces: None, client, live, switching: false, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_on_computer: on_computer, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default(), on_top: Default::default() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -1174,6 +1176,11 @@ impl AreaView {
             self.in_column = how;
             cx.notify();
         }
+    }
+
+    /// Its rows' live faces are drawn on `faces` from now on.
+    pub(crate) fn draws_faces_on(&mut self, faces: crate::bot_face::layer::FaceLayer) {
+        self.faces = Some(faces);
     }
 
     /// Where a bot's row was drawn last.

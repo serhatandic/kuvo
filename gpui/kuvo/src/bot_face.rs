@@ -26,13 +26,15 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, App, Context, Div, EntityId, FocusHandle, Global, HitboxBehavior, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window, canvas, div, px};
+use gpui::{AnyElement, App, Bounds, Context, Div, EntityId, FocusHandle, Global, HitboxBehavior, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Stateful, StatefulInteractiveElement, Styled, Task, Window, canvas, div, px};
 use kuvo_box::areas::{Bot, BotNow, BotState, Look};
 use kuvo_box::bot_words::{Mark, MarkKind, Row};
 use kuvo_box::bots::Elsewhere;
 use kuvo_ui::{ActiveTheme, DotSize, Icon, IconName, IconSize, StatusDot, StyledType, TextRole, menu::Tooltip, theme::{APCA_FAINT, APCA_MARK, Colors, ensure_minimum_contrast}};
 use kuvo_ui::bot::{Actor, Attention, Expression, Gaze, Manner, Material, Moment, Motion, Movement, Pace, Pose, Shape, State, Wears, paint_bot, seed_of};
 use crate::dots::Dot;
+
+pub(crate) mod layer;
 
 /// How a bot is drawn for what the box says of it.
 pub fn state_of(now: &BotNow) -> State {
@@ -112,7 +114,7 @@ impl Doing {
 ///
 /// Which mark, and its words, are the box's (`mark` in `kuvo/bots`). One from before it said them
 /// is marked by the same rule from the row's facts; Offline here is the app's own to say.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SidebarMark(Mark);
 
 impl SidebarMark {
@@ -857,49 +859,46 @@ pub fn bot_face_near(id: &str, look: &Look, size: Pixels, near: f32) -> AnyEleme
     div()
         .flex_none()
         .size(size)
-        .child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, cx| {
-                    // (Scrolled out of sight it neither moves nor is painted. It's drawn again as it's
-                    // scrolled back, where it would be by then.)
-                    if !window.content_mask().bounds.intersects(&bounds) {
-                        return;
-                    }
-                    let now = cx.background_executor().now();
-                    let reduced = cx.reduce_motion();
-                    let tone = cx.theme().colors.art.bot;
-                    let view = window.current_view();
-                    // (The window is drawn whole as it comes to the front, so it moves again then.)
-                    let behind = !window.is_window_active();
-                    let (creature, told) = {
-                        let faces = faces(cx);
-                        let mut faces = faces.borrow_mut();
-                        let told = faces.told.get(&id).copied().unwrap_or(Told { doing: State::Idle.into(), held: Duration::ZERO, at: now });
-                        let creature = faces.creatures.entry(id.clone()).or_insert_with(|| Rc::new(RefCell::new(Creature::new(&id, &look.face))));
-                        (creature.clone(), told)
-                    };
-                    let (pose, clock, wait) = {
-                        let mut creature = creature.borrow_mut();
-                        creature.set_face(&look.face);
-                        creature.viewers.insert(view);
-                        let living = creature.living(Manner::at(side), told, now, reduced);
-                        let mut pose = living.pose(side);
-                        pose.scale *= 1. - near * 0.5;
-                        pose.squint *= 1. - near;
-                        (pose, living.clock, living.wait(side, behind))
-                    };
-                    paint_bot(&id, bounds, wears(&look), &pose, Pace { clock, next: wait }, None, &tone, window, cx);
-                    if wait == 0. {
-                        ask_frame(view, window, cx);
-                    } else if wait.is_finite() {
-                        wake_at(view, now + Duration::from_secs_f32(wait), cx);
-                    }
-                },
-            )
-            .size(size),
-        )
+        .child(canvas(|_, _, _| (), move |bounds, _, window, cx| paint_live(&id, &look, side, near, bounds, window, cx)).size(size))
         .into_any_element()
+}
+
+/// Paints a live face at `bounds`, and has the view it's painted in drawn again when it next moves.
+fn paint_live(id: &str, look: &Look, side: f32, near: f32, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    // (Scrolled out of sight it neither moves nor is painted. It's drawn again as it's
+    // scrolled back, where it would be by then.)
+    if !window.content_mask().bounds.intersects(&bounds) {
+        return;
+    }
+    let now = cx.background_executor().now();
+    let reduced = cx.reduce_motion();
+    let tone = cx.theme().colors.art.bot;
+    let view = window.current_view();
+    // (The window is drawn whole as it comes to the front, so it moves again then.)
+    let behind = !window.is_window_active();
+    let (creature, told) = {
+        let faces = faces(cx);
+        let mut faces = faces.borrow_mut();
+        let told = faces.told.get(id).copied().unwrap_or(Told { doing: State::Idle.into(), held: Duration::ZERO, at: now });
+        let creature = faces.creatures.entry(id.to_owned()).or_insert_with(|| Rc::new(RefCell::new(Creature::new(id, &look.face))));
+        (creature.clone(), told)
+    };
+    let (pose, clock, wait) = {
+        let mut creature = creature.borrow_mut();
+        creature.set_face(&look.face);
+        creature.viewers.insert(view);
+        let living = creature.living(Manner::at(side), told, now, reduced);
+        let mut pose = living.pose(side);
+        pose.scale *= 1. - near * 0.5;
+        pose.squint *= 1. - near;
+        (pose, living.clock, living.wait(side, behind))
+    };
+    paint_bot(id, bounds, wears(look), &pose, Pace { clock, next: wait }, None, &tone, window, cx);
+    if wait == 0. {
+        ask_frame(view, window, cx);
+    } else if wait.is_finite() {
+        wake_at(view, now + Duration::from_secs_f32(wait), cx);
+    }
 }
 
 /// A still idle pose for a move row and its header.

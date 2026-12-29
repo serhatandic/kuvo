@@ -4,7 +4,7 @@
 //! streams a few words. Prints a table: frames drawn, and the CPU time of the ticks that drew. How
 //! many minutes can follow, and then only a bot's chat is measured: at rest, at work and at work with Reduce Motion.
 //!
-//! `cargo run --release -p kuvo --features shots --bin chat_bench [minutes]`
+//! `cargo run --release -p kuvo --features shots --bin chat_bench [minutes [part of a scenario's name]]`
 
 use std::{sync::Arc, time::Duration, time::Instant};
 
@@ -97,23 +97,28 @@ fn main() -> anyhow::Result<()> {
     });
     let only: Option<u32> = std::env::args().nth(1).and_then(|minutes| minutes.parse().ok());
     let minutes = only.unwrap_or(1);
-    println!("| Scenario | Frames drawn in {minutes} min | Ticks that drew (CPU) avg / p95 / max | CPU a minute |\n|---|---|---|---|");
+    println!("| Scenario | Frames drawn in {minutes} min | Sidebar | Chat | Ticks that drew (CPU) avg / p95 / max | CPU a minute |\n|---|---|---|---|---|---|");
     // (`others`: the other sessions at work, each with its spinner in the sidebar.)
     const SIX: &[&str] = &["ses_signup", "ses_cms", "ses_limits", "ses_webhook", "ses_push", "ses_recipes"];
-    for (label, session, running, commands, reduced, others) in [
-        ("Nothing running", SESSION, false, false, false, &[][..]),
-        ("Nothing here, one other session at work", SESSION, false, false, false, &SIX[..1]),
-        ("Nothing here, six other sessions at work", SESSION, false, false, false, SIX),
-        ("A long think", SESSION, true, false, false, &[]),
-        ("Commands come and go", SESSION, true, true, false, &[]),
-        ("Commands come and go, Reduce Motion", SESSION, true, true, true, &[]),
-        ("Commands come and go, one other session at work", SESSION, true, true, false, &SIX[..1]),
-        ("Commands come and go, six other sessions at work", SESSION, true, true, false, SIX),
-        ("A bot's chat, nothing running", BOT, false, false, false, &[]),
-        ("A bot at work", BOT, true, true, false, &[]),
-        ("A bot at work, Reduce Motion", BOT, true, true, true, &[]),
+    // (`faces`: the window is in front, so the faces in the sidebar blink; `at_work`: which of them work.)
+    for (label, session, running, commands, reduced, others, faces, at_work) in [
+        ("Nothing running", SESSION, false, false, false, &[][..], false, &[][..]),
+        ("Nothing here, one other session at work", SESSION, false, false, false, &SIX[..1], false, &[][..]),
+        ("Nothing here, six other sessions at work", SESSION, false, false, false, SIX, false, &[][..]),
+        ("A long think", SESSION, true, false, false, &[], false, &[][..]),
+        ("Commands come and go", SESSION, true, true, false, &[], false, &[][..]),
+        ("Commands come and go, Reduce Motion", SESSION, true, true, true, &[], false, &[][..]),
+        ("Commands come and go, one other session at work", SESSION, true, true, false, &SIX[..1], false, &[][..]),
+        ("Commands come and go, six other sessions at work", SESSION, true, true, false, SIX, false, &[][..]),
+        ("A bot's chat, nothing running", BOT, false, false, false, &[], false, &[][..]),
+        ("A bot at work", BOT, true, true, false, &[], false, &[][..]),
+        ("A bot at work, Reduce Motion", BOT, true, true, true, &[], false, &[]),
+        ("In front, all bots at rest", BOT, false, false, false, &[], true, &[]),
+        ("In front, another bot at work", BOT, false, false, false, &[], true, &["bot_inbox"]),
+        ("In front, the open chat's bot at work", BOT, true, true, false, &[], true, &["bot_mira"]),
     ] {
-        if only.is_some() && session != BOT {
+        let named = std::env::args().nth(2);
+        if only.is_some() && session != BOT || named.is_some_and(|named| !label.contains(&named)) {
             continue;
         }
         cx.update(|cx| cx.set_reduce_motion(reduced));
@@ -124,7 +129,7 @@ fn main() -> anyhow::Result<()> {
         // (Only the chat's own line moves: the faces in the sidebar rest.)
         if session == BOT {
             for bot in ["bot_mira", "bot_inbox", "bot_release", "bot_docs"] {
-                stand_in.set_bot_now(bot, json!({ "state": "idle" }));
+                stand_in.set_bot_now(bot, if at_work.contains(&bot) { json!({ "state": "working", "working": 1 }) } else { json!({ "state": "idle" }) });
             }
         }
         let client = BoxClient::new(stand_in);
@@ -133,6 +138,9 @@ fn main() -> anyhow::Result<()> {
             cx.new(|_| Counted { workspace, frames: 0 })
         })?;
         let any: AnyWindowHandle = window.into();
+        if faces {
+            cx.update_window(any, |_, window, _| window.activate_window())?;
+        }
         let mut conversation = conversation(session, running);
         let (root, view) = cx.update_window(any, |root, window, cx| {
             let root = root.downcast::<Counted>().expect("the root");
@@ -156,12 +164,15 @@ fn main() -> anyhow::Result<()> {
         };
         take(&conversation, &mut cx);
         cx.run_until_parked();
-        let mut times = Vec::new();
+        // (How often the sidebar's list and the chat were drawn.)
+        let parts = |cx: &mut HeadlessAppContext| cx.update(|cx| (root.read(cx).workspace.read(cx).list_drawn(), view.read(cx).drawn()));
+        let (mut times, mut drawn) = (Vec::new(), (0, 0));
         let tick = Duration::from_secs_f64(1. / HZ as f64);
         // (Two seconds to settle in.)
         for n in 0..(60 * minutes + 2) * HZ {
             if n == 2 * HZ {
                 times.clear();
+                drawn = parts(&mut cx);
             }
             let before = cx.update(|cx| root.read(cx).frames);
             let started = Instant::now();
@@ -188,7 +199,8 @@ fn main() -> anyhow::Result<()> {
         each.sort_by(f64::total_cmp);
         let avg = if each.is_empty() { 0. } else { each.iter().sum::<f64>() / each.len() as f64 };
         let p95 = each.get(each.len().saturating_sub(1) * 95 / 100).copied().unwrap_or(0.);
-        println!("| {label} | {frames} ({:.1}/s) | {avg:.2} / {p95:.2} / {:.2} ms | {:.0} ms |", frames as f64 / f64::from(60 * minutes), each.last().copied().unwrap_or(0.), each.iter().sum::<f64>() / f64::from(minutes));
+        let (list, chat) = parts(&mut cx);
+        println!("| {label} | {frames} ({:.1}/s) | {} | {} | {avg:.2} / {p95:.2} / {:.2} ms | {:.0} ms |", frames as f64 / f64::from(60 * minutes), list - drawn.0, chat - drawn.1, each.last().copied().unwrap_or(0.), each.iter().sum::<f64>() / f64::from(minutes));
         cx.update_window(any, |_, window, _| window.remove_window())?;
         cx.run_until_parked();
     }
