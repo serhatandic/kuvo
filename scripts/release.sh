@@ -212,6 +212,14 @@ EOF
     export TMPDIR="$R/tmp"
 }
 
+# What a release takes ready-made from this Mac, looked at before the long compiles and not after them:
+# Sparkle (scripts/sparkle.sh gets it again if it isn't as it was unpacked) and the stored bridge.
+check_kept() {
+    local sparkle
+    sparkle=$(./scripts/sparkle.sh) || die "Sparkle isn't ready for the Mac app (above)."
+    python3 scripts/release-modes.py "$sparkle/Sparkle.framework" "$(json "$R/meta.json" bridge)"/box-*.tar.gz
+}
+
 # The six box programs, from scripts/rust-release.sh: checked there to be each system's and from the commit.
 build_rust() {
     rm -rf "$R/rust"
@@ -403,6 +411,7 @@ build() {
     BUILD_LOCK="$R/build.lock"
     start
     say "Kuvo $VERSION from $COMMIT, in $R${TEST:+ (a test release, signed with the keys in $TEST)}."
+    check_kept
     step rust build_rust
     step mac build_mac
     step packs build_packs
