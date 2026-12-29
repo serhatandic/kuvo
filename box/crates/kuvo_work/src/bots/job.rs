@@ -67,6 +67,13 @@ pub(super) fn as_kept(id: &str, job: &Job) -> Job {
 /// The job and its old-client summary belong to the same description commit.
 pub(super) fn set_job(description: &mut Map<String, Value>, job: &Job) {
     let job = as_kept(description.get("id").and_then(Value::as_str).unwrap_or_default(), job);
+    // Filling an empty job or clearing a given one ends its introduction.
+    // A later change back mustn't start it again.
+    if let Some(given) = description.get("startingJob").and_then(Value::as_bool)
+        && given == (job.line.is_empty() && job.details.is_empty())
+    {
+        description.remove("startingJob");
+    }
     description.insert("job".into(), json!(job.line));
     description.insert("offlineJob".into(), json!({"line": job.line, "details": job.details}));
 }
@@ -503,6 +510,21 @@ pub fn given_job_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_assignment_and_clearing_a_starting_job_both_end_the_notes() {
+        let job = Job { line: "Releases".into(), details: "Watch the board.".into() };
+        for given in [true, false] {
+            let mut bot = Map::from_iter([("startingJob".to_owned(), json!(given))]);
+            let empty = Job::default();
+            set_job(&mut bot, if given { &job } else { &empty });
+            assert_eq!(bot["startingJob"], given);
+            set_job(&mut bot, if given { &empty } else { &job });
+            assert!(!bot.contains_key("startingJob"));
+            set_job(&mut bot, &job);
+            assert!(!bot.contains_key("startingJob"));
+        }
+    }
 
     #[test]
     fn a_job_from_a_memory_from_before() {
