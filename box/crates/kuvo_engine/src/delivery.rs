@@ -2,7 +2,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io,
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
@@ -1084,8 +1084,16 @@ impl Lanes {
                             remote.update(pending_remote);
                         }
                         let mut each = HashMap::<String, Vec<String>>::new();
-                        for (_, op) in waiting {
+                        let mut newest = BTreeMap::new();
+                        for (saved, op) in waiting {
+                            if op.owner != "here" && let Some(peer) = decode_exact(&op.owner) {
+                                let at = newest.entry(peer).or_insert(0);
+                                *at = saved.at.max(*at);
+                            }
                             each.entry(op.record).or_default().push(op.operation);
+                        }
+                        if let Some(authority) = &self.engine.ownership {
+                            authority.delivery_waiting(newest);
                         }
                         lanes.hand(each, |work| {
                             running.spawn(self.clone().lane(work));

@@ -130,16 +130,22 @@ running this once with `renew` and once with `pass`.
   (`usage-readings.md`). A reader sends its actual cursor. Each new page travels once.
   A completed drain with one new call has a 2,048-byte budget including offer, pull,
   packed reply and receipt. A drain at an unchanged cursor has a 1,280-byte budget
-  and zero records. `KUVO_TEST_MEASURE_INSIGHTS=1` exercises the sealed exchange after
-  12,000 calls in `a_new_computer_does_not_restart_a_streaming_sessions_history_on_the_main`.
-  `sleeping-sandbox.test.mjs` also counts the actual resident frames with 2,000 sessions.
+  and zero records. After 12,185 calls the sealed exchange took 1,399 bytes with one
+  new call (183 + 283 + 751 + 182) and 980 bytes with none (the reply was 332).
+  Set `KUVO_TEST_MEASURE_INSIGHTS=1` for that history in
+  `a_new_computer_does_not_restart_a_streaming_sessions_history_on_the_main`.
+  In `sleeping-sandbox.test.mjs` two residents exchanged 1,117 bytes for a first
+  remote call with 12,000 local calls across 2,000 sessions. Reading Insights on
+  standby sent no additional frames.
   The extra `sandbox.work` capability adds 15 bytes to a full feature list, once per revision.
 - **Read marks on standby.** No traffic for a sleeping owner. Only the session ID and
   turn end travel on the next connection, up to 128 per request. With 2,000 sessions
-  the sealed request and receipt budget is 800 bytes plus 56 per selected turn
+  the sealed request and receipt took 521 bytes for one turn and 7,093 bytes for
+  125 turns. The budget is 800 bytes plus 56 per selected turn
   (`a_read_receipt_only_needs_the_selected_turns_and_never_starts_a_guest`).
-  The capability adds 21 bytes to a full announcement. A pending read adds
-  13 bytes to an existing scheduled check reply before packing.
+  The capability adds 21 bytes to a full announcement. Pending reads add no
+  bytes to scheduled job checks. A transient failure retries only turns
+  still pending on a connected guest.
 - **One message keeps all that's followed on a computer**, every 30 seconds, and an agent's words go
   at most twice a second (`session_follow.rs`).
 - **Files as bytes**, a quarter less than as text (`kuvo_wire::mail`).

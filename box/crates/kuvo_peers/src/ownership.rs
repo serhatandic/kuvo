@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod earlier;
+mod wake_delay;
 
 const MAX_SCOPED_BODY: usize = 128 * 1024;
 const MAX_ADDRESSED_BODY: usize = 5 * 1024 * 1024;
@@ -95,6 +96,7 @@ pub struct Handle {
     /// A rented computer whose plan ended: it isn't woken (its plan's banner says where it stands).
     rental_ended: Option<Arc<dyn Fn(&str, &ComputerKey) -> bool + Send + Sync>>,
     receive_custody: bool,
+    newest: Arc<Mutex<BTreeMap<ComputerKey, u64>>>,
 }
 
 /// Every reader of this computer's lists shares them (`Reader::wake_status`).
@@ -107,6 +109,13 @@ pub(crate) struct Wake {
     last_heard: Option<i64>,
     // Shared from before the broker request starts, including while it is in flight.
     accepted: tokio::sync::watch::Receiver<Option<bool>>,
+}
+
+#[derive(Clone, Copy)]
+enum Demand {
+    Join,
+    Direct,
+    Queued { newest: i64 },
 }
 
 impl Wake {
@@ -424,6 +433,14 @@ struct ReplyPacket {
 }
 
 impl Handle {
+    pub fn delivery_waiting(&self, newest: BTreeMap<ComputerKey, u64>) {
+        *self.newest.lock().unwrap() = newest;
+    }
+
+    fn newest_send(&self, peer: &ComputerKey) -> i64 {
+        self.newest.lock().unwrap().get(peer).copied().unwrap_or(0) as i64
+    }
+
     pub fn delivery_pending(&self, pending: bool) {
         if let Some(relay) = &self.relay {
             relay.delivery_pending(pending);
@@ -485,6 +502,7 @@ impl Handle {
             rental_peer: None,
             rental_ended: None,
             receive_custody: false,
+            newest: Arc::default(),
         }
     }
 
@@ -522,9 +540,16 @@ impl Handle {
         {
             return CustodyStatus::Refused;
         }
-        // (Its files are brought from here: it's woken for them, and takes the message itself.)
-        if request.names_files() {
-            self.wake_rental(peer, false).await;
+        // Custody is a shortcut for small drafts. The journal can always
+        // hand a larger message or a file directly to the returning owner.
+        if request.needs_direct_delivery() {
+            let newest = self.newest_send(&peer);
+            if self.sleeping_rental(&peer)
+                && let Some(wake) = self.attempt(peer, Demand::Queued { newest })
+                && !wake.refused()
+            {
+                let _ = wake.accepted().await;
+            }
             return CustodyStatus::Refused;
         }
         match self.custody.as_ref() {
@@ -603,20 +628,30 @@ impl Handle {
     /// Reserve the attempt *before* I/O. Every client of this resident observes the same
     /// outcome. Closing a dialog cannot cancel another caller's wake. The relay and broker
     /// coalesce simultaneous demand by setup and recipient from different computers.
-    fn attempt(&self, peer: ComputerKey, retry: bool) -> Option<Wake> {
+    fn attempt(&self, peer: ComputerKey, demand: Demand) -> Option<Wake> {
         let custody = self.custody.clone()?;
         let view = self.reader.view();
         let mut wakes = self.reader.wakes.lock().unwrap();
         wakes.retain(|key, _| view.roster.member(key).is_some());
         let last_heard = view.confirmed_announcement(&encode(&peer)).and_then(|said| said.received_at);
-        if let Some(previous) = wakes.get(&peer) {
-            let finished = previous.answered(last_heard);
-            if !finished && !(retry && previous.refused()) {
-                return Some(previous.clone());
+        if let Some(previous) = wakes.get(&peer).filter(|wake| !wake.answered(last_heard))
+            && (!previous.refused() || matches!(demand, Demand::Join))
+        {
+            return Some(previous.clone());
+        }
+        match demand {
+            Demand::Queued { newest } => {
+                if !self.reader.reserve_wake_locked(peer, Some(newest)) { return None; }
+            }
+            // A person can always retry. Count this start for the queues
+            // too, even when the person did not add another draft.
+            Demand::Direct | Demand::Join => {
+                self.reader.reserve_wake_locked(peer, None);
             }
         }
+        let at = self.reader.now();
         let (answer, accepted) = tokio::sync::watch::channel(None);
-        let wake = Wake { began: tokio::time::Instant::now(), at: self.reader.now(), last_heard, accepted };
+        let wake = Wake { began: tokio::time::Instant::now(), at, last_heard, accepted };
         wakes.insert(peer, wake.clone());
         tokio::spawn(async move {
             let _ = answer.send(Some(custody.wake(peer).await));
@@ -624,10 +659,18 @@ impl Handle {
         Some(wake)
     }
 
+    /// The letter driver must stay free to receive mail while a guest
+    /// starts. Normal announcements resume delivery with the original id.
+    pub(crate) fn start_for_letter(&self, peer: ComputerKey, newest: i64) {
+        if self.sleeping_rental(&peer) {
+            let _ = self.attempt(peer, Demand::Queued { newest });
+        }
+    }
+
     /// The original Connect route answers as soon as the broker accepts.
     pub(crate) async fn wake_rental(&self, peer: ComputerKey, retry: bool) -> bool {
         if !self.sleeping_rental(&peer) { return false; }
-        let Some(wake) = self.attempt(peer, retry) else { return false };
+        let Some(wake) = self.attempt(peer, if retry { Demand::Direct } else { Demand::Join }) else { return false };
         !wake.refused() && wake.accepted().await
     }
 
@@ -654,7 +697,7 @@ impl Handle {
 
     fn awaiting_guest(&self, peer: &ComputerKey) -> bool {
         let view = self.reader.view();
-        view.awaits_reads(peer) || (view.wakes_by_itself(peer) && view.confirmed_announcement(&encode(peer)).is_none())
+        view.wakes_by_itself(peer) && view.confirmed_announcement(&encode(peer)).is_none()
     }
 
     pub fn awaiting_work(&self, peer: &ComputerKey) -> bool {
@@ -700,7 +743,7 @@ impl Handle {
         let view = reader.view();
         let failed = || WakeFailed(view.roster.member(&peer).map_or_else(|| "the sandbox".into(), |m| m.name.clone()));
         if !self.active_rental(&peer) { return Err(failed()); }
-        let wake = join.or_else(|| self.attempt(peer, retry)).ok_or_else(failed)?;
+        let wake = join.or_else(|| self.attempt(peer, if retry { Demand::Direct } else { Demand::Join })).ok_or_else(failed)?;
         let until = wake.began + WakeStatus::WORK_WAITS;
         let since = wake.at;
         let setup = self.setup_id();
@@ -716,7 +759,6 @@ impl Handle {
                 let told = current.confirmed_announcement(&id).and_then(|said| said.received_at);
                 if self.answering(&peer) && !current.away(&peer) && current.work_admitted(&id)
                     && reader.work_announced_to(&peer) && told.is_some_and(|at| at >= since)
-                    && !current.awaits_reads(&peer)
                     && needs.iter().all(|feature| current.advertises(&peer, feature))
                 {
                     return Ok(());
@@ -1337,12 +1379,16 @@ fn resolved_replacements(view: &View, setup: &SetupState) -> BTreeMap<ComputerKe
 }
 
 impl Request {
-    /// Whether its message has files that this computer keeps for the other to bring.
-    fn names_files(&self) -> bool {
-        matches!(&self.action, Action::Deliver { message } if message
-            .pointer("/draft/message/files")
-            .and_then(Value::as_array)
-            .is_some_and(|files| files.iter().any(|file| file["kept"].is_object())))
+    fn needs_direct_delivery(&self) -> bool {
+        if let Action::Deliver { message } = &self.action
+            && message.pointer("/draft/message/files").and_then(Value::as_array)
+                .is_some_and(|files| files.iter().any(|file| file["kept"].is_object()))
+        {
+            return true;
+        }
+        // Leave room for the envelope and its seal under custody's 24 KiB
+        // limit. Going directly is also safe for a draft just below it.
+        ordinary(&json!({"custodyRequest":self})).len() > 23 * 1024
     }
 
     pub fn validate(&self) -> Result<(), Error> {

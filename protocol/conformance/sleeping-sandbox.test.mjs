@@ -6,10 +6,15 @@ import { createInterface } from "node:readline";
 import { used } from "./usage-fixture.mjs";
 import path from "node:path";
 import { test } from "node:test";
-import { openLine, until } from "./adapter.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { openLine, readJSON, relayAddress, until } from "./adapter.mjs";
 import { providers } from "./acp.mjs";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { messagesFile } from "./done-store.mjs";
 import { bench, installBotWords } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
+import { setWakes, wakesOf } from "./wakes.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const write = (file, value) => {
@@ -19,7 +24,7 @@ const write = (file, value) => {
 
 async function pair(t, seed, drain = false) {
   const sandbox = await rentedSandbox(t);
-  const { computer, leases } = await bench(t, { agents: true, handover: true, presenceEvents: true });
+  const { computer, leases, relay } = await bench(t, { agents: true, handover: true, presenceEvents: true });
   const desk = await computer("Desk", undefined, () => sandbox.mainEnv);
   const guest = await computer("Guest", undefined, () => sandbox.guestEnv, { canonical: true });
   const traffic = [];
@@ -60,17 +65,18 @@ async function pair(t, seed, drain = false) {
   };
   const connect = () => desk.ask("POST", "kuvo/computers/" + guest.key + "/connect?wait=work", {});
   // Wait for demand before resuming. No clock-dependent overlap is needed.
-  const waking = async action => {
+  const waking = async (action, limit = 10000, whileAsleep) => {
     const before = leases.wakes;
     leases.acceptWakes = true;
     const answer = action();
-    await until(() => leases.wakes > before, "No wake requested", 10000);
+    await until(() => leases.wakes > before, "No wake requested", limit);
+    if (whileAsleep) await whileAsleep();
     await resume();
     const result = await answer;
     assert.equal(leases.wakes, before + 1);
     return result;
   };
-  return { desk, guest, leases, sleep, connect, waking, traffic, rental: sandbox.rental, start };
+  return { desk, guest, leases, relay, sleep, connect, waking, traffic, rental: sandbox.rental, start };
 }
 
 async function tool(desk, name, args = {}) {
@@ -80,25 +86,301 @@ async function tool(desk, name, args = {}) {
   return answer.json;
 }
 
-test("five messages in two bursts start a sleeping computer twice", { timeout: 240000 }, async t => {
-  const { desk, guest, sleep, leases, waking } = await pair(t, (desk, guest) => {
+function seedBot(box, id) {
+  const folder = path.join(box.home, "bots", id), directory = path.join(folder, "workspace");
+  const session = "ses_" + id.replaceAll("_", "");
+  installBotWords(box);
+  write(path.join(folder, "bot.json"), JSON.stringify({
+    kuvo: 1, id, name: "Reporter", model: { providerID: providers.agy, id: "acp-test" }, created: "2026-10-22T08:00:00Z",
+  }));
+  for (const [name, value] of [["directory", directory], ["session", session], ["via", "bridge"], ["MEMORY.md", "Remember"]])
+    write(path.join(folder, name), value);
+  fs.mkdirSync(directory, { recursive: true });
+  box.agents.seed(session, { directory, title: "Reporter", metadata: { kuvo: { bot: id } } });
+}
+
+async function disconnectSender(t, relay, desk) {
+  const address = relayAddress(Buffer.from(readJSON(path.join(desk.home, "run/link.json")).secret, "base64url"));
+  const reconnect = relay.disconnect(address);
+  t.after(reconnect);
+  await until(async () => {
+    const read = await desk.ask("POST", "kuvo/agent-tools", {
+      session: "ses_lead", name: "read_conversation", arguments: { of: "ses_docs" },
+    });
+    return read.json?.text?.includes("connected to the relay");
+  }, "The sender never saw its relay disconnect", 20000);
+  return reconnect;
+}
+
+async function sleepingDocs(t) {
+  const pairOfBoxes = await pair(t, (desk, guest) => {
+    desk.agents.seed("ses_lead", { title: "Lead" });
+    guest.agents.seed("ses_docs", { title: "Docs", updated: Date.now() });
+  });
+  await until(async () => (await tool(pairOfBoxes.desk, "list_agents")).text.includes("address: ses_docs"),
+    "The guest never announced Docs", 30000, 100);
+  await pairOfBoxes.sleep();
+  return pairOfBoxes;
+}
+
+async function sendDraft(desk, guest, id, text, message = {}) {
+  const sent = await desk.ask("POST", "kuvo/sessions/ses_docs/delivery?computer=" + guest.key, { id, text, message });
+  assert.equal(sent.status, 202, sent.text.slice(0, 400));
+  return sent.json.operation;
+}
+
+async function committed(desk, operations) {
+  for (const id of operations) await until(async () =>
+    (await desk.ask("GET", "kuvo/data/messages/" + id)).json?.status === "committed",
+    "Guest never accepted " + id, 60000, 100);
+}
+
+test("an unbound answer for an unknown session never wakes a guest", { timeout: 90000 }, async t => {
+  const { desk, leases } = await sleepingDocs(t);
+  const result = await desk.ask("POST", "kuvo/agent-tools", {
+    session: "ses_lead", name: "answer_ask", arguments: { session: "ses_unknown", answer: "Blue", reason: "A choice." },
+  });
+  assert.equal(result.status, 200, result.text);
+  assert.equal(result.json.isError, true, result.text);
+  assert.match(result.json.text, /ask|no session/i);
+  assert.equal(leases.wakes, 0);
+});
+
+test("recovering a send after saving its operation keeps the posted letter and its wake", { timeout: 180000 }, async t => {
+  const { desk, guest, leases, start, waking, relay } = await sleepingDocs(t);
+  const reconnect = await disconnectSender(t, relay, desk);
+  const text = "One interrupted message";
+  const send = () => desk.ask("POST", "kuvo/agent-tools", {
+    name: "send_message", arguments: { to: "ses_docs", text }, session: "ses_lead", operation: "standby-cut",
+  });
+  const first = await send();
+  assert.equal(first.json.sendResult?.outcome, "sent", first.text);
+  await desk.process.stop();
+  const folder = path.join(desk.home, "run/outbox/sending");
+  const file = fs.readdirSync(folder).find(name => name.endsWith(".json") && readJSON(path.join(folder, name)).text === text);
+  assert.ok(file);
+  const original = readJSON(path.join(folder, file));
+  // Restore the exact point after the letter ID and the letter reached
+  // disk but before the tool saved its answer.
+  const db = new DatabaseSync(messagesFile(desk.home));
+  try {
+    const letter = file.slice(0, -5);
+    const key = createHash("sha256").update(JSON.stringify([
+      JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), "standby-cut",
+    ])).digest("base64url");
+    const result = db.prepare("UPDATE done SET at=NULL, answer=NULL, progress=? WHERE kind='tool' AND id=?")
+      .run(JSON.stringify({ to: original.to, letter }), key);
+    assert.equal(result.changes, 1);
+  } finally { db.close(); }
+  await start(desk);
+  const replay = await send();
+  assert.equal(replay.json.sendResult?.outcome, "sent", replay.text);
+  assert.deepEqual(readJSON(path.join(folder, file)), original);
+  assert.equal(leases.wakes, 0);
+  await waking(reconnect, 30000);
+  await until(() => guest.agents.prompts().some(p => p.includes(text)), "Recovered letter never arrived", 90000);
+  assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
+  assert.equal(leases.wakes, 1);
+});
+
+test("saved legacy letters survive a crash before asking, a 503 and another restart", { timeout: 180000 }, async t => {
+  const { desk, guest, leases, start, waking } = await sleepingDocs(t);
+  await desk.process.stop();
+  // This is the complete outbox of the previous release after publication
+  // and before the driver could ask. There is no wake flag on either letter.
+  const messages = ["Earlier letter", "Later letter"];
+  for (const [i, text] of messages.entries()) {
+    write(path.join(desk.home, "run/outbox/sending", "ltr_" + (i ? "b" : "a").repeat(22) + ".json"),
+      JSON.stringify({ from: "ses_lead", to: "ses_docs", peer: guest.key, text, at: Date.now() - 10 + i, wait: false }));
+  }
+  await start(desk);
+  await until(() => leases.wakes > 0, "The saved letters never requested a wake", 25000);
+  assert.equal(leases.wakes, 1);
+  await desk.process.stop();
+  await start(desk);
+  // A real minute on the sender. Restarting cannot spend another attempt early.
+  const retryAt = leases.wakeTimes[0] + 60000;
+  await waking(() => {}, 80000);
+  assert.ok(leases.wakeTimes[1] >= retryAt - 1000, JSON.stringify(leases.wakeTimes));
+  await until(() => guest.agents.prompts().join("\n").includes(messages[1]), "The later letter never arrived", 45000);
+  const said = guest.agents.prompts().join("\n");
+  for (const text of messages) assert.equal(said.split(text).length - 1, 1);
+  assert.ok(said.indexOf(messages[0]) < said.indexOf(messages[1]));
+  assert.equal(leases.wakes, 2);
+});
+
+test("a fourth draft behind a refused file starts the guest after a restart", { timeout: 180000 }, async t => {
+  const { desk, guest, leases, start, waking } = await sleepingDocs(t);
+  const operations = [];
+  for (let i = 1; i <= 3; i++) {
+    const files = [{ name: "notes.txt", uri: "data:text/plain;base64," + Buffer.alloc(160000, 88).toString("base64") }];
+    operations.push(await sendDraft(desk, guest, "msg_file" + i, "Standby with file " + i, { files }));
+    await until(() => leases.wakes >= i, "No attempt for new send " + i, 15000);
+    assert.equal(leases.wakes, i);
+  }
+  await desk.process.stop();
+  await start(desk);
+  await until(async () => (await desk.ask("GET", "kuvo/computers")).json.computers.some(r =>
+    r.key === guest.key && r.sandbox?.standby), "Guest never returned to standby", 30000);
+  assert.equal(leases.wakes, 3);
+  operations.push(await waking(() => sendDraft(desk, guest, "msg_fourth", "Fourth after refusals")));
+  await committed(desk, operations);
+  assert.equal(leases.wakes, 4);
+});
+
+test("a 30 KiB and a 300 KiB paste each start a sleeping guest once and arrive intact", { timeout: 210000 }, async t => {
+  const { desk, guest, leases, sleep, waking } = await sleepingDocs(t);
+  for (const kib of [30, 300]) {
+    if (kib === 300) await sleep();
+    const text = String(kib).padEnd(kib * 1024 - 4, "x") + " end";
+    const operation = await waking(() => sendDraft(desk, guest, "msg_long" + kib, text));
+    await committed(desk, [operation]);
+    await until(() => guest.agents.prompts().some(p => p.includes(text)), "The full paste never arrived", 30000);
+    assert.equal(guest.agents.prompts().filter(p => p.includes(text)).length, 1);
+  }
+  assert.equal(leases.wakes, 2);
+});
+
+test("a letter posted offline asks for its first wake on reconnect", { timeout: 180000 }, async t => {
+  const { desk, guest, sleep, leases, relay, waking } = await pair(t, (desk, guest) => {
     desk.agents.seed("ses_lead", { title: "Lead" });
     guest.agents.seed("ses_docs", { title: "Docs", updated: Date.now() });
   });
   await until(async () => (await tool(desk, "list_agents")).text.includes("address: ses_docs"),
     "The guest never announced Docs", 30000, 100);
-  for (const burst of [["first", "second", "third"], ["fourth", "fifth"]]) {
-    await sleep();
-    const messages = burst.map(n => "Standby letter " + n);
-    const answers = await waking(() => Promise.all(messages.map(text =>
-      tool(desk, "send_message", { to: "ses_docs", text }))));
-    for (const answer of answers) assert.equal(answer.sendResult.outcome, "sent", answer.text);
-    await until(() => messages.every(text => guest.agents.prompts().some(prompt => prompt.includes(text))),
-      () => JSON.stringify(guest.agents.prompts()), 60000, 100);
-    for (const text of messages)
-      assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
+  await sleep();
+  const reconnect = await disconnectSender(t, relay, desk);
+  const text = "Sent before reconnect";
+  const held = await tool(desk, "send_message", { to: "ses_docs", text });
+  assert.match(held.text, /relay now/);
+  assert.equal(leases.wakes, 0);
+  await waking(reconnect);
+  await until(() => guest.agents.prompts().some(prompt => prompt.includes(text)),
+    "The queued letter never reached the guest", 90000);
+  assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
+  assert.equal(leases.wakes, 1);
+});
+
+test("an ordinary day with five messages in two bursts starts a sleeping computer twice", { timeout: 360000 }, async t => {
+  const bot = "bot_reporter1", chat = "ses_traveller";
+  const { desk, guest, sleep, leases, relay, waking } = await pair(t, (desk, guest) => {
+    desk.agents.seed("ses_lead", { title: "Lead" });
+    const directory = path.join(desk.home, "chats");
+    write(path.join(directory, "note"), "Ready to move");
+    desk.agents.seed(chat, { directory, title: "Traveller" });
+    seedBot(guest, bot);
+    guest.agents.seed("ses_docs", { title: "Docs", updated: Date.now() });
+  });
+  await until(async () => (await tool(desk, "list_agents")).text.includes("address: ses_docs")
+    && (await desk.ask("GET", "kuvo/bots")).json.elsewhere?.some(row => row.id === bot),
+    "The guest never announced Docs and Reporter", 30000, 100);
+  const places = "kuvo/moves/places?kind=bot&id=" + bot + "&from=" + guest.key;
+  const name = () => readJSON(path.join(guest.home, "bots", bot, "bot.json")).name;
+  // Compress only the idle gaps. The two residents handle every request,
+  // and the broker records each start, including any unexpected one.
+  const edits = [60, 180, 300, 420, 550, 660, 780, 900, 950, 1140];
+  let starts = 0, looks = 0, reads = 0, renamed = 0;
+  for (let minute = 0; minute < 1440; minute++) {
+    if ([0, 542, 1040].includes(minute)) await sleep();
+    if (minute % 5 === 0) {
+      const seen = await tool(desk, "bot_read", { bot });
+      if (minute < 480 || minute >= 542 && minute < 960 || minute >= 1040) assert.match(seen.text, /on standby/);
+      reads++;
+    }
+    if (minute % 48 === 0) {
+      const menu = await desk.ask("GET", places);
+      assert.equal(menu.status, 200, menu.text);
+      looks++;
+    }
+    if (edits.includes(minute)) {
+      const held = await desk.ask("PATCH", "kuvo/bots/" + bot + "?on=" + guest.key, { name: "Reporter " + ++renamed });
+      assert.equal(held.status, 202, held.text);
+    }
+    assert.equal(leases.wakes, starts, "unexpected wake at minute " + minute);
+    if (minute === 480 || minute === 960) {
+      const burst = minute === 480 ? ["first", "second", "third"] : ["fourth", "fifth"];
+      const messages = burst.map(n => "Standby letter " + n);
+      const post = texts => Promise.all(texts.map(text => tool(desk, "send_message", { to: "ses_docs", text })));
+      let answers;
+      if (minute === 480) {
+        // A small desktop draft requests the start by going into custody.
+        // Keep the guest process stopped past the normal five-second
+        // retry. Two letters written meanwhile must share that start.
+        const operation = await waking(() => sendDraft(desk, guest, "msg_morning", messages[0]), 15000, async () => {
+          answers = await post(messages.slice(1));
+          await delay(6000);
+          assert.equal(leases.wakes, 1);
+        });
+        await committed(desk, [operation]);
+      } else {
+        // Both new messages are already in the outbox when the link returns.
+        const reconnect = await disconnectSender(t, relay, desk);
+        answers = await post(messages);
+        assert.equal(leases.wakes, starts);
+        await waking(reconnect);
+      }
+      assert.equal(leases.wakes, ++starts);
+      for (const answer of answers) assert.equal(answer.sendResult.outcome, "sent", answer.text);
+      await until(() => name() === "Reporter " + renamed &&
+        messages.every(text => guest.agents.prompts().some(prompt => prompt.includes(text))),
+        () => JSON.stringify(guest.agents.prompts()), 90000, 100);
+      for (const text of messages)
+        assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
+    }
+    if (minute === 980) {
+      const begun = await desk.ask("POST", "kuvo/moves", { kind: "chat", id: chat, to: guest.key, receipt: true });
+      assert.equal(begun.status, 202, begun.text);
+      await until(async () => {
+        const receipt = await desk.ask("GET", "kuvo/moves/receipt?id=" + begun.json.move.id);
+        assert.notEqual(receipt.json?.state, "failed", receipt.text);
+        return receipt.json?.state === "done";
+      }, "The move never finished", 60000);
+    }
   }
-  assert.equal(leases.wakes, 2);
+  assert.deepEqual([looks, reads, renamed, leases.wakes], [30, 288, 10, 2]);
+  assert.equal(name(), "Reporter 9", "the last rename waits for actual work");
+  assert.ok(leases.holds > 0);
+  t.diagnostic("30 menus, 288 reads, 10 edits and the move added no starts. One desktop draft and four letters took two starts. Hold requests: " + leases.holds);
+});
+
+test("a requested bot starts its sleeping owner once and is made there", { timeout: 180000 }, async t => {
+  const { desk, guest, sleep, waking, leases } = await pair(t, (desk, guest) => {
+    installBotWords(desk, guest);
+    for (const box of [desk, guest]) {
+      write(path.join(box.home, "box/opencode.json"), "{}");
+      write(path.join(box.home, "run/welcomed.json"), '{"formatVersion":1}\n');
+    }
+    const directory = path.join(desk.env.HOME, "work");
+    fs.mkdirSync(directory, { recursive: true });
+    desk.agents.seed("ses_lead", { directory, title: "Lead", metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } });
+  });
+  assert.equal((await desk.ask("PATCH", "kuvo/approval", { fullAccess: true })).status, 200);
+  for (const box of [desk, guest]) {
+    await until(async () => (await box.ask("GET", "kuvo/models/offered?refresh=1")).json?.models?.length,
+      "No model was offered", 45000, 250);
+  }
+  const computer = (await desk.ask("GET", "kuvo/computers")).json.computers.find(row => row.key === guest.key).name;
+  await until(async () => (await desk.ask("POST", "kuvo/agent-tools", {
+    name: "list_models", arguments: { computer }, session: "ses_lead",
+  })).json?.isError === false, "Guest never took work", 45000, 250);
+  await sleep();
+  assert.equal(leases.wakes, 0);
+  const text = "Create Scout on " + computer + " to check the release board.";
+  const input = { name: "bot_propose", arguments: {
+    computer, name: "Scout", job: "Check the release board.", user_request: text,
+  }};
+  desk.agents.script(text, [
+    { update: { sessionUpdate: "tool_call", toolCallId: "create", kind: "other", title: "mcp__kuvo__call_tool", status: "in_progress", rawInput: input } },
+    { mcp: { name: "call_tool", arguments: input } },
+    { update: { sessionUpdate: "tool_call_update", toolCallId: "create", status: "completed", rawOutput: "Done." } },
+  ]);
+  const sent = await waking(() => desk.ask("POST", "kuvo/agents/api/session/ses_lead/prompt", { id: "msg_create01", text }));
+  assert.equal(sent.status, 200, sent.text);
+  const made = await until(() => desk.agents.heard().find(line => line.mcp)?.mcp, "No tool answer", 60000);
+  assert.equal(made.isError, false, made.text);
+  const bots = (await guest.ask("GET", "kuvo/bots")).json.bots;
+  assert.equal(bots.filter(bot => bot.name === "Scout").length, 1, made.text);
+  assert.equal(leases.wakes, 1);
 });
 
 test("remove a sleeping computer’s project, retry a refused wake and share the next one", { timeout: 240000 }, async t => {
@@ -262,9 +544,10 @@ test("standby read marks survive a restart and never read a later turn", { timeo
       { id: "msg_" + id.slice(4), type: "idle", outcome: "succeeded", time: { created: idle } },
     ]));
   };
-  const ids = ["ses_apples", "ses_oranges", "ses_lemons"];
+  const ids = ["ses_apples", "ses_oranges", "ses_lemons", "ses_figs"];
   let folder;
   const { desk, guest, leases, sleep, start, connect, waking } = await pair(t, (_, box) => {
+    seedBot(box, "bot_reporter1");
     folder = path.join(box.env.HOME, "Orchard");
     fs.mkdirSync(folder);
     write(path.join(box.home, "box/projects.json"), JSON.stringify({ projects: [{ directory: folder, name: "Orchard" }] }));
@@ -282,25 +565,44 @@ test("standby read marks survive a restart and never read a later turn", { timeo
       assert.fail("No matching merged list");
     } finally { line.close(); }
   };
-  await merged([time, time, time]);
+  await merged([time, time, time, time]);
   await sleep();
   const on = "?computer=" + guest.key;
   const one = () => desk.ask("POST", "kuvo/sessions/" + ids[0] + "/read" + on, {});
   assert.deepEqual((await one()).json, { read: true });
   assert.deepEqual((await one()).json, { read: false });
-  await merged([null, time, time]);
+  await merged([null, time, time, time]);
   const project = "kuvo/sessions/read" + on + "&project=" + encodeURIComponent(folder);
-  assert.deepEqual((await desk.ask("POST", project, {})).json, { read: 1 });
-  await merged([null, null, time]);
+  assert.deepEqual((await desk.ask("POST", project, {})).json, { read: 2 });
+  await merged([null, null, time, null]);
   await desk.process.stop();
   await start(desk);
-  await merged([null, null, time]);
+  await merged([null, null, time, null]);
   assert.equal(leases.wakes, 0);
   finish(guest, ids[1], time + 2000);
-  assert.equal((await waking(connect)).status, 202);
+  setWakes(guest.home, "bot_reporter1", { wakes: { "1700000000-Wake1": "Due" } });
+  // Prevent the first receipt from being written without disconnecting
+  // the resident. The person must still get in, then the read must catch up.
+  const folderToRead = path.dirname(file(guest, ids[0]));
+  const protect = process.platform !== "win32" && process.getuid() !== 0;
+  if (protect) fs.chmodSync(folderToRead, 0o500);
+  try {
+    const connected = await waking(connect);
+    assert.equal(connected.status, 202, connected.text);
+    await until(() => JSON.parse(fs.readFileSync(file(guest, ids[3]))).time.viewed === time,
+      "the writable turn in the same batch never arrived", 30000);
+    if (protect) {
+      const denied = await guest.ask("POST", "kuvo/sessions/" + ids[0] + "/read", {});
+      assert.equal(denied.status, 503, denied.text);
+    }
+    await until(() => wakesOf(guest.home, "bot_reporter1").sent.length,
+      "A read receipt held up the scheduled job", 30000);
+  } finally {
+    if (protect) fs.chmodSync(folderToRead, 0o700);
+  }
   await until(() => JSON.parse(fs.readFileSync(file(guest, ids[0]))).time.viewed === time,
     "the guest never got the read mark", 30000);
-  await merged([null, time + 2000, time]);
+  await merged([null, time + 2000, time, null]);
   assert.equal(leases.wakes, 1);
 });
 
@@ -424,4 +726,39 @@ test("a sleeping bot offers its sessions on the first look and rechecks the exac
   for (const id of [root, "ses_one", "ses_other"]) assert.ok(fs.existsSync(path.join(desk.home, "agents/sessions", id, "session.json")));
   for (const id of ["ses_two", "ses_unrelated"]) assert.ok(fs.existsSync(path.join(guest.home, "agents/sessions", id, "session.json")));
   assert.equal(leases.wakes, 1);
+});
+
+for (const kind of ["chat", "bot"]) test(`an agent previews a sleeping ${kind} without waking its computer`, { timeout: 240000 }, async t => {
+  const id = kind === "bot" ? root : "ses_sleep";
+  const { desk, guest, leases, sleep, waking } = await pair(t, (desk, guest) => {
+    desk.agents.seed("ses_lead", { title: "Lead" });
+    if (kind === "bot") return seedTripBot(guest, desk);
+    const directory = path.join(guest.home, "chats");
+    fs.mkdirSync(directory, { recursive: true });
+    guest.agents.seed(id, { directory, title: "Trip", updated: Date.now(), metadata: { kuvo: { chat: directory } } });
+  });
+  const logs = () => desk.process.log() + guest.process.log();
+  const route = "kuvo/moves/places?kind=" + kind + "&id=" + (kind === "bot" ? bot : id) + "&from=" + guest.key;
+  // The roster alone has destinations. Wait for the conversation itself
+  // to have reached Desk before disconnecting its owner.
+  await until(async () => (await desk.ask("GET", route)).json?.places?.some(p =>
+    p.key === desk.key && p.ok && p.confirm?.title.includes("Trip")), logs, 45000);
+  await sleep();
+  const before = leases.wakes;
+  const asks = "kuvo/sessions/ses_lead/asks";
+  for (const answer of ["reject", "once"]) {
+    const shown = await desk.ask("POST", "kuvo/agent-tools", {
+      name: "move_session", arguments: { session: id, computer: "Desk" }, session: "ses_lead",
+    });
+    assert.equal(leases.wakes, before, shown.text);
+    assert.equal(shown.json?.isError, false, shown.text);
+    const card = await until(async () => (await desk.ask("GET", asks)).json.asks.find(row => row.proposal?.accept), logs, 15000);
+    assert.match(card.shown.title, /Trip/);
+    assert.equal(leases.wakes, before);
+    const decide = () => desk.ask("POST", asks + "/" + card.id, { answer, version: card.proposal.version });
+    const result = answer === "once" ? await waking(decide) : await decide();
+    assert.equal(result.status, 200, result.text);
+  }
+  await until(() => fs.existsSync(path.join(desk.home, "agents/sessions", id, "session.json")), logs, 60000);
+  assert.equal(leases.wakes, before + 1);
 });

@@ -8,10 +8,18 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - When you move a bot to another computer, you can take the sessions it started there along: tick “Also take its sessions” in Move to…, or ask for it in the chat. Kuvo names any that have to stay and moves the bot last.
+- Long pastes, attachments and messages sent offline reach a sleeping sandbox even after a failed start or a restart. Messages from one agent to another keep their order during retries.
+- Looking for the session that asked a question leaves sleeping sandboxes asleep.
+
+- Previewing a chat or bot move leaves its sandbox asleep.
+
+- You can choose whether to take a bot’s sessions along before its sandbox wakes. During the move, Kuvo shows which session is moving, for example “Website header”, 2 of 3.
+- When you ask a bot to move, you can take the sessions it started on that computer too. Kuvo names any that have to stay and moves the bot last.
 - Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.
 - If Kuvo restarts while combining files after a session comes home, Try Again starts a fresh attempt.
 - You can choose whether to take a bot’s sessions along before its sandbox wakes. During the move, Kuvo shows which session is moving, for example “Website header”, 2 of 3.
 - You can move a bot or session and remove a project while its sandbox is on standby. You can cancel a question or mark conversations read without waking it. Insights includes the last usage the sandbox sent before sleeping.
+- A delayed read mark no longer holds up work on a sandbox. Messages sent while disconnected can wake it when you reconnect, and messages with files get two more chances if the first start fails.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
 - Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.
@@ -55,7 +63,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When you bring Kuvo back to the front, the chat and Activity catch up together. Waiting messages stay in place until they’re delivered or removed.
 - Choose another computer in Runs on to take a running session and its project there. Choose the original computer to bring the changes home, with Undo.
 - Search and + on top of the sidebar are larger, on a soft fill instead of an outline, and the magnifying glass is redrawn everywhere.
-- The bots and group chats pinned on top of the sidebar are larger and line up with the list under them: the first with its faces, the third with the end of its rows.
+- The bots and group chats pinned on top of the sidebar are larger and share its width evenly. A selected or pointed-at one has the same edges as a row in the list under it, and room around its face and name.
+- The update card says what’s happening with this app’s own update as it goes: whether it’s being made ready, needs a restart or couldn’t update, and why. Restart to Update is in the card too, and Settings says it in the same words.
 - A bot can be made of plush, be a sticker or be a small display (Matrix), with the color, shape and face it has. Pick it under the avatar’s pencil on the bot’s page, or by clicking the face in New Bot. Every bot stays flat until you do.
 - When a project comes home, Kuvo leaves moved or newly ignored local files alone. You can keep chatting and bring more changes home while a file waits for Try Again.
 - While files wait to be combined, Kuvo shows the file count above the message box and keeps the instructions to the agent out of your chat.

@@ -58,12 +58,19 @@ for the features it needs and the two computers' admission to work. A refusal or
 timeout ends the attempt. A new user request can try again. The existing relay and
 account service coordinate different computers' demand for the same rental.
 
+A saved send remains a reason to start its computer until delivery is settled.
+The existing letter and draft queues check one saved delay per recipient.
+After a refusal or expiry, attempts are spaced by 1, 2, 5, 10, 20 and 40 minutes,
+then an hour while work waits. A new send anywhere in the queue, an explicit
+retry or fresh contact with the guest starts the sequence over. A restart
+preserves the next attempt time. An empty queue has no retry timer.
+
 | Path | Kind | Decision on standby |
 | --- | --- | --- |
 | Connect for work, direct desktop and paired requests | Action | Wakes before the direct call. Legacy Connect answers on acceptance |
 | Open a file, terminal or missing conversation explicitly | Action | Wakes through Connect for work when no copy can answer |
 | Conversation follow, location, queue and suggestions | Look | Never. The newest page uses its last copy, with a missing flag where needed |
-| Mark a conversation or all listed turns read, optionally in one project | Action | Waits. Save each unread turn’s end here, hide that mark immediately and deliver only those exact turns on the next connection |
+| Mark a conversation or all listed turns read, optionally in one project | Action | Waits. Save each unread turn’s end here and mark it read immediately. Deliver only those exact turns when connected. A failed receipt never delays an action or scheduled job |
 | Merged sessions and projects, session menu, hover actions | Look | Never. Offer Move to Project for an idle, unarchived standalone chat. Ask the first Delete question here |
 | Confirm Delete or choose a project for a chat | Action | Wakes. Check the owner’s live question, asking again if it changed, or let it validate the selected project |
 | Move destinations, move progress, receipts and notices | Look | Never. The nearest computer can list candidates for another source |
@@ -73,15 +80,17 @@ account service coordinate different computers' demand for the same rental.
 | Projects to start in and placement polling | Look | Never. Use retained projects on standby |
 | Retry or cancel a placement, choose which environment files to share | Action | Wakes. The owner has the placement and current files |
 | Attachments and project transfer already in progress | Sync | Waits for presence. Continued transfers use existing progress |
-| Session messages and submissions | Action | Wakes through encrypted custody. Retain the operation until owner acknowledgement. Files travel with their sender |
-| Delivery outcomes, owner snapshots and background retry | Look or sync | Never start a fresh wake. Retain the existing receipt or operation |
-| Send a new agent letter | Action | Wakes before posting. The existing letter outbox waits on further attempts |
+| Session messages and submissions | Action | Wakes through encrypted custody for small drafts. Large drafts and files go directly to the returning guest. Keep each operation until the owner acknowledges it |
+| Delivery outcomes, owner snapshots and receipt checks | Look or sync | Never start a fresh wake. Retain the existing receipt or operation |
+| Send a new agent letter | Action | Wakes from the letter outbox once the relay is available. Earlier releases’ queued letters follow the same rule |
+| Send a message with files the guest must collect | Action | Wakes through the shared delay. A later send counts even behind a waiting attachment |
 | Agent conversation reads, letter notices, read receipts and replies | Look or sync | Never. A pending letter waits for delivery |
 | Start or resume an agent session | Action | Wakes the chosen owner. Searching for an unknown owner never wakes every computer |
 | Agent session, model, project, bot, settings, computer and move status reads | Look | Never. Use known listings and say what is missing |
-| Agent stop, stop all, switch model, compact, answer by ask ID | Action | Waits where the call can be kept. An answer without an ID requires live admission |
+| Agent stop, stop all, switch model, compact, answer by ask ID | Action | Waits where the call can be kept. An answer without an ID requires a live call. Only a known destination can wake |
 | Bot name, appearance, personality, job line, model, effort and deletion via nearest | Action | Waits in held edits. A guest checks pending IDs before firing scheduled jobs |
 | Create a bot, edit memory or job text with a base, agent changes with approval or Undo | Action | Wakes. These need live owner validation or revision checks |
+| Requested creation or job replacement and its Undo | Action | Wakes the owner for the change. Looking up the outcome of an earlier request never starts it |
 | Work Queue changes on main, shared settings, bot pins | Action | Waits through the existing queue or setup replication |
 | Session management, archive, queue and wake-up changes | Action | Wakes for direct owner writes including cancellations |
 | Work Queue summary, attachment discovery, settings and archived lists | Look | Never. Use saved copies where available |

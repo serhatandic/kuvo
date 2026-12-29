@@ -936,6 +936,9 @@ pub struct AppUpdate {
     /// It looks for one, or makes one ready.
     #[serde(default)]
     pub busy: bool,
+    /// It makes one ready; not said by a box from before it told the two apart.
+    #[serde(default)]
+    pub preparing: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
@@ -1859,6 +1862,21 @@ impl BoxClient {
     /// How this computer's installed app stands, where its box updates it (Windows and Linux).
     pub fn app_update(&self) -> Result<Option<AppUpdate>> {
         self.get::<AppStands>("kuvo/box/app").map(|stands| stands.update)
+    }
+
+    /// The same as it changes, for as long as what this gives is kept: `hears` how it stands at once and
+    /// again whenever that changes, or none where the box is from before it said so.
+    pub fn follow_app_update(&self, hears: impl Fn(Option<Option<AppUpdate>>) + Send + Sync + 'static) -> crate::at_computer::Following {
+        use crate::line::Said;
+        crate::at_computer::Following::new(self.line().watch("kuvo/box/app/events".into(), move |said| match said {
+            Said::Data(said) => {
+                if let Ok(stands) = serde_json::from_value::<AppStands>(said) {
+                    hears(Some(stands.update));
+                }
+            }
+            Said::Refused(_) => hears(None),
+            Said::Gap | Said::Fresh => {}
+        }))
     }
 
     /// How many things wait on you in each area across your computers.

@@ -1,7 +1,7 @@
 //! The independent keeper follows the signed release schedule.
 //! Only authenticated signed releases cross this interface; the keeper does
 //! not read the resident's setup or depend on its event loop.
-use std::{fs, io, path::Path, time::Duration};
+use std::{fs, io, path::{Path, PathBuf}, time::Duration};
 
 use kuvo_store::{files, home::Home, kuvo_updates};
 use serde::{Deserialize, Serialize};
@@ -82,6 +82,8 @@ const PEER_INTERVAL: Duration = Duration::from_secs(60);
 /// The updater that last read and verified the feed by itself.
 const VERIFIED: &str = "keeper-verified";
 const CHECKING: &str = "keeper-checking";
+/// Which process has the updates.
+const OWNER: &str = "keeper-updater-owner";
 /// The step it's at with a release, in `run/`: there only while it works on one.
 pub const STEP: &str = "keeper-update-step";
 
@@ -90,7 +92,7 @@ pub const STEP: &str = "keeper-update-step";
 /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
 pub fn owns_updates(home: &Home) -> bool {
     use kuvo_os::process::{ProcessIdentity, ProcessState};
-    files::read_state::<ProcessIdentity>(&home.run().join("keeper-updater-owner"))
+    files::read_state::<ProcessIdentity>(&home.run().join(OWNER))
         .ok()
         .flatten()
         .is_some_and(|owner| owner.state() == ProcessState::Live)
@@ -110,7 +112,7 @@ pub fn needs_compat_start(home: &Home, scratch: bool) -> bool {
 /// Let go of the updater's ownership record, unless a keeper given updating already holds it.
 pub(crate) fn release_ownership(home: &Home) -> io::Result<()> {
     use kuvo_os::process::ProcessIdentity;
-    let path = home.run().join("keeper-updater-owner");
+    let path = home.run().join(OWNER);
     let this = ProcessIdentity::read(std::process::id())?;
     if files::read_state::<ProcessIdentity>(&path)?.is_none_or(|owner| Some(owner) == this) {
         files::remove_file_synced(&path)?;
@@ -147,7 +149,7 @@ async fn after_a_low_one(home: &Home) -> io::Result<Option<crate::lease::Lease>>
     #[cfg(unix)]
     if !kuvo_os::process::lowered()
         && !fleet::stopped(home)
-        && files::read_state::<kuvo_os::process::ProcessIdentity>(&home.run().join("keeper-updater-owner"))?
+        && files::read_state::<kuvo_os::process::ProcessIdentity>(&home.run().join(OWNER))?
             .is_some_and(|owner| owner.state() == kuvo_os::process::ProcessState::Live && kuvo_os::process::runs_lowered(owner.pid))
     {
         files::write_secret(&home.run().join(GIVE_WAY), b"")?;
@@ -269,6 +271,11 @@ pub fn progress(home: &Home) -> Option<String> {
     let run = home.run();
     let checking = run.join(CHECK_NOW).exists() || run.join(CHECKING).exists();
     files::text_of(&run.join(STEP)).or_else(|| checking.then(|| Step::Checking.words().to_owned()))
+}
+
+/// The files [`busy`] goes by, to follow it as it changes.
+pub fn busy_in(home: &Home) -> Vec<PathBuf> {
+    [CHECK_NOW, CHECKING, STEP, OWNER].map(|name| home.run().join(name)).into()
 }
 
 /// What the updater is doing at this moment, by its own word. A release it knows of isn't one it's
@@ -1105,7 +1112,7 @@ impl Updater {
         let owner = kuvo_os::process::ProcessIdentity::read(std::process::id())?
             .ok_or_else(|| io::Error::other("Couldn't identify the updater"))?;
         files::write_secret(
-            &home.run().join("keeper-updater-owner"),
+            &home.run().join(OWNER),
             &serde_json::to_vec(&owner)?,
         )?;
         tokio::select! {
@@ -1153,7 +1160,7 @@ impl Updater {
         let this = ProcessIdentity::read(std::process::id()).ok().flatten();
         drop(lock);
         let taken = || {
-            files::read_state::<ProcessIdentity>(&home.run().join("keeper-updater-owner"))
+            files::read_state::<ProcessIdentity>(&home.run().join(OWNER))
                 .ok()
                 .flatten()
                 .is_some_and(|owner| {
@@ -1214,7 +1221,7 @@ impl Updater {
         };
         if let Some(this) = this
             && let Err(error) = files::write_secret(
-                &home.run().join("keeper-updater-owner"),
+                &home.run().join(OWNER),
                 &serde_json::to_vec(&this).unwrap_or_default(),
             )
         {
@@ -1428,7 +1435,7 @@ impl Updater {
 
 #[cfg(test)]
 mod tests {
-    use super::{RELEASES, public_feed};
+    use super::{OWNER, RELEASES, public_feed};
 
     #[test]
     fn a_flood_leaves_one_check_pending_until_the_next_minute() {
@@ -1462,7 +1469,7 @@ mod tests {
         step(&home, Some(Step::Downloading));
         assert_eq!(doing(&home), Doing::Nothing, "no updater runs");
         let this = kuvo_os::process::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
-        std::fs::write(home.run().join("keeper-updater-owner"), serde_json::to_vec(&this).unwrap()).unwrap();
+        std::fs::write(home.run().join(OWNER), serde_json::to_vec(&this).unwrap()).unwrap();
         for (at, does) in [
             (Step::Downloading, Doing::Preparing),
             (Step::DownloadingEngine, Doing::Preparing),
@@ -1522,7 +1529,7 @@ mod tests {
         assert!(!switching(&home));
 
         let this = kuvo_os::process::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
-        std::fs::write(home.run().join("keeper-updater-owner"), serde_json::to_vec(&this).unwrap()).unwrap();
+        std::fs::write(home.run().join(OWNER), serde_json::to_vec(&this).unwrap()).unwrap();
         step(&home, Some(Step::Downloading));
         assert!(!switching(&home), "a download leaves the server running");
         step(&home, Some(Step::Installing));

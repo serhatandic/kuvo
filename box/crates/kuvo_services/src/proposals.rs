@@ -681,7 +681,7 @@ impl Proposals {
         let _writing = self.0.writing.lock().expect("proposals");
         let done = self.0.folder.join(format!("und_{tail}.json"));
         if done.is_file() { return Ok(()); }
-        std::fs::rename(self.0.folder.join(format!("wait_{tail}.json")), done)
+        kuvo_store::files::replace_synced(&self.0.folder.join(format!("wait_{tail}.json")), &done)
             .map_err(|error| format!("The change was made, but Kuvo couldn’t show Undo yet. Try the same request again. {error}"))
     }
 

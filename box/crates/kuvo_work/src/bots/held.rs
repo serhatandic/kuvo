@@ -1075,7 +1075,6 @@ impl Bots {
     pub(crate) async fn scheduled_deletes(&self, first: bool) -> Option<HashSet<String>> {
         let mut blocked = HashSet::new();
         let guest = kuvo_os::rental::wake_stamp().is_some();
-        let mut pending_reads = false;
         let view = self.inner.peers.view();
         // Disconnection is not a deletion. Local intents are checked under
         // the firing locks even when there is no relay or no peer reply.
@@ -1125,7 +1124,6 @@ impl Bots {
                         let Some(answer) = envelope.0.get("botDeletes") else { continue };
                         if answer["request"] != request { continue; }
                         let Some(ids) = answer["ids"].as_array() else { continue };
-                        pending_reads |= guest && answer["reads"] == true;
                         blocked.extend(ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned));
                         waiting.remove(key);
                     }
@@ -1138,9 +1136,9 @@ impl Bots {
         // round. An absent sender or an older peer doesn't block them.
         let checked = checked_before_firing(guest, budget, check).await;
         let view = self.inner.peers.view();
-        if pending_reads || (!checked && (!view.relay_connected ||
+        if !checked && (!view.relay_connected ||
             waiting.keys().any(|key| view.roster.member(key).is_some() && !view.away(key)
-                && !view.lacks(key, BOT_DELETE_CHECK))))
+                && !view.lacks(key, BOT_DELETE_CHECK)))
         {
             return None;
         }
@@ -1167,13 +1165,7 @@ impl Bots {
             let ids: Vec<_> = self.all_held(&link).into_iter()
                 .filter(|held| held.to == sender && (guest || held.deletes()) && Self::stopped_why(held, &link).is_none())
                 .map(|held| held.bot).collect();
-            let mut answer = json!({"botDeletes": {"request": request, "ids": ids}});
-            if guest && view.reads_pending(&sender) {
-                // The sender keeps the turn ids. Don't let the guest's first
-                // scheduled round get ahead of the owner's receipt.
-                answer["botDeletes"]["reads"] = json!(true);
-            }
-            self.mail(&sender, answer).await;
+            self.mail(&sender, json!({"botDeletes": {"request": request, "ids": ids}})).await;
             if !ids.is_empty() { self.send_held_soon(); }
         }
         let scoped = payload.get("scopedBotEdit").filter(|edit| edit.is_object());

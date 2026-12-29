@@ -237,9 +237,12 @@ pub(super) fn retry(all: &[Value]) -> Value {
 impl Work {
     pub(super) fn takes_requests(&self, peer: &Member) -> bool {
         let view = self.peers.view();
-        view.relay_connected && view.standing(peer.key, self.peers.now()) == Standing::Live
-            && view.confirmed_announcement(&encode(&peer.key)).is_some()
-            && view.advertises(&peer.key, REQUESTED_BOTS)
+        // Select the route from the last listing. The call checks support
+        // again after the returning owner announces its workers.
+        view.relay_connected && view.advertises(&peer.key, REQUESTED_BOTS)
+            && (view.wakes_by_itself(&peer.key)
+                || view.standing(peer.key, self.peers.now()) == Standing::Live
+                    && view.confirmed_announcement(&encode(&peer.key)).is_some())
     }
 
     /// There is no offline queue for these actions. A retry on a new

@@ -47,6 +47,9 @@ fn owner(row: PeerOwner) -> SessionOwner {
 }
 
 impl SessionOwnership for OwnerPort {
+    fn delivery_waiting(&self, newest: BTreeMap<ComputerKey, u64>) {
+        self.0.delivery_waiting(newest);
+    }
     fn delivery_pending(&self, pending: bool) {
         self.0.delivery_pending(pending);
     }
