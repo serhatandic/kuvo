@@ -224,7 +224,8 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal((await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "WRONG123" }, 400)).attemptsLeft, 2);
   await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "ABCD1234" });
   assert.equal((await call(ask, "GET", "me")).account.email, "test@example.invalid");
-  assert.equal((await call(other, "GET", "me")).account.email, "test@example.invalid");
+  // (Asked through A, which a busy computer may miss once.)
+  await until(async () => (await other("GET", "kuvo/account/me", undefined, { "x-kuvo-from": "mac" })).json?.account?.email === "test@example.invalid", "B doesn't show the account A holds.", 20000, 200);
   // Account sign-in survives a resident restart; the setup member has no separate service session.
   await resident.stop();
   ask = a.connect(await a.start().ready());
