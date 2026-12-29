@@ -303,13 +303,18 @@ for (const [version, executable] of releases) test(`OpenCode ${version} asks Kuv
     assert.equal(await ends(), 0);
     assert.ok(made("while-updating"), await said());
 
-    // Kuvo dies there: that turn has ended, and what it still asks for holds up nothing.
+    // The native server survives a crash. Recover its allowed command and
+    // the outcome it reports, then accept another message.
     script.push({ wait: "gone", tools: [shell("touch while-away")] });
     await asked();
     const back = box.crash();
     model.open("gone");
     await back;
-    assert.equal(await ends(undefined, undefined, "interrupted"), 0);
+    assert.equal(await ends(), 0);
+    assert.ok(made("while-away"), await said());
+    const recovered = (await rows()).flatMap(row => row.content ?? [])
+      .filter(part => part.type === "tool" && part.state?.input?.command === "touch while-away");
+    assert.deepEqual(recovered.map(part => part.state.status), ["completed"]);
     assert.equal(await runs(shell("touch after-all")), 0);
     assert.ok(made("after-all"), await said());
   });

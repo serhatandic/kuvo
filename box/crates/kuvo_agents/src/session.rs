@@ -840,6 +840,8 @@ pub enum TurnEvent {
         block: Option<String>,
         delta: String,
     },
+    /// Authoritative contents of a native block, including any missed stream pieces.
+    TextSnapshot { kind: TextKind, block: String, text: String },
     /// The structured questions that belong to an agent message, after its text has streamed.
     Questions {
         id: String,

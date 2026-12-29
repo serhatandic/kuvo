@@ -13,17 +13,22 @@ use crate::session::{
 };
 
 /// One session's turn as its events come.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Projection {
     /// The step it's on (its assistant message), so a retried step isn't started twice.
     step: Option<String>,
     /// The model OpenCode reported on the current step.
     step_model: Option<String>,
-    /// How much of each block of words or thinking was told already.
-    told: HashMap<String, usize>,
+    /// On feeds without ordinals each block end advances to the next
+    /// native part. Snapshot reads always supply an ordinal.
+    next_block: HashMap<String, u64>,
     tools: HashMap<String, Tool>,
-    /// Messages it was partway through when this resident took the turn up: their words are told
-    /// whole as each block ends (what streamed before isn't known here).
+    // Native IDs only, never the answer bodies. A transcript
+    // overlaps both the previous read and events queued during this read.
+    ended_steps: std::collections::HashSet<String>,
+    ended_tools: std::collections::HashSet<String>,
+    /// Once a read and the feed overlap, the offset of a queued delta
+    /// isn't known. Use whole blocks from then on.
     whole: std::collections::HashSet<String>,
     /// A usage limit it met and is waiting out.
     pub limit: Option<Limit>,
@@ -48,13 +53,30 @@ pub(super) enum Ended {
 }
 
 impl Projection {
+    fn block(&mut self, kind: Kind, message: &str, data: &Value) -> String {
+        let what = if matches!(kind, Kind::TextDelta | Kind::TextEnded) { "text" } else { "reasoning" };
+        let ordinal = data["ordinal"].as_u64().unwrap_or_else(|| {
+            let next = self.next_block.entry(format!("{what}-{message}")).or_default();
+            let ordinal = *next;
+            if matches!(kind, Kind::TextEnded | Kind::ReasoningEnded) { *next += 1; }
+            ordinal
+        });
+        format!("{what}-{message}-{ordinal}")
+    }
+
     /// The conversation's events for one of the session's own.
     pub fn on(&mut self, kind: Kind, data: &Value) -> Vec<TurnEvent> {
         let mut events = Vec::new();
         let message = data["assistantMessageID"].as_str().unwrap_or("");
+        if matches!(kind, Kind::ToolInputStarted | Kind::ToolInputDelta | Kind::ToolCalled
+            | Kind::ToolProgress | Kind::ToolSucceeded | Kind::ToolFailed)
+            && data["id"].as_str().is_some_and(|id| self.ended_tools.contains(id))
+        {
+            return events;
+        }
         match kind {
             Kind::StepStarted => {
-                if self.step.as_deref() == Some(message) {
+                if self.step.as_deref() == Some(message) || self.ended_steps.contains(message) {
                     return events;
                 }
                 self.step = Some(message.to_owned());
@@ -68,20 +90,19 @@ impl Projection {
             }
             Kind::TextDelta | Kind::ReasoningDelta if self.whole.contains(message) => {}
             Kind::TextDelta | Kind::ReasoningDelta => {
-                let block = block(kind, message, data);
+                let block = self.block(kind, message, data);
                 let delta = data["delta"].as_str().unwrap_or("").to_owned();
-                *self.told.entry(block.clone()).or_default() += delta.len();
                 if !delta.is_empty() {
                     events.push(text(kind, block, delta));
                 }
             }
             Kind::TextEnded | Kind::ReasoningEnded => {
-                // (What it didn't stream, told at once.)
-                let block = block(kind, message, data);
-                let whole = data["text"].as_str().unwrap_or("");
-                let told = self.told.remove(&block).unwrap_or(0);
-                if let Some(rest) = whole.get(told..).filter(|rest| !rest.is_empty()) {
-                    events.push(text(kind, block, rest.to_owned()));
+                let block = self.block(kind, message, data);
+                if let Some(whole) = data["text"].as_str() {
+                    events.push(TurnEvent::TextSnapshot {
+                        kind: if kind == Kind::TextEnded { TextKind::Text } else { TextKind::Reasoning },
+                        block, text: whole.to_owned(),
+                    });
                 }
             }
             Kind::ToolInputStarted => {
@@ -118,6 +139,7 @@ impl Projection {
             }
             Kind::ToolSucceeded | Kind::ToolFailed => {
                 let id = data["id"].as_str().unwrap_or("").to_owned();
+                self.ended_tools.insert(id.clone());
                 let mut tool = self.tools.remove(&id).unwrap_or_default();
                 merge(&mut tool.metadata, &data["metadata"]);
                 let content = outputs(&data["content"]);
@@ -136,6 +158,7 @@ impl Projection {
                 if self.step.as_deref() != Some(message) {
                     return events;
                 }
+                self.ended_steps.insert(message.to_owned());
                 self.step = None;
                 let model = data["model"]["id"]
                     .as_str()
@@ -208,11 +231,7 @@ impl Projection {
                 }
                 Some("synthetic") => ended = None,
                 Some("idle") => {
-                    ended = Some(match row["outcome"].as_str() {
-                        Some("interrupted") => Ended::Interrupted,
-                        Some("failed") => Ended::Failed(error(&row["error"], "engine")),
-                        _ => Ended::Succeeded,
-                    });
+                    ended = Ended::read(row);
                 }
                 _ => {}
             }
@@ -222,35 +241,29 @@ impl Projection {
 
     fn replay_step(&mut self, row: &Value) -> Vec<TurnEvent> {
         let id = row["id"].as_str().unwrap_or("").to_owned();
-        let done = !row["time"]["completed"].is_null();
+        let done = !row["time"]["completed"].is_null() || row["outcome"].is_string()
+            || self.ended_steps.contains(&id);
+        self.whole.insert(id.clone());
         let mut events = self.on(
             Kind::StepStarted,
             &serde_json::json!({"assistantMessageID": id, "model": row["model"]}),
         );
-        let parts = row["content"].as_array().cloned().unwrap_or_default();
-        for (at, part) in parts.iter().enumerate() {
-            let last = at + 1 == parts.len();
+        let parts = row["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let mut ordinals = [0_u64; 2];
+        for part in parts {
             match part["type"].as_str() {
                 Some(kind @ ("text" | "reasoning")) => {
-                    // (One still streaming is told whole as it ends.)
-                    if !done && last {
-                        continue;
-                    }
-                    let text = part["text"].as_str().unwrap_or("");
-                    if !text.is_empty() {
-                        events.push(TurnEvent::TextDelta {
-                            kind: if kind == "text" {
-                                TextKind::Text
-                            } else {
-                                TextKind::Reasoning
-                            },
-                            block: Some(format!("taken-{id}-{at}")),
-                            delta: text.to_owned(),
-                        });
-                    }
+                    let ordinal = &mut ordinals[usize::from(kind == "reasoning")];
+                    let at = part["ordinal"].as_u64().unwrap_or(*ordinal);
+                    *ordinal += 1;
+                    let ended = if kind == "text" { Kind::TextEnded } else { Kind::ReasoningEnded };
+                    events.extend(self.on(ended, &serde_json::json!({
+                        "assistantMessageID":id, "ordinal":at, "text":part["text"],
+                    })));
                 }
                 Some("tool") => {
                     let call = part["id"].as_str().unwrap_or("").to_owned();
+                    if self.ended_tools.contains(&call) { continue; }
                     let state = &part["state"];
                     let mut tool = Tool {
                         name: part["name"].as_str().unwrap_or("tool").to_owned(),
@@ -271,9 +284,14 @@ impl Projection {
                         },
                         _ => ToolState::Running { input },
                     };
-                    events.push(tool_event(&call, &tool, told.clone()));
-                    if matches!(told, ToolState::Running { .. }) {
+                    let running = matches!(told, ToolState::Running { .. });
+                    if running && self.tools.contains_key(&call) { continue; }
+                    events.push(tool_event(&call, &tool, told));
+                    if running {
                         self.tools.insert(call, tool);
+                    } else {
+                        self.tools.remove(&call);
+                        self.ended_tools.insert(call);
                     }
                 }
                 _ => {}
@@ -284,8 +302,6 @@ impl Projection {
                 "assistantMessageID": id, "finish": row["finish"], "cost": row["cost"], "tokens": row["tokens"],
             });
             events.extend(self.on(Kind::StepEnded, &ended));
-        } else {
-            self.whole.insert(id);
         }
         events
     }
@@ -369,12 +385,12 @@ impl Projection {
 }
 
 impl Ended {
-    /// From `session.execution.*`, where it's one.
-    pub fn of(kind: Kind, data: &Value) -> Option<Self> {
-        Some(match kind {
-            Kind::Succeeded => Self::Succeeded,
-            Kind::Interrupted => Self::Interrupted,
-            Kind::Failed => Self::Failed(error(&data["error"], "engine")),
+    /// Only a saved answer or idle row establishes a native result.
+    pub fn read(row: &Value) -> Option<Self> {
+        Some(match row["outcome"].as_str()? {
+            "failed" => Self::Failed(error(&row["error"], "engine")),
+            "interrupted" => Self::Interrupted,
+            "succeeded" => Self::Succeeded,
             _ => return None,
         })
     }
@@ -400,15 +416,6 @@ impl Ended {
             }
         }
     }
-}
-
-fn block(kind: Kind, message: &str, data: &Value) -> String {
-    let what = if matches!(kind, Kind::TextDelta | Kind::TextEnded) {
-        "text"
-    } else {
-        "reasoning"
-    };
-    format!("{what}-{message}-{}", data["ordinal"].as_u64().unwrap_or(0))
 }
 
 fn text(kind: Kind, block: String, delta: String) -> TurnEvent {
@@ -570,6 +577,7 @@ mod tests {
                     ..
                 } => format!("text {delta}"),
                 TurnEvent::TextDelta { delta, .. } => format!("thinking {delta}"),
+                TurnEvent::TextSnapshot { text, .. } => format!("whole {text}"),
                 TurnEvent::Tool { name, state, .. } => format!(
                     "{name} {}",
                     match state {
@@ -618,7 +626,7 @@ mod tests {
             [
                 "step",
                 "text Hel",
-                "text lo.",
+                "whole Hello.",
                 "shell streaming",
                 "shell running",
                 "shell completed",
@@ -652,7 +660,7 @@ mod tests {
     #[test]
     fn provider_limits_reach_the_turn_even_when_the_status_alone_suggests_billing() {
         let failed = |error: Value| {
-            let ended = Ended::of(Kind::Failed, &json!({"error": error})).unwrap();
+            let ended = Ended::read(&json!({"outcome":"failed","error": error})).unwrap();
             let Outcome::Failed(error) = ended.outcome(None) else { panic!() };
             error.reason()
         };
@@ -691,7 +699,7 @@ mod tests {
         );
         assert_eq!(names(&turn.end(&Ended::Interrupted)), ["shell failed"]);
         let Outcome::Failed(error) =
-            Ended::of(Kind::of("session.execution.interrupted"), &json!({}))
+            Ended::read(&json!({"outcome":"interrupted"}))
                 .unwrap()
                 .outcome(turn.limit.take())
         else {
@@ -702,7 +710,7 @@ mod tests {
             Some(LimitScope::Model)
         );
         assert!(matches!(
-            Ended::of(Kind::of("session.execution.interrupted"), &json!({}))
+            Ended::read(&json!({"outcome":"interrupted"}))
                 .unwrap()
                 .outcome(None),
             Outcome::Interrupted
@@ -729,12 +737,13 @@ mod tests {
             names(&events),
             [
                 "step",
-                "text Running.",
+                "whole Running.",
                 "shell completed",
                 "context 110",
                 "ended tool-calls",
                 "step",
-                "shell running"
+                "shell running",
+                "whole Half"
             ]
         );
         // (Its message under way goes on: what streams isn't told twice, the block is told whole.)
@@ -755,7 +764,7 @@ mod tests {
             Kind::TextEnded,
             &json!({"ordinal": 0, "text": "Half done.", "assistantMessageID": "msg_a2"}),
         ));
-        assert_eq!(names(&later), ["shell completed", "text Half done."]);
+        assert_eq!(names(&later), ["shell completed", "whole Half done."]);
         let _ = step;
         let idle = [
             rows.clone(),
