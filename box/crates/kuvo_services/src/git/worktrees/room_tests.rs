@@ -73,11 +73,18 @@ impl AgentSessionSource for Agents {
 /// A computer of its own: Kuvo's folder, a project and one worktree of it.
 pub(super) struct Here {
     pub(super) home: tempfile::TempDir,
-    _base: tempfile::TempDir,
+    base: tempfile::TempDir,
     pub(super) project: PathBuf,
     pub(super) root: PathBuf,
     pub(super) agents: Arc<Agents>,
     pub(super) owner: Owner,
+}
+
+impl Drop for Here {
+    fn drop(&mut self) {
+        // TempDir alone can't remove work()'s read-only folder on Linux.
+        let _ = super::super::put_away::remove(&self.base.path().join("trees"));
+    }
 }
 
 fn git_command(folder: &Path) -> Command {
@@ -147,7 +154,7 @@ impl Here {
             inventories: Default::default(),
         });
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
-        let here = Self { owner: on(engine, home.path()), home, _base: base, project, root, agents };
+        let here = Self { owner: on(engine, home.path()), home, base, project, root, agents };
         here.record(&here.root, "kuvo/one").await;
         here.session("ses_one", &here.root, 0);
         here
@@ -1259,6 +1266,8 @@ async fn what_changed_after_its_last_session_was_deleted_is_kept() {
     for (what, change_it) in changes {
         let here = Here::new().await;
         work(&here.root);
+        // With a private umask the checkout already gives run.sh mode 0700.
+        std::fs::set_permissions(here.root.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut sleep = Command::new("/bin/sleep").arg("60").current_dir(here.root.join("web")).spawn().unwrap();
         here.lets_go().await;
         here.sweep().await;
