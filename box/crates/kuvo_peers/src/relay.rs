@@ -1097,7 +1097,8 @@ impl Owner {
         }
         let release_part = door::is_release_part(&envelope);
         let memory = is_memory(&envelope);
-        if memory || release_part {
+        // Signed export links and opening keys belong only to a live requester.
+        if memory || release_part || envelope.0.contains_key("accountExportPart") {
             if memory {
                 envelope.0.retain(|field, _| field == "workQueue");
             }
