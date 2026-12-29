@@ -323,7 +323,7 @@ test('a checkout lets in the one computer it is for: neither another key the ser
 });
 
 // The app's side (#5065): what the box says for the app to draw of a granted rental, start to end.
-test('a granted rental joins as "Sandbox", stands by as available, says it wakes where opened, and after it ends exports to a file that verifies', {timeout:300000}, async () => {
+test('a granted rental joins as "Sandbox", stays on standby until an explicit open, and after it ends exports to a file that verifies', {timeout:300000}, async () => {
   clock.at=Date.now();
   const binary=boxBinary(); assert.equal(binary.typescript,false);
   const root=fs.realpathSync(scratch());
@@ -400,19 +400,39 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     assert.equal(standing.lastSeen,undefined,'no "last seen" for a sandbox on standby');
     assert.equal(standing.notice,undefined);
 
-    // Opening its conversation wakes it: said there, and quietly on its row, until it's back.
-    const opened=await ask('GET',`kuvo/peer-session/${key}/${session}/messages?limit=100&order=desc`);
+    // A restored view can discover a missing copy without spending a start.
+    const messages=`kuvo/peer-session/${key}/${session}/messages?limit=100&order=desc`;
+    const resumes=()=>boat().calls.filter(c=>c.path.endsWith('/resume')).length;
+    const opened=await ask('GET',messages);
     assert.equal(opened.status,200,opened.text);
-    assert.deepEqual(opened.json.wake,{state:"starting",message:"Waking Sandbox…"});
+    assert.equal(opened.json.wake,undefined);
     assert.equal(opened.json.away?.standby,true,"on standby, not away");
+    assert.equal(opened.json.away.missing,true);
+    await minuteJob();
+    assert.equal((await row()).title,'Available');
+    assert.equal(machine.state,'archived');
+    assert.equal(resumes(),0);
+
+    // An explicit open waits for the resident. Reads during that wait share its status.
+    let answered=false;
+    const connect=ask('POST',`kuvo/computers/${key}/connect?wait=work`,{},120000)
+      .finally(()=>{answered=true;});
+    await until(async()=> (await row())?.reach==='connecting','the open asked for a wake',30000,100);
+    const starting=await ask('GET',messages);
+    assert.deepEqual(starting.json.wake,{state:"starting",message:"Waking Sandbox…"});
+    assert.equal(starting.json.away.wake,'starting');
     const waking=await row();
     assert.equal(waking.title,'Waking…');assert.equal(waking.reach,'connecting');assert.equal(waking.sandbox.standby,undefined);
-    await until(async()=>{await minuteJob();return machine.state==='ready';},'woken by the view',30000,100);
+    await until(async()=>{await minuteJob();return machine.state==='ready';},'woken by Connect',30000,100);
+    assert.equal(answered,false,'the provider is ready but the resident has not joined');
     guestBox=guest.start();guestRecord=await guestBox.ready();
+    const connected=await connect;
+    assert.equal(connected.status,202,connected.text);
     await until(async()=>{const shown=await row();return shown?.reach==='connected'&&shown.title!=='Waking…';},'the waking state clears once it is back',60000,200);
-    const live=await ask('GET',`kuvo/peer-session/${key}/${session}/messages?limit=100&order=desc`,undefined,60000);
+    const live=await ask('GET',messages,undefined,60000);
     assert.equal(live.status,200,live.text);
     assert.equal(live.json?.wake,undefined,live.text);
+    assert.equal(resumes(),1);
 
     // The plan ends: listed with its days to export, and a banner to export it.
     assert.equal((await admin('POST',`/grants/${grant.json.id}/revoke`)).status,200);
@@ -426,7 +446,7 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     assert.match(ended.sandbox.banner.fileName,/^Sandbox-export-\d{4}-\d{2}-\d{2}\.tar$/);
     assert.equal(ended.sandbox.banner.resubscribeLabel,undefined,'nothing to resubscribe to while sales are paused');
     assert.equal(ended.sandbox.standby,undefined,'an ended plan is not on standby');
-    const endedView=await ask('GET',`kuvo/peer-session/${key}/${session}/messages?limit=100&order=desc`);
+    const endedView=await ask('GET',messages);
     assert.equal(endedView.json?.wake,undefined,'an ended plan is never woken where its conversation is opened');
 
     // Exported as one file: streamed, every chunk checked, then saved and verified.
