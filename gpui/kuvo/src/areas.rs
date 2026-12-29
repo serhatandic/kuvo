@@ -505,13 +505,19 @@ impl AreaView {
         }
         let Reading::Ready(bots) = &self.bots else { return };
         crate::bot_face::faces(cx).borrow_mut().sandboxes = self.sandbox_bots.clone();
+        // (The first list is every bot there is, and one from another computer is known: neither is new.)
+        let lists = bots.bots.iter().any(|bot| crate::bot_face::known(&bot.id, cx));
         for bot in &bots.bots {
-            crate::bot_face::tell(&bot.id, self.bot_state(bot), self.held(bot.now.since), bot.now.long_work, cx);
+            if lists && !crate::bot_face::known(&bot.id, cx) {
+                crate::bot_face::arrives(&bot.id, &bot.look.face, cx);
+            }
+            crate::bot_face::tell(&bot.id, crate::bot_face::Doing::of(&bot.now, self.bot_state(bot)), self.held(bot.now.since), cx);
         }
         for there in &bots.elsewhere {
             if !bots.bots.iter().any(|bot| bot.id == there.id) {
                 let since = there.now.as_ref().and_then(|now| now.since);
-                crate::bot_face::tell(&there.id, self.elsewhere_state(there), self.held(since), there.now.as_ref().is_some_and(|now| now.long_work), cx);
+                let state = self.elsewhere_state(there);
+                crate::bot_face::tell(&there.id, there.now.as_ref().map_or(state.into(), |now| crate::bot_face::Doing::of(now, state)), self.held(since), cx);
             }
         }
         self.tell_seen(cx);

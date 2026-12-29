@@ -262,6 +262,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["projects", "*"], "folders", r#"{"list":"string"}"#)?;
                 // At work by the box's one rule (#5606, #5751), said on every row.
                 add(answer, &["sessions", "*"], "atWork", r#""bool""#)?;
+                // A bot's: its steps fail one after the other, and what it asks for is your OK.
+                add(answer, &["sessions", "*"], "failing", r#"{"literal":true}"#)?;
+                add(answer, &["sessions", "*"], "asksOk", r#"{"literal":true}"#)?;
                 // The words to show for each row, beside the title and name someone gave it.
                 add(answer, &["projects", "*"], "displayName", r#""string""#)?;
                 add(answer, &["sessions", "*"], "displayTitle", r#""string""#)?;
@@ -284,6 +287,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["projects", "*", "facts"], "id", r#""string""#)?;
                 add(answer, &["projects", "*", "facts"], "folders", r#"{"list":"string"}"#)?;
                 add(answer, &["sessions", "*", "facts"], "atWork", r#""bool""#)?;
+                add(answer, &["sessions", "*", "facts"], "failing", r#"{"literal":true}"#)?;
+                add(answer, &["sessions", "*", "facts"], "asksOk", r#"{"literal":true}"#)?;
                 add(answer, &["projects", "*", "facts"], "displayName", r#""string""#)?;
                 add(answer, &["projects", "*", "facts"], "byBots", BY_BOTS)?;
                 add(answer, &["sessions", "*", "facts"], "displayTitle", r#""string""#)?;

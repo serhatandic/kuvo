@@ -24,6 +24,7 @@ use tokio::{sync::{broadcast, watch}, time::Instant};
 
 use crate::{AgentAsk, AgentSessionSource, NotHeard};
 use evidence::{Asks, Evidence};
+pub(super) use evidence::Failed;
 use pace::{Line, Look, Pace};
 use super::live_words::{Kind, Work};
 

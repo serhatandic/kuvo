@@ -14,6 +14,10 @@
 //! creature that's on screen then plays the change; one first drawn later starts settled in it,
 //! so nothing replays as a list scrolls, the app starts or a client reconnects.
 //!
+//! What just happened to a bot its small copies act once, over that motion ([`Doing`]): it asks you
+//! something, it's done, it fails again and again. The movements are the chat's
+//! (`kuvo_ui::bot::Moment`), so one always means the same.
+//!
 //! Moving faces share one display callback per view. Resting faces wake on the earliest
 //! gesture in that view. Reduce Motion shows a still pose without scheduling either.
 
@@ -27,7 +31,7 @@ use kuvo_box::areas::{Bot, BotNow, BotState, Look};
 use kuvo_box::bot_words::{Mark, MarkKind, Row};
 use kuvo_box::bots::Elsewhere;
 use kuvo_ui::{ActiveTheme, DotSize, Icon, IconName, IconSize, StatusDot, StyledType, TextRole, menu::Tooltip, theme::{APCA_FAINT, APCA_MARK, Colors, ensure_minimum_contrast}};
-use kuvo_ui::bot::{Gaze, Manner, Material, Motion, Pace, Pose, Shape, State, Wears, paint_bot, seed_of};
+use kuvo_ui::bot::{Actor, Attention, Expression, Gaze, Manner, Material, Moment, Motion, Movement, Pace, Pose, Shape, State, Wears, paint_bot, seed_of};
 use crate::dots::Dot;
 
 /// How a bot is drawn for what the box says of it.
@@ -40,6 +44,66 @@ pub fn state_of(now: &BotNow) -> State {
         BotState::Blocked => State::Blocked,
         BotState::Done => State::Done,
         BotState::Asleep => State::Asleep,
+    }
+}
+
+/// What the box says a bot is doing, and what its small copies act of that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Doing {
+    pub state: State,
+    /// Done, after long work.
+    pub long: bool,
+    /// What needs you is your OK.
+    pub asks_ok: bool,
+    /// Its steps fail one after the other, or its model doesn't answer.
+    pub failing: bool,
+    /// Its turn began by itself, at a wake-up.
+    pub waking: bool,
+    /// An error stopped it, not a limit.
+    pub erred: bool,
+}
+
+impl From<State> for Doing {
+    fn from(state: State) -> Self {
+        Self { state, long: false, asks_ok: false, failing: false, waking: false, erred: false }
+    }
+}
+
+impl Doing {
+    /// As its box says it, drawn in `state`.
+    pub fn of(now: &BotNow, state: State) -> Self {
+        Self {
+            state,
+            long: now.long_work,
+            asks_ok: now.asks_ok,
+            failing: now.failing && matches!(state, State::Working | State::Thinking),
+            waking: now.waking && matches!(state, State::Working | State::Thinking),
+            erred: state == State::Blocked && now.blocked_by.as_deref() != Some("limit"),
+        }
+    }
+
+    /// What it does once as `was` became this.
+    fn moment(self, was: Self) -> Option<Moment> {
+        if was.state == State::Offline {
+            return None;
+        }
+        match self.state {
+            State::Done if was.state != State::Done => Some(if self.long { Moment::DoneAtLast } else { Moment::Done }),
+            _ if self.failing && !was.failing => Some(Moment::Failed),
+            _ if self.waking && !was.waking => Some(Moment::Wakes),
+            _ => None,
+        }
+    }
+
+    /// How it stands for as long as this holds, where that isn't its motion's own.
+    fn stands(self) -> Option<Actor> {
+        let mut actor = match self.state {
+            State::NeedsYou => Actor::new(Movement::Ask, if self.asks_ok { Expression::Unsure } else { Expression::Curious }),
+            State::Blocked if self.erred => Actor::new(Movement::Rest, Expression::Own),
+            _ => return None,
+        };
+        actor.attend(self.erred.then_some(Attention::Worry));
+        Some(actor)
     }
 }
 
@@ -267,6 +331,39 @@ struct Living {
     last: Option<Instant>,
     /// Only a read acknowledgement may wait for a reaction, never new work or a question.
     pending: Option<State>,
+    /// What a small copy acts over its motion.
+    over: Option<Over>,
+}
+
+/// What a small copy acts over its motion: once, or for as long as it stands so.
+struct Over {
+    actor: Actor,
+    stands: bool,
+    /// How far it's shown instead of the motion (0 to 1).
+    shown: f32,
+}
+
+impl Over {
+    /// How long it takes to come, and to go (s).
+    const COMES: f32 = 0.15;
+    const GOES: f32 = 0.25;
+    /// How many pictures a second it has.
+    const PICTURES: f32 = 30.;
+
+    /// Whether it's there until something else happens.
+    fn stays(&self) -> bool {
+        self.stands || self.actor.doing().0.is_some()
+    }
+
+    fn step(&mut self, dt: f32) {
+        self.actor.step(dt);
+        self.shown = (self.shown + if self.stays() { dt / Self::COMES } else { -dt / Self::GOES }).clamp(0., 1.);
+    }
+
+    fn wait(&self, behind: bool) -> f32 {
+        let wait = if self.stays() && self.shown == 1. { self.actor.wait().unwrap_or(f32::INFINITY) } else { 0. };
+        if behind && wait > 0. { f32::INFINITY } else { wait.max(1. / Self::PICTURES) }
+    }
 }
 
 impl Living {
@@ -283,23 +380,84 @@ impl Living {
         self.motion.set_reduced(reduced);
         self.motion.step(dt);
         if reduced { self.gaze.settle() } else { self.gaze.step(dt) }
+        if let Some(over) = &mut self.over {
+            over.step(dt);
+            if over.shown == 0. || reduced && !over.stands {
+                self.over = None;
+            }
+        }
         let dwell = self.motion.reaction();
         if self.pending.is_some() && (reduced || self.motion.since() >= dwell) {
             let state = self.pending.take().unwrap_or(State::Idle);
+            if let Some(over) = &mut self.over {
+                over.stands = false;
+            }
             // Drawn as the celebration ended: the change plays. Not drawn then (no copy was on
             // screen), it's settled into, so nothing replays when one next is.
             if self.motion.since() - dwell < 0.25 { self.motion.set_state(state) } else { self.motion.settle(state) }
         }
     }
 
-    fn apply(&mut self, told: Told, now: Instant) {
-        let state = told.state;
+    /// Acts what becomes of `was`, if it's a small copy: what stands is what it stands so for.
+    fn act(&mut self, was: Doing, told: Told, now: Instant) {
+        let doing = told.doing;
+        if self.motion.manner() == Manner::Lively {
+            return;
+        }
+        // (Done a while ago, and heard only now: that's no news to act.)
+        let late = doing.state == State::Done && told.held(now) > LATE;
+        let moment = doing.moment(was).filter(|_| !late && !self.motion.reduced());
+        match (doing.stands(), moment, &mut self.over) {
+            (Some(actor), _, over) => {
+                let shown = over.as_ref().map_or(0., |over| over.shown);
+                *over = Some(Over { actor, stands: true, shown });
+            }
+            (None, Some(moment), over) => {
+                let mut actor = Actor::new(Movement::Rest, Expression::Own);
+                actor.play(moment);
+                let shown = over.as_ref().map_or(0., |over| over.shown);
+                *over = Some(Over { actor, stands: false, shown });
+            }
+            (None, None, Some(over)) => over.stands = false,
+            (None, None, None) => {}
+        }
+    }
+
+    /// As one first drawn now is: standing as it does, what it did behind it.
+    fn stand(&mut self, doing: Doing) {
+        self.over = doing.stands().filter(|_| self.motion.manner() == Manner::Calm).map(|mut actor| {
+            actor.step(60.);
+            Over { actor, stands: true, shown: 1. }
+        });
+    }
+
+    fn apply(&mut self, was: Option<Doing>, told: Told, now: Instant) {
+        let state = told.doing.state;
         // Back from offline (a reconnect, a computer reached again): settled in its state, never a
         // replay of what it did meanwhile.
         if self.motion.state == State::Offline && state != State::Offline {
             self.pending = None;
             self.motion.settle(state);
             self.motion.held_for(told.held(now));
+            self.stand(told.doing);
+            return;
+        }
+        // (An error seen at once: it still looks worried long enough to be noticed.)
+        if matches!(state, State::Idle | State::Asleep) && was.is_some_and(|was| was.erred) && !self.motion.reduced() && self.motion.since() < self.motion.reaction() {
+            self.pending = Some(state);
+            return;
+        }
+        if let Some(was) = was {
+            self.act(was, told, now);
+        }
+        if self.motion.state == state {
+            return;
+        }
+        // (Nobody sees the motion behind what's acted: it's there already as that goes.)
+        if self.over.as_ref().is_some_and(|over| over.shown == 1.) {
+            self.pending = None;
+            self.motion.settle(state);
+            self.motion.begins();
             return;
         }
         if matches!(state, State::Idle | State::Asleep) && !self.motion.reduced() && self.motion.since() < self.motion.reaction() {
@@ -307,7 +465,6 @@ impl Living {
             return;
         }
         self.pending = None;
-        self.motion.worked_long(told.long);
         self.motion.set_state(state);
     }
 
@@ -323,7 +480,12 @@ impl Living {
     }
 
     fn pose(&self, size: f32) -> Pose {
-        self.gaze.over(self.motion.pose(size))
+        let pose = self.gaze.over(self.motion.pose(size));
+        match &self.over {
+            Some(over) if self.motion.reduced() => over.actor.picture(),
+            Some(over) => pose.toward(&over.actor.pose(), over.shown * over.shown * (3. - 2. * over.shown)),
+            None => pose,
+        }
     }
 
     /// When a copy at `size` next needs a frame, in seconds (0 now, infinite never). `behind`: its
@@ -331,6 +493,9 @@ impl Living {
     fn wait(&self, size: f32, behind: bool) -> f32 {
         if !self.gaze.rests() {
             return 0.;
+        }
+        if let Some(over) = self.over.as_ref().filter(|_| !self.motion.reduced()) {
+            return over.wait(behind);
         }
         let wait = self.motion.next_frame_in(size);
         let wait = if behind && matches!(self.motion.state, State::Idle | State::Done) && self.motion.rests(size) { f32::INFINITY } else { wait };
@@ -341,15 +506,13 @@ impl Living {
     }
 }
 
-/// The state a bot was last said to be in, and for how long.
+/// What a bot was last said to be doing, and for how long.
 #[derive(Clone, Copy)]
 struct Told {
-    state: State,
+    doing: Doing,
     /// How long it had been that way as it was told, and when that was.
     held: Duration,
     at: Instant,
-    /// Done, after long work.
-    long: bool,
 }
 
 impl Told {
@@ -371,11 +534,13 @@ struct Creature {
     pointed: bool,
     /// The views that drew it lately, told when its state changes.
     viewers: HashSet<EntityId>,
+    /// When it came: a copy drawn at once shows it coming.
+    came: Option<Instant>,
 }
 
 impl Creature {
     fn new(id: &str, face: &str) -> Self {
-        Creature { seed: seed_of(id), face: face.to_owned(), calm: None, lively: None, sight: Sight::Free, pointed: false, viewers: HashSet::new() }
+        Creature { seed: seed_of(id), face: face.to_owned(), calm: None, lively: None, sight: Sight::Free, pointed: false, viewers: HashSet::new(), came: None }
     }
 
     fn livings(&mut self) -> impl Iterator<Item = &mut Living> {
@@ -390,10 +555,16 @@ impl Creature {
             Manner::Lively => &mut self.lively,
         };
         let living = slot.get_or_insert_with(|| {
-            let mut motion = Motion::settled_in(self.seed, &self.face, told.state, manner);
+            let mut motion = Motion::settled_in(self.seed, &self.face, told.doing.state, manner);
             motion.held_for(told.held(now));
             motion.point(self.pointed);
-            let mut living = Living { motion, gaze: Gaze::default(), clock: 0., last: None, pending: None };
+            let mut living = Living { motion, gaze: Gaze::default(), clock: 0., last: None, pending: None, over: None };
+            living.stand(told.doing);
+            if manner == Manner::Calm && !reduced && living.over.is_none() && self.came.is_some_and(|came| now < came + SOON) {
+                let mut actor = Actor::new(Movement::Rest, Expression::Own);
+                actor.play(Moment::Arrives);
+                living.over = Some(Over { actor, stands: false, shown: 1. });
+            }
             if manner == Manner::Lively {
                 living.look(self.sight);
                 living.gaze.settle();
@@ -479,7 +650,7 @@ impl Faces {
     /// The state a bot is drawn in now: including a reaction still playing.
     pub fn shown(&self, id: &str) -> Option<State> {
         let drawn = self.creatures.get(id).and_then(|creature| creature.borrow().drawn().map(|living| living.motion.state));
-        drawn.or_else(|| self.told.get(id).map(|told| told.state))
+        drawn.or_else(|| self.told.get(id).map(|told| told.doing.state))
     }
 
     /// Whether any view waits on a frame or a timer for its bots.
@@ -488,27 +659,45 @@ impl Faces {
     }
 }
 
-/// What a bot is doing now and for how long already (`long`: done, after long work), told as it's heard: a creature on screen plays
+/// What was done longer ago than this (s) isn't acted any more.
+const LATE: f32 = 10.;
+/// A new bot's face shows it coming where it's drawn within this long.
+const SOON: Duration = Duration::from_secs(1);
+
+/// A bot is new here.
+pub fn arrives(id: &str, face: &str, cx: &mut App) {
+    let now = cx.background_executor().now();
+    faces(cx).borrow_mut().creatures.entry(id.to_owned()).or_insert_with(|| Rc::new(RefCell::new(Creature { came: Some(now), ..Creature::new(id, face) })));
+}
+
+/// Whether bot `id` was told of before.
+pub(crate) fn known(id: &str, cx: &mut App) -> bool {
+    faces(cx).borrow().told.contains_key(id)
+}
+
+/// What a bot is doing now and for how long already, told as it's heard: a creature on screen plays
 /// the change at once (its views are asked to draw), one not drawn yet will start in it.
-pub fn tell(id: &str, state: State, held: Duration, long: bool, cx: &mut App) {
+pub fn tell(id: &str, doing: impl Into<Doing>, held: Duration, cx: &mut App) {
+    let doing = doing.into();
     let now = cx.background_executor().now();
     let reduced = cx.reduce_motion();
-    let told = Told { state, held, at: now, long };
-    let creature = {
+    let told = Told { doing, held, at: now };
+    let (was, creature) = {
         let faces = faces(cx);
         let mut faces = faces.borrow_mut();
-        if faces.told.get(id).is_some_and(|told| told.state == state) {
+        let was = faces.told.get(id).map(|told| told.doing);
+        if was == Some(doing) {
             return;
         }
         faces.told.insert(id.to_owned(), told);
-        faces.creatures.get(id).cloned()
+        (was, faces.creatures.get(id).cloned())
     };
     let Some(creature) = creature else { return };
     let viewers: Vec<EntityId> = {
         let mut creature = creature.borrow_mut();
         for living in creature.livings() {
             living.catch_up(now, reduced);
-            living.apply(told, now);
+            living.apply(was, told, now);
         }
         creature.viewers.drain().collect()
     };
@@ -556,8 +745,8 @@ pub fn becomes(from: &str, to: &str, cx: &mut App) {
     creature.viewers.extend(was.viewers);
     if let Some(mut living) = was.lively {
         living.catch_up(now, reduced);
-        if let Some(told) = told.filter(|told| told.state != State::Done) {
-            living.apply(told, now);
+        if let Some(told) = told.filter(|told| told.doing.state != State::Done) {
+            living.apply(None, told, now);
         }
         creature.lively = Some(living);
     }
@@ -686,7 +875,7 @@ pub fn bot_face_near(id: &str, look: &Look, size: Pixels, near: f32) -> AnyEleme
                     let (creature, told) = {
                         let faces = faces(cx);
                         let mut faces = faces.borrow_mut();
-                        let told = faces.told.get(&id).copied().unwrap_or(Told { state: State::Idle, held: Duration::ZERO, at: now, long: false });
+                        let told = faces.told.get(&id).copied().unwrap_or(Told { doing: State::Idle.into(), held: Duration::ZERO, at: now });
                         let creature = faces.creatures.entry(id.clone()).or_insert_with(|| Rc::new(RefCell::new(Creature::new(&id, &look.face))));
                         (creature.clone(), told)
                     };

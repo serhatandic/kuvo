@@ -104,8 +104,6 @@ const STANDS_IN: f32 = 3.;
 /// From the start of the winding up: when the turn starts to brake, and how long it brakes.
 const COAST_END: f32 = 0.99;
 const BRAKE: f32 = 0.9;
-/// A calm finish: one hop, one turn of the eyes.
-pub const CALM_FINISH: f32 = 0.95;
 /// A blocked bot's "!" shakes this long: every [`ALERT_PERIOD`] when lively, once when calm.
 pub const SHAKE: f32 = 0.9;
 pub const ALERT_PERIOD: f32 = 2.2;
@@ -455,13 +453,9 @@ enum Gesture {
     Turn,
     /// Sparks already in flight finish independently of the spin.
     Sparks,
-    /// Lively Done: the one celebration.
+    /// Lively Done: the one celebration. (What a small copy does as something happens is an
+    /// [`acts::Moment`], over all of this.)
     Celebrate { direction: f32 },
-    /// Calm Done: a hop and one turn of the eyes.
-    Finish { direction: f32 },
-    /// Calm Needs you: a hop, and two as it starts to wait.
-    Hop,
-    HopTwice,
 }
 
 impl Gesture {
@@ -473,9 +467,6 @@ impl Gesture {
             Gesture::Turn => 1.6,
             Gesture::Sparks => 1.05,
             Gesture::Celebrate { .. } => CELEBRATION,
-            Gesture::Finish { .. } => CALM_FINISH,
-            Gesture::Hop => 0.62,
-            Gesture::HopTwice => 1.06,
         }
     }
 }
@@ -497,18 +488,6 @@ struct Extra {
 fn response(elapsed: f32, rate: f32) -> f32 {
     let t = elapsed.max(0.) * rate;
     1. - (1. + t) * (-t).exp()
-}
-
-/// Half a sine over `u` from 0 to 1, nothing outside it.
-fn arch(u: f32) -> f32 {
-    if (0. ..=1.).contains(&u) { (PI * u).sin() } else { 0. }
-}
-
-/// A hop `height` radii high: a crouch, the hop, the landing.
-fn hop(e: &mut Extra, t: f32, height: f32) {
-    let air = arch((t - 0.07) / 0.3);
-    e.y -= height * air;
-    e.sy += 0.025 * air - 0.035 * (arch(t / 0.07) + arch((t - 0.37) / 0.2));
 }
 
 impl Gesture {
@@ -566,18 +545,6 @@ impl Gesture {
                 e.x = direction * 0.052 * ((9.2 * brake).cos() - 1.) * wobble;
                 e.y = 0.023 * (18.4 * brake).sin() * wobble;
             }
-            Gesture::Finish { direction } => {
-                let air = arch((t - 0.1) / 0.42);
-                e.y = -0.13 * air;
-                e.sy = 0.025 * air - 0.035 * arch(t / 0.1) - 0.03 * arch((t - 0.52) / 0.25);
-                let round = ((t - 0.06) / 0.6).clamp(0., 1.);
-                e.turn = direction * TAU * round * round * (3. - 2. * round);
-            }
-            Gesture::Hop => hop(&mut e, t, 0.15),
-            Gesture::HopTwice => {
-                hop(&mut e, t, 0.15);
-                hop(&mut e, t - 0.46, 0.09);
-            }
         }
         e
     }
@@ -604,7 +571,7 @@ const MISSED: f32 = 1.;
 
 /// A bot stops hopping for you, or up close nudging you, this long after it started to wait: you've
 /// seen it, or you're away. It keeps looking at you.
-const HOPS_FOR: f32 = 600.;
+const STIRS_FOR: f32 = 600.;
 
 /// A bot's motion: its state, springs, gestures and timers. One per bot: every copy on screen
 /// draws the same motion at its own size, so a bot moves as one creature wherever it shows.
@@ -616,8 +583,6 @@ pub struct Motion {
     manner: Manner,
     /// Someone points at it, or it has the keyboard's focus.
     pointed: bool,
-    /// The work its next finish ends took a while.
-    long_work: bool,
     /// When something last went on around it: it was made, changed, pointed at or given something
     /// to look at.
     stirred: f32,
@@ -655,7 +620,6 @@ impl Motion {
             reduced: false,
             manner,
             pointed: false,
-            long_work: false,
             stirred: 0.,
             rng,
             t: 0.,
@@ -691,9 +655,15 @@ impl Motion {
         self.plan_state_timers();
     }
 
-    /// Whether the work it finishes next took a while: its finish throws sparks in a list too.
-    pub fn worked_long(&mut self, long: bool) {
-        self.long_work = long;
+    /// It's in its state only since now, though it's there already.
+    pub fn begins(&mut self) {
+        self.since = 0.;
+        self.plan_state_timers();
+    }
+
+    /// How it moves here.
+    pub fn manner(&self) -> Manner {
+        self.manner
     }
 
     /// Whether it moves in full: drawn up close, or pointed at. One that needs you or can't be
@@ -724,13 +694,10 @@ impl Motion {
         if self.reduced || self.state == State::Offline || self.manner == Manner::Lively {
             return;
         }
-        let free = self.gestures.iter().all(|(g, _)| matches!(g, Gesture::Sparks));
         if self.state == State::NeedsYou {
-            if on && free {
-                self.gestures.push((Gesture::Hop, self.t));
-            }
             return;
         }
+        let free = self.gestures.iter().all(|(g, _)| matches!(g, Gesture::Sparks));
         self.retarget();
         self.plan_state_timers();
         if !on {
@@ -765,7 +732,6 @@ impl Motion {
     pub fn reaction(&self) -> f32 {
         match self.state {
             State::Done if self.lively() => CELEBRATION,
-            State::Done => CALM_FINISH,
             State::Blocked if self.lively() => ALERT_PERIOD,
             State::Blocked => SHAKE,
             _ => 0.,
@@ -841,14 +807,9 @@ impl Motion {
                 if self.lively() {
                     self.gestures.push((Gesture::Celebrate { direction }, self.t));
                     self.gestures.push((Gesture::Sparks, self.t));
-                } else {
-                    self.gestures.push((Gesture::Finish { direction }, self.t));
-                    if self.long_work {
-                        self.gestures.push((Gesture::Sparks, self.t));
-                    }
                 }
             }
-            State::NeedsYou if !self.lively() => self.gestures.push((Gesture::HopTwice, self.t)),
+            State::NeedsYou if !self.lively() => {}
             State::Offline | State::Asleep => {}
             // A blink under way is the acknowledgement; one isn't started on top of it.
             _ if blinking => {}
@@ -880,14 +841,14 @@ impl Motion {
                 State::Working | State::Thinking => t + self.rng.range(2., 5.),
                 _ => f32::INFINITY,
             };
-            self.next_gesture = if self.state == State::NeedsYou { t + self.hop_in() } else { f32::INFINITY };
+            self.next_gesture = f32::INFINITY;
         }
     }
 
-    /// Until a bot that waits on you hops again: often at first, then seldom, then no more.
-    fn hop_in(&self) -> f32 {
+    /// Until a bot that waits on you stirs again: often at first, then seldom, then no more.
+    fn nudge_in(&self) -> f32 {
         let gap = if self.since < 60. { 10. } else { 30. };
-        if self.since + gap < HOPS_FOR { gap } else { f32::INFINITY }
+        if self.since + gap < STIRS_FOR { gap } else { f32::INFINITY }
     }
 
     /// Folds what's left of the gestures under way into the springs (blinks carry on).
@@ -1128,14 +1089,14 @@ impl Motion {
 
     fn events(&mut self, t: f32) {
         let tm = self.temper;
-        let blinking = self.gestures.iter().any(|(g, _)| matches!(g, Gesture::Blink { .. } | Gesture::Celebrate { .. } | Gesture::Finish { .. }));
+        let blinking = self.gestures.iter().any(|(g, _)| matches!(g, Gesture::Blink { .. } | Gesture::Celebrate { .. }));
         let lively = self.lively();
         let eyes_open = eyes_show(self.state, self.state_glyph(), self.since);
         if t >= self.next_blink {
             let (lo, hi) = match self.state {
                 State::Idle | State::Done if !lively => (12., 28.),
                 State::Working | State::Thinking if !lively => (7., 14.),
-                State::NeedsYou if !lively => if self.since < HOPS_FOR { (6., 12.) } else { (12., 28.) },
+                State::NeedsYou if !lively => if self.since < STIRS_FOR { (6., 12.) } else { (12., 28.) },
                 State::Idle | State::Done => (6.0, 14.0),
                 State::Working => (2.8, 5.5),
                 State::Thinking => (3.0, 6.0),
@@ -1164,7 +1125,7 @@ impl Motion {
                 State::Idle | State::Done => t + self.rng.range(8.0, 16.0) * tm.glance_every,
                 State::Working => t + self.rng.range(1.2, 2.4),
                 State::NeedsYou if self.since < 60. => t + self.rng.range(3., 6.),
-                State::NeedsYou if self.since < HOPS_FOR => t + self.rng.range(12., 28.),
+                State::NeedsYou if self.since < STIRS_FOR => t + self.rng.range(12., 28.),
                 _ => f32::INFINITY,
             };
             let s = &mut self.springs;
@@ -1198,13 +1159,9 @@ impl Motion {
                     self.gestures.push((Gesture::Turn, t));
                     self.next_gesture = t + self.rng.range(6., 9.);
                 }
-                State::NeedsYou if !lively => {
-                    self.gestures.push((Gesture::Hop, t));
-                    self.next_gesture = t + self.hop_in();
-                }
                 State::NeedsYou => {
                     self.gestures.push((Gesture::Nudge, t));
-                    self.next_gesture = t + if self.since < 60. { self.rng.range(4., 7.) } else { self.hop_in() };
+                    self.next_gesture = t + if self.since < 60. { self.rng.range(4., 7.) } else { self.nudge_in() };
                 }
                 _ => self.next_gesture = f32::INFINITY,
             }
@@ -1351,7 +1308,7 @@ impl Motion {
 
 #[cfg(test)]
 mod tests {
-    use super::{CALM_FINISH, CELEBRATION, Glyph, HOPS_FOR, Manner, Motion, State, UNSEEN, seed_of};
+    use super::{CELEBRATION, Glyph, Manner, Motion, State, UNSEEN, seed_of};
 
     const MANNERS: [Manner; 2] = [Manner::Calm, Manner::Lively];
 
@@ -1416,43 +1373,33 @@ mod tests {
             assert!(done.next_frame_in(size) > 0., "drawn in Done: already smiling, nothing playing");
             let mut seen = settled(State::Working, manner);
             seen.set_state(State::Done);
-            assert!(seen.gesturing() && seen.next_frame_in(size) == 0., "seen finishing: it plays");
-            let finish = if manner == Manner::Calm { CALM_FINISH } else { CELEBRATION };
+            assert!(seen.next_frame_in(size) == 0. && seen.gesturing() == (manner == Manner::Lively), "seen finishing: it plays, a small one's moment over this");
+            let finish = if manner == Manner::Calm { 0. } else { CELEBRATION };
             assert_eq!(seen.reaction(), finish);
-            seen.step(finish + 0.1);
+            seen.step(finish + 1.5);
             seen.step(0.);
             assert!(!seen.gesturing(), "and plays once: done after it");
             assert!(seen.next_frame_in(size) > 0., "then it rests till its next blink or glance");
         }
     }
 
-    /// Up close a finish is three turns of the eyes and one spin, over in 2.6 s, with sparks. In a
-    /// list it's one hop and one turn, within a second, and sparks only after long work.
+    /// Up close a finish is three turns of the eyes and one spin, over in 2.6 s, with sparks.
     #[test]
     fn a_finish_is_short() {
         use std::f32::consts::TAU;
-        for (manner, long, length, turns, spins, sparks) in
-            [(Manner::Lively, false, 2.6, 3., 1., true), (Manner::Calm, false, 1., 1., 0., false), (Manner::Calm, true, 1.1, 1., 0., true)]
-        {
-            let mut m = settled(State::Idle, manner);
-            m.worked_long(long);
-            m.set_state(State::Done);
-            let (mut turn, mut spin, mut lit, mut high) = (0f32, 0f32, false, 0f32);
-            let mut t = 0.;
-            while m.gesturing() {
-                let pose = m.pose(size_of(manner));
-                (turn, spin) = (turn.max(pose.turn.abs()), spin.max(pose.spin.abs()));
-                lit |= pose.burst > 0.;
-                high = high.min(pose.y);
-                m.step(1. / 120.);
-                t += 1. / 120.;
-            }
-            assert!(t <= length, "{manner:?}: {t} s");
-            assert!((turn - turns * TAU).abs() < 0.1, "{manner:?}: {} turns", turn / TAU);
-            assert!((spin - spins * TAU).abs() < 0.3, "{manner:?}: {} spins", spin / TAU);
-            assert_eq!(lit, sparks);
-            assert_eq!(high < -0.1, manner == Manner::Calm, "it hops in a list: {high}");
+        let mut m = settled(State::Idle, Manner::Lively);
+        m.set_state(State::Done);
+        let (mut turn, mut spin, mut lit, mut t) = (0f32, 0f32, false, 0.);
+        while m.gesturing() {
+            let pose = m.pose(72.);
+            (turn, spin) = (turn.max(pose.turn.abs()), spin.max(pose.spin.abs()));
+            lit |= pose.burst > 0.;
+            m.step(1. / 120.);
+            t += 1. / 120.;
         }
+        assert!(t <= 2.6 && lit, "{t} s");
+        assert!((turn - 3. * TAU).abs() < 0.1, "{} turns", turn / TAU);
+        assert!((spin - TAU).abs() < 0.3, "{} spins", spin / TAU);
     }
 
     /// A list of bots may be on screen all day: how many frames a minute each state asks for.
@@ -1481,31 +1428,6 @@ mod tests {
         }
     }
 
-    /// Someone who hasn't answered in ten minutes has seen it or is away: it hops no more, but
-    /// still looks at them and blinks. One already waiting for an hour never starts hopping.
-    #[test]
-    fn a_bot_that_waits_on_you_stops_hopping_after_ten_minutes() {
-        let mut m = settled(State::Working, Manner::Calm);
-        m.set_state(State::NeedsYou);
-        let (mut hops, mut blinks, mut up, mut shut) = (Vec::new(), Vec::new(), false, false);
-        run(&mut m, 40., 1800., |m, t| {
-            let pose = m.pose(40.);
-            if pose.y < -0.07 && !up { hops.push(t) }
-            if pose.open[0] < 0.3 && !shut { blinks.push(t) }
-            (up, shut) = (pose.y < if up { -0.04 } else { -0.07 }, pose.open[0] < 0.3);
-        });
-        let within = |all: &[f32], from: f32, to: f32| all.iter().filter(|t| (from..to).contains(*t)).count();
-        assert_eq!(within(&hops, 0., 2.), 2, "two hops as it starts to wait");
-        assert!((5..=6).contains(&within(&hops, 2., 62.)), "every ten seconds at first: {hops:?}");
-        assert!((15..=19).contains(&within(&hops, 62., HOPS_FOR)), "then every thirty");
-        assert_eq!(within(&hops, HOPS_FOR + 1., 1800.), 0, "none after ten minutes");
-        assert!(within(&blinks, HOPS_FOR, 1800.) > 40, "it still blinks at you");
-
-        let mut m = settled(State::NeedsYou, Manner::Calm);
-        m.held_for(3600.);
-        run(&mut m, 40., 300., |m, _| assert!(m.pose(40.).y > -0.01, "an hour on, no hop"));
-    }
-
     /// Pointed at, a calm face turns lively at once, and settles back as you leave.
     #[test]
     fn pointing_at_a_calm_face_wakes_it() {
@@ -1532,11 +1454,7 @@ mod tests {
         assert_eq!(thinking.pose(40.).glyph, Glyph::None, "and back into its face");
         assert_eq!(woken(State::Blocked).next_frame_in(40.), 0., "a blocked one shakes again");
 
-        let mut waiting = woken(State::NeedsYou);
-        let mut high = 0f32;
-        run(&mut waiting, 40., 2., |m, _| high = high.min(m.pose(40.).y));
-        assert!(high < -0.1, "one that waits on you hops");
-        assert!(waiting.pose(40.).open[0] > 1.1 && !waiting.gesturing(), "once, and stays calm");
+        assert!(!woken(State::NeedsYou).gesturing(), "one that waits on you looks at you as it is");
         assert_eq!(woken(State::Offline).next_frame_in(40.), f32::INFINITY, "one that can't be reached doesn't stir");
     }
 

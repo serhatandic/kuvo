@@ -1,5 +1,5 @@
 //! What a conversation's events say of it from moment to moment, as its list row shows it: its
-//! model thinking, its last turn stopped on an error or a usage limit, retrying a while, and a
+//! model thinking, its steps failing one after the other, its last turn stopped on an error or a usage limit, retrying a while, and a
 //! bot's turn begun by a wake-up.
 
 use std::{
@@ -10,7 +10,7 @@ use std::{
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::reasoning::Reasoning;
+use super::{activity::Failed, reasoning::Reasoning};
 
 /// How long a turn retries (no step begun since) before it's blocked.
 const RETRY_BLOCKS_AFTER: Duration = Duration::from_secs(10);
@@ -42,6 +42,8 @@ impl Blocked {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Moments {
     pub thinking: BTreeSet<String>,
+    /// Those at work whose last steps failed, several in a row.
+    pub failing: BTreeSet<String>,
     /// Those whose last turn stopped on an error or a limit, and that haven't run since.
     pub stopped: BTreeMap<String, Blocked>,
     /// Those that have been retrying a while.
@@ -86,6 +88,8 @@ pub(super) struct Follow {
     /// Whether the first message delivered for the turn about to start was a wake-up (one
     /// delivered after it, as it starts, goes into that turn).
     next: BTreeMap<String, bool>,
+    /// Those running with a step that failed since one worked.
+    failed: BTreeMap<String, Failed>,
     limits_over: BTreeMap<String, u64>,
     limits_known: Option<u64>,
 }
@@ -98,6 +102,13 @@ impl Follow {
 
     pub(super) fn hear(&mut self, session: &str, kind: &str, data: &Value) {
         self.reasoning.hear(session, kind);
+        if self.failed.contains_key(session) || matches!(kind, "session.tool.success" | "session.tool.failed") {
+            let mut failed = self.failed.remove(session).unwrap_or_default();
+            failed.hear(kind, data);
+            if failed != Failed::default() {
+                self.failed.insert(session.to_owned(), failed);
+            }
+        }
         let run_ends = matches!(kind, "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted");
         match kind {
             "session.inbox.delivered" if !self.turns.contains_key(session) => {
@@ -142,6 +153,9 @@ impl Follow {
             // (It goes on in the turn that takes its place.)
             self.next.insert(session.to_owned(), wakes);
         }
+        if run_ends || matches!(kind, "session.execution.started" | "session.deleted") {
+            self.failed.remove(session);
+        }
         // (A step begun, or the run over: it isn't retrying.)
         if run_ends
             || matches!(kind, "session.execution.started" | "session.deleted" | "session.step.started"
@@ -172,6 +186,7 @@ impl Follow {
     pub(super) fn missed(&mut self) {
         self.turns.clear();
         self.next.clear();
+        self.failed.clear();
     }
 
     pub(super) fn advance(&mut self) {
@@ -188,6 +203,7 @@ impl Follow {
         let now = Instant::now();
         Moments {
             thinking: self.reasoning.visible(),
+            failing: self.failed.iter().filter(|(_, failed)| failed.again_and_again()).map(|(id, _)| id.clone()).collect(),
             stopped: self.stopped.clone(),
             retrying: self.retries.iter().filter(|(_, (at, _))| *at <= now).map(|(id, (_, by))| (id.clone(), *by)).collect(),
             waking: self.turns.iter().filter(|(_, wakes)| **wakes).map(|(id, _)| id.clone()).collect(),
@@ -226,6 +242,19 @@ mod tests {
         assert_eq!(follow.moments().retrying.get("ses_a"), Some(&Blocked::Error));
         follow.hear("ses_a", "session.text.started", &json!({}));
         assert!(follow.moments().retrying.is_empty());
+    }
+
+    #[test]
+    fn steps_that_fail_one_after_the_other_are_said_until_one_works_or_the_turn_ends() {
+        let mut follow = Follow::default();
+        let mut ends = |well: bool| {
+            follow.hear("ses_a", if well { "session.tool.success" } else { "session.tool.failed" }, &json!({ "id": "c1" }));
+            follow.moments().failing.contains("ses_a")
+        };
+        assert_eq!([false, false, true, false, false, false, false, true].map(&mut ends), [false, false, false, false, false, true, true, false]);
+        assert_eq!([false, false, false].map(&mut ends), [false, false, true]);
+        follow.hear("ses_a", "session.execution.succeeded", &json!({}));
+        assert_eq!((follow.moments().failing.len(), follow.failed.len()), (0, 0));
     }
 
     #[test]

@@ -1356,6 +1356,13 @@ pub(crate) struct Words {
     summary: String,
 }
 
+impl Words {
+    /// Whether it asks for your OK, not for an answer to a question.
+    pub(crate) fn wants_ok(&self) -> bool {
+        matches!(self.kind.as_str(), "permission" | "sandbox" | "vault")
+    }
+}
+
 pub(crate) type Book = std::collections::BTreeMap<String, Pending>;
 
 /// The coding agents' asks waiting on you, beside the engine's.

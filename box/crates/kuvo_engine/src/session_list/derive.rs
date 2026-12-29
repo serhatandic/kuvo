@@ -150,6 +150,8 @@ struct Decor {
     asked: Option<u64>,
     unread_ask: bool,
     quiet_child: bool,
+    /// What it asks for first is your OK, not an answer.
+    asks_ok: bool,
     child_ask: bool,
     own_ask: bool,
     ask_for_bot: bool,
@@ -181,6 +183,9 @@ impl Decor {
             if self.unread_ask {
                 facts.extra.insert("unread".into(), json!(at));
             }
+        }
+        if self.asks_ok {
+            facts.extra.insert("asksOk".into(), json!(true));
         }
         if self.child_ask {
             facts.extra.insert("childAsk".into(), json!(true));
@@ -759,6 +764,7 @@ fn decorate(
         let Some(row) = base.get(session) else { continue };
         let entry = decor.entry(session.clone()).or_default();
         entry.asked = Some(ask.at);
+        entry.asks_ok = row.facts.kind == Kind::Bot && ask.asks.wants_ok();
         entry.unread_ask = super::another_agents(&row.row.session, row.facts.kind)
             && ask.at > row.row.session.time.viewed.unwrap_or_default();
         entry.child_ask = !direct.contains_key(session.as_str());

@@ -1929,7 +1929,10 @@ to (`work.finished.pages`: `kuvo/work/background/<session>/finished`, `kuvo/work
   `asleep`; `idle`. So `working` may be above 0 with any of the last three: whether anything of a
   bot is at work is `working`, never `state`. A box from before this said its sessions' work as
   the bot's `state`. Vectors: `box/test/fixtures/bot-states.json`. `longWork` beside `done`: the
-  bot's own work it ended took ten minutes or more, as this box saw it.
+  bot's own work it ended took five minutes or more, as this box saw it (ten before beta 107).
+  `asksOk` beside `needsYou`: all it waits on is your OK, not an answer (its sessions' rows say it with the
+  same name). `failing`: its own conversation is at work and three steps in a row failed with none that worked
+  since (`failing` on its row), or its model doesn't answer (`retrying`). All three are left out when they don't hold.
 - The words under a bot's name are `lastReply`, what it said last, and `line` where that's left out:
   while something needs you, or its computer isn't heard. While the bot is at a turn by itself,
   `lastReply` is why it works instead (`why`, "What a turn is doing"), unless its message is one you

@@ -220,24 +220,130 @@ fn the_keyboards_focus_wakes_a_bot(cx: &mut TestAppContext) {
     assert!(furthest_turn(cx, "bot_release", 12.) < 0.1, "and rests as the focus moves on");
 }
 
-/// A bot that starts to wait on you hops; one that has waited for an hour, as its box says, doesn't,
-/// even drawn for the first time.
+/// The furthest `bot`'s small copies lean, rise and turn in `seconds`.
+fn furthest(cx: &mut VisualTestContext, bot: &str, seconds: f32) -> (f32, f32, f32) {
+    let (mut lean, mut rise, mut turn) = (0f32, 0f32, 0f32);
+    for _ in 0..(seconds * 60.) as usize {
+        run_for(cx, 1. / 60.);
+        let pose = pose(cx, bot);
+        (lean, rise, turn) = (lean.max(pose.lean.abs()), rise.max(-(pose.y + 1. - pose.sy)), turn.max(pose.turn.abs()));
+    }
+    (lean, rise, turn)
+}
+
+/// A bot that asks you something tilts its head once and then looks at you, still but for its lids:
+/// curious at a question, unsure at what wants your OK. One that has asked already as it's first drawn
+/// stands so.
 #[gpui::test]
-fn a_bot_that_waited_for_an_hour_no_longer_hops(cx: &mut TestAppContext) {
+fn a_bot_that_asks_you_tilts_its_head_once(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let asking = |since: f64| json!({ "working": 0, "asking": 1, "state": "needsYou", "since": since });
-    stand_in.set_bot_now("bot_mira", asking(NOW - 3_600_000.));
+    let asking = |ok: bool| if ok { json!({ "asking": 1, "asksOk": true, "state": "needsYou", "since": NOW }) } else { json!({ "asking": 1, "state": "needsYou", "since": NOW }) };
+    stand_in.set_bot_now("bot_mira", asking(false));
     stand_in.set_bot_now("bot_inbox", idle(NOW));
     let (workspace, cx) = open(cx, stand_in.clone());
     cx.dispatch_action(kuvo::area::ShowBots);
-    box_says(&stand_in, &workspace, cx, "bot_inbox", asking(NOW));
-    let (mut mira, mut inbox) = (0f32, 0f32);
-    for _ in 0..40 * 60 {
-        run_for(cx, 1. / 60.);
-        (mira, inbox) = (mira.min(pose(cx, "bot_mira").y), inbox.min(pose(cx, "bot_inbox").y));
+    run_for(cx, 0.1);
+    let mira = pose(cx, "bot_mira");
+    assert!(mira.lean.abs() < 0.01 && mira.tall[0] > mira.tall[1] * 1.5, "drawn while it waits: one eye wide, no tilt");
+    assert!(furthest(cx, "bot_mira", 3.).0 < 0.01);
+
+    box_says(&stand_in, &workspace, cx, "bot_inbox", asking(true));
+    assert!(furthest(cx, "bot_inbox", 1.5).0 > 0.15, "it tilts as it asks");
+    let inbox = pose(cx, "bot_inbox");
+    assert!(inbox.tall[0] < inbox.tall[1] * 0.6, "your OK: one eye narrowed");
+    assert!(furthest(cx, "bot_inbox", 20.).0 < 0.01, "once");
+    for bot in ["bot_release", "bot_docs"] {
+        stand_in.set_bot_now(bot, asking(false));
     }
-    assert!(inbox < -0.1, "it asked just now");
-    assert!(mira > -0.01, "it asked long ago: {mira}");
+    box_says(&stand_in, &workspace, cx, "bot_inbox", asking(false));
+    run_for(cx, 3.);
+    let (drew, _) = run_for(cx, 60.);
+    assert!(drew < 60 * 6, "only four faces' blinks in a minute: {drew} frames");
+
+    box_says(&stand_in, &workspace, cx, "bot_inbox", idle(NOW));
+    run_for(cx, 0.5);
+    let answered = pose(cx, "bot_inbox");
+    assert!((answered.tall[0] - answered.tall[1]).abs() < 0.01, "answered, it's its own face again");
+}
+
+/// What happens to a bot its row acts once: it smiles as it's done and hops after long work, shakes its
+/// head as its steps fail again and again, stretches as a wake-up begins its turn; after an error it
+/// looks worried until that's seen. What it did a while ago, and what you see at once, isn't told late.
+#[gpui::test]
+fn a_row_acts_what_happens_to_its_bot_once(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    for bot in ["bot_mira", "bot_inbox", "bot_release", "bot_docs"] {
+        stand_in.set_bot_now(bot, idle(NOW));
+    }
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.dispatch_action(kuvo::area::ShowBots);
+    let bot = "bot_release";
+    let working = json!({ "working": 1, "state": "working", "since": NOW });
+    let done = |since: f64, long: bool| json!({ "finished": since, "state": "done", "since": since, "longWork": long });
+    let says = |cx: &mut VisualTestContext, now: serde_json::Value| box_says(&stand_in, &workspace, cx, bot, now);
+
+    says(cx, working.clone());
+    run_for(cx, 1.);
+    says(cx, done(NOW, false));
+    let (_, rise, turn) = furthest(cx, bot, 0.8);
+    assert!(rise > 0.03 && rise < 0.12 && turn < 0.1, "done: a small rise ({rise}, {turn})");
+    assert!(pose(cx, bot).squint > 0.5, "and it smiles");
+    assert!(furthest(cx, bot, 6.).1 < 0.12 && furthest(cx, bot, 6.).1 < 0.03, "once");
+
+    says(cx, working.clone());
+    run_for(cx, 1.);
+    says(cx, done(NOW, true));
+    // (Seen at once it's still done with what it does.)
+    says(cx, idle(NOW));
+    let (_, rise, turn) = furthest(cx, bot, 2.);
+    assert!(rise > 0.15 && turn > 5., "after long work: a hop, once round ({rise}, {turn})");
+
+    says(cx, working.clone());
+    run_for(cx, 1.);
+    says(cx, done(NOW - 60_000., true));
+    assert!(furthest(cx, bot, 2.).2 < 0.3, "done a while ago: nothing");
+
+    says(cx, working.clone());
+    run_for(cx, 1.);
+    says(cx, json!({ "working": 1, "state": "working", "since": NOW, "failing": true }));
+    assert!(furthest(cx, bot, 1.2).2 > 0.2, "its steps fail: it shakes its head");
+    run_for(cx, 1.);
+    says(cx, working.clone());
+    assert!(furthest(cx, bot, 1.).2 < 0.2, "one works again: nothing");
+
+    says(cx, idle(NOW));
+    run_for(cx, 1.);
+    says(cx, json!({ "working": 1, "state": "working", "since": NOW, "waking": true }));
+    let shut = (0..60).any(|_| { run_for(cx, 1. / 60.); pose(cx, bot).tall[0] < 0.3 });
+    assert!(shut, "it wakes by itself: it stretches, its eyes shut");
+
+    says(cx, json!({ "blocked": 1, "blockedBy": "error", "state": "blocked", "since": NOW }));
+    run_for(cx, 30.);
+    let worried = pose(cx, bot);
+    assert!(worried.glyph_amt < 0.01 && worried.tilt[0] < -0.2 && worried.tall[0] < 0.6, "an error stopped it: it looks worried, for as long as that's so");
+    let (drew, _) = run_for(cx, 60.);
+    says(cx, idle(NOW));
+    run_for(cx, 0.6);
+    assert!(pose(cx, bot).tilt[0].abs() < 0.01 && pose(cx, bot).glyph_amt < 0.01, "seen: its own face");
+    run_for(cx, 30.);
+    let (rests, _) = run_for(cx, 60.);
+    assert!(drew <= rests + 60, "worried it's as still as at rest, but for the others' blinks: {drew} frames, {rests} at rest");
+}
+
+/// A bot made while you look at the list peeks in; none does as the list is first read.
+#[gpui::test]
+fn a_new_bot_peeks_in(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.dispatch_action(kuvo::area::ShowBots);
+    assert!(pose(cx, "bot_release").scale > 0.9);
+    stand_in.add_bot("bot_new", "Nell", json!({ "color": "mint", "shape": "round", "face": "calm" }));
+    box_says(&stand_in, &workspace, cx, "bot_release", idle(NOW));
+    let first = pose(cx, "bot_new");
+    assert!(first.x < -1. && first.open[0] < 0.1, "it's behind its edge at first ({}, {})", first.x, first.open[0]);
+    run_for(cx, 3.);
+    let there = pose(cx, "bot_new");
+    assert!(there.x.abs() < 0.1 && there.open[0] > 0.8, "and there then");
 }
 
 /// Idle bots ask for frames only during their blinks and glances: seconds go by with nothing
@@ -318,7 +424,7 @@ impl gpui::Render for Scrolled {
 fn bots_scrolled_out_of_sight_draw_nothing(cx: &mut TestAppContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
-        kuvo::bot_face::tell("bot_works", State::Working, Duration::ZERO, false, cx);
+        kuvo::bot_face::tell("bot_works", State::Working, Duration::ZERO, cx);
     });
     let handle = gpui::ScrollHandle::new();
     let window = cx.add_window({
@@ -378,7 +484,7 @@ fn a_bot_up_close_looks_where_its_told_and_goes_on_as_another(cx: &mut TestAppCo
     assert!(drew < 60 * 60 / 4, "it only blinks: {drew} of 3600 ticks");
 
     // The box says what Chief does while the opening still draws him under its own name.
-    cx.update(|_, cx| tell("bot_chief", State::Idle, Duration::ZERO, false, cx));
+    cx.update(|_, cx| tell("bot_chief", State::Idle, Duration::ZERO, cx));
     cx.update(|_, cx| look("opening:chief", "bright", Sight::At([60., 60.], [60., 600.]), cx));
     run_for(cx, 0.1);
     let before = up_close(cx, "opening:chief");
@@ -423,7 +529,7 @@ fn reduce_motion_shows_still_poses_and_schedules_nothing(cx: &mut TestAppContext
 }
 
 /// Done lasts until you've seen it: opening the bot's conversation tells its box, which says it's
-/// idle again (for every client). Seen at once, it still shows its celebration first.
+/// idle again (for every client).
 #[gpui::test]
 fn done_lasts_until_its_conversation_is_seen(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -446,13 +552,12 @@ fn done_lasts_until_its_conversation_is_seen(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(drawn(cx, "bot_docs"), Some(State::Idle));
 
-    // One that finishes while you watch: the celebration plays even though it's seen at once.
+    // One that finishes while you watch: it's seen at once. (Its row still acts it out.)
     run_for(cx, 2.);
     box_says(&stand_in, &workspace, cx, "bot_release", json!({ "working": 0, "asking": 0, "finished": NOW, "state": "done", "since": NOW }));
     box_says(&stand_in, &workspace, cx, "bot_release", idle(NOW));
-    assert_eq!(drawn(cx, "bot_release"), Some(State::Done), "held through its celebration");
-    run_for(cx, kuvo_ui::bot::motion::CELEBRATION + 0.3);
-    assert_eq!(drawn(cx, "bot_release"), Some(State::Idle), "then idle, as the box says");
+    assert_eq!(drawn(cx, "bot_release"), Some(State::Idle), "idle, as the box says");
+    assert!(furthest(cx, "bot_release", 1.).1 > 0.03, "and glad of it");
 }
 
 /// An hour in which a bot finishes 20 times, 4 of them with something for you: how often its box is
@@ -504,7 +609,7 @@ fn nothing_replays_on_a_later_copy_or_a_reconnect(cx: &mut TestAppContext) {
     cx.dispatch_action(kuvo::area::ShowBots);
     click(cx, "bot-bot_release");
     box_says(&stand_in, &workspace, cx, "bot_release", json!({ "working": 0, "asking": 0, "finished": NOW, "state": "done", "since": NOW }));
-    let celebrating = |cx: &mut VisualTestContext, size: f32| cx.update(|_, cx| kuvo::bot_face::pose_of("bot_release", size, cx).map(|pose| pose.turn.abs() > 0.01 || pose.y < -0.05).unwrap_or(false));
+    let celebrating = |cx: &mut VisualTestContext, size: f32| cx.update(|_, cx| kuvo::bot_face::pose_of("bot_release", size, cx).map(|pose| pose.turn.abs() > 0.01 || pose.y + 1. - pose.sy < -0.03).unwrap_or(false));
     run_for(cx, 0.3);
     assert!(celebrating(cx, 40.), "seen finishing in the sidebar: it celebrates");
     run_for(cx, kuvo_ui::bot::motion::CELEBRATION);

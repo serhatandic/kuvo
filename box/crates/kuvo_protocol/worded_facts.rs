@@ -189,6 +189,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                     add(answer, &[rows, "*"], "first", r#"{"object":{"state":"string","words":"string","result?":"string"}}"#)?;
                     // Done, after work that took a while.
                     add(answer, &[rows, "*", "now"], "longWork", r#""bool""#)?;
+                    // What needs you is an OK, not an answer; its own steps fail one after the other.
+                    add(answer, &[rows, "*", "now"], "asksOk", r#""bool""#)?;
+                    add(answer, &[rows, "*", "now"], "failing", r#""bool""#)?;
                     add(answer, &[rows, "*"], "line", BOT_LINE)?;
                     add(answer, &[rows, "*"], "mark", BOT_MARK)?;
                 }
