@@ -1706,6 +1706,9 @@ State `wake` asks for the missing tab when opened. Use `POST kuvo/computers/:key
 for that read or a pending edit. Show `retrying` while waiting for that computer to connect,
 then submit the edit once with its original revision. On failure keep the input and ask for
 the line with `tried=1` to show `retry`. The general offline list still omits standby.
+Its `words` say how it stands (asleep, waking, couldn't be woken), for one line under its name,
+and `detail` stands where a tab that was never read would be. A sandbox that's being reached again,
+also as it switches versions, has the state `connecting`: its changes wait, with nothing to press.
 
 ### Session lists
 

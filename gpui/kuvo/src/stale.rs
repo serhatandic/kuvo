@@ -66,6 +66,11 @@ impl Fresh {
         self.slow = false;
     }
 
+    /// It's reached again: how it was away is over, before its first answer. What was read stays.
+    pub fn reached(&mut self) {
+        *self = Fresh { read_at: self.read_at, ..Fresh::default() };
+    }
+
     /// The reads on their way all ended: it's no longer updating.
     pub fn settled(&mut self) {
         self.slow = false;

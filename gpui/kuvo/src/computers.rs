@@ -986,8 +986,7 @@ impl ComputersView {
     /// (it can be tried again, or the box says why it can't).
     fn behind(&self, computer: &Computer) -> bool {
         let named = self.setup_update.as_ref().is_some_and(|update| update.behind.iter().any(|behind| behind.key == computer.key) && !update.away.iter().any(|away| away.key == computer.key));
-        let stuck = (computer.here || computer.reach == "connected") && self.fleet(computer).is_some_and(|standing| standing.can_update || matches!(standing.line.tone, crate::fleet::Tone::Warning | crate::fleet::Tone::Blocked));
-        named || stuck
+        named || self.stuck(computer)
     }
 
     /// The computer whose box answers here, as a title: the one you're on as its box words it
@@ -1082,7 +1081,8 @@ impl ComputersView {
     fn page_items(&mut self, computer: Computer) -> Vec<Item> {
         self.shown_sandbox = computer.sandbox.as_ref().map(|sandbox| (computer.key.clone(), sandbox.id.clone()));
         let mut items = vec![Item::Head(Box::new(self.head_of(&computer)))];
-        if self.switching(&computer.key) || self.unchecked.is_some() && self.switching_here() {
+        let quiet = self.goes_by_itself(&computer);
+        if self.switching(&computer.key) && !quiet || self.unchecked.is_some() && self.switching_here() {
             // The last update explanation stays in place. It can't offer a stale action.
             if self.behind(&computer) {
                 let mut notice = self.behind_notice(&computer);
@@ -1100,7 +1100,7 @@ impl ComputersView {
         }
         // One card for how it stands: its update in the box's words, with its one way on; else that
         // it isn't answering. (An ended sandbox is stopped for good: nothing of that is anyone's to do.)
-        if !computer.sandbox.as_ref().is_some_and(kuvo_box::plans::Rental::only_its_plan) {
+        if !quiet && !computer.sandbox.as_ref().is_some_and(kuvo_box::plans::Rental::only_its_plan) {
             let behind = self.behind(&computer) && computer.reach != "away";
             let notice = self.notice(&computer).filter(|notice| !(behind && matches!(notice, Item::Notice { key, .. } if key == "notice-behind")));
             let updating = matches!(&notice, Some(Item::Notice { key, .. }) if key == "notice-update");
@@ -1130,6 +1130,19 @@ impl ComputersView {
         }
         items.push(Item::End);
         items
+    }
+
+    /// A rented sandbox sleeps, wakes and updates by itself: its page says none of that but under its
+    /// name, unless its update failed or waits for the person.
+    fn goes_by_itself(&self, computer: &Computer) -> bool {
+        let rented = computer.sandbox.as_ref().is_some_and(|sandbox| (sandbox.ready() || sandbox.state == "renewal_failed") && !sandbox.only_its_plan());
+        rented && (computer.reach != "connected" || self.switching(&computer.key)
+            || !self.stuck(computer) && !matches!(self.notice(computer), Some(Item::Notice { action: Some(_), .. })))
+    }
+
+    /// Reached, its own update can't go on by itself: it can be tried again, or its box says why not.
+    fn stuck(&self, computer: &Computer) -> bool {
+        (computer.here || computer.reach == "connected") && self.fleet(computer).is_some_and(|standing| standing.can_update || matches!(standing.line.tone, crate::fleet::Tone::Warning | crate::fleet::Tone::Blocked))
     }
 
     /// One that isn't answering: what to check, that Kuvo goes on trying and what waits for it, with

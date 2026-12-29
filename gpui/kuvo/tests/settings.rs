@@ -20,7 +20,7 @@ use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
 use kuvo_box::transport::{Closer, Request, Response, Stream, Transport};
 use kuvo_ui::{Appearance, Theme};
-use serde_json::json;
+use serde_json::{Value, json};
 
 const NOW: f64 = 1_794_650_000_000.0;
 
@@ -4256,14 +4256,23 @@ fn vault_access_list_changes_groups_and_project_separately(cx: &mut TestAppConte
 }
 
 fn sandbox_reach(stand_in: &StandIn, reach: &str) {
-    use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+    match reach {
+        "away" => sandbox_stands(stand_in, json!({"standby":{"words":"Standby"}, "botStatus":{"asleep":true,"words":"Asleep on devbox"}}), json!({"reach":reach})),
+        _ => sandbox_stands(stand_in, json!({}), json!({"reach":reach})),
+    }
+}
+
+/// devbox is a rented sandbox: what its box says of it, and of its row among your computers. Whether
+/// your other computers can start work there is known here.
+fn sandbox_stands(stand_in: &StandIn, said: Value, row: Value) {
+    use kuvo::stand_in::{cloud::{Cloud, Licence, Sandbox}, settings::Away};
     let mut sandbox = Sandbox::new("devbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z");
     sandbox.key = Some("key_devbox".into());
-    sandbox.row = json!({"reach":reach});
-    if reach == "away" {
-        sandbox.said = json!({"standby":{"words":"Standby"}, "botStatus":{"asleep":true,"words":"Asleep on devbox"}});
-    }
+    (sandbox.said, sandbox.row) = (said, row);
     stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+    stand_in.set_everywhere(|said| if said.aways.is_empty() {
+        said.aways = vec![Away { key: "key_devbox".into(), name: "devbox".into(), keeps_awake: None, other_computers: true, waiting: Vec::new() }];
+    });
 }
 
 const WAKE: &str = "kuvo/computers/key_devbox/connect";
@@ -4336,6 +4345,84 @@ fn sleeping_sandbox_keeps_a_change_when_waking_fails(cx: &mut TestAppContext) {
     assert_eq!(edits[0]["value"], false);
 }
 
+/// Asleep, waking, slow to wake, not woken, being reached: one page, where only the line under the
+/// name changes, and what was never read is a quiet line in its place. Read, it fills in there.
+#[gpui::test]
+fn a_sandboxs_page_is_the_same_one_however_it_stands(cx: &mut TestAppContext) {
+    let home = StandIn::at(Replies::Never, NOW).with_projects();
+    let peer = home.peer_box("key_devbox").unwrap();
+    for (section, page) in kuvo::stand_in::settings::described_pages(Storage::Usual) {
+        peer.add_settings_section(section, page);
+    }
+    sandbox_reach(&home, "away");
+    let (workspace, cx) = open(cx, home.clone());
+    let update = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+        park(cx);
+    };
+    section(&workspace, cx, "Computer");
+    pick(&workspace, cx, "devbox");
+    let view = settings(&workspace, cx);
+    let line = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.head_said(cx)).expect("its head").words;
+    let (switch, last) = ("row-other-computers:key_devbox", "row-other-computers");
+    let places = |cx: &mut VisualTestContext, switch: &str| ["settings-tabs", "settings-tab-overview", "settings-tab-projects", "settings-tab-storage", "row-storage", switch]
+        .map(|part| bounds(cx, part).unwrap_or_else(|| panic!("{part} isn't on the page")));
+    let first = places(cx, switch);
+    // (The switch follows what's over it: no hole, no words in the middle.)
+    assert_eq!(first[4].bottom(), first[5].top());
+    let status = |words: &str| json!({"botStatus":{"asleep":false,"words":words}});
+    for (said, row, words) in [
+        (status("Waking devbox…"), json!({"reach":"connecting"}), "Waking devbox…"),
+        (status("Taking longer than usual…"), json!({"reach":"connecting"}), "Taking longer than usual…"),
+        (json!({}), json!({"reach":"connecting"}), "Connecting…"),
+    ] {
+        sandbox_stands(&home, said, row);
+        update(cx);
+        assert_eq!(line(cx), words);
+        assert_eq!(places(cx, switch), first, "{words}");
+        assert!(!shown(cx, "settings-stale") && !shown(cx, "page-loading"), "{words}");
+        assert!(!shown(cx, "row-storage-wake"), "{words}: nothing to press meanwhile");
+    }
+    // Another tab says the same, with its tabs still there.
+    click(cx, "settings-tab-storage");
+    assert!(shown(cx, "row-unread") && shown(cx, "settings-tabs") && !shown(cx, "page-loading"));
+    click(cx, "settings-tab-overview");
+    // Just awake, not read yet: nothing goes meanwhile.
+    peer.hold_settings_tabs(true);
+    sandbox_reach(&home, "connected");
+    update(cx);
+    assert_eq!(places(cx, switch), first, "just awake");
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-storage")).as_deref(), Some("Reading…"));
+    peer.hold_settings_tabs(false);
+    park(cx);
+    assert_eq!(places(cx, last), first, "it fills in where it was");
+    assert_ne!(view.read_with(cx, |view, _| view.row_detail("row-storage")).as_deref(), Some("Reading…"));
+}
+
+/// A sandbox updates by itself: that it's behind is said only where its update failed.
+#[gpui::test]
+fn a_sandbox_says_its_behind_only_where_its_update_failed(cx: &mut TestAppContext) {
+    let home = StandIn::at(Replies::Never, NOW).with_projects();
+    home.setup_update(json!({ "state": "ready", "version": "0.9.0", "away": [], "behind": [{ "key": "key_devbox", "name": "devbox" }], "behindReasons": { "key_devbox": "Updates when it’s back." } }));
+    let (workspace, cx) = open(cx, home.clone());
+    section(&workspace, cx, "Computer");
+    pick(&workspace, cx, "devbox");
+    for reach in ["away", "connecting", "connected"] {
+        sandbox_reach(&home, reach);
+        workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+        park(cx);
+        assert!(shown(cx, "settings-tabs") && !shown(cx, "notice-behind"), "{reach}");
+    }
+    let why = "There isn’t enough room there for the new version.";
+    home.fleet_update(
+        json!({ "target": "0.9.0", "stage": "failed", "phase": "done", "done": 1, "updating": 0, "behind": 1, "failed": 1, "dismissed": false, "failures": [], "shown": false }),
+        vec![("key_devbox", json!({ "current": "0.8.0", "target": "0.9.0", "state": "failed", "canRetry": true, "reason": why, "rolledBackTo": null, "nextRetryAt": null, "failedAt": (NOW - 600_000.) as u64, "line": { "words": why, "brief": "Couldn’t update", "tone": "warning" } }))],
+    );
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    assert!(shown(cx, "notice-behind") && shown(cx, "notice-behind-action"));
+}
+
 #[gpui::test]
 fn sleeping_sandbox_wakes_to_read_a_missing_tab(cx: &mut TestAppContext) {
     let home = StandIn::at(Replies::Never, NOW).with_projects();
@@ -4344,7 +4431,7 @@ fn sleeping_sandbox_wakes_to_read_a_missing_tab(cx: &mut TestAppContext) {
     section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
     assert_eq!(home.seen_at("POST", WAKE).len(), 1);
-    assert!(shown(cx, "page-loading"));
+    assert!(shown(cx, "row-unread") && !shown(cx, "page-loading"));
     sandbox_reach(&home, "connected");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
@@ -4385,10 +4472,13 @@ fn sleeping_sandbox_overview_keeps_its_tabs_until_an_unread_one_needs_it(cx: &mu
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
     pick(&workspace, cx, "devbox");
-    assert!(shown(cx, "row-other-computers") && shown(cx, "settings-tabs"));
+    // (Changed from here while it sleeps: it's kept, and wakes nothing.)
+    assert!(shown(cx, "row-other-computers:key_devbox") && shown(cx, "settings-tabs"));
+    click(cx, "row-other-computers:key_devbox-switch");
+    assert_eq!(home.seen_at("PATCH", "kuvo/settings/away").len(), 1);
     assert!(home.seen_at("POST", WAKE).is_empty());
     click(cx, "settings-tab-projects");
-    assert!(shown(cx, "page-loading"));
+    assert!(shown(cx, "row-unread") && !shown(cx, "page-loading"));
     assert_eq!(home.seen_at("POST", WAKE).len(), 1);
     sandbox_reach(&home, "connected");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));

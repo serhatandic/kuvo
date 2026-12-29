@@ -483,6 +483,8 @@ pub(crate) struct Head {
     /// The computer isn't answering: the box's quiet line under its name, and whether Try Again is
     /// under way (#994).
     pub line: Option<(crate::stale::Line, bool)>,
+    /// A rented sandbox that couldn't be woken: the box's word for trying again, beside how it stands.
+    pub retry: Option<String>,
 }
 
 /// A tab not read yet: one quiet "Reading…" (kuvo_ui's `LoadingLabel`, which shows nothing for
@@ -828,11 +830,12 @@ impl SettingsView {
         if self.is_searching() {
             return "Search".into();
         }
-        if self.side == Side::Computer && (!self.shows_page() || self.only_its_plan()) {
+        if self.side == Side::Computer && (!self.shows_page() && !self.rented() || self.only_its_plan()) {
             return self.computer_name().into();
         }
         let id = self.section();
-        let title = self.entries(self.side).into_iter().find(|entry| entry.id == id).map(|entry| entry.title);
+        let title = self.entries(self.side).into_iter().find(|entry| entry.id == id).map(|entry| entry.title)
+            .or_else(|| layout::tab_called(id).filter(|_| self.rented()).map(|tab| tab.title.to_owned()));
         match (self.side, title) {
             (Side::Computer, Some(title)) => format!("{} · {title}", self.computer_name()).into(),
             (Side::Computer, None) => self.computer_name().into(),
@@ -919,6 +922,8 @@ impl SettingsView {
                 (Some(_), Some("connected")) | (Some(_), None) => self.reaching = None,
                 _ => {}
             }
+            // (Back: nothing of how it was away is said over its reading.)
+            if reached { self.fresh.reached(); }
             // (Away now: what was read stays, with the box's line.)
             if self.elsewhere() && self.away() && (rental_changed || !self.fresh.needs_again()) {
                 self.fresh.ask_again();
@@ -1448,9 +1453,9 @@ impl SettingsView {
     // MARK: What a computer that's away keeps for itself
 
     /// Whether the page open is the Overview of one of your computers that can't answer for itself
-    /// now, and the window's has what that one keeps.
+    /// now (or a rented one's that hasn't yet), and the window's has what that one keeps.
     fn keeps_for_away(&self) -> bool {
-        self.elsewhere() && self.away() && self.section == OVERVIEW && self.home.advertises("settings.away")
+        self.elsewhere() && (self.away() || self.rented() && !self.open_has_data()) && self.section == OVERVIEW && self.home.advertises("settings.away")
     }
 
     fn read_aways(&mut self, cx: &mut Context<Self>) {
@@ -1678,18 +1683,26 @@ impl SettingsView {
         let silent = embed && !self.elsewhere() && self.unchecked(cx).is_some();
         // (Another's that's known to be away says so on its page itself, in the box's words for it.)
         let says_away = embed && self.computers_page.as_ref().is_some_and(|page| page.read(cx).says_away());
-        let wake = line.as_ref().filter(|line| self.away() && !self.open_has_data() && line.state == "wake");
+        // A rented sandbox's page is the same one however it stands: how, under its name; what isn't
+        // read of it, a quiet line in its place.
+        let rented = !searching && self.rented();
+        let unread = rented && !self.open_has_data();
         // (Its computer went away meanwhile: its page says so, and nothing can be picked there.)
         if searching || self.elsewhere() && !self.fresh.writes() {
             self.picking = None;
         }
         let picks = self.picking_items();
         let permissions = open == "permissions" && !searching && picks.is_none();
-        let head = (picks.is_none() && self.side == Side::Computer && (self.shows_page() || embed || wake.is_some()) && !searching).then(|| Head {
+        let head = (picks.is_none() && self.side == Side::Computer && (self.shows_page() || embed || rented) && !searching).then(|| Head {
             name: name.clone(),
-            tabs: if only_its_plan { Vec::new() } else { self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect() },
+            tabs: if only_its_plan { Vec::new() } else {
+                let tabs: Vec<_> = self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect();
+                // (What a sandbox has is known before it says so: its tabs don't come and go.)
+                if rented && tabs.is_empty() { layout::TABS.iter().map(|tab| (tab.id.into(), tab.title.into())).collect() } else { tabs }
+            },
             open: open.clone(),
-            line: line.clone().filter(|_| !says_away && !only_its_plan).filter(|line| !line.unreached() && (wake.is_none() || line.retry.is_some())).map(|line| (line, self.fresh.is_retrying())),
+            line: line.clone().filter(|_| !says_away && !only_its_plan && !rented).filter(|line| !line.unreached()).map(|line| (line, self.fresh.is_retrying())),
+            retry: line.as_ref().filter(|_| rented && !unread && !self.fresh.is_retrying()).and_then(|line| line.retry.clone()),
         });
         if head != self.head {
             self.head = head;
@@ -1707,10 +1720,12 @@ impl SettingsView {
             _ if let Some(picks) = picks => items = picks,
             _ if only_its_plan => {}
             _ if silent && !matches!(self.pages.get("computer"), Some(Reading::Ready(_))) => {}
-            _ if let Some(line) = wake => {
-                if line.retry.is_none() {
-                    items.push(Item::Note { key: "settings-waking".into(), words: line.words.clone(), busy: true, warning: false });
-                }
+            _ if unread => {
+                let mut rows = vec![self.unread_row(&open)];
+                if embed { rows.extend(aways.iter().cloned()); }
+                rows[0].apart = true;
+                let count = rows.len();
+                items.extend(rows.into_iter().enumerate().map(|(ix, row)| Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }));
             }
             // Being reached: its rows come in the places of their shapes.
             (Standing::Not { away: true, .. } | Standing::Reading(_), _) if embed && !self.shows_page() && self.shown_computer().is_none_or(|computer| computer.reach == "connecting") => items.push(Item::Asking),
@@ -1783,11 +1798,15 @@ impl SettingsView {
                                     items.push(Item::Group { label, words, mark: rows.first().and_then(|row| row.group_mark.clone()) });
                                 }
                                 // (Offline: its changes are off, quietly; the line says why.)
-                                let rows: Vec<Row> = if writes { rows } else { rows.into_iter().map(|row| {
-                                    // (What it keeps for itself can be changed from here.)
-                                    if let Some(own) = aways.iter().find(|own| own.key.split_once(':').is_some_and(|(id, _)| id == row.key)) {
-                                        return own.clone();
+                                let rows: Vec<Row> = rows.into_iter().map(|row| {
+                                    // (What it keeps for itself is changed from here, away or asleep:
+                                    // it takes it once it's back.)
+                                    if (!writes || self.away())
+                                        && let Some(own) = aways.iter().find(|own| own.key.split_once(':').is_some_and(|(id, _)| id == row.key))
+                                    {
+                                        return Row { apart: row.apart, ..own.clone() };
                                     }
+                                    if writes { return row; }
                                     if let Some(draft) = draft
                                         && draft.tab == open && draft.row.as_ref() == Some(&row.key)
                                         && let Some(line) = line.as_ref()
@@ -1796,7 +1815,7 @@ impl SettingsView {
                                     }
                                     let row = row.without_changes();
                                     if silent { row.leading_nowhere() } else { row }
-                                }).collect() };
+                                }).collect();
                                 // (A card's edges are its card rows': a heading, what's over the card
                                 // and a card of its own aren't in it.)
                                 let carded = |row: &Row| matches!(row.layout, rows::Layout::Beside | rows::Layout::Bare | rows::Layout::Add);
@@ -1827,7 +1846,7 @@ impl SettingsView {
             }
         }
         // Nothing of it was read before: what it keeps for itself is still here to change.
-        if embed && !only_its_plan && !self.shows_page() {
+        if embed && !only_its_plan && !unread && !self.shows_page() {
             let count = aways.len();
             items.extend(aways.into_iter().enumerate().map(|(ix, mut row)| {
                 row.apart = ix == 0;
@@ -2113,11 +2132,49 @@ impl SettingsView {
         self.standing == Standing::Reached || self.kept_page() && self.fresh.line().is_some()
     }
 
+    /// The computer shown is a rented sandbox whose plan runs: asleep, waking, updating or awake.
+    fn rented(&self) -> bool {
+        self.elsewhere() && self.shown_computer().and_then(|computer| computer.sandbox.as_ref()).is_some_and(|sandbox| (sandbox.ready() || sandbox.state == "renewal_failed") && !sandbox.only_its_plan())
+    }
+
+    /// Where nothing was read of a rented sandbox's tab `open` yet: a row in its place, as high as
+    /// the one that comes, with why and the one way on.
+    fn unread_row(&self, open: &str) -> Row {
+        // (Not answering at all is said under its name.)
+        let unanswered = || format!("{} didn’t answer.", self.computer_name());
+        let again = |why: String| (if self.fresh.line().is_some() { unanswered() } else { why }, Some(("Try Again".to_owned(), Act::ReadAgain)));
+        let (words, way) = match (&self.standing, self.fresh.line()) {
+            (Standing::Not { away: false, words, .. }, _) => (words.clone(), None),
+            (Standing::Reached, _) => match (&self.sections, self.tab_waiting(open)) {
+                (Reading::Failed(why), _) => again(why.clone()),
+                (_, Some(Waiting::Failed(why))) => again(why),
+                (_, Some(Waiting::Unanswered)) => again(unanswered()),
+                _ => ("Reading…".into(), None),
+            },
+            (_, Some(line)) => (line.detail.clone().unwrap_or_else(|| line.words.clone()), line.retry.clone().filter(|_| !self.fresh.is_retrying()).map(|label| (label, Act::Wake))),
+            // (The box's line is on its way: only its room.)
+            _ => ("\u{a0}".into(), None),
+        };
+        // (Overview's is where Storage's comes, over what's known without it.)
+        let (key, tab) = if open == OVERVIEW { (described::key("storage"), "storage") } else { ("row-unread".into(), open) };
+        let title = layout::tab_called(tab).map_or(tab, |tab| tab.title);
+        Row::new(key, title, words, way.map_or(Control::None, |(label, act)| Control::Buttons(vec![Push::new(label, act)])))
+    }
+
     /// What's said under the name of the computer shown. Away: how old what's shown is, only this view
     /// knows; with nothing of it to show, none is claimed.
     pub fn head_said(&self, cx: &App) -> Option<crate::computers::Head> {
         let page = self.computers_page.as_ref()?.read(cx);
         let mut head = page.head(self.computer_key());
+        if self.rented() && !page.shows_switch() {
+            // (Waking as your computers' list has it, else as asked from here, else as it stands.)
+            let waking = self.shown_computer().and_then(|computer| computer.sandbox.as_ref()?.bot_status.as_ref()).filter(|status| !status.asleep).map(|status| status.words.clone());
+            let asked = || self.fresh.line().and_then(|line| line.retrying.clone().filter(|_| self.fresh.is_retrying()).or_else(|| Some(line.words.clone())));
+            if let Some(words) = waking.or_else(asked) {
+                head.words = words;
+            }
+            return Some(head);
+        }
         if page.says_away() && !page.shows_switch() {
             match self.fresh.line().and_then(|line| line.away.as_ref()) {
                 Some(away) => head.words = away.line.clone(),
@@ -2184,8 +2241,7 @@ impl SettingsView {
             // (Opened again by the window: it says it sleeps, and Retry is the user's to press.)
             let line = line.map(|mut line| {
                 if this.opening == Opening::ByItself && line.state == "wake" && line.retry.is_none() {
-                    line.words = format!("{} is asleep.", line.name);
-                    line.retry = Some("Retry".into());
+                    line.retry = Some("Wake".into());
                 }
                 line
             });
@@ -3370,6 +3426,7 @@ impl SettingsView {
                 cx.emit(ShowShortcuts(query));
             }
             Act::ReadAgain => self.retry_read(cx),
+            Act::Wake => self.try_again(cx),
             Act::Folder { at, words } => {
                 let path = at.original.as_ref().and_then(Value::as_str).filter(|path| !path.is_empty()).unwrap_or("~").to_owned();
                 self.folder_picker = Some(FolderPicker { at, for_form: None, words, path: path.clone(), back: None, folder: None, problem: None });
