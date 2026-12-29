@@ -379,6 +379,17 @@ async fn join_at(
                     .as_ref()
                     .is_none_or(|setup| setup.role != Role::Member)
         });
+        // An interrupted rental installer can have saved the claim just
+        // before main changed. The new offer is sealed to the same boot
+        // key. Only an empty guest can move on to it, in the same setup.
+        // renew_standalone below keeps the old cancellation receipt.
+        let reissued = matches!(joining_key, Some(JoiningKey::Rental(key))
+            if Identity::read(&link).is_ok_and(|own| own.key == key))
+            && claim.as_ref().is_some_and(|held| {
+                !held.adopted && !held.cancel_pending && held.setup == code.setup && held.invite != id
+            })
+            && !link.extra.contains_key("joinWork")
+            && !has_work(&files, &link)?;
         if pending_claim.is_some_and(|held| {
             held.cancel_pending || (held.recovery.is_some() && held.until <= lease::wall())
         }) {
@@ -388,7 +399,7 @@ async fn join_at(
             &link,
             &code,
             &id,
-            claim.as_ref(),
+            claim.as_ref().filter(|_| !reissued),
         ) {
             if pending_claim.is_none() {
                 return Err(problem);

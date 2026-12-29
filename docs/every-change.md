@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- A sandbox you buy still arrives if you change your main computer during checkout. If its first machine fails before joining, the replacement can join without waiting a day.
 - Messages waiting for sign-in go one at a time. If the agent rejects the first sign-in, the next message stays queued until you’re signed in again.
 - A sleeping sandbox’s bots keep their color and say “Asleep” while Kuvo updates.
 - The line under a chat has a new look: a few calm words with a soft light over them, closer to the last message. Point at it to see why the agent works and for how long.

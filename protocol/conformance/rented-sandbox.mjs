@@ -12,9 +12,17 @@ export async function rentedSandbox(t, id = "sbx_fixture") {
   const rental = { bound: undefined, key: undefined, joined: false, setup: undefined, claims: 0, drains: 0 };
   const service = await accountStandIn(t, { id, connections: () => [rental.key, !!rental.revoked], answer: (method, url, body) => {
     if (url === `/v1/rentals/${id}`) return { setupId: rental.setup, holdId: "checkout-1", computerKey: rental.key, paid: !rental.revoked, revoke: !!rental.revoked,
-      joined: rental.joined, ...(rental.bound ? { invitationUntil: rental.bound.invitationUntil } : {}) };
-    if (url === `/v1/rentals/${id}/bind`) return rental.bound = body;
-    if (url === `/v1/rentals/${id}/joined`) return { joined: rental.joined = true };
+      joined: rental.joined, ...(rental.bound ? { invitationUntil: rental.bound.invitationUntil } : {}),
+      ...(rental.checkingJoin ? { phase: "checking_join", invitationUntil: 0 } : {}) };
+    if (url === `/v1/rentals/${id}/bind`) {
+      if (rental.missBind) { rental.missBind = false; return; }
+      return rental.bound = body;
+    }
+    if (url === `/v1/rentals/${id}/joined`) {
+      if (rental.delayJoin) { rental.checkingJoin = true; return; }
+      rental.checkingJoin = false;
+      return { joined: rental.joined = true };
+    }
   } });
   const broker = createServer(async (request, response) => {
     const chunks = [];
@@ -27,7 +35,7 @@ export async function rentedSandbox(t, id = "sbx_fixture") {
     }
     if (body.drained === true) rental.drains++;
     response.end(JSON.stringify({ paid: true, mayWork: true, demandRevision: 1, serverAt: 1, paidUntil: 3600001,
-      setupId: rental.setup, invitation: rental.bound?.invitation }));
+      setupId: rental.setup, invitation: rental.waiting ? undefined : rental.bound?.invitation }));
   });
   await new Promise(resolve => broker.listen(0, "127.0.0.1", resolve));
   // (A computer still running keeps its connection in use: closing alone would wait for it.)
@@ -36,7 +44,7 @@ export async function rentedSandbox(t, id = "sbx_fixture") {
     rental, service,
     mainEnv: { KUVO_TEST_ACCOUNT_URL: service.url, KUVO_TEST_RENTAL_BROKER: "1" },
     guestEnv: { KUVO_RENTAL_ID: id, KUVO_RENTAL_BROKER: `http://127.0.0.1:${broker.address().port}`, KUVO_RENTAL_CLAIM: "fixture-claim" },
-    async rent(ask) {
+    async rent(ask, { pay = true } = {}) {
       rental.setup = (await ask("GET", "kuvo/setup")).json.setup;
       const account = async (route, body, status) => {
         const reply = await ask("POST", "kuvo/account/" + route, body, { "x-kuvo-from": "mac" });
@@ -45,7 +53,9 @@ export async function rentedSandbox(t, id = "sbx_fixture") {
       };
       const { challengeId } = await account("signin/start", { email: "test@example.invalid" }, 202);
       await account("signin/verify", { challengeId, code: "ABCD1234" }, 200);
-      service.pay((await account("holds", { plan: "pro", billing: "monthly" }, 201)).id);
+      const { id } = await account("holds", { plan: "pro", billing: "monthly" }, 201);
+      if (pay) service.pay(id);
+      return id;
     },
   };
 }

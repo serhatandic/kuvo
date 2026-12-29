@@ -962,6 +962,44 @@ in peer mail.
 
 ## Kuvo Account service
 
+### Rental enrollment during account handover
+
+The setup-scoped `run/account/*.enrolled.json` keeps its existing folder format.
+The last handover sent or accepted is `turn` (absent means zero). Before sending, open
+checkouts move to `sending`, keyed by destination. Only that destination can
+receive them on retry. The previous holder cannot spend them, even on restart.
+A checkout place can include the main's `epoch` when it was offered. Earlier
+readers skip these fields. If the epoch is missing, a current main may refresh
+the offer for the same key. A cancelled reservation uses the existing expired
+value `until: 0`. A joined place stays spent. Older hold IDs alone never open places.
+The installer uses its existing `cancelled` mark through expiry so a repeated
+request cannot restore a cancelled invitation.
+
+Peer mail v1 `accountTransfer` optionally carries `rentals` beside the unchanged
+session. It contains open checkouts, current names and invited public keys,
+and unfinished erasures. Its `turn` advances at each handover, at least to the
+current setup epoch, even when no places remain. Retries keep that number.
+Above 48 KiB `rentals` is
+the same JSON compressed with zstd and encoded as unpadded base64url. Decoding
+is limited to 256 KiB. Optional `checkoutAge` is elapsed seconds. The recipient
+saves enrollment before accepting the session and echoes the turn in
+`accountTransferred.rentals`. A duplicate repeats the acknowledgement.
+Beta 105–107 and 0.8.0 send only the session and ignore additions when
+receiving one. After a session-only receipt the sender retains its places for
+when the account returns. A service response cannot recover checkout authority
+omitted by an older sender.
+
+The account service stores `checking_join` in the existing rentals phase column
+when a claimed machine fails. It stops delivery by expiring `invitation_until`
+and preserves the key and offer until confirmation or cancellation. A holder
+away from the main uses the setup's scoped `addComputer` act with
+`DELETE rentalOffer` and the public key. Only a current main answering
+`cancelled: true` lets it release a place. An older main refuses this act.
+The service accepts `cancelled: true` on the existing authenticated bind only
+for that pending setup and key. There is no database or guest format migration.
+
+### Account settings
+
 The server's external `account.sqlite` uses sequential SQL migrations and SQLite
 `user_version`. Migration 0023 only adds the single-row `owner_settings` table.
 An absent row means paid sales are off. Grants still work. The row records the opening mode

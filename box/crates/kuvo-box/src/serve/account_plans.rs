@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use super::rental_places::Enrolled;
+use super::rental_places::{Enrolled, Handover};
 
 pub(super) mod export_peer;
 
@@ -530,7 +530,7 @@ impl Account {
         let file = self.enrolled_path(scope);
         // (One that can't be read now isn't taken for an empty one and written over.)
         let mut enrolled: Enrolled = match std::fs::read(&file) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Ok(bytes) => serde_json::from_slice(&bytes).ok()?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Enrolled::default(),
             Err(_) => return None,
         };
@@ -1032,7 +1032,9 @@ impl Account {
                     let Some(scope) = (this.setup)() else {
                         continue;
                     };
-                    if is_rental(&this.home) || entry["setup"] != scope || this.owner() != this.peers.view().roster.here {
+                    if is_rental(&this.home) || entry["setup"] != scope || this.owner() != this.peers.view().roster.here
+                        || this.peers.view().advertises(key, "rental.guest") || known_rental(&this.home, &scope, key)
+                    {
                         continue;
                     }
                     let Some(host) = this
@@ -1049,43 +1051,50 @@ impl Account {
                         continue;
                     };
                     let _lock = this.gate.lock().await;
-                    let file = this.session_path(&Some(scope.clone()));
+                    let scoped = Some(scope.clone());
+                    let file = this.session_path(&scoped);
                     if (this.setup)().as_ref() != Some(&scope)
                         || this.owner() != this.peers.view().roster.here
+                        || this.peers.view().roster.member(key).is_none()
+                        || this.update_enrolled(&scoped, |_| false).is_none_or(|here| here.invited.contains(&encode(key)))
                     {
                         continue;
                     }
-                    let saved = match std::fs::read(&file) {
-                        Ok(bytes) => {
-                            serde_json::from_slice::<Session>(&bytes).ok().as_ref()
-                                == Some(&session)
-                        }
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            this.save_session(&file, &session)
-                        }
-                        Err(_) => false,
+                    let missing = match std::fs::read(&file) {
+                        Ok(bytes) if serde_json::from_slice::<Session>(&bytes).ok().as_ref() == Some(&session) => false,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                        _ => continue,
                     };
-                    if saved {
-                        {
-                            let mut cache = this.cache(&Some(scope.clone()));
-                            let mut known = cache.known.clone();
-                            known.signed_in = Some(true);
-                            known.owner = this.owner().map(|key| encode(&key));
-                            this.remember(&mut cache, known);
-                        }
-                        this.changed
-                            .send_modify(|stamp| *stamp = stamp.wrapping_add(1));
-                        let _ = relay
-                            .sender
-                            .mail(
-                                host,
-                                account_mail(
-                                    "accountTransferred",
-                                    json!({"setup":scope,"sessionId":session.session_id}),
-                                ),
-                            )
-                            .await;
+                    // A lost receipt can leave this computer with the same
+                    // session but an older set of places. Only a repeat of
+                    // the same handover can skip installing those places.
+                    let mut changed = false;
+                    let mut turn = None;
+                    if let Some(value) = entry.get("rentals") {
+                        let Some(places) = Handover::read(value) else { continue };
+                        turn = Some(places.turn);
+                        let Some(saved) = this.update_enrolled(&scoped, |here| {
+                            changed = here.take_over(places);
+                            changed
+                        }) else { continue };
+                        if Some(saved.turn) != turn { continue; }
                     }
+                    if missing && !this.save_session(&file, &session) { continue; }
+                    if missing || changed {
+                        let mut cache = this.cache(&scoped);
+                        cache.answer = None;
+                        cache.refresh = true;
+                        // Continue the existing checkout watch for only
+                        // the time left to it on the previous holder.
+                        cache.checkout = entry["checkoutAge"].as_u64().filter(|age| *age < 1800)
+                            .and_then(|age| Instant::now().checked_sub(Duration::from_secs(age)));
+                        let mut known = cache.known.clone();
+                        known.signed_in = Some(true);
+                        known.owner = this.owner().map(|key| encode(&key));
+                        this.remember(&mut cache, known);
+                        this.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+                    }
+                    let _ = relay.sender.mail(host, transfer_receipt(&scope, &session, turn)).await;
                     continue;
                 }
                 let Some(entry) = envelope.0.get("accountCall") else {
@@ -1227,6 +1236,22 @@ impl Account {
         Some(())
     }
 
+    // Called under the account gate, like checkout, invitation and removal.
+    fn transfer(&self, scope: &Option<String>, session: &Session, owner: &ComputerKey) -> Option<(Envelope, Option<u64>)> {
+        let roster = &self.peers.view().roster;
+        let owner = encode(owner);
+        let now = kuvo_store::now_ms_u64();
+        let epoch = (self.epoch)().unwrap_or_default();
+        let enrolled = self.update_enrolled(scope, |here| here.sending_to(&owner, epoch, now))?;
+        if enrolled.invited.contains(&owner) { return None; }
+        let places = enrolled.for_holder(&owner, now, |key| {
+            kuvo_wire::keys::decode_exact::<32>(key).is_some_and(|key| roster.member(&key).is_some())
+        });
+        let turn = places.as_ref().map(|places| places.turn);
+        let age = self.cache(scope).checkout.map(|started| started.elapsed().as_secs());
+        Some((transfer_mail(scope.as_deref()?, session, places, age), turn))
+    }
+
     // Move a saved session when an accepted change makes another computer its owner (including
     // the original main gaining this feature). Keep the source until the destination durably
     // accepts it. Never transfer to a computer outside the accepted setup.
@@ -1283,23 +1308,15 @@ impl Account {
                     if pending && matches!(checked, Some((_, true))) && let Some(owner) = destination
                         && view.relay_connected
                         && view.advertises(&owner, FEATURE)
+                        && !view.advertises(&owner, "rental.guest")
                         && let Some(host) =
                             view.roster.member(&owner).and_then(|member| member.host())
                         && let Ok(_lock) = this.gate.try_lock()
                         && let Ok(bytes) = std::fs::read(this.session_path(&scope))
                         && let Ok(session) = serde_json::from_slice::<Session>(&bytes)
+                        && let Some((mail, turn)) = this.transfer(&scope, &session, &owner)
                         && let Some(mut events) = relay.subscribe()
-                        && relay
-                            .sender
-                            .mail(
-                                host,
-                                account_mail(
-                                    "accountTransfer",
-                                    json!({"setup":scope_id,"session":session}),
-                                ),
-                            )
-                            .await
-                            .is_ok()
+                        && relay.sender.mail(host, mail).await.is_ok()
                     {
                         let ack = tokio::time::timeout(Duration::from_secs(3), async {
                             while let Ok(event) = events.recv().await {
@@ -1309,14 +1326,21 @@ impl Account {
                                     && ack["setup"] == *scope_id
                                     && ack["sessionId"] == session.session_id
                                 {
-                                    return true;
+                                    if let Some(accepted) = ack.get("rentals") {
+                                        if accepted.as_u64() != turn { continue; }
+                                        return Some(true);
+                                    }
+                                    return Some(false);
                                 }
                             }
-                            false
+                            None
                         })
                         .await
-                        .unwrap_or(false);
-                        if ack && this.owner() == Some(owner) && (this.setup)() == scope {
+                        .ok().flatten();
+                        if let Some(accepted) = ack && this.owner() == Some(owner) && (this.setup)() == scope
+                            // Older holders can acknowledge only the session.
+                            && this.update_enrolled(&scope, |here| here.handed_over(&encode(&owner), accepted)).is_some()
+                        {
                             let _ = std::fs::remove_file(this.session_path(&scope));
                         }
                     }
@@ -1696,7 +1720,8 @@ impl Account {
             if whole {
                 let listed = |id: &String| rows.iter().any(|rental| rental.id == *id && !awaiting_removal(rental, now));
                 enrolled.names.retain(|id, _| listed(id));
-                enrolled.keys.retain(|id, _| listed(id));
+                enrolled.keys.retain(|id, key| listed(id) || kuvo_wire::keys::decode_exact::<32>(key)
+                    .is_some_and(|key| view.roster.member(&key).is_some()));
             }
             let mut news = kept != (enrolled.names.len(), enrolled.keys.len());
             for rental in rows.iter().filter(|rental| rental.state != RentalState::Ended) {
@@ -1708,7 +1733,7 @@ impl Account {
             news
         });
         let Some(enrolled) = enrolled else { return };
-        if whole && !enrolled.holds.is_empty() {
+        if whole && enrolled.follows_rentals() {
             let mut cache = self.cache(scope);
             cache.removing = rows.iter().filter(|r| awaiting_removal(r, now) && !enrolled.erased.contains_key(&r.id))
                 .map(|r| r.id.clone()).collect();
@@ -1724,8 +1749,13 @@ impl Account {
     }
 
     async fn rental_call(&self, scope: &str, id: &str, tail: &str, body: Option<Value>) -> Option<Value> {
-        if !id.starts_with("sbx_") || id.len() > 80 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { return None; }
         let _lock = self.gate.lock().await;
+        self.rental_request(scope, id, tail, body).await
+    }
+
+    // The caller holds the account gate through the corresponding local change.
+    async fn rental_request(&self, scope: &str, id: &str, tail: &str, body: Option<Value>) -> Option<Value> {
+        if !id.starts_with("sbx_") || id.len() > 80 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { return None; }
         let scope = Some(scope.to_owned());
         if is_rental(&self.home) || self.owner() != self.peers.view().roster.here || (self.setup)() != scope { return None; }
         if tail.is_empty() && self.enrolled(&scope).erased.contains_key(id) {
@@ -1753,9 +1783,8 @@ impl Account {
             // Record acceptance even when the machine never had a key. Only a
             // checkout here and our own invitation authorize a local removal.
             self.update_enrolled(&scope, |enrolled| {
-                let ours = view["setupId"].as_str() == scope.as_deref()
-                    && view["holdId"].as_str().is_some_and(|id| enrolled.holds.iter().any(|h| h == id));
-                let key = view["computerKey"].as_str().filter(|key| ours && enrolled.invited.iter().any(|k| k == key));
+                let key = view["computerKey"].as_str().filter(|key| view["setupId"].as_str() == scope.as_deref()
+                    && view["holdId"].as_str().is_some_and(|hold| enrolled.invited_for(hold, id, key)));
                 enrolled.erased.insert(id.to_owned(), key.map(str::to_owned));
                 true
             })?;
@@ -1833,7 +1862,7 @@ impl Account {
                     handover_asked = Some(Instant::now());
                     let _ = account.rental_call(&scope, &rental.id, "/wake", Some(json!({"handover": true}))).await;
                 }
-                if enrolled.holds.is_empty() { continue; }
+                if !enrolled.follows_rentals() { continue; }
                 // Removal can outlive the credential or process that received the
                 // irrevocable answer. Retry the local operation without another GET.
                 for key in enrolled.erased.values().flatten().filter(|key| member(key)) {
@@ -1854,17 +1883,19 @@ impl Account {
                         .map(|r| r.id.clone()).collect::<Vec<_>>()
                 };
                 for id in pending {
-                    let Some(view) = account.rental_call(&scope, &id, "", None).await else { continue };
+                    let _lock = account.gate.lock().await;
+                    let Some(view) = account.rental_request(&scope, &id, "", None).await else { continue };
                     // Only a computer this setup rented itself: the hold recorded which setup bought
                     // it, and this setup kept the hold. Another setup on the same account, or a
                     // service answering for rentals it never sold here, enrolls nothing.
-                    let Some(hold) = view["holdId"].as_str().filter(|hold| view["setupId"] == scope && enrolled.holds.iter().any(|known| known == hold)) else {
+                    let Some(hold) = view["holdId"].as_str().filter(|_| view["setupId"] == scope) else {
                         account.cache(&scoped).removing.remove(&id);
                         continue;
                     };
                     let now = kuvo_store::now_ms_u64();
                     let Some(key) = view["computerKey"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>) else { continue };
-                    let invited = enrolled.invited.iter().any(|known| *known == encode(&key));
+                    let public = encode(&key);
+                    let invited = enrolled.invited_for(hold, &id, &public);
                     if view["revoke"] == true {
                         if invited && account.peers.view().roster.member(&key).is_some() {
                             let _ = setup.rental_revoke(key, &scope).await;
@@ -1874,21 +1905,46 @@ impl Account {
                     if view["paid"] != true || view["joined"] == true { continue; }
                     if account.peers.view().roster.member(&key).is_some() {
                         if invited {
-                            let _ = account.rental_call(&scope, &id, "/joined", Some(json!({"setupId":scope,"computerKey":encode(&key)}))).await;
+                            let _ = account.rental_request(&scope, &id, "/joined", Some(json!({"setupId":scope,"computerKey":public}))).await;
                         }
-                    } else if view["invitationUntil"].as_i64().is_none_or(|until| until <= kuvo_store::now_ms()) {
+                    } else if view["phase"] == "checking_join" {
+                        if invited {
+                            // The account service cannot undo membership. The
+                            // same actor that admits the guest must close every
+                            // outstanding offer before we release its place.
+                            if !matches!(setup.cancel_rental_offer(key, &scope).await, Ok(true)) { continue; }
+                            let mut cancelled = None;
+                            let saved = account.update_enrolled(&scoped, |enrolled| {
+                                cancelled = enrolled.cancelled(hold, &id, &public);
+                                cancelled == Some(true)
+                            });
+                            if saved.is_none() || cancelled.is_none() { continue; }
+                        } else if !view["invitationUntil"].is_null() || !enrolled.holds.iter().any(|known| known == hold) {
+                            continue;
+                        }
+                        // Also covers a claim that failed before we gave it
+                        // any invitation. In that case no place was released.
+                        let _ = account.rental_request(&scope, &id, "/bind", Some(json!({"setupId":scope,"computerKey":public,"cancelled":true}))).await;
+                    } else {
+                        let epoch = (account.epoch)();
+                        let refreshing = view["invitationUntil"].as_i64().is_some_and(|until| until > kuvo_store::now_ms());
+                        if refreshing && !(invited && enrolled.needs_offer(hold, &public, epoch)) { continue; }
                         // Paid isn't enough: only a place a checkout here opened, saved as taken
                         // before the offer exists.
                         let mut place = false;
                         let saved = account.update_enrolled(&scoped, |enrolled| {
-                            place = enrolled.take_place(hold, &encode(&key), now);
-                            if place { enrolled.keys.insert(id.clone(), encode(&key)); }
+                            place = enrolled.reserve(hold, &id, &public, now, if refreshing { None } else { epoch });
                             place
                         });
                         if saved.is_none() || !place { continue; }
                         let name = enrolled.names.get(&id).cloned();
                         if let Ok((invitation, expiry)) = setup.rental_offer(key, &scope, name).await {
-                            let _ = account.rental_call(&scope, &id, "/bind", Some(json!({"setupId":scope,"computerKey":encode(&key),"invitation":invitation,"invitationUntil":expiry}))).await;
+                            let bound = account.rental_request(&scope, &id, "/bind", Some(json!({
+                                "setupId":scope, "computerKey":public, "invitation":invitation, "invitationUntil":expiry
+                            }))).await;
+                            if refreshing && bound.is_some() && let Some(epoch) = epoch {
+                                account.update_enrolled(&scoped, |here| here.bound(hold, &public, epoch));
+                            }
                         }
                     }
                 }
@@ -2155,6 +2211,23 @@ fn account_mail(field: &str, value: Value) -> Envelope {
     fields.insert("at".into(), json!(kuvo_peers::setup_lists::system_clock()));
     fields.insert(field.into(), value);
     Envelope(fields)
+}
+
+fn transfer_mail(scope: &str, session: &Session, places: Option<Handover>, checkout_age: Option<u64>) -> Envelope {
+    let mut entry = json!({"setup":scope, "session":session});
+    if let Some(places) = places {
+        entry["rentals"] = places.mail();
+        if let Some(age) = checkout_age {
+            entry["checkoutAge"] = json!(age);
+        }
+    }
+    account_mail("accountTransfer", entry)
+}
+
+fn transfer_receipt(scope: &str, session: &Session, turn: Option<u64>) -> Envelope {
+    let mut receipt = json!({"setup":scope, "sessionId":session.session_id});
+    if let Some(turn) = turn { receipt["rentals"] = json!(turn); }
+    account_mail("accountTransferred", receipt)
 }
 
 /// The app's answer for a refusal from the service: its code, the words for it, and only the
@@ -2503,6 +2576,65 @@ mod tests {
     use super::{Answer, Call, awaiting_removal, endpoint, forwarded, refresh_after, rental_from_subscription, rentals_from};
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn handing_over_an_account_only_carries_current_rentals() {
+        use super::{Enrolled, Session, encode, transfer_mail, transfer_receipt};
+        use sha2::{Digest, Sha256};
+        let now = 1798491600123;
+        let hash = |n: usize| Sha256::digest(n.to_string());
+        let id = |prefix: &str, n| format!("{prefix}_{}", &format!("{:x}", hash(n))[..32]);
+        let session = Session { token: format!("kas_{}", encode(&hash(1))), session_id: id("ses", 2), recovered: false };
+        let scope = format!("set_{}", encode(&hash(3)[..16]));
+        let cost = |mut mail: kuvo_wire::mail::Envelope| {
+            mail.0.insert("at".into(), json!(now));
+            mail.0.insert("n".into(), json!(1798491600123456_i64));
+            mail.packed_frame_size().unwrap() + 17
+        };
+        let baseline = cost(transfer_mail(&scope, &session, None, None)) + cost(transfer_receipt(&scope, &session, None));
+        let receipt = cost(transfer_receipt(&scope, &session, Some(43)));
+        let owner = encode(&hash(77));
+        for count in [0, 1, 10] {
+            let mut ledger = Enrolled::default();
+            let hold = id("hld", 4);
+            ledger.started(&hold, count.max(1), now);
+            for n in 0..count as usize {
+                let sandbox = id("sbx", n + 5);
+                let key = encode(&hash(n + 16));
+                ledger.names.insert(sandbox.clone(), format!("Sandbox {}", n + 1));
+                assert!(ledger.reserve(&hold, &sandbox, &key, now, Some(42)));
+            }
+            let saved = serde_json::to_vec(&ledger).unwrap();
+            let before = saved.len();
+            let mut history: Enrolled = serde_json::from_slice(&saved).unwrap();
+            ledger.sending_to(&owner, 43, now);
+            let pending = serde_json::to_vec(&ledger).unwrap().len();
+            let expected = cost(transfer_mail(&scope, &session, ledger.for_holder(&owner, now, |_| false), Some(123)));
+            for n in 100..4100 {
+                history.holds.push(id("hld", n));
+                history.invited.push(encode(&hash(n)));
+                history.erased.insert(id("sbx", n), Some(encode(&hash(n))));
+            }
+            history.sending_to(&owner, 43, now);
+            let bytes = cost(transfer_mail(&scope, &session, history.for_holder(&owner, now, |_| false), Some(123)));
+            assert_eq!(expected, bytes);
+            println!("{} invited, {baseline} bytes before, {} with rentals, {before} on disk, {pending} pending", count, bytes + receipt);
+            assert!(bytes + receipt < 750 + 110 * count as usize);
+        }
+        let mut busy = Enrolled::default();
+        for n in 0..1000 {
+            assert!(busy.started(&id("hld", n), 1, now + n as u64 * 60_000));
+        }
+        let later = now + 1000 * 60_000;
+        busy.sending_to(&owner, 43, later);
+        let mail = transfer_mail(&scope, &session, busy.for_holder(&owner, later, |_| false), Some(123));
+        let mut next = Enrolled::default();
+        assert!(next.take_over(super::Handover::read(&mail.0["accountTransfer"]["rentals"]).unwrap()));
+        assert_eq!(next.holds.len(), 1000);
+        let many = cost(mail) + receipt;
+        println!("1000 open checkouts: {many} bytes");
+        assert!(many < 40_000);
+    }
 
     #[test]
     fn plan_hints_compare_content_even_if_the_clock_or_main_moves_backwards() {

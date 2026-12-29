@@ -216,8 +216,14 @@ export class Rentals {
     if (!this.paid(row)) throw new ApiError("subscription_ended");
     const setup = string(body.setupId, 128);
     if (row.setup_id !== null && row.setup_id !== setup) throw new ApiError("invalid_request");
-    if (body.invitation !== undefined) {
-      if (row.joined_at !== null || !row.guest_key || body.computerKey !== row.guest_key) throw new ApiError("invalid_request");
+    if (body.cancelled === true) {
+      // Only the setup can say the previous invitation is unusable. A late
+      // answer must never affect a new attempt or a confirmed member.
+      if (row.phase !== "checking_join" || row.joined_at !== null || !row.guest_key ||
+          body.computerKey !== row.guest_key || body.invitation !== undefined) throw new ApiError("invalid_request");
+      this.update(id, "phase='deleting', guest_key=NULL, invitation=NULL, invitation_until=NULL, claim_hash=NULL, claim_until=0");
+    } else if (body.invitation !== undefined) {
+      if (row.phase === "checking_join" || row.joined_at !== null || !row.guest_key || body.computerKey !== row.guest_key) throw new ApiError("invalid_request");
       const invitation = string(body.invitation, 64_000);
       const until = body.invitationUntil === undefined ? this.deps.clock.now() + 10 * MINUTE : integer(body.invitationUntil);
       if (until <= this.deps.clock.now() || until > this.deps.clock.now() + 30 * MINUTE) throw new ApiError("invalid_request");
@@ -759,6 +765,7 @@ export class Rentals {
       }
       return;
     }
+    if (row.phase === "checking_join") return;
     const info = await provider.inspect(row.machine_id);
     row = this.row(id); // demand and payment may have changed while polling the provider
     if (!this.paid(row)) return;
@@ -771,8 +778,14 @@ export class Rentals {
     const failed = info.state === "error" || staleClaim || row.phase === "deleting";
     if (failed || info.state === "gone") {
       if (row.joined_at === null) {
-        // It never joined, so nothing of anyone's is on it: make it again with a fresh claim, a
-        // few times in a row at most.
+        // Missing /joined is not evidence of absence. Keep both identity and
+        // disk until the holder confirms membership or cancels at the main.
+        // This includes a /bind still in flight. Stop issuing the old offer.
+        if (row.guest_key !== null) {
+          this.update(id, "phase='checking_join', invitation_until=CASE WHEN invitation IS NULL THEN NULL ELSE 0 END");
+          return;
+        }
+        // No key can still join. Make it again, a few times in a row at most.
         if (failed && info.state !== "gone") {
           // Revoke the invitation, guest and claim together BEFORE deletion.
           // Even a restart or a late ready response cannot let this machine join.

@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { accountStandIn } from "./account-stand-in.mjs";
-import { boxBinary, readJSON, relayAddress, until } from "./adapter.mjs";
+import { boxBinary, boxCommand, readJSON, relayAddress, until } from "./adapter.mjs";
 import { bench, previousDebugBox } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
 import { readSetup } from "./setup-store.mjs";
@@ -523,6 +523,123 @@ test("a beta recovering while main is away keeps serving a current member", {ski
   await main.restart();
   await until(async () => (await main.sandbox())?.status === "scheduled_cancel", "the beta still holds the account", 20000);
 });
+
+for (const stage of ["checkout", "paid", "claimed", "confirming", "joined", "older holder"]) test(
+  "a sandbox follows the account when the main changes at " + stage,
+  {timeout:120000, skip:stage === "older holder" && !previous}, async t => {
+    const { mainEnv, guestEnv, rent, rental, service } = await rentedSandbox(t);
+    const { computer, leases, relay } = await bench(t, { handover:true });
+    const config = () => mainEnv;
+    const a = await computer("Shop", undefined, config);
+    const older = stage === "older holder";
+    const b = await computer("Home", older ? await previousDebugBox(previous) : undefined, config);
+    const guest = await computer("Guest", undefined, () => guestEnv, { canonical:true });
+    const source = a.start();
+    let shop = a.connect(await source.ready());
+    const setup = async client => (await client("GET", "kuvo/setup")).json;
+    const invite = await shop("POST", "kuvo/computers/add/code", {}, desktop);
+    const initial = await setup(shop);
+    await until(() => leases.leaseFor(initial.setup), "main lease");
+    const added = await b.join(invite.json.code);
+    assert.equal(added.code, 0, added.log);
+    const target = b.start();
+    const home = b.connect(await target.ready());
+    const handover = async (from, to, box) => {
+      const {epoch} = await setup(from);
+      const primary = (await setup(to)).you.key;
+      await until(() => readSetup(path.join(box.home,"run/link.json")).leadership?.[epoch], "leadership certificate");
+      const moved = await from("POST", "kuvo/setup/handover", {primary, epoch}, desktop, 30000);
+      assert.equal(moved.status, 202, moved.text);
+      for (const client of [from, to]) await until(async () => (await setup(client)).primary?.key === primary, "main changed");
+      await until(async () => (await to("GET","kuvo/account/me",undefined,desktop)).json?.account?.email === "test@example.invalid", "account arrived");
+    };
+    const start = () => guest.command(["install","--rental-join"]);
+    const install = async (installer = start()) => {
+      await until(() => rental.bound, "the holder invited the paid guest", 23000);
+      await until(() => rental.joined, "the holder confirmed the guest", 20000);
+      const result = await installer;
+      assert.equal(result.code, 0, result.log);
+      service.ready(rental.key);
+    };
+    const hold = await rent(shop, {pay:stage !== "checkout" && !older});
+    // Keep the old offer undelivered until its main is gone for good.
+    rental.waiting = stage === "paid";
+    const waiting = rental.waiting ? start() : undefined;
+    if (waiting) await until(() => rental.bound, "first invitation", 20000);
+    if (waiting) rental.missBind = true;
+    if (stage === "claimed") {
+      // Stop between saving the claim on the guest and delivering its
+      // confirmation to the issuer. The guest keeps this same home.
+      const link = path.join(guest.home, "run/link.json");
+      const prefix = Buffer.from("kuvo installer v1\0");
+      let paused = false;
+      const release = relay.intercept(null, address({box:a}), ({payload}) => {
+        if (payload.includes(prefix) && readSetup(link).installerClaim) paused = true;
+        return paused && payload.includes(prefix);
+      });
+      const installer = boxCommand(boxBinary(), guest.home, guest.env, relay, ["install","--rental-join"]);
+      installer.child.stdin.end();
+      try {
+        await until(() => paused, "guest claimed its first invitation", 20000);
+      } finally {
+        await installer.stop();
+        release();
+      }
+      assert.equal(rental.joined, false);
+    }
+    if (stage === "confirming") {
+      // The machine has joined, but the broker saw a failure before
+      // receiving /joined. Leave that decision to the new holder.
+      rental.delayJoin = true;
+      const installed = await start();
+      assert.equal(installed.code, 0, installed.log);
+      await until(() => rental.checkingJoin, "failure during the first confirmation", 20000);
+    }
+    const firstOffer = rental.bound?.invitation;
+    if (stage === "joined") await install();
+    await handover(shop, home, b);
+    const dir = path.join(a.home, "run/account");
+    const file = path.join(dir, readdirSync(dir).find(name => name.endsWith(".enrolled.json")));
+    await until(() => !existsSync(file.replace(".enrolled.json",".json")), "the former holder received the acknowledgement");
+    assert.equal(readJSON(file).checkouts.length, older ? 1 : 0);
+    assert.equal(readJSON(file).sending, undefined);
+    await source.stop();
+    if (older) {
+      // An older recipient acknowledged only the sign-in. Its return
+      // transfer must leave the original holder's checkout usable.
+      assert.equal((await home("GET","kuvo/account/me",undefined,desktop)).json.account.email, "test@example.invalid");
+      service.pay(hold);
+      shop = a.connect(await a.start().ready());
+      await handover(home, shop, a);
+      await target.stop();
+    }
+    if (stage === "checkout") service.pay(hold);
+    if (waiting || stage === "claimed") {
+      await until(() => rental.bound?.invitation !== firstOffer, "the new main issued a usable offer", 20000);
+      rental.waiting = false;
+    }
+    if (stage === "confirming") {
+      rental.delayJoin = false;
+      await until(() => rental.joined, "the new holder confirmed the original guest", 20000);
+      assert.equal(rental.bound.invitation, firstOffer, "no cancellation or second offer");
+      service.ready(rental.key);
+    } else if (stage !== "joined") await install(waiting);
+    const members = async client => (await setup(client)).computers.filter(row => row.key === rental.key);
+    assert.equal((await members(older ? shop : home)).length, 1);
+    if (stage === "paid") {
+      shop = a.connect(await a.start().ready());
+      await handover(home, shop, a);
+      await target.stop();
+    }
+    const holder = stage === "paid" || older ? shop : home;
+    assert.equal((await members(holder)).length, 1);
+    assert.equal(rental.claims, 1);
+    service.endRental();
+    rental.revoked = true;
+    assert.equal((await holder("GET","kuvo/account/subscriptions",undefined,desktop)).status, 200);
+    await until(async () => !(await members(holder)).length, "the current holder retired the erased guest", 20000);
+    assert.equal(service.requests.filter(r => r.route === "POST /v1/holds").length, 1);
+  });
 
 test("a replacement gets the held place after the first invitation expires", { timeout:60000 }, async t => {
   const sandbox = await rentedSandbox(t);

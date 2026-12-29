@@ -162,6 +162,24 @@ a plan while viewing Computers on all three computers after the quiet hour took
 The holder made two list reads. Waiting for deletion after export follows the
 ordinary five-minute session check.
 
+`handing_over_an_account_only_carries_current_rentals` counts both numbered,
+encrypted frames including relay headers. Transferring just the session and
+acknowledging it costs 483 bytes. With a checkout open for 123 seconds, a
+two-digit main epoch and full-size IDs, keys and token, the costs are
+
+| Computers invited on one checkout | Transfer and receipt | Local enrollment file | File while awaiting receipt |
+| ---: | ---: | ---: | ---: |
+| 0 | 569 B | 194 B | 256 B |
+| 1 | 687 B | 474 B | 536 B |
+| 10 | 1,303 B | 3,032 B | 3,094 B |
+
+Adding 4,000 past purchases, guests and erasures changes none of the
+transfer sizes. With 1,000 open checkouts a minute apart the two frames
+total 21,726 bytes. When the holder is the main, cancelling a failed
+guest's invitation is local. Otherwise `cancelling_a_rental_invitation_only_names_one_key`
+measures 308 bytes to the main and 192 back. Neither change adds traffic
+at rest.
+
 A lost reply to an explicit account session read costs at most one repeat.
 The test measured 243 bytes for the second request and 270 for its reply
 and caps the pair at 750 bytes. Both attempts use one holder lookup in total.

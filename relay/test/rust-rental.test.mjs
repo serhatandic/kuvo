@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { admin, boat, call, clock, creem, DAY, db, deliver, mail, minuteJob, pay, registerMachine, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, openLine, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
-import { previousDebugBox } from '../../protocol/conformance/bench.mjs';
+import { bench, previousDebugBox } from '../../protocol/conformance/bench.mjs';
 import { thinClient } from '../../protocol/conformance/thin-client.mjs';
 import { agentsOn, providers } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
@@ -258,6 +258,53 @@ test('an app that quits while a sandbox is paid for gives its spot back, though 
     slow.closeAllConnections(); await new Promise(resolve=>slow.close(resolve));
     fs.rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:200});
   }
+});
+
+test('a failed invited sandbox is made again and joins without waiting out the old invitation', {timeout:120000}, async t => {
+  clock.at=Date.now();
+  const {computer,relay}=await bench(t);
+  const main=await computer('Main',undefined,()=>({KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1',KUVO_TEST_INVITATIONS:'0'}));
+  const ask=main.connect(await main.start().ready());
+  const post=async (path,body,status)=>{
+    const answer=await ask('POST','kuvo/account/'+path,body,{'x-kuvo-from':'app'});
+    assert.equal(answer.status,status,answer.text);
+    return answer.json;
+  };
+  await setCapacity(2);
+  const email='made-again@example.com';
+  const {challengeId}=await post('signin/start',{email},202);
+  await post('signin/verify',{challengeId,code:mail.codeFor(email)},200);
+  const hold=await post('holds',{plan:'starter',billing:'monthly'},201);
+  await pay(hold.checkoutUrl);
+  await until(async()=>{await minuteJob();return boat().machines.size===1;},'first machine',30000,200);
+  const [first]=boat().machines.values();
+  const id=first.env.KUVO_RENTAL_ID;
+  const row=()=>db().get('SELECT guest_key, invitation, joined_at FROM rentals WHERE sandbox_id=?',id);
+  await registerMachine(id);
+  await until(()=>row().invitation,'invited before the failure',30000);
+  const oldKey=row().guest_key;
+  first.state='error';
+  await until(async()=>{
+    await minuteJob();
+    return boat().machines.size===1 && !boat().machines.has(first.id);
+  },'one replacement',30000,500);
+  const [second]=boat().machines.values();
+  assert.equal(second.env.KUVO_RENTAL_ID,id);
+  const guest=await computer('Replacement',undefined,()=>({...second.env,KUVO_RENTAL_BROKER:serviceBase()}),{canonical:true});
+  const installer=boxCommand(boxBinary(),guest.home,guest.env,relay,['install','--rental-join']);
+  installer.child.stdin.end();
+  try {
+    await until(()=>row().guest_key && row().guest_key!==oldKey,'registered replacement');
+    await until(()=>row().invitation,'the new key gets the place while the first invitation would still be live',20000);
+    await until(()=>row().joined_at,'the replacement is confirmed',20000);
+    assert.equal((await installer.exited).code,0,installer.log());
+  } finally {
+    await installer.stop();
+  }
+  const members=(await ask('GET','kuvo/setup')).json.computers;
+  assert.equal(members.filter(m=>m.key===row().guest_key).length,1);
+  assert.ok(!members.some(m=>m.key===oldKey));
+  assert.equal(boat().machines.size,1);
 });
 
 // The account service alone can't add a computer: a checkout started on the main computer opens

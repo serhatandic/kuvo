@@ -12,6 +12,20 @@ If the main is away, retry. Keep the computer identity on disk; one Computers ro
 with its plan (“Getting ready…” until joined). The service owns provider state; the main owns membership. Only a personal computer can hold
 the account session. Follow the [ownership and handover rules](account-plans.md).
 
+If the provider reports a claimed machine gone or broken before the holder confirms
+membership, the service keeps the identity and stops handing out its invitation.
+The holder sees `checking_join` on the starting rental's usual read. A member gets
+its outstanding `/joined` confirmation. Otherwise the main checks current and
+former members and closes every outstanding invitation for the key in one turn
+of the installer. Only then can the holder free that place and acknowledge the
+cancellation to the broker. A machine that failed before it got an offer needs
+no place freed. A replacement goes through the usual claim and invitation.
+
+If main changes while the installer has claimed an offer, the empty guest
+can use a fresh one sealed to its same boot key for the same setup. This
+ends once it adopts membership, starts a cancellation or has work of its own.
+The previous claim keeps its ordinary local cancellation receipt.
+
 **Sleep and work.** The broker sets the idle window (60 minutes on boat). Idle means
 that whole time without a running turn, queued
 ready work, agent-started command or background job (including detached processes),

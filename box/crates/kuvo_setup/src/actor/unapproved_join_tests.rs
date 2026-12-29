@@ -123,6 +123,29 @@ async fn what_a_computer_approved_ends_when_it_is_unlinked() {
 }
 
 #[tokio::test]
+async fn a_request_and_a_join_racing_a_rental_replacement_have_one_winner() {
+    let mut setup = Setup::new().await;
+    let (first, second, another, old, replacement) = (token(), token(), token(), computer(), computer());
+    setup.ask(&first, Some(&old)).await;
+    setup.enroll(&first, &old, false).await;
+    assert!(!setup.has(&old));
+    setup.ask(&second, Some(&old)).await;
+    setup.ask(&another, Some(&replacement)).await;
+    for _ in 0..2 {
+        let answer = setup.main.cancel_rental_offer(&old.public).await.unwrap();
+        assert_eq!(answer.value["cancelled"], true);
+    }
+    // A repeated request from the holder was already on the wire.
+    setup.ask(&first, Some(&old)).await;
+    assert!(!setup.join(&first, &old).await);
+    assert!(!setup.join(&second, &old).await);
+    assert!(setup.join(&another, &replacement).await);
+    let answer = setup.main.cancel_rental_offer(&replacement.public).await.unwrap();
+    assert_eq!(answer.value["cancelled"], false);
+    assert!(setup.has(&replacement));
+}
+
+#[tokio::test]
 async fn an_approval_ends_when_another_computer_becomes_the_main_one() {
     let mut setup = Setup::new().await;
     let (token, workshop) = (token(), computer());

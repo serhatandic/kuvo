@@ -606,8 +606,11 @@ or `limit_reached` and `503 no_ready_machine` also pause new sales, until the ad
 (grants go on regardless). A create boat refuses outright (a wrong template, no funds) makes
 nothing, so the next try starts over with a fresh claim; so does one whose answer was lost and
 that hasn't appeared an hour after its claim ran out. A machine in `error` before it joined is
-deleted and made again, at most three in a row (`FAILED_MAKES` in `src/rentals.ts`): then the
-rental couldn't be made, its owner sees so and the admin is mailed. One that had joined is never silently replaced (the log says so).
+deleted and made again, at most three in a row (`FAILED_MAKES` in `src/rentals.ts`). Once
+it has registered, the service waits for the setup to settle the invitation first, even
+when the provider says the machine is gone. After three failures the owner sees that
+the rental could not be made and the admin gets an email. If the machine already
+joined, the service records the failure and leaves the machine in place.
 
 Worth knowing about boat:
 
@@ -942,7 +945,14 @@ for plain exports and receives HTTP 426 `export_update_required` for sealed snap
 need the owning account's session. The main binds a paid rental to its setup before the machine is
 made (or the hold carried its setup), seals a private installer invitation to the claimed guest key
 and passes only that opaque invitation through `bind`, then confirms the key once it sees it in
-the accepted roster. `POST .../claim` binds a short-lived (30 minutes), single-use claim to one
+the accepted roster. While `phase` is `checking_join`, the holder confirms an outstanding
+join as usual or sends `POST .../bind {setupId, computerKey, cancelled:true}` after the
+main has invalidated the unused invitation. Only the exact pending key can be released.
+The service keeps its old identity across restarts until the decision. Deploy the
+service first. Older holders can still confirm membership. Settling a failed invitation
+needs a holder and main that understand cancellation.
+
+`POST .../claim` binds a short-lived (30 minutes), single-use claim to one
 computer key; `POST .../heartbeat` proves that key with a monotonic nonce over the broker's shared
 secret and carries the guest's next wake deadline and whether it has drained. A newer box also
 sends `isMain` (whether it's its owner's main computer), signed as the last element of the proof's

@@ -207,6 +207,32 @@ impl Owner {
         )))
     }
 
+    /// Serialized with receive_installer. Even a confirmed request already
+    /// in the mailbox must find its approval here before it can join.
+    pub(super) async fn cancel_rental_offer(&mut self, key: &str) -> Result<Response, Error> {
+        self.can_write()?;
+        let roster = self.roster()?;
+        if roster.boxes.iter().any(|peer| peer.key == key) || roster.left.iter().any(|left| left == key) {
+            return Ok(Response::ok(json!({"cancelled": false})));
+        }
+        let mut next = self.link.clone();
+        // Keep the ordinary cancellation record through expiry. Forgetting
+        // the hash now would let a delayed repeat of the offer restore it.
+        let mut changed = false;
+        for invite in next.installer_invites.values_mut() {
+            if matches!(&invite.approved, Some(Approval::Key(approved)) if approved == key)
+                && invite.extra.get("cancelled") != Some(&Value::Bool(true))
+            {
+                invite.extra.insert("cancelled".into(), json!(true));
+                invite.extra.shift_remove("credentialSeed");
+                invite.extra.shift_remove("credentialSelectionDigest");
+                changed = true;
+            }
+        }
+        if changed { self.commit(next).await?; }
+        Ok(Response::ok(json!({"cancelled": true})))
+    }
+
     pub(super) async fn issue_installer_offer(
         &mut self,
         id: String,
@@ -262,6 +288,7 @@ impl Owner {
                     .and_then(Value::as_str)
                     != requested
                 || prior.extra.get("credentialsCompleted") == Some(&Value::Bool(true))
+                || prior.extra.get("cancelled") == Some(&Value::Bool(true))
                 || prior.extra.contains_key("merge"))
         {
             return Ok(refused(
