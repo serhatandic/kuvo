@@ -10,6 +10,7 @@ mod admission;
 pub use admission::Admission;
 pub mod app;
 pub mod build_stamp;
+pub mod live_services;
 #[cfg(unix)]
 pub mod crontab;
 mod fetch;

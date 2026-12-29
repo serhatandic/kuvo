@@ -7,18 +7,16 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { boxBinary, until } from "./adapter.mjs";
-import { bench } from "./bench.mjs";
+import { bench, namedBeta } from "./bench.mjs";
 import { realRelay } from "./real-relay.mjs";
 
 const app = { "x-kuvo-from": "app" };
-const variable = "KUVO_CONFORMANCE_BETA104_BOX_BIN";
+const beta104 = namedBeta("KUVO_CONFORMANCE_BETA104_BOX_BIN");
 
-test(`two computers hear each other through an update from beta.104, rollback and another update`, { timeout: 600000 }, async t => {
-  const previous = process.env[variable];
-  assert.ok(previous, `Set ${variable} to the kuvo-box from 0.8.0-beta.104.`);
+test(`two computers hear each other through an update from beta.104, rollback and another update`, { timeout: 600000, skip: beta104.skip }, async t => {
   assert.ok(fs.existsSync(fileURLToPath(new URL("../../relay/node_modules", import.meta.url))), "Run npm ci in relay/ first.");
-  const older = boxBinary(previous), newer = boxBinary();
-  assert.notEqual(older.file, newer.file, `${variable} must name the earlier release.`);
+  const older = await beta104.load(), newer = boxBinary();
+  assert.notEqual(older.file, newer.file, "Beta 104 must be a different program.");
   const { computer, relay } = await bench(t, { agents: true, relay: data => realRelay({ data }) });
   const studio = await computer("Studio"), lab = await computer("Lab", older);
   const main = await studio.start().ready(), ask = studio.connect(main);

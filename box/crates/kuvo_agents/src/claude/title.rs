@@ -46,6 +46,47 @@ fn latest(tail: &[u8], native: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_project_uses_the_native_title_and_keeps_the_earlier_location_readable() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().canonicalize().unwrap();
+        let project = home.join("real project");
+        let alias = home.join("link");
+        fs::create_dir(&project).unwrap();
+        std::os::unix::fs::symlink(&project, &alias).unwrap();
+        let session = "ea816eb8-2078-4254-9607-5388e0b59231";
+        let write = |dir: &std::path::Path, title: &str| {
+            let slug: String = dir
+                .to_string_lossy()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            let file = home
+                .join("projects")
+                .join(slug)
+                .join(format!("{session}.jsonl"));
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let row = serde_json::json!({"type":"ai-title", "sessionId":session, "aiTitle":title});
+            fs::write(file, row.to_string()).unwrap();
+        };
+        write(&alias, "Earlier");
+        assert_eq!(
+            super::read(&home, &alias, session).as_deref(),
+            Some("Earlier")
+        );
+        write(&project, "Native");
+        assert_eq!(
+            super::read(&home, &alias, session).as_deref(),
+            Some("Native")
+        );
+        assert_eq!(
+            super::read(&home, &project, session).as_deref(),
+            Some("Native")
+        );
+    }
+
     #[test]
     fn only_the_latest_complete_native_title_of_this_conversation_counts() {
         let temp = tempfile::tempdir().unwrap();

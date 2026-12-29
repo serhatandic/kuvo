@@ -1000,6 +1000,7 @@ fn applicant(
     code: &Code,
     name: String,
 ) -> Result<(relay::Relay, Applicant), Error> {
+    if !crate::relay_allowed(&code.relay) { return Err(refused(OFFLINE)); }
     let relay = relay::Relay::start(relay::Config {
         url: code.relay.clone(),
         secret: random::<32>()?,
