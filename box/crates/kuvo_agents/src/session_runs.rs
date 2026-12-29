@@ -1631,8 +1631,16 @@ impl SessionRuns {
     }
 
     pub async fn cut_for_move(&self, session: &str, turn: &str) -> io::Result<bool> {
+        // A cancellation can reach the move driver before wake_saved has
+        // decided which turns survived. Go through the actor first, as the
+        // normal pause does. Never replay a turn its holder took up again.
+        if self.current_turn(session.to_owned()).await?.is_some() {
+            return Ok(false);
+        }
         Ok(self.store.last_turn_end(session).await?.is_some_and(|end|
-            end["outcome"] == "interrupted" && end["metadata"]["kuvo"]["moveCut"]["turn"] == turn))
+            end["outcome"] == "interrupted" && (
+                end["metadata"]["kuvo"]["moveCut"]["turn"] == turn ||
+                end["metadata"]["kuvo"]["interruptedTurn"] == turn)))
     }
 
     pub async fn stop_move_commands(

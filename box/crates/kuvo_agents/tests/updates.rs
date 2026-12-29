@@ -1243,3 +1243,35 @@ async fn a_tool_move_keeps_the_waiting_line_through_an_update_during_copying() {
     assert_eq!(line.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["msg_second", "msg_third"]);
     assert!(line.iter().all(|input| input.delivery == Delivery::Queue && !input.held));
 }
+
+#[tokio::test]
+async fn a_crash_before_the_cut_only_continues_the_reserved_turn() {
+    // No surviving runtime can report a move cut. Repair closes the open
+    // transcript, and the journal names the one turn it can continue.
+    let case = Case::left_under_way(Recover::Fails).await;
+    assert!(case.store.repair("ses_held").await.unwrap());
+    let runs = case.next(Vec::new(), None).await;
+    assert!(!runs.cut_for_move("ses_held", "msg_other").await.unwrap());
+    assert!(runs.cut_for_move("ses_held", TURN).await.unwrap());
+}
+
+#[tokio::test]
+async fn a_cancel_on_startup_observes_repair_before_releasing_waiting_work() {
+    let case = Case::left_under_way(Recover::Fails).await;
+    let runs = case.next(Vec::new(), None).await;
+    // This is the first interaction. No turn read, move pause or
+    // transcript page has yet waited for the new runtime to start.
+    assert!(runs.cut_for_move("ses_held", TURN).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_answer_carried_after_repair_neither_starts_nor_hides_a_turn() {
+    let case = Case::left_under_way(Recover::Fails).await;
+    assert!(case.store.repair("ses_held").await.unwrap());
+    let notice = json!({"type":"synthetic","id":"msg_answermove1","text":"Moving to Lab.",
+        "metadata":{"kuvo":{"notice":true,"proposal":{"words":"Moves to Lab now."}}}});
+    assert!(case.store.write_messages("ses_held", vec![notice]).await.unwrap());
+    assert!(!case.store.repair("ses_held").await.unwrap());
+    let runs = case.next(Vec::new(), None).await;
+    assert!(runs.cut_for_move("ses_held", TURN).await.unwrap());
+}
