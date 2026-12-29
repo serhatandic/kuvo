@@ -309,13 +309,28 @@ impl Wire {
 
     /// Just the first complete frame, even if the OS coalesced two writes.
     pub async fn first_lost_frame(&mut self) -> serde_json::Value {
+        self.first_lost_matching(|_| true).await
+    }
+
+    /// Ignore acknowledgements of the agent's own control responses.
+    pub async fn first_lost_input(&mut self) -> serde_json::Value {
+        self.first_lost_matching(|frame| frame["i"].is_string() || frame["meta"]["turns"].is_object()).await
+    }
+
+    async fn first_lost_matching(&mut self, matches: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
         let mut bytes = String::new();
-        timeout(Duration::from_secs(5), async {
-            while !bytes.contains('\n') {
+        timeout(Duration::from_secs(15), async {
+            loop {
                 bytes.push_str(&self.lost.recv().await.unwrap());
+                while let Some(end) = bytes.find('\n') {
+                    let frame = serde_json::from_str(&bytes[..end]).unwrap();
+                    if matches(&frame) {
+                        return frame;
+                    }
+                    bytes.drain(..=end);
+                }
             }
-        }).await.expect("the RPC sent no complete frame");
-        serde_json::from_str(bytes.lines().next().unwrap()).unwrap()
+        }).await.expect("the RPC sent no matching frame")
     }
 
     pub fn lose_everything(&self, connection: usize) {

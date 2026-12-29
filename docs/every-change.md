@@ -20,6 +20,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When you ask a bot to move, you can take the sessions it started on that computer too. Kuvo names any that have to stay and moves the bot last.
 - Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.
 - You can move a bot or session and remove a project while its sandbox is on standby. You can cancel a question or mark conversations read without waking it. Insights includes the last usage the sandbox sent before sleeping.
+- After an update, Kuvo keeps track of prompts and Claude Code task results sent to an older running agent, and keeps a subagent’s reply when its conversation takes longer to reopen.
+
 - A message you send just after a turn fails can start the next turn without waiting for you to resume the queue.
 - Kuvo passes a prompt and its turn number to the agent process together, so a crash between them can’t leave a turn marked as working.
 - Kuvo checks whether the agent read a message sent as a turn ended. An unconfirmed answer to a question offers only the option to send it again.
@@ -40,6 +42,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - On a new computer’s page, the agents you use on your other computers show by themselves as soon as it hears of them.
 - When a coding agent corrects its usage log, an old copy from another computer can no longer bring a removed call back on the original computer.
 
+- Bots with nothing to do use less of the processor and battery: they stand still while Kuvo is behind another window or they’re scrolled out of sight. They blink and look around as before when you can see them.
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
 - Export an ended sandbox to any of your own computers while the computer holding your Kuvo Account is online.
 - An ended sandbox keeps its name and plan card while Kuvo saves its files.

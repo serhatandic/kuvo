@@ -2268,7 +2268,10 @@ impl Service {
                 return;
             }
             let pending = state.conversation(&session).recovering.take().expect("pending recovery");
-            let (resumed, retried) = self.take_up(state, *pending, false).await;
+            let (mut resumed, retried) = self.take_up(state, *pending, false).await;
+            if std::mem::take(&mut state.conversation(&session).replay_with_parent) {
+                resumed.insert(session.clone());
+            }
             if let Ok(Some(header)) = header {
                 Box::pin(self.wake_saved(state, &resumed, &retried, vec![header])).await;
             }
@@ -4327,7 +4330,10 @@ impl Service {
         }).ok();
         for header in headers {
             let session = header.id().to_owned();
-            if state.conversations.get(&session).is_some_and(|c| c.recovering.is_some()) {
+            if let Some(child) = state.conversations.get_mut(&session).filter(|c| c.recovering.is_some()) {
+                // A retry wakes just this header, without its ancestors. Keep
+                // their decision until the child can read its own files.
+                child.replay_with_parent = header.parent().is_some() && going_on.contains(&session);
                 continue;
             }
             let repair = !going_on.contains(&session) && !self.store.background().has_child(&session);

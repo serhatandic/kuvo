@@ -162,7 +162,7 @@ impl Default for Options {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Write {
     Line(String),
-    Noted(String, Metadata),
+    Noted(String, Metadata, link::NoteOrder),
     /// An answer to the agent's request that came on line `.1`.
     Answer(String, u64),
     Ack(u64),
@@ -789,7 +789,7 @@ impl Connection {
         let line = Value::Object(message).to_string();
         let write = match (asked, note) {
             (Some(asked), _) => Write::Answer(line, asked),
-            (_, Some(meta)) => Write::Noted(line, meta),
+            (_, Some(meta)) => Write::Noted(line, meta, link::NoteOrder::Before),
             _ => Write::Line(line),
         };
         if self.writes.send(write).await.is_err() {
