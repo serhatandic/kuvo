@@ -353,6 +353,13 @@ impl Background {
         })
     }
 
+    /// Just the count, without copying the contents of every command.
+    pub(crate) fn command_count(&self, session: &str) -> usize {
+        self.read(|state| state.commands.values().filter(|kept| {
+            kept.job.running && !kept.job.foreground && kept.job.session == session
+        }).count())
+    }
+
     /// A session's commands running now that it left running (with `foreground`, its turn's too).
     pub fn running(&self, session: &str, foreground: bool) -> Vec<Command> {
         self.commands()
@@ -844,6 +851,8 @@ mod tests {
         assert!(changes.has_changed().unwrap());
         changes.mark_unchanged();
         // What its turn waits on isn't left running; clients list it.
+        assert_eq!(background.command_count("ses_a"), 1);
+        assert_eq!(background.command_count("ses_b"), 0);
         assert_eq!(background.work(false)["ses_a"].commands.len(), 1);
         assert_eq!(background.work(true)["ses_a"].commands.len(), 2);
         // Only the end of what it printed is known: what's asked from before comes from there.
@@ -855,6 +864,7 @@ mod tests {
         let tail = background.output(&id, 110, None).await.unwrap();
         assert_eq!(tail.output, "3000\n");
         background.end(&id, Some(0));
+        assert_eq!(background.command_count("ses_a"), 0);
         background.end(&waited, None);
         assert!(changes.has_changed().unwrap());
         assert!(background.work(true).is_empty());

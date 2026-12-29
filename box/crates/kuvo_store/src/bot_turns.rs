@@ -158,6 +158,8 @@ pub struct Judged {
     pub asked: Option<usize>,
     /// What it tells them, in its words.
     pub told: String,
+    /// The row that finished those words, even if the bot went on in private.
+    told_row: Option<usize>,
 }
 
 /// What a turn's rows are (oldest first, with its end; without one it still runs). `begun`: they
@@ -169,7 +171,9 @@ pub fn judged(turn: &[&Value], begun: bool) -> Judged {
     let mut began = turn.iter().filter(|row| came(row));
     if began.next().is_some_and(|row| groups_turn(row)) && !began.clone().any(|row| yours(row)) {
         let says = if failed { Says::Message } else { Says::Private };
-        return Judged { says, shows: turn.iter().map(|row| if own_summary(row) { Shows::Nothing } else { Shows::Whole }).collect(), asked: None, told: joined(last(&words(turn))) };
+        let words = words(turn);
+        return Judged { says, shows: turn.iter().map(|row| if own_summary(row) { Shows::Nothing } else { Shows::Whole }).collect(), asked: None,
+            told: joined(last(&words)), told_row: words.last().map(|word| word.row) };
     }
     // (What nothing came before is what it says of itself, as its first words to them.)
     let unasked = begun && turn.iter().any(|row| came(row));
@@ -182,9 +186,11 @@ pub fn judged(turn: &[&Value], begun: bool) -> Judged {
             true => Shows::Nothing,
             false => Shows::Whole,
         }));
-        let said = joined(last(&words(&turn[asked..])));
+        let words = words(&turn[asked..]);
+        let said = joined(last(&words));
         if !said.is_empty() {
             told = said;
+            shows.told_row = words.last().map(|word| asked + word.row);
         }
     }
     let says = if asked.is_some() || failed || shows.any { Says::Message } else { Says::Quiet };
@@ -194,7 +200,7 @@ pub fn judged(turn: &[&Value], begun: bool) -> Judged {
     {
         *shows.rows.last_mut().expect("its end") = Shows::Nothing;
     }
-    Judged { says, shows: shows.rows, asked, told }
+    Judged { says, shows: shows.rows, asked, told, told_row: shows.told_row }
 }
 
 #[derive(Default)]
@@ -203,6 +209,7 @@ struct Own {
     /// Whether any of it is for the person.
     any: bool,
     told: String,
+    told_row: Option<usize>,
 }
 
 /// What shows of the rows of a turn the person didn't start (`whole`), or of those before they
@@ -217,6 +224,7 @@ fn own(turn: &[&Value], whole: bool, failed: bool) -> Own {
     let ended = whole && !failed && turn.last().is_some_and(|row| row["type"] == "idle" && row["outcome"] != "interrupted");
     let mut parts: Vec<Vec<(usize, usize)>> = vec![Vec::new(); turn.len()];
     let mut told: Vec<&str> = Vec::new();
+    let mut told_row = None;
     // What it marked for them.
     for message in messages(&words) {
         let from = message.iter().position(|words| words.meant.is_some()).unwrap_or(message.len());
@@ -224,6 +232,7 @@ fn own(turn: &[&Value], whole: bool, failed: bool) -> Own {
             let at = each.meant.unwrap_or(0);
             parts[each.row].push((each.part, at));
             told.push(&each.text[at..]);
+            told_row = Some(each.row);
         }
     }
     let marked = !told.is_empty();
@@ -266,6 +275,7 @@ fn own(turn: &[&Value], whole: bool, failed: bool) -> Own {
         parts_of(message, &mut parts);
         if !marked {
             told = message.iter().map(|words| words.text).collect();
+            told_row = message.last().map(|word| word.row);
         }
     }
     let rows = turn.iter().zip(parts).enumerate().map(|(at, (row, mut parts))| match row["type"].as_str() {
@@ -281,7 +291,7 @@ fn own(turn: &[&Value], whole: bool, failed: bool) -> Own {
         _ if own_summary(row) => Shows::Nothing,
         _ => Shows::Whole,
     });
-    Own { rows: rows.collect(), any, told: told.join("\n\n") }
+    Own { rows: rows.collect(), any, told_row, told: told.join("\n\n") }
 }
 
 /// A summary nobody asked for.
@@ -308,19 +318,22 @@ pub fn says_last(rows: &[&Value]) -> String {
     joined(last(&words(rows)))
 }
 
-/// What the turn `rows` (oldest first) tells the person last before they wrote in it, if they did.
-/// `bot`: only what it marked for them, or asks. Never what it said in a group chat.
-pub fn told_unasked(rows: &[&Value], bot: bool) -> String {
-    let groups = rows.iter().find(|row| came(row)).is_some_and(|row| groups_turn(row));
-    if groups && !(bot && rows.iter().any(|row| yours(row))) {
-        return String::new();
+/// The words for the person and the row that finished them. Before they asked, skip group
+/// chats and take only what a bot marked for them or asked them.
+pub fn told_to_person<'a>(rows: &[&'a Value], asked: bool, bot: bool) -> Option<(String, &'a Value)> {
+    if !asked && rows.iter().find(|row| came(row)).is_some_and(|row| groups_turn(row))
+        && !(bot && rows.iter().any(|row| yours(row)))
+    {
+        return None;
     }
-    if !bot {
-        return says_last(rows);
+    if asked || !bot {
+        let words = words(rows);
+        return Some((joined(last(&words)), rows[words.last()?.row]));
     }
     // (Their answer to a group chat's card has it go on there.)
     let rows: Vec<&Value> = rows.iter().copied().filter(|row| !groups_answer(row)).collect();
-    judged(&rows, true).told
+    let answer = judged(&rows, true);
+    Some((answer.told, rows[answer.told_row?]))
 }
 
 fn joined(words: &[Words]) -> String {
