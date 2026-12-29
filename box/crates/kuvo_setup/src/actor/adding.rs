@@ -414,7 +414,7 @@ impl Owner {
             extra: Default::default(),
         };
         let to = Host { address: from, key };
-        let roster = self.roster()?;
+        let mut roster = self.roster()?;
         if given.cancel {
             return self
                 .cancel_applicant(&id, invite, &peer, roster, &to, &given)
@@ -483,6 +483,11 @@ impl Owner {
         if self.can_write().is_err() {
             return Ok(());
         }
+        // A fresh key-approved, empty invitation can resume a provisional
+        // installer after main moved. The encrypted request has to match
+        // the existing member and the original signed recovery commitment.
+        let claimed = claimed || (enrolled && (given.confirmed || given.activation_ack)
+            && self.resume_installer(&id, &invite, &given, &peer, &mut roster).await?);
         if given.activation_ack {
             if claimed && enrolled {
                 let already_carried = roster.boxes.iter().any(|member| {
@@ -564,7 +569,7 @@ impl Owner {
                 return Ok(());
             }
         } else if !claimed {
-            // An already-enrolled peer cannot bind a fresh invitation to its membership.
+            // No recovery commitment means no second enrollment.
             self.installer_reply(
                 &to,
                 &given.nonce,
@@ -574,6 +579,39 @@ impl Owner {
             return Ok(());
         }
         self.installer_membership(&to, &id, &given).await
+    }
+
+    async fn resume_installer(
+        &mut self, id: &str, invite: &Invitation, given: &Applicant, peer: &Peer, roster: &mut Membership,
+    ) -> Result<bool, Error> {
+        if !given.activation_ack_capable || given.carrying || given.work.is_some() || given.work_part.is_some()
+            || given.credential_ack || invite.actor.is_some() || invite.claim.is_some()
+            || invite.extra.contains_key("credentialSeed") || invite.extra.contains_key("credentialSelectionDigest")
+            || !matches!(&invite.approved, Some(Approval::Key(key)) if *key == peer.key)
+            || self.link.shared_outcomes.contains_key(id)
+            || roster.boxes.iter().any(|p| p.key == peer.key && p.extra.contains_key("joiningWork"))
+        {
+            return Ok(false);
+        }
+        let mut recoveries = installer::recoveries(&self.link, roster);
+        let Some(recovery) = recoveries.get_mut(&peer.key) else { return Ok(false) };
+        if recovery["commitment"].as_str() != given.recovery_commitment.as_deref() {
+            return Ok(false);
+        }
+        let mut next = self.link.clone();
+        let mut extra = serde_json::Map::new();
+        extra.insert("provisional".into(), json!(true));
+        extra.insert("recoveryBound".into(), json!(true));
+        next.installer_invites.get_mut(id).ok_or(Error::Conflict)?.claim = Some(Claim {
+            key: peer.key.clone(), sign: given.sign.clone(), address: peer.address.clone(),
+            until: lease::wall() + CLAIM_LIFETIME, extra,
+        });
+        recovery["invite"] = json!(id);
+        installer::keep_recoveries(&mut next, roster, recoveries)?;
+        next.put(self.own()?, SharedKind::MembershipAndAccess,
+            serde_json::to_value(roster).expect("roster serializes"), None, Some(id.into()))?;
+        self.commit(next).await?;
+        Ok(true)
     }
 
     fn installer_work(

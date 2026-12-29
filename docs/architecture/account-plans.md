@@ -133,7 +133,8 @@ list arrives. A failed read leaves the rows visible and the check due.
 The installer follows starting rentals. A change of main invalidates an outstanding
 offer, so the new main can invite the same key immediately. A failed attempt can
 give its place back only after the main closes its invitations and checks that
-the computer never joined, even after the offer expires. Ready and sleeping rentals need no individual
+the computer never joined, even after the offer expires. The holder waits for
+activation before confirming the join. Ready and sleeping rentals need no individual
 reads. After a plan ends and its export window closes, the holder checks for
 `revoke`. Provider acceptance changes the session revision even when the list looks
 the same. The holder records that final answer beside the checkout and retries local

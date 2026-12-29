@@ -35,7 +35,8 @@ export async function rentedSandbox(t, id = "sbx_fixture") {
     }
     if (body.drained === true) rental.drains++;
     response.end(JSON.stringify({ paid: true, mayWork: true, demandRevision: 1, serverAt: 1, paidUntil: 3600001,
-      setupId: rental.setup, invitation: rental.waiting ? undefined : rental.bound?.invitation }));
+      setupId: rental.setup, confirmed: rental.joined || rental.reportConfirmed,
+      invitation: rental.waiting || rental.joined ? undefined : rental.bound?.invitation }));
   });
   await new Promise(resolve => broker.listen(0, "127.0.0.1", resolve));
   // (A computer still running keeps its connection in use: closing alone would wait for it.)

@@ -9,7 +9,7 @@ import { accountStandIn } from "./account-stand-in.mjs";
 import { boxBinary, boxCommand, readJSON, relayAddress, until } from "./adapter.mjs";
 import { bench, previousDebugBox } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
-import { readSetup } from "./setup-store.mjs";
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 
 const desktop = { "x-kuvo-from": "mac" };
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN;
@@ -654,7 +654,7 @@ for (const stage of ["third main", "rollback", "buyer update", "recovered sign-i
     assert.equal(rental.claims, 1);
   });
 
-for (const stage of ["checkout", "paid", "claimed", "confirming", "joined", "older holder"]) test(
+for (const stage of ["checkout", "paid", "claimed", "provisional", "activating", "activated", "confirming", "joined", "older holder"]) test(
   "a sandbox follows the account when the main changes at " + stage,
   {timeout:120000, skip:stage === "older holder" && !previous}, async t => {
     const { mainEnv, guestEnv, rent, rental, service } = await rentedSandbox(t);
@@ -687,7 +687,9 @@ for (const stage of ["checkout", "paid", "claimed", "confirming", "joined", "old
     const install = async (installer = start()) => {
       await until(() => rental.bound, "the holder invited the paid guest", 23000);
       await until(() => rental.joined, "the holder confirmed the guest", 20000);
-      const result = await installer;
+      let result;
+      installer.then(done => { result = done; });
+      await until(() => result, "the guest completed installation", 15000);
       assert.equal(result.code, 0, result.log);
       service.ready(rental.key);
     };
@@ -697,14 +699,45 @@ for (const stage of ["checkout", "paid", "claimed", "confirming", "joined", "old
     const waiting = rental.waiting ? start() : undefined;
     if (waiting) await until(() => rental.bound, "first invitation", 20000);
     if (waiting) rental.missBind = true;
-    if (stage === "claimed") {
-      // Stop between saving the claim on the guest and delivering its
-      // confirmation to the issuer. The guest keeps this same home.
+    if (stage === "provisional" || stage === "activated") {
+      const issuer = address({box:a});
+      const prefix = Buffer.from("kuvo installer v1\0");
+      const committed = () => readSetup(path.join(a.home,"run/link.json")).shared.membershipAndAccess.value.boxes.some(peer => peer.key === rental.key);
+      let blocked = false;
+      let resume;
+      const release = relay.intercept(null, issuer, ({from,payload}) => {
+        if (!resume && payload.includes(prefix)) resume = relay.intercept(issuer, from, packet => {
+          if (packet.payload.includes(prefix) && committed()
+              && (stage === "provisional" || readSetup(path.join(guest.home,"run/link.json")).installerClaim?.adopted)) blocked = true;
+          return blocked && packet.payload.includes(prefix);
+        });
+        return false;
+      });
+      const installer = boxCommand(boxBinary(), guest.home, guest.env, relay, ["install","--rental-join"]);
+      installer.child.stdin.end();
+      try {
+        await until(() => blocked, "membership committed but its reply did not arrive", 20000);
+      } finally {
+        await installer.stop();
+        release();
+        resume?.();
+      }
+    }
+    let activationBytes, resumedBytes;
+    if (stage === "claimed" || stage === "activating") {
+      // Stop after saving the claim, or after adopting the roster but
+      // before activation reaches the issuer. Restart in this same home.
       const link = path.join(guest.home, "run/link.json");
       const prefix = Buffer.from("kuvo installer v1\0");
       let paused = false;
       const release = relay.intercept(null, address({box:a}), ({payload}) => {
-        if (payload.includes(prefix) && readSetup(link).installerClaim) paused = true;
+        if (payload.includes(prefix)) {
+          const claim = readSetup(link).installerClaim;
+          if (claim && (stage === "claimed" || claim.activationPending)) {
+            paused = true;
+            if (claim.activationPending) activationBytes = payload.length + 17;
+          }
+        }
         return paused && payload.includes(prefix);
       });
       const installer = boxCommand(boxBinary(), guest.home, guest.env, relay, ["install","--rental-join"]);
@@ -716,6 +749,17 @@ for (const stage of ["checkout", "paid", "claimed", "confirming", "joined", "old
         release();
       }
       assert.equal(rental.joined, false);
+      const { installerClaim } = readSetup(link);
+      assert.equal(!!installerClaim.recovery?.secret, false, "no plaintext guest recovery secret");
+      assert.equal(typeof installerClaim.sealedRecovery, "string");
+      if (stage === "claimed") {
+        // An old installer could have archived a cancellation when a
+        // previous claim expired. Only this rental's receipt is obsolete.
+        const saved = readSetup(link);
+        const receipt = { setup:rental.setup, key:rental.key, invite:Buffer.alloc(32,4).toString("base64url"), secret:"fixture" };
+        saved.installerCancellations = [receipt, {...receipt, setup:"another-setup"}];
+        seedEarlierSetup(link, saved);
+      }
     }
     if (stage === "confirming") {
       // The machine has joined, but the broker saw a failure before
@@ -726,6 +770,10 @@ for (const stage of ["checkout", "paid", "claimed", "confirming", "joined", "old
       await until(() => rental.checkingJoin, "failure during the first confirmation", 20000);
     }
     const firstOffer = rental.bound?.invitation;
+    if (stage === "activated") {
+      await until(() => rental.joined, "the guest adopted membership and activation reached the main", 15000);
+      rental.waiting = true;
+    }
     if (stage === "joined") await install();
     await handover(shop, home, b);
     const file = ledger(a);
@@ -743,6 +791,20 @@ for (const stage of ["checkout", "paid", "claimed", "confirming", "joined", "old
       await target.stop();
     }
     if (stage === "checkout") service.pay(hold);
+    if (stage === "provisional" || stage === "activating") {
+      await until(() => rental.joined || rental.bound?.invitation !== firstOffer, "the new main resumed provisional membership", 20000);
+      assert.equal(rental.joined, false, "provisional membership cannot make the sandbox ready");
+      // A broker answer cannot take the place of the signed membership
+      // that this installer never received.
+      if (stage === "provisional") rental.reportConfirmed = true;
+      if (stage === "activating") {
+        const prefix = Buffer.from("kuvo installer v1\0");
+        t.after(relay.intercept(null, address({box:b}), ({payload}) => {
+          if (payload.includes(prefix)) resumedBytes ??= payload.length + 17;
+          return false;
+        }));
+      }
+    }
     if (waiting || stage === "claimed") {
       await until(() => rental.bound?.invitation !== firstOffer, "the new main issued a usable offer", 20000);
       rental.waiting = false;
@@ -753,6 +815,16 @@ for (const stage of ["checkout", "paid", "claimed", "confirming", "joined", "old
       assert.equal(rental.bound.invitation, firstOffer, "no cancellation or second offer");
       service.ready(rental.key);
     } else if (stage !== "joined") await install(waiting);
+    if (stage === "activating") {
+      t.diagnostic(`Encrypted activation with relay header ${activationBytes} bytes, resumed ${resumedBytes} bytes`);
+      assert.equal(resumedBytes, activationBytes + 67);
+    }
+    if (["claimed", "provisional", "activating", "activated"].includes(stage)) {
+      const { installerClaim, installerCancellations } = readSetup(path.join(guest.home,"run/link.json"));
+      assert.equal(!!installerClaim?.sealedRecovery || !!installerClaim?.recovery,false,"retired the guest recovery secret");
+      assert.deepEqual((installerCancellations ?? []).map(row => row.setup), stage === "claimed" ? ["another-setup"] : [],
+        "no archived rental secret on reissue");
+    }
     const members = async client => (await setup(client)).computers.filter(row => row.key === rental.key);
     assert.equal((await members(older ? shop : home)).length, 1);
     if (stage === "paid") {

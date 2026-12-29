@@ -175,7 +175,13 @@ two-digit main epoch and full-size IDs, keys and token, the costs are
 
 Resolving a delivery with its original recipient after main moves again
 costs 373 bytes for both frames. The `rental.places` capability adds 16 bytes
-to a full peer announcement.
+to a full peer announcement. Only a resumed activation with a different
+invitation repeats the 43-character recovery commitment. The activating
+case in `account-traffic.test.mjs` measured 401 bytes for the original
+encrypted activation and 468 on resumption, including relay headers.
+The two optional broker fields add 14 bytes to a bind
+that resumes installation and 17 bytes to a heartbeat answer after the
+main confirmed a still-waiting installer. Neither is on resting heartbeats.
 
 Adding 4,000 past purchases, guests and erasures changes none of the
 transfer sizes. With 1,000 open checkouts a minute apart the two frames

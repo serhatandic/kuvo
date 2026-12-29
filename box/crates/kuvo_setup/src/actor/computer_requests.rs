@@ -381,6 +381,14 @@ enum PreparedRequest {
 }
 
 impl SetupHandle {
+    /// The signed installer recovery entry remains until this exact
+    /// computer has saved membership and acknowledged activation.
+    pub fn rental_provisional(&self, key: &str, expected: &str) -> Option<bool> {
+        let view = self.views.borrow();
+        if view.work_queue.as_ref()?.id != expected { return None; }
+        view.manage.setup.as_ref()?.boxes.iter().find(|peer| peer.key == key).map(|peer| peer.provisional)
+    }
+
     /// Only a positive receipt from the current main frees a rental place.
     pub async fn cancel_rental_offer(&self, peer: [u8; 32], expected: &str) -> Result<bool, Error> {
         if self.queue_setup().is_none_or(|scope| scope.id != expected) { return Err(Error::Conflict); }

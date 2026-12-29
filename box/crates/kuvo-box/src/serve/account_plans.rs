@@ -1920,6 +1920,7 @@ impl Account {
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut inspected = None;
             let mut handover_asked: Option<Instant> = None;
+            let mut offers = std::collections::BTreeMap::new();
             loop {
                 timer.tick().await;
                 let Some(scope) = (account.setup)() else { continue };
@@ -1962,6 +1963,7 @@ impl Account {
                         .filter(|r| r.state == RentalState::Starting || check && cache.removing.contains(&r.id))
                         .map(|r| r.id.clone()).collect::<Vec<_>>()
                 };
+                offers.retain(|id, _| pending.contains(id));
                 for id in pending {
                     let _lock = account.gate.lock().await;
                     let Some(view) = account.rental_request(&scope, &id, "", None).await else { continue };
@@ -1983,10 +1985,23 @@ impl Account {
                         continue;
                     }
                     if view["paid"] != true || view["joined"] == true { continue; }
-                    if account.peers.view().roster.member(&key).is_some() {
-                        if invited {
-                            let _ = account.rental_request(&scope, &id, "/joined", Some(json!({"setupId":scope,"computerKey":public}))).await;
+                    let epoch = (account.epoch)();
+                    let refreshing = view["invitationUntil"].as_i64().is_some_and(|until| until > kuvo_store::now_ms());
+                    let provisional = if account.peers.view().roster.member(&key).is_some() {
+                        if !invited { continue; }
+                        match setup.rental_provisional(&public, &scope) {
+                            None => continue,
+                            Some(false) => {
+                                let _ = account.rental_request(&scope, &id, "/joined", Some(json!({"setupId":scope,"computerKey":public}))).await;
+                                continue;
+                            }
+                            Some(true) => true,
                         }
+                    } else { false };
+                    if provisional {
+                        // Reissue only to the admitted identity. Never spend
+                        // a second place or cancel provisional membership.
+                        if refreshing && offers.get(&id) == Some(&(key, epoch)) { continue; }
                     } else if view["phase"] == "checking_join" {
                         if invited {
                             // The account service cannot undo membership. The
@@ -2005,9 +2020,8 @@ impl Account {
                         // Also covers a claim that failed before we gave it
                         // any invitation. In that case no place was released.
                         let _ = account.rental_request(&scope, &id, "/bind", Some(json!({"setupId":scope,"computerKey":public,"cancelled":true}))).await;
+                        continue;
                     } else {
-                        let epoch = (account.epoch)();
-                        let refreshing = view["invitationUntil"].as_i64().is_some_and(|until| until > kuvo_store::now_ms());
                         if refreshing && !(invited && enrolled.needs_offer(hold, &public, epoch)) { continue; }
                         // Paid isn't enough: only a place a checkout here opened, saved as taken
                         // before the offer exists.
@@ -2024,12 +2038,16 @@ impl Account {
                             place
                         });
                         if saved.is_none() || !place { continue; }
-                        let name = enrolled.names.get(&id).cloned();
-                        if let Ok((invitation, expiry)) = setup.rental_offer(key, &scope, name).await {
-                            let bound = account.rental_request(&scope, &id, "/bind", Some(json!({
-                                "setupId":scope, "computerKey":public, "invitation":invitation, "invitationUntil":expiry
-                            }))).await;
-                            if refreshing && bound.is_some() && let Some(epoch) = epoch {
+                    }
+                    let name = enrolled.names.get(&id).cloned();
+                    if let Ok((invitation, expiry)) = setup.rental_offer(key, &scope, name).await {
+                        let mut body = json!({
+                            "setupId":scope, "computerKey":public, "invitation":invitation, "invitationUntil":expiry
+                        });
+                        if provisional { body["resume"] = json!(true); }
+                        if account.rental_request(&scope, &id, "/bind", Some(body)).await.is_some() {
+                            offers.insert(id, (key, epoch));
+                            if refreshing && !provisional && let Some(epoch) = epoch {
                                 account.update_enrolled(&scoped, |here| here.bound(hold, &public, epoch));
                             }
                         }

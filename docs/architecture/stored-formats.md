@@ -1006,14 +1006,32 @@ An acceptance means the previous destination owns onward delivery. While
 the answer is uncertain, the buyer waits for that computer to reconnect
 with support for rental places. There is no new resting timer.
 
+A rental installer saves one optional `installerClaim.sealedRecovery` in the
+setup database. It uses the installer credential seal with the local boot
+key and context `rental:<setup>`. The secret stays local. Reissued offers
+reuse the identity and commitment without adding cancellation receipts.
+Activation removes the seal. Adopting the signed roster also retires old
+`installerCancellations` for that exact setup and boot key, leaving unrelated
+receipts alone. A new main can send membership again to the
+same provisional identity after checking its signed recovery commitment.
+An interrupted activation can repeat that commitment in the existing
+`recoveryCommitment` field. Older installers need an upgrade to resume a
+claim across a change of main.
+
 The account service stores `checking_join` in the existing rentals phase column
 when a claimed machine fails. It stops delivery by expiring `invitation_until`
 and preserves the key and offer until confirmation or cancellation. A holder
 away from the main uses the setup's scoped `addComputer` act with
 `DELETE rentalOffer` and the public key. Only a current main answering
 `cancelled: true` lets it release a place. An older main refuses this act.
-The service accepts `cancelled: true` on the existing authenticated bind only
-for that pending setup and key. There is no database or guest format migration.
+The authenticated bind accepts `cancelled: true` for that pending setup and
+key. For a provisional member, `resume: true` can refresh the encrypted
+offer for that exact identity without confirming a join or replacing a disk.
+A heartbeat from a still-installing guest can receive `confirmed: true`
+after the holder's `/joined`. This ends a wait for a lost activation reply
+only if the guest itself has already saved its signed membership for that
+setup and boot identity, with no work or credential handoff pending. The
+setup main never consults this field. There is no account database migration.
 
 ### Account settings
 

@@ -554,7 +554,7 @@ pub(crate) async fn bootstrap(
                 let given = envelope.0.get("name").and_then(Value::as_str).map(str::trim)
                     .filter(|name| !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control));
                 let name = match given { Some(name) => name.to_owned(), None => hostname::get()?.to_string_lossy().into_owned() };
-                if kuvo_setup::installer::join_rental(home, name, code, setup, key)
+                if kuvo_setup::installer::join_rental(home, name, code, setup, key, answer["confirmed"] == true)
                     .await
                     .is_ok()
                 {
