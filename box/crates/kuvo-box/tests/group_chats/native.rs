@@ -635,6 +635,15 @@ impl Machine {
     fn saved(&self, r: &GroupChatRef) -> GroupChat {
         Store::new(self.home.path()).load(&r.id).unwrap()
     }
+    /// The stand-in keeps both relay sockets open during a cut. As on a warm
+    /// resume, only the returning computer announces itself. The other has to
+    /// hear it through the relay before it can send any waiting work.
+    async fn comes_back(&self, link: &watch::Sender<bool>, other: &Machine) {
+        assert!(!link.send_replace(true));
+        self.peers.refresh_after_wake().await;
+        timeout(LIMIT, other.ready()).await.expect("the peer heard the returning computer");
+    }
+
     async fn ready(&self) {
         let mut reader = self.peers.reader();
         loop {
@@ -1873,7 +1882,7 @@ async fn a_chat_whose_computer_is_away_is_not_renamed_or_deleted() {
             let said = request(b.group_chats.clone(), b.here(), &format!("{path}/{what}"), Some(body), 503).await;
             assert!(said["message"].is_string(), "{said}");
         }
-        link.send_replace(true);
+        a.comes_back(&link, &b).await;
         pass(60).await;
         assert!(!a.saved(&r).deleted && a.saved(&r).name == "Review");
         relay.abort();
@@ -2384,7 +2393,7 @@ async fn work_waits_for_a_computer_that_was_away_when_its_turn_came() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(a.saved(&r).tasks().nth(1).unwrap().status, TaskStatus::Pending);
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         b.take_later(NEON).await;
         b.complete(NEON).await;
         a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Completed)).await;
@@ -2487,7 +2496,7 @@ async fn a_message_from_before_you_stopped_the_chat_never_starts_it_again() {
             let said = request(b.group_chats.clone(), b.here(), &format!("kuvo/group_chats/{}/{what}", r.id), Some(body), 200).await;
             assert_eq!(said["status"], "pending");
         }
-        link.send_replace(true);
+        a.comes_back(&link, &b).await;
         let of = |chat: &GroupChatDetail, operation: &str| {
             chat.deliveries.iter().find(|d| d.operation == operation).map(|d| (d.status, d.words.clone()))
         };
@@ -2806,7 +2815,7 @@ async fn a_part_whose_computer_is_off_goes_to_someone_else_and_you_hear_once() {
             ("Builder", "Done"), ("Neon", "Given to Builder, Atlas was off"), ("Builder", "Working"), ("Unused", "Waiting to start"),
         ]));
         // It's back before the work is done, and never gets what someone else has.
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         later(&a, 1).await;
         a.complete(BUILD).await;
         assert!(a.take(UNUSED).await["text"].as_str().unwrap().contains("Announce"));
@@ -2862,10 +2871,11 @@ async fn a_part_that_only_its_computer_can_do_waits_for_it() {
         later(&a, 5 * 60).await;
         assert!(a.messages.try_recv().is_err());
         assert_eq!(a.rows(&r).await[1].1, "Waiting for Atlas");
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         b.take_later(NEON).await;
         b.complete(NEON).await;
         assert!(a.told().await.contains("Check the server"));
+        assert!(b.messages.try_recv().is_err(), "Atlas got the part only once");
         relay.abort();
     })
     .await
@@ -2887,7 +2897,7 @@ async fn a_part_that_began_meanwhile_stays_where_it_is() {
         off(&a).await;
         later(&a, 31).await;
         a.looks_after().await;
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         b.take_later(NEON).await;
         a.wait_saved(&r, |chat| chat.tasks().nth(1).unwrap().status == TaskStatus::Started).await;
         let no = a.refused(LEAD, "group_chat_part", json!({"part":"1.2","choice":"give","to":{"session":BUILD}})).await;
@@ -3335,7 +3345,7 @@ async fn stopping_the_chat_stops_what_hasnt_begun() {
         let body = json!({"groupChat":r,"operation":"stop"});
         request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/stop", r.id), Some(body), 200).await;
         assert_eq!(a.rows(&r).await, rows(&[("Builder", "Done"), ("Neon", "Cancelled"), ("Unused", "Not started")]));
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         later(&a, 5).await;
         later(&b, 5).await;
         assert!(b.messages.try_recv().is_err());
@@ -4171,7 +4181,7 @@ async fn a_part_that_began_on_a_computer_that_stays_away_is_told_once_and_can_be
         a.complete(LEAD).await;
         assert!(a.take(LEAD).await["text"].as_str().unwrap().contains("Fix it"));
         a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Started).await;
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         while !b.says(NEON, "called this part off").await {
             later(&a, 1).await;
         }
@@ -4199,7 +4209,7 @@ async fn a_part_whose_computer_is_back_goes_on_and_a_second_absence_is_told_agai
         let (mut a, b, link, relay, r) = begun_and_away().await;
         later(&a, 33).await;
         a.looks_after().await;
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         while a.saved(&r).tasks().next().unwrap().stuck.is_some() {
             later(&a, 1).await;
         }
@@ -4212,7 +4222,7 @@ async fn a_part_whose_computer_is_back_goes_on_and_a_second_absence_is_told_agai
         a.looks_after().await;
         a.part(json!({"part":"1.1","choice":"wait"})).await;
         a.complete(LEAD).await;
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         while a.saved(&r).tasks().next().unwrap().stuck.is_some() {
             later(&a, 1).await;
         }
@@ -4343,7 +4353,7 @@ async fn a_turn_that_is_also_yours_goes_on_when_its_part_is_called_off() {
         a.part(json!({"part":"1.1","choice":"drop"})).await;
         a.complete(LEAD).await;
         a.told().await;
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         let (id, _) = advance_until(b.messages.recv()).await.unwrap();
         assert_eq!(id, NEON);
         assert!(b.says(NEON, "The leader called off the part").await);
@@ -4377,7 +4387,7 @@ async fn an_older_computer_keeps_the_part_it_began() {
         a.part(json!({"part":"1.1","choice":"drop"})).await;
         a.complete(LEAD).await;
         assert!(a.told().await.contains("may still be done there"));
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         later(&a, 5).await;
         assert!(b.agent.running.borrow().contains(NEON) && off_mail(&a).is_empty());
         relay.abort();
