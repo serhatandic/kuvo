@@ -81,6 +81,7 @@ impl Fetcher {
     pub(crate) fn second(&self, url: &str) -> Option<String> {
         let (first, second) = self.addresses.as_ref()?;
         kuvo_installed_app::releases::at_second(url, first, second)
+            .filter(|there| crate::live_services::check_download(there).is_ok())
     }
 
     /// Whether the second address is asked now, once, for how the first `failed`: at once where it has
@@ -131,6 +132,7 @@ impl Fetcher {
         output: &mut O,
         right: impl Fn(&mut O) -> bool + Send,
     ) -> io::Result<()> {
+        crate::live_services::check_download(url)?;
         let client = self.client().await;
         let mut waits = self.waits();
         let mut second = self.second(url);
@@ -311,7 +313,15 @@ impl Connections {
 }
 
 fn builder(pace: Pace) -> reqwest::ClientBuilder {
-    reqwest::Client::builder().connect_timeout(pace.connects).read_timeout(SILENT)
+    reqwest::Client::builder()
+        .connect_timeout(pace.connects)
+        .read_timeout(SILENT)
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            match crate::live_services::check_download(attempt.url().as_str()) {
+                Ok(()) => reqwest::redirect::Policy::default().redirect(attempt),
+                Err(error) => attempt.error(error),
+            }
+        }))
 }
 
 /// The certificates this system trusts; none where it can't say.
@@ -399,10 +409,21 @@ mod tests {
         /// With these files, and "not found" for any other.
         Files(Vec<(&'static str, Vec<u8>)>),
         Status(u16),
+        Redirect(String),
         /// It takes the connection and says nothing.
         Nothing,
         /// The beginning of a file, and no more.
         Half,
+    }
+
+    #[tokio::test]
+    async fn a_local_feed_can_only_redirect_to_an_allowed_download() {
+        let (server, _) = stand_in(has(b"right"));
+        let (local, _) = stand_in(Answers::Redirect(format!("{server}/{FEED}")));
+        let client = builder(QUICK).build().unwrap();
+        assert_eq!(client.get(local).send().await.unwrap().text().await.unwrap(), "right");
+        let (blocked, _) = stand_in(Answers::Redirect(format!("{}/{FEED}", crate::updater::SECOND_RELEASES)));
+        assert!(client.get(blocked).send().await.unwrap_err().is_redirect());
     }
 
     /// One of the releases' addresses, stood in on this computer, and the paths it's asked for.
@@ -429,6 +450,7 @@ mod tests {
                 let answer = match &answers {
                     Answers::Files(files) => files.iter().find(|(name, _)| *name == path).map_or_else(|| with(404, b""), |(_, body)| with(200, body)),
                     Answers::Status(status) => with(*status, b""),
+                    Answers::Redirect(to) => format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
                     Answers::Nothing => {
                         noted.lock().unwrap().push(path);
                         held.push(stream);

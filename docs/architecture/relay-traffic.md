@@ -100,6 +100,46 @@ After a failed empty check the interval grows from five seconds to five
 minutes per computer. The stale unreachable case in `engine-delivery.test.mjs` counts these checks
 even when the owner returns without a visible announcement.
 
+### Account plans
+
+`account-traffic.test.mjs` runs debug residents with a local relay and a stand-in
+account service. The table counts outgoing encrypted frames once, including the
+17-byte relay header. Bytes include the whole heartbeat if it carried a plan hint.
+The holder checks the session revision on `/me`. Neither the plans nor the
+individual rentals are read on those twelve quiet checks.
+
+| Local measurement | Peer questions before → after | Bytes before → after | List reads | Rental reads |
+| --- | ---: | ---: | ---: | ---: |
+| Quiet with one sleeping sandbox | 12 → 0 | 8,420 → 527 | 25 → 0 | 7 → 0 |
+| Quiet with three live and two erased after restart | 14 → 0 | 11,243 → 530 | 22 → 0 | 35 → 0 |
+| Open Plans, subscriptions request | 1 → 1 | 702 → 718 | 1 → 1 | 0 → 0 |
+| Buy, including prices | 6 → 6 | 3,884 → 4,289 | 3 → 1 | 1 → 0 |
+| Sleep, three members | 3 → 3 | 2,214 → 2,788 | 6 → 1 | 2 → 0 |
+| Wake, three members | 3 → 3 | 2,218 → 2,796 | 8 → 1 | 4 → 0 |
+
+Opening Plans makes one fresh subscriptions request and one separate price
+request. The subscriptions request goes directly to the list because room for
+upgrades can change without changing the revision. Changing and then cancelling
+a plan while viewing Computers on all three computers after the quiet hour took
+8 peer requests and 6,459 bytes, including two members refreshing expired prices.
+The holder made two list reads. Waiting for deletion after export follows the
+ordinary five-minute session check.
+
+Quiet intervals last 66 seconds on both builds. The new debug session clock runs
+55 times faster, covering an hour. The original debug installer tried a full
+sweep every five seconds. These counts cover the observed intervals only.
+The holder confirmed two erasures once each and needed no individual reads at restart.
+In 21 seconds a beta 106 member still asked twice and received 907 bytes of
+answers. Beta 105 received 909 bytes. Neither caused a service list read. The
+betas do not label their outgoing account questions, so these are reply bytes only.
+
+The digest adds 30 JSON bytes per full heartbeat, 90 for three members. With
+compression the test heartbeat grew from 138 to 165 bytes, 81 extra across three
+members. The unchanged heartbeat stayed at 126 bytes through `line.still`.
+A change now costs
+a hint and a round trip per member. The member needs the rows for standby and
+routing work even when the app is closed. A sleeping member receives nothing.
+
 ### Measuring idle traffic
 
 In the project session pack test, with 2,500 new files and 1,001 commits,
@@ -390,6 +430,15 @@ times for all that: the removal, that it's done, and that both are gone. "A lost
 `protocol/conformance/handover-removed.test.mjs` and `handover-removed-earlier.test.mjs` hold these. A computer the relay doesn't know any more asks about ten times
 in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
 long as it ran.
+
+## New Bot
+
+Free text goes once in the chat. In the creation request it contributes only `firstWords`,
+a provisional name or an empty string when a name was supplied. The New Bot test
+`return_makes_a_bot_that_names_itself_opens_its_chat_and_starts_it` measures 33 JSON
+bytes for “Every Monday at 9” including the key and separator, down from 80 for the same
+message as a job. An empty name hint takes 16 bytes. The field is independent of list size
+or chat history. Job reminders never go over a peer link.
 
 ## A requested bot on another computer
 
@@ -1124,8 +1173,9 @@ revision adds 40 JSON bytes per grant attempt, independent of the list or histor
 (`a_lost_grant_reply_never_allows_the_replacement`, 5,001 items). No new messages
 or idle bytes. The signed list and its distribution are unchanged.
 
-When a person’s handoff leaves the last 50 events, the same Work Queue change
-adds 31 JSON bytes for `assigneeByUser`. A peer that needs the full field stamp
+A superseded handoff leaving the last 50 Work Queue events adds 0 bytes to
+either encoding. When the latest handoff leaves, the same change adds 31 JSON
+bytes for `assigneeByUser` if a person made it. A peer that needs the full field stamp
 gets 106 additional bytes including the stamp with a 13-digit time and 11-character
 writer. An agent's edit adds one more byte for the minus sign. The other
 three names are shorter. Each field travels only when it changes. No added message or idle traffic. The regression

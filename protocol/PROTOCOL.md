@@ -857,9 +857,15 @@ An ended plan stays listed while its data can be exported, with
 this box holds the account, else `exportNote`; `resubscribeLabel` only where the plan is on sale to the
 account (sales open and the plan available, as a grant makes it) and its subscription was cancelled;
 `billingLabel` instead where it's unpaid or paused (the billing action); `heading` (drawn under its name on
-its page, in red) only in its last days and not while an export runs. Listed past its window, the
-service is keeping it as its owner's main computer: its line, banner and heading say that and how to
-hand main back (no past day, nothing to export or buy). The panel's Files, file and
+its page, in red) only in its last days and not while an export runs. `banner.title` with `banner.words`
+under it is said over its conversations. `banner.page` is its computer's whole page: the `line` under its
+name, `title` and `words`, the `bots` asleep there as it last told of them, the one used last first (the first five of
+`botCount`, which `title` counts too; nothing is asked of it for them), its one strong `button` (`does`:
+`resubscribe` or `billing`; pressed only once `ready`), and `export`, or the `note` why there's none here. How
+an export goes is `sandbox.export`, drawn in that button's place. Listed past its window, the
+service is keeping it as its owner's main computer: its line, banner, heading and page say that and how to
+hand main back (no past day, nothing to export or buy). Among the account's subscriptions its `paid`
+says until when it's kept, with `ended`. The panel's Files, file and
 terminal tabs say a wake as the conversation does. A granted plan has `sandbox.grant`
 (on its subscription's sandbox too), and no Change or Cancel is drawn for it; nor for an ended one. Any other has
 `sandbox.planLine` (its plan, price and renewal), `notice` where something needs doing (with the
@@ -871,6 +877,10 @@ that isn't known: one at a time). A subscription's `sandboxes` lists every sandb
 cancelled by itself has `endsAt`. `cancel.only` says others go on: cancel it with
 `POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel`, else its subscription. A
 subscription's `changes` says which sizes it can change to now (none said: go by availability).
+A paid checkout with `askHeard: true` is the account's first purchase: a client may ask once how they
+heard about Kuvo and send `POST kuvo/account/holds/:id/heard {answer, words?}` (`assistant`, `search`,
+`x`, `youtube`, `github`, `friend` or `other`, only this one with `words`, up to 60 characters). The box
+answers 204 at once and sends it on by itself, for about 40 minutes while the service can't be reached.
 Settings › Kuvo Account draws a subscription's `paid` (the licence's) or its sandboxes' `paid` as it is: `words` (its
 cost and renewal, or what's wrong), `warning`, `billingLabel` where paying it needs doing (the billing
 action), and `cancel` (`label`, `title`, `message`). A cost or day the box doesn't know isn't said.
@@ -2565,7 +2575,10 @@ What a client must know that the routes don't say.
 - **A bot without a name** (`bots.make.unnamed`). `POST kuvo/bots` takes one with no `name`: a template's
   has the template's, any other is called after the start of its `job`, with a number where one of your
   bots is called that already, and is asked to name itself. An empty `name` is still refused (`400`).
-  Without `startJob`, a bot with a job is told nothing yet: send it its first message yourself.
+  An app sending the first chat message separately can pass `firstWords` in place of `job` for
+  free text. This gives a provisional name (empty if already named) and suppresses the greeting.
+  Older computers ignore it. The app sends the message once as usual.
+  Without `startJob`, a bot with a job is told nothing yet. Send it its first message yourself.
 - **Pinned** (`bots.pins`). `kuvo/bots` and its events say `pins`: the bots and group chats pinned on
   top of the sidebar, in `order`, by id, the same on every computer, and how many can be (`most`). Without it
   they couldn't be read: say that, not that nothing is pinned. An id a client doesn't know yet is of a

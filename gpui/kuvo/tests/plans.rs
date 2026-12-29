@@ -555,6 +555,51 @@ fn settings_account_never_says_you_pay_nothing_before_it_knows(cx: &mut TestAppC
     assert!(shown(cx, "account-licence"));
 }
 
+/// What one account pays for is never shown under another's email: while the new account's can't be
+/// read, that's said, with Try Again. Also where nobody was signed in here in between.
+#[gpui::test]
+fn another_accounts_plans_never_show_under_the_new_email(cx: &mut TestAppContext) {
+    const ALEX: Option<(&str, &str)> = Some(("acc_2", "alex@example.com"));
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let sam = || Cloud::signed_in(three(), Licence::Own);
+    stand_in.cloud(sam());
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+    cx.run_until_parked();
+    let read = |cx: &mut VisualTestContext, cloud| {
+        stand_in.cloud(cloud);
+        workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+        cx.run_until_parked();
+    };
+    let holds = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| {
+        let account = workspace.account().read(cx);
+        (account.email().map(str::to_owned), account.sandboxes().len(), account.licence.is_some())
+    });
+    // The sidebar's offer to someone with nothing rented.
+    let offered = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| {
+        kuvo::plans::promo::foot_offered(workspace.account().read(cx), &kuvo::areas::Reading::Ready(Vec::new()), false)
+    });
+    let sams = (Some("sam@example.com".to_owned()), 2, true);
+    let unread = (Some("alex@example.com".to_owned()), 0, false);
+    for between in [None, Some(Cloud { holder_away: true, ..Cloud::signed_out() })] {
+        read(cx, sam());
+        assert_eq!(holds(cx), sams);
+        assert!(shown(cx, "account-licence"));
+        if let Some(between) = between {
+            read(cx, between);
+        }
+        read(cx, Cloud { who: ALEX, refuse_billing: true, ..Cloud::signed_in(Vec::new(), Licence::None) });
+        assert_eq!(holds(cx), unread);
+        assert!(shown(cx, "account-paid-unread-retry"));
+        assert!(!shown(cx, "account-licence") && !shown(cx, "account-pays-nothing"));
+        assert!(!offered(cx), "Alex may have a sandbox already");
+        stand_in.cloud(Cloud { who: ALEX, ..Cloud::signed_in(Vec::new(), Licence::None) });
+        click(cx, "account-paid-unread-retry");
+        assert!(shown(cx, "account-pays-nothing") && !shown(cx, "account-paid-unread-retry"));
+        assert!(offered(cx));
+    }
+}
+
 /// A licence bought on its own is cancelled after asking, and then says until when it's active;
 /// Sign Out asks too, and signs the setup out.
 #[gpui::test]
@@ -806,7 +851,8 @@ fn overview_groups_a_failed_renewal_with_the_plan(cx: &mut TestAppContext) {
 
 /// A sandbox whose plan ended is that plan alone, from the moment it ends and whichever of its tabs
 /// was open: no tabs, no switch for work from elsewhere, nothing of a server's, its files said to be
-/// saved, then exported. Brought back, the tab picked before is there again.
+/// saved, then exported. Brought back, the tab picked before is there again. (Said here as a box
+/// from before the page says it: the same facts, in the words it has.)
 #[gpui::test]
 fn an_ended_sandboxs_page_is_its_plan_alone(cx: &mut TestAppContext) {
     // (One with a computer behind it: its tabs are that one's.)
@@ -838,7 +884,7 @@ fn an_ended_sandboxs_page_is_its_plan_alone(cx: &mut TestAppContext) {
             cx.run_until_parked();
             assert!(shown(cx, "sandbox-ended") && shown(cx, "computer-head-name"), "{tab}: {said}");
             assert!(!shown(cx, "settings-tab-overview") && !shown(cx, "settings-tab-advanced"), "{tab}: {said}");
-            assert_eq!((shown(cx, "sandbox-saving"), shown(cx, "sandbox-export"), shown(cx, "sandbox-resubscribe")), (saves, !saves, !saves), "{tab}: {said}");
+            assert_eq!((shown(cx, "sandbox-export-note"), shown(cx, "sandbox-export"), shown(cx, "sandbox-resubscribe")), (saves, !saves, !saves), "{tab}: {said}");
             assert!(!shown(cx, "computer-menu") && !shown(cx, "settings-away"), "{tab}: {said}");
             assert!(!shown(cx, "row-other-computers"), "{tab}: {said}");
         }
@@ -931,60 +977,221 @@ fn a_sandbox_on_standby_is_available_not_away(cx: &mut TestAppContext) {
     assert_eq!(page.read_with(cx, |page, _| page.shown_line()), Some("Standby · wakes automatically".into()));
 }
 
-/// Ended, its row says its days to export, and its page has the one banner with Export Data and
-/// Resubscribe, and nothing to cancel or change.
-#[gpui::test]
-fn an_ended_plan_lists_its_days_and_offers_its_export(cx: &mut TestAppContext) {
+/// The page of the sandbox whose plan ended, in one of its states.
+fn ended_page<'a>(state: &str, cx: &'a mut TestAppContext) -> (StandIn, Entity<Workspace>, Entity<ComputersView>, &'a mut VisualTestContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let ended = serde_json::json!({ "line": { "words": "Ended · 12 days to export", "tone": "quiet" },
-        "banner": { "title": "Plan ended — Sandbox deletes on 18 December 2026 (12 days left)", "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
-    let row = serde_json::json!({ "reach": "away", "title": "Ended · 12 days to export", "atWork": [], "working": 0 });
-    stand_in.cloud(Cloud::signed_in(sandbox_saying(ended, row, "ended"), Licence::Included));
+    stand_in.cloud(kuvo::stand_in::ended::cloud(state));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    to_settings(cx);
+    click(cx, "settings-computer-key_sb_Sandbox");
+    (stand_in, workspace, page, cx)
+}
+
+/// What the page has besides its words, in each state: its buttons (and only those), and the faces
+/// or, where no bot of it is known, its own mark. Opening it asks the sandbox nothing.
+#[gpui::test]
+fn an_ended_sandboxs_page_has_its_one_strong_button_and_its_export_in_every_state(cx: &mut TestAppContext) {
+    const PARTS: &[&str] = &["sandbox-resubscribe", "sandbox-billing", "sandbox-export", "sandbox-export-words", "sandbox-export-cancel", "sandbox-export-reveal", "sandbox-export-retry", "sandbox-export-note", "sandbox-export-problem"];
+    let expected: &[(&str, &[&str])] = &[
+        ("bots", &["sandbox-resubscribe", "sandbox-export"]),
+        ("last-day", &["sandbox-resubscribe", "sandbox-export"]),
+        ("no-bots", &["sandbox-resubscribe", "sandbox-export"]),
+        ("one-bot", &["sandbox-resubscribe", "sandbox-export"]),
+        ("many-bots", &["sandbox-resubscribe", "sandbox-export"]),
+        ("yearly", &["sandbox-resubscribe", "sandbox-export"]),
+        ("given", &["sandbox-resubscribe", "sandbox-export"]),
+        ("saving", &["sandbox-resubscribe", "sandbox-export"]),
+        ("unknown", &["sandbox-resubscribe", "sandbox-export"]),
+        ("exporting", &["sandbox-resubscribe", "sandbox-export-words", "sandbox-export-cancel"]),
+        ("verifying", &["sandbox-resubscribe", "sandbox-export-words", "sandbox-export-cancel"]),
+        ("saved", &["sandbox-resubscribe", "sandbox-export-words", "sandbox-export-reveal"]),
+        ("failed", &["sandbox-resubscribe", "sandbox-export-words", "sandbox-export-retry"]),
+        ("payment", &["sandbox-billing", "sandbox-export"]),
+        ("stuck", &["sandbox-export"]),
+        ("elsewhere", &["sandbox-resubscribe", "sandbox-export-note"]),
+        ("main", &[]),
+        ("before", &["sandbox-resubscribe", "sandbox-export"]),
+    ];
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(kuvo::stand_in::ended::cloud("bots"));
     let (_, page, cx) = open(cx, stand_in.clone());
     to_settings(cx);
     click(cx, "settings-computer-key_sb_Sandbox");
-    assert!(shown(cx, "sandbox-ended") && shown(cx, "sandbox-export") && shown(cx, "sandbox-resubscribe"));
-    assert!(!shown(cx, "computer-head-line"), "its banner says it ended: the header doesn't again");
-    assert!(!shown(cx, "sandbox-change-plan") && !shown(cx, "computer-menu"), "an ended plan has nothing to change or cancel");
-    // Resubscribe brings that same sandbox back: checkout for it on its own plan, at once.
-    click(cx, "sandbox-resubscribe");
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
-    assert_eq!(sheet(&page, cx), Some("paying"));
-    let now = stand_in.cloud_now().unwrap();
-    assert_eq!((now.holds, now.resubscribed), (vec!["pro".to_owned()], vec!["sb_Sandbox".to_owned()]));
+    for (state, parts) in expected {
+        stand_in.cloud(kuvo::stand_in::ended::cloud(state));
+        page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+        cx.run_until_parked();
+        assert_eq!(PARTS.iter().copied().filter(|part| shown(cx, part)).collect::<Vec<_>>(), *parts, "{state}");
+        assert!(shown(cx, "sandbox-ended-title") && !shown(cx, "sandbox-plan") && !shown(cx, "sandbox-change-plan") && !shown(cx, "computer-menu"), "{state}: that page alone");
+        let bots = match *state { "no-bots" | "main" | "before" => 0, "one-bot" => 1, _ => 4 };
+        assert_eq!((faces(cx), shown(cx, "sandbox-asleep-mark")), (bots, bots == 0), "{state}");
+        assert_eq!(page.read_with(cx, |page, _| page.shown_line_urgent()), matches!(*state, "last-day" | "main"), "{state}: red in its last day only, or while it's still the main computer");
+        // Its row in the list: how it stands, then its dot, with room left for its name.
+        let (row, standing, dot) = (bounds(cx, "settings-computer-key_sb_Sandbox").unwrap(), bounds(cx, "settings-computer-key_sb_Sandbox-standing").unwrap(), bounds(cx, "settings-computer-key_sb_Sandbox-dot").unwrap());
+        assert!(dot.right() <= row.right() && standing.right() <= dot.left(), "{state}: {standing:?} {dot:?} in {row:?}");
+        assert!(standing.left() - row.left() >= px(60.), "{state}: its name is there: {standing:?} in {row:?}");
+    }
+    assert!(stand_in.seen_at("POST", "kuvo/computers/key_sb_Sandbox/connect").is_empty(), "never woken");
 }
 
-/// The banner over a conversation on an ended sandbox: its Resubscribe brings that same sandbox
-/// back, as its page's does, not only Plans.
+/// How many faces the page shows.
+fn faces(cx: &mut VisualTestContext) -> usize {
+    (0..100).filter(|at| shown(cx, &format!("sandbox-asleep-bot_{at}"))).count()
+}
+
+/// However many bots sleep there, one row of the same height: as many faces as fit, then how many
+/// more, and the title counts to the same number. Fewer in the narrowest window.
 #[gpui::test]
-fn resubscribe_over_a_conversation_brings_back_its_sandbox(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let ended = serde_json::json!({ "line": { "words": "Ended · 12 days to export", "tone": "quiet" },
-        "banner": { "title": "Plan ended — Sandbox deletes on 18 December 2026 (12 days left)", "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
-    let row = serde_json::json!({ "reach": "away", "title": "Ended · 12 days to export", "atWork": [], "working": 0 });
-    stand_in.cloud(Cloud::signed_in(sandbox_saying(ended, row, "ended"), Licence::Included));
-    let (workspace, page, cx) = open(cx, stand_in.clone());
-    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_recipes", window, cx));
+fn an_ended_sandboxs_page_keeps_one_row_for_any_number_of_bots(cx: &mut TestAppContext) {
+    let (stand_in, _, page, cx) = ended_page("one-bot", cx);
+    let (row, resubscribe) = (bounds(cx, "sandbox-asleep-bot_0").unwrap(), bounds(cx, "sandbox-resubscribe").unwrap());
+    let title = |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.ended_words().unwrap().0);
+    let more = |cx: &mut VisualTestContext| (1..100).find(|more| shown(cx, &format!("sandbox-asleep-more-{more}")));
+    for (state, wide, narrow, words) in [
+        ("two-bots", (2, None), (2, None), "Juno and Wren are asleep"),
+        ("three-bots", (3, None), (3, None), "Juno, Wren and Scout are asleep"),
+        ("bots", (4, None), (4, None), "Juno, Wren, Scout and Otto are asleep"),
+        ("five-bots", (5, None), (3, Some(2)), "Juno, Wren, Scout and 2 more are asleep"),
+        ("six-bots", (4, Some(2)), (3, Some(3)), "Juno, Wren, Scout and 3 more are asleep"),
+        ("hundred", (4, Some(96)), (3, Some(97)), "Juno, Wren, Scout and 97 more are asleep"),
+    ] {
+        stand_in.cloud(kuvo::stand_in::ended::cloud(state));
+        page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+        cx.run_until_parked();
+        assert_eq!(((faces(cx), more(cx)), title(cx)), (wide, words.to_owned()), "{state}");
+        assert_eq!(bounds(cx, "sandbox-asleep-bot_0").unwrap().top(), row.top(), "{state}");
+        assert_eq!(bounds(cx, "sandbox-resubscribe").unwrap(), resubscribe, "{state}: nothing under the row moves");
+        cx.simulate_resize(size(px(720.), px(1400.)));
+        cx.run_until_parked();
+        assert_eq!((faces(cx), more(cx)), narrow, "{state}, in the narrowest window");
+        cx.simulate_resize(size(px(1280.), px(1400.)));
+        cx.run_until_parked();
+    }
+}
+
+/// Names as people give them: a long one is cut under its face, the title keeps to two lines with
+/// its count, one whose look can't be read has a face all the same, and a namesake its own.
+#[gpui::test]
+fn any_name_keeps_its_place_on_an_ended_sandboxs_page(cx: &mut TestAppContext) {
+    let (stand_in, _, page, cx) = ended_page("bots", cx);
+    for (text, width) in [(kuvo_ui::TextSize::Default, 1280.), (kuvo_ui::TextSize::Default, 720.), (kuvo_ui::TextSize::Larger, 720.)] {
+        cx.update(|_, cx| kuvo_ui::TextSize::set(text, cx));
+        cx.simulate_resize(size(px(width), px(1400.)));
+        for state in ["long-names", "other-names", "same-names", "no-look", "long-sandbox"] {
+            stand_in.cloud(kuvo::stand_in::ended::cloud(state));
+            page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+            cx.run_until_parked();
+            let whole = bounds(cx, "sandbox-ended").unwrap();
+            let lines = bounds(cx, "sandbox-ended-title").unwrap().size.height - kuvo_ui::theme::space::S8;
+            assert!(lines <= kuvo_ui::TypeSize::Title.line_height() * 2. + px(1.), "{state} at {width}: {lines:?}");
+            let mut last = whole.left();
+            for at in 0..faces(cx) {
+                let (face, name) = (bounds(cx, &format!("sandbox-asleep-bot_{at}")).unwrap(), bounds(cx, &format!("sandbox-asleep-bot_{at}-name")).unwrap());
+                assert!(face.left() >= last && face.right() <= whole.right(), "{state} at {width}: {at} in its own place");
+                assert!(name.left() >= face.left() && name.right() <= face.right(), "{state} at {width}: {at}'s name under its face");
+                last = face.right();
+            }
+            for part in ["sandbox-ended-words", "sandbox-resubscribe", "sandbox-export"] {
+                let part = bounds(cx, part).unwrap();
+                assert!(part.left() >= whole.left() && part.right() <= whole.right(), "{state} at {width}: {part:?} in {whole:?}");
+            }
+        }
+        assert_eq!(page.read_with(cx, |page, _| page.ended_words().unwrap().0.contains("is asleep")), true);
+    }
+    stand_in.cloud(kuvo::stand_in::ended::cloud("same-names"));
+    page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
     cx.run_until_parked();
-    // (Its conversation is on the sandbox, away.)
-    workspace.update(cx, |workspace, cx| {
-        let view = workspace.conversation().expect("the conversation").clone();
-        let client = view.read(cx).client().clone();
-        let mut conversation = kuvo::conversation::read_now(&client, "ses_recipes").expect("the conversation");
-        conversation.running = false;
-        conversation.away = Some(kuvo_box::messages::Away {
-            computer: kuvo_box::messages::AwayComputer { id: "key_sb_Sandbox".into(), name: "Sandbox".into() },
-            last_seen: None,
-            updating: false,
-            back_at: None,
-            standby: false,
-        });
-        view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
-    });
+    assert_eq!(faces(cx), 3);
+}
+
+/// In the smallest window the app has, Resubscribe is there without scrolling; with the largest
+/// text everything is still reached by scrolling.
+#[gpui::test]
+fn resubscribe_shows_without_scrolling_in_the_smallest_window(cx: &mut TestAppContext) {
+    let (stand_in, _, page, cx) = ended_page("bots", cx);
+    cx.simulate_resize(size(px(720.), px(480.)));
+    for state in ["bots", "hundred", "long-names", "no-bots", "last-day"] {
+        stand_in.cloud(kuvo::stand_in::ended::cloud(state));
+        page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+        cx.run_until_parked();
+        let button = bounds(cx, "sandbox-resubscribe").unwrap_or_else(|| panic!("{state}: Resubscribe isn't drawn"));
+        assert!(button.bottom() <= px(480.), "{state}: {button:?}");
+    }
+    cx.update(|_, cx| kuvo_ui::TextSize::set(kuvo_ui::TextSize::Larger, cx));
     cx.run_until_parked();
-    click(cx, "conversation-sandbox-resubscribe");
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
-    assert_eq!(sheet(&page, cx), Some("paying"));
+    let at = bounds(cx, "sandbox-ended").unwrap().center().x;
+    cx.simulate_event(gpui::ScrollWheelEvent { position: gpui::point(at, px(300.)), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-2000.))), ..Default::default() });
+    cx.run_until_parked();
+    assert!(bounds(cx, "sandbox-export").unwrap().bottom() <= px(480.), "the last of it is reached");
+}
+
+/// Two whose plans ended at once: each page has its own bots only.
+#[gpui::test]
+fn two_ended_sandboxes_each_show_their_own_bots(cx: &mut TestAppContext) {
+    let (_, _, page, cx) = ended_page("two-sandboxes", cx);
+    let title = |cx: &mut VisualTestContext| page.read_with(cx, |page, _| page.ended_words().unwrap().0);
+    assert_eq!((faces(cx), title(cx)), (4, "Juno, Wren, Scout and Otto are asleep".into()));
+    click(cx, "settings-computer-key_sb_Sandbox 2");
+    assert_eq!((faces(cx), title(cx)), (1, "Juno is asleep".into()));
+}
+
+/// An export says how it goes where Export Data was: nothing above it moves, whatever it says.
+#[gpui::test]
+fn an_export_goes_on_in_its_buttons_place(cx: &mut TestAppContext) {
+    let (stand_in, _, page, cx) = ended_page("bots", cx);
+    let above = |cx: &mut VisualTestContext| ["sandbox-ended-title", "sandbox-ended-words", "sandbox-resubscribe"].map(|part| bounds(cx, part).unwrap());
+    let (before, button) = (above(cx), bounds(cx, "sandbox-export").unwrap());
+    assert_eq!(page.read_with(cx, |page, _| page.shown_line()), Some("Plan ended · 3 days left".into()));
+    for state in ["exporting", "verifying", "saved", "failed"] {
+        stand_in.cloud(kuvo::stand_in::ended::cloud(state));
+        page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+        cx.run_until_parked();
+        assert_eq!(above(cx), before, "{state}: nothing moves");
+        let said = bounds(cx, "sandbox-export-words").unwrap();
+        assert!((said.center().y - button.center().y).abs() < px(2.), "{state}: in the button's place, not under it");
+        assert_eq!(page.read_with(cx, |page, _| page.shown_line()), Some("Plan ended · 3 days left".into()), "{state}: its days stay said");
+    }
+}
+
+/// In a narrow window everything stays inside the page, many bots in their one row.
+#[gpui::test]
+fn an_ended_sandboxs_page_fits_a_narrow_window(cx: &mut TestAppContext) {
+    let (stand_in, _, page, cx) = ended_page("bots", cx);
+    cx.simulate_resize(size(px(720.), px(720.)));
+    cx.run_until_parked();
+    for (state, last) in [("bots", "bot_3"), ("many-bots", "more-17"), ("exporting", "bot_3"), ("failed", "bot_3")] {
+        stand_in.cloud(kuvo::stand_in::ended::cloud(state));
+        page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+        cx.run_until_parked();
+        let whole = bounds(cx, "sandbox-ended").unwrap();
+        let (first, last) = (bounds(cx, "sandbox-asleep-bot_0").unwrap(), bounds(cx, &format!("sandbox-asleep-{last}")).unwrap());
+        assert_eq!(first.top(), last.top(), "{state}: one row");
+        assert!(first.left() >= whole.left() && last.right() <= whole.right(), "{state}: {first:?} {last:?} in {whole:?}");
+        for part in ["sandbox-ended-words", "sandbox-resubscribe", "sandbox-export", "sandbox-export-words", "sandbox-export-cancel", "sandbox-export-retry"] {
+            if let Some(part) = bounds(cx, part) {
+                assert!(part.left() >= whole.left() && part.right() <= whole.right(), "{state}: {part:?} in {whole:?}");
+            }
+        }
+    }
+}
+
+/// Resubscribe brings that same sandbox back: checkout for it on its own plan, at once. One whose
+/// files are still being saved, or not known to come back yet, waits.
+#[gpui::test]
+fn resubscribe_on_an_ended_sandboxs_page_brings_it_back(cx: &mut TestAppContext) {
+    let (stand_in, _, page, cx) = ended_page("saving", cx);
+    for waits in ["saving", "unknown"] {
+        stand_in.cloud(kuvo::stand_in::ended::cloud(waits));
+        page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+        cx.run_until_parked();
+        click(cx, "sandbox-resubscribe");
+        assert!(stand_in.cloud_now().unwrap().holds.is_empty(), "{waits}: not yet");
+    }
+    stand_in.cloud(kuvo::stand_in::ended::cloud("bots"));
+    page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+    cx.run_until_parked();
+    click(cx, "sandbox-resubscribe");
+    assert_eq!((page_shown(&page, cx), sheet(&page, cx)), (Shown::Plans(None), Some("paying")));
     let now = stand_in.cloud_now().unwrap();
     assert_eq!((now.holds, now.resubscribed), (vec!["pro".to_owned()], vec!["sb_Sandbox".to_owned()]));
 }
@@ -993,34 +1200,89 @@ fn resubscribe_over_a_conversation_brings_back_its_sandbox(cx: &mut TestAppConte
 /// brings back only a cancelled plan, and paying the unpaid one brings this one back.
 #[gpui::test]
 fn an_ended_plan_with_a_payment_issue_offers_to_update_payment(cx: &mut TestAppContext) {
-    let stand_in = StandIn::at(Replies::Never, NOW);
-    let ended = serde_json::json!({ "line": { "words": "Ended · 12 days to export", "tone": "quiet" },
-        "banner": { "title": "Plan ended — Sandbox deletes on 18 December 2026 (12 days left)", "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "billingLabel": "Update Payment" } });
-    let row = serde_json::json!({ "reach": "away", "title": "Ended · 12 days to export", "atWork": [], "working": 0 });
-    stand_in.cloud(Cloud::signed_in(sandbox_saying(ended, row, "ended"), Licence::Included));
-    let (_, page, cx) = open(cx, stand_in.clone());
-    to_settings(cx);
-    click(cx, "settings-computer-key_sb_Sandbox");
-    assert!(shown(cx, "sandbox-export") && shown(cx, "sandbox-billing"));
-    assert!(!shown(cx, "sandbox-resubscribe"), "only a cancelled plan can be brought back");
+    let (stand_in, _, page, cx) = ended_page("payment", cx);
     click(cx, "sandbox-billing");
-    assert_ne!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None), "billing opens in the browser, not Plans");
+    assert_ne!(page_shown(&page, cx), Shown::Plans(None), "billing opens in the browser, not Plans");
+    assert_eq!(stand_in.seen_at("POST", "kuvo/account/billing/portal").len(), 1);
     assert!(stand_in.cloud_now().unwrap().holds.is_empty(), "nothing is bought");
 }
 
-/// In its last days the header says when it deletes, in red, as its row does.
+/// Kuvo Account says of an ended sandbox until when it's kept, never that it renews, one that was
+/// given too.
 #[gpui::test]
-fn an_ended_plan_in_its_last_days_says_so_in_red(cx: &mut TestAppContext) {
+fn kuvo_account_says_until_when_an_ended_sandbox_is_kept(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let ended = serde_json::json!({ "line": { "words": "Deletes in 2 days", "tone": "urgent" },
-        "banner": { "title": "Plan ended — Sandbox deletes on 8 December 2026 (2 days left)", "deletesAt": "2026-12-08T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-06.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe", "heading": "Deletes in 2 days" } });
-    let row = serde_json::json!({ "reach": "away", "title": "Deletes in 2 days", "atWork": [], "working": 0 });
-    stand_in.cloud(Cloud::signed_in(sandbox_saying(ended, row, "ended"), Licence::Included));
-    let (_, page, cx) = open(cx, stand_in);
-    to_settings(cx);
-    click(cx, "settings-computer-key_sb_Sandbox");
-    assert_eq!(page.read_with(cx, |page, _| page.shown_line()), Some("Deletes in 2 days".into()));
-    assert!(page.read_with(cx, |page, _| page.shown_line_urgent()), "red, as its row says it");
+    stand_in.cloud(kuvo::stand_in::ended::cloud("bots"));
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+    cx.run_until_parked();
+    for (state, words) in [("bots", "Ended. Kept until 17 November 2026."), ("given", "Ended. Kept until 17 November 2026."), ("saving", "Ended. Its files are being saved.")] {
+        stand_in.cloud(kuvo::stand_in::ended::cloud(state));
+        let account = workspace.read_with(cx, |workspace, _| workspace.account().clone());
+        account.update(cx, |account, cx| account.refresh(cx));
+        cx.run_until_parked();
+        let said = account.read_with(cx, |account, _| account.ended_sandboxes().map(|sandbox| sandbox.paid.as_ref().unwrap().words.clone()).collect::<Vec<_>>());
+        assert_eq!(said, [words], "{state}");
+        assert!(shown(cx, "account-sandbox-sb_Sandbox"), "{state}: its row is there");
+    }
+}
+
+/// Over a conversation on an ended sandbox: the strong button brings that same sandbox back as its
+/// page's does (or opens its billing, where its last payment is due), with Export Data beside it.
+#[gpui::test]
+fn the_bar_over_a_conversation_brings_back_its_sandbox(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(kuvo::stand_in::ended::cloud("payment"));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    let over = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_recipes", window, cx));
+        cx.run_until_parked();
+        workspace.update(cx, |workspace, cx| {
+            let view = workspace.conversation().expect("the conversation").clone();
+            let conversation = kuvo::stand_in::ended::conversation(view.read(cx).client(), "ses_recipes");
+            view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+        });
+        cx.run_until_parked();
+    };
+    over(cx);
+    assert!(shown(cx, "conversation-sandbox-export") && !shown(cx, "conversation-sandbox-resubscribe"));
+    click(cx, "conversation-sandbox-billing");
+    assert_eq!(page_shown(&page, cx), Shown::Computer("key_sb_Sandbox".into()));
+    assert_eq!(stand_in.seen_at("POST", "kuvo/account/billing/portal").len(), 1, "its billing opens");
+    stand_in.cloud(kuvo::stand_in::ended::cloud("bots"));
+    page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+    cx.run_until_parked();
+    over(cx);
+    assert!(shown(cx, "conversation-sandbox-export") && !shown(cx, "conversation-sandbox-billing"));
+    click(cx, "conversation-sandbox-resubscribe");
+    assert_eq!((page_shown(&page, cx), sheet(&page, cx)), (Shown::Plans(None), Some("paying")));
+    let now = stand_in.cloud_now().unwrap();
+    assert_eq!((now.holds, now.resubscribed), (vec!["pro".to_owned()], vec!["sb_Sandbox".to_owned()]));
+    assert!(stand_in.seen_at("POST", "kuvo/computers/key_sb_Sandbox/connect").is_empty(), "never woken");
+}
+
+/// In a narrow window the bar's words keep a readable width, and its buttons go under them.
+#[gpui::test]
+fn the_bar_over_a_conversation_fits_a_narrow_window(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(kuvo::stand_in::ended::cloud("bots"));
+    let (workspace, _, cx) = open(cx, stand_in);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_session_now("ses_recipes", window, cx));
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        let view = workspace.conversation().expect("the conversation").clone();
+        let conversation = kuvo::stand_in::ended::conversation(view.read(cx).client(), "ses_recipes");
+        view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+    });
+    cx.run_until_parked();
+    let icon = |cx: &mut VisualTestContext| bounds(cx, "conversation-sandbox-ended-icon").unwrap();
+    let button = |cx: &mut VisualTestContext| bounds(cx, "conversation-sandbox-resubscribe").unwrap();
+    assert!((button(cx).center().y - icon(cx).center().y).abs() < px(4.), "beside the words where there's room");
+    cx.simulate_resize(size(px(720.), px(720.)));
+    cx.run_until_parked();
+    let bar = bounds(cx, "conversation-sandbox-ended").unwrap();
+    assert!(button(cx).top() > icon(cx).bottom() + px(16.), "under them where there isn't");
+    assert!(button(cx).right() <= bar.right() && bounds(cx, "conversation-sandbox-export").unwrap().left() >= bar.left());
 }
 
 /// A conversation on a sandbox opened while it's on standby: its last copy at once, its box's
@@ -1963,4 +2225,190 @@ fn a_checkout_asked_about_too_often_is_asked_again(cx: &mut TestAppContext) {
     });
     check_payment(&page, cx);
     assert!(shown(cx, "plans-paying-Payment received"));
+}
+
+// MARK: How they heard about Kuvo
+
+/// Half a second at a time, as the card counts its own.
+fn goes_on(cx: &mut VisualTestContext, seconds: f32) {
+    for _ in 0..(seconds * 2.) as usize {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+    }
+}
+
+/// Paid for a sandbox (or the licence) in a window that's in front, and what was bought is on screen.
+fn just_bought<'a>(cx: &'a mut TestAppContext, first: bool, licence: bool) -> (StandIn, Entity<Workspace>, Entity<ComputersView>, &'a mut VisualTestContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { ask_heard: first, ..Cloud::signed_in(Vec::new(), Licence::None) });
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    show(&workspace, "plans", cx);
+    click(cx, if licence { "plans-licence-get" } else { "plans-buy-pro" });
+    stand_in.checkout_becomes("paid");
+    if licence {
+        spot(&stand_in, |cloud| cloud.licence = Licence::Own);
+    }
+    check_payment(&page, cx);
+    assert!(!shown(cx, "heard-note"));
+    pass(cx, 1);
+    if !licence {
+        goes_on(cx, 5.);
+        assert!(!shown(cx, "heard-note"), "never while the payment is still on screen");
+        come(&stand_in, &page, &["Sandbox"], cx);
+        assert_eq!(page_shown(&page, cx), Shown::Computer("sandbox:sb_Sandbox".into()));
+    }
+    (stand_in, workspace, page, cx)
+}
+
+fn heard(stand_in: &StandIn) -> Vec<(String, serde_json::Value)> {
+    stand_in.cloud_now().unwrap().heard
+}
+
+fn settings_place(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).selected().map(str::to_owned)))
+}
+
+/// Asked once the new sandbox's page is up, never sooner. One press answers, it says thanks, and goes.
+#[gpui::test]
+fn a_first_purchase_asks_how_they_heard_once_its_page_is_up(cx: &mut TestAppContext) {
+    let (stand_in, _, _, cx) = just_bought(cx, true, false);
+    goes_on(cx, 1.5);
+    assert!(!shown(cx, "heard-note"));
+    goes_on(cx, 0.5);
+    assert!(shown(cx, "heard-note"));
+    let before = bounds(cx, "heard-note").unwrap();
+    click(cx, "heard-youtube");
+    assert_eq!(heard(&stand_in), [("hold_1".to_owned(), serde_json::json!({ "answer": "youtube" }))]);
+    assert!(shown(cx, "heard-thanks"));
+    assert_eq!(bounds(cx, "heard-note"), Some(before), "it stays where and as large as it was");
+    click(cx, "heard-github");
+    assert_eq!(heard(&stand_in).len(), 1, "answered once");
+    goes_on(cx, 3.);
+    assert!(!shown(cx, "heard-note"));
+    goes_on(cx, 5.);
+    assert!(!shown(cx, "heard-note"));
+}
+
+/// The licence shows in Kuvo Account, which opens, and that's where it's asked.
+#[gpui::test]
+fn a_licence_bought_opens_kuvo_account_and_asks_there(cx: &mut TestAppContext) {
+    let (stand_in, workspace, _, cx) = just_bought(cx, true, true);
+    assert_eq!(settings_place(&workspace, cx).as_deref(), Some("yours/account"));
+    assert!(shown(cx, "account-licence"));
+    goes_on(cx, 2.);
+    click(cx, "heard-friend");
+    assert_eq!(heard(&stand_in), [("lic_1".to_owned(), serde_json::json!({ "answer": "friend" }))]);
+}
+
+/// Bought by someone who had bought before: the licence's page opens all the same, and nothing's asked.
+#[gpui::test]
+fn a_later_purchase_asks_nothing(cx: &mut TestAppContext) {
+    let (stand_in, workspace, _, cx) = just_bought(cx, false, true);
+    assert_eq!(settings_place(&workspace, cx).as_deref(), Some("yours/account"));
+    goes_on(cx, 10.);
+    assert!(!shown(cx, "heard-note") && heard(&stand_in).is_empty());
+}
+
+/// Their own words: a field in the same place, up to 60 characters. Escape takes it back.
+#[gpui::test]
+fn somewhere_else_is_said_in_their_own_words(cx: &mut TestAppContext) {
+    let (stand_in, _, _, cx) = just_bought(cx, true, false);
+    goes_on(cx, 2.);
+    let before = bounds(cx, "heard-note").unwrap();
+    click(cx, "heard-other");
+    assert_eq!(bounds(cx, "heard-note"), Some(before), "nothing moves as the field opens");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shown(cx, "heard-other") && !shown(cx, "heard-send") && heard(&stand_in).is_empty());
+    click(cx, "heard-other");
+    cx.simulate_input(&format!("The Changelog podcast {}", "a".repeat(60)));
+    goes_on(cx, 90.);
+    assert!(shown(cx, "heard-send"), "it waits while someone types");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let words = format!("The Changelog podcast {}", "a".repeat(38));
+    assert_eq!(heard(&stand_in), [("hold_1".to_owned(), serde_json::json!({ "answer": "other", "words": words }))]);
+    let (card, chip) = (bounds(cx, "heard-note").unwrap(), bounds(cx, "heard-other").unwrap());
+    assert!(chip.right() <= card.right() && card.size == before.size, "sixty characters stay inside the card");
+    goes_on(cx, 3.);
+    assert!(!shown(cx, "heard-note"));
+}
+
+/// Opened and left: only that it was somewhere else counts, never the words that weren't sent.
+#[gpui::test]
+fn words_that_were_never_sent_arent(cx: &mut TestAppContext) {
+    let (stand_in, workspace, _, cx) = just_bought(cx, true, false);
+    goes_on(cx, 2.);
+    click(cx, "heard-other");
+    cx.simulate_input("my employer");
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/general", window, cx));
+    goes_on(cx, 0.5);
+    assert!(!shown(cx, "heard-note"));
+    assert_eq!(heard(&stand_in), [("hold_1".to_owned(), serde_json::json!({ "answer": "other" }))]);
+}
+
+/// Closed, left alone for a minute, or left behind on another page: it goes, and nothing is sent.
+#[gpui::test]
+fn whoever_doesnt_answer_is_left_alone(cx: &mut TestAppContext) {
+    for way in ["close", "minute", "page"] {
+        let (stand_in, workspace, _, cx) = just_bought(cx, true, false);
+        goes_on(cx, 2.);
+        assert!(shown(cx, "heard-note"));
+        match way {
+            "close" => click(cx, "heard-close"),
+            "minute" => {
+                // (Behind another window, or pointed at, its time stands still.)
+                cx.deactivate_window();
+                goes_on(cx, 90.);
+                cx.update(|window, _| window.activate_window());
+                cx.run_until_parked();
+                let at = bounds(cx, "heard-note").unwrap().center();
+                cx.simulate_mouse_move(at, None, Modifiers::default());
+                goes_on(cx, 90.);
+                assert!(shown(cx, "heard-note"));
+                cx.simulate_mouse_move(gpui::point(px(5.), px(5.)), None, Modifiers::default());
+                goes_on(cx, 59.);
+                assert!(shown(cx, "heard-note"));
+                goes_on(cx, 1.);
+            }
+            _ => {
+                workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/general", window, cx));
+                cx.run_until_parked();
+                assert!(!shown(cx, "heard-note"), "at once");
+                goes_on(cx, 0.5);
+            }
+        }
+        assert!(!shown(cx, "heard-note"), "{way}");
+        show(&workspace, "computer:sandbox:sb_Sandbox", cx);
+        goes_on(cx, 5.);
+        assert!(!shown(cx, "heard-note") && heard(&stand_in).is_empty(), "{way}");
+    }
+}
+
+/// Elsewhere before it was bought, or a sandbox that couldn't be made: nothing's asked.
+#[gpui::test]
+fn nothing_is_asked_where_the_purchase_isnt_on_screen(cx: &mut TestAppContext) {
+    {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.cloud(Cloud { ask_heard: true, ..Cloud::signed_in(Vec::new(), Licence::None) });
+        let (workspace, page, cx) = open(cx, stand_in.clone());
+        cx.update(|window, _| window.activate_window());
+        show(&workspace, "plans", cx);
+        click(cx, "plans-licence-get");
+        stand_in.checkout_becomes("paid");
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/general", window, cx));
+        cx.run_until_parked();
+        check_payment(&page, cx);
+        goes_on(cx, 6.);
+        assert_eq!(settings_place(&workspace, cx).as_deref(), Some("yours/general"), "nobody is pulled away");
+        assert!(!shown(cx, "heard-note"));
+    }
+    let (stand_in, _, page, cx) = just_bought(cx, true, false);
+    goes_on(cx, 2.);
+    assert!(shown(cx, "heard-note"));
+    spot(&stand_in, |cloud| cloud.sandboxes = vec![Sandbox::new("Sandbox", "pro", "monthly", "failed", "2027-01-14T00:00:00.000Z")]);
+    come(&stand_in, &page, &[], cx);
+    goes_on(cx, 0.5);
+    assert!(!shown(cx, "heard-note") && heard(&stand_in).is_empty());
 }

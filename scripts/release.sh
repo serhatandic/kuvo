@@ -422,7 +422,8 @@ check_media() {
 check_dmg() {
     local dmg=$1 mount app bad=0
     mount=$(mktemp -d "$R/tmp/dmg.XXXXXXXX")
-    hdiutil attach -nobrowse -readonly -owners on -mountpoint "$mount" "$dmg" >/dev/null || { say "The disk image doesn't open." >&2; return 1; }
+    python3 -I scripts/disk-image-in-time.py 180 "$dmg" hdiutil attach -nobrowse -readonly -owners on -mountpoint "$mount" "$dmg" >/dev/null ||
+        { say "The disk image doesn't open." >&2; return 1; }
     python3 scripts/release-modes.py "$mount" || bad=1
     app="$mount/Kuvo.app"
     [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" == "$VERSION" ]] || { say "The Mac app isn't $VERSION." >&2; bad=1; }
@@ -441,7 +442,7 @@ check_dmg() {
         xcrun stapler validate "$dmg" >/dev/null || { say "The disk image's notarization isn't stapled." >&2; bad=1; }
         spctl --assess --type open --context context:primary-signature "$dmg" 2>/dev/null || { say "Gatekeeper doesn't take the disk image." >&2; bad=1; }
     fi
-    hdiutil detach "$mount" >/dev/null || true
+    python3 -I scripts/disk-image-in-time.py 60 "$dmg" hdiutil detach "$mount" >/dev/null || true
     rmdir "$mount" 2>/dev/null || true
     return "$bad"
 }

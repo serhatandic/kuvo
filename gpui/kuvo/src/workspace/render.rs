@@ -245,6 +245,7 @@ impl Render for Workspace {
         // (What was just done to a row is said over the page where the column has no room for it.)
         let toast = (compact || column.is_none() || self.settings_in_column()).then(|| sidebar::action_error(self, true, cx).or_else(|| self.column_toast(cx).map(IntoElement::into_any_element))).flatten();
         let back = (!self.noted).then(|| crate::restart::card(self.composer_in_view(cx), cx)).flatten();
+        let heard = (!self.noted && back.is_none()).then(|| self.heard_card(cx)).flatten();
         let docks = layout.docks;
         let activity = self.activity.as_ref().zip(layout.activity).map(|((_, card), width)| crate::work_bars::column(card, width));
         let panel = (self.panel_shown() && docks).then(|| self.panel_card(cx));
@@ -394,7 +395,7 @@ impl Render for Workspace {
                     .overflow_hidden()
                     .relative()
                     .children(column)
-                    .child(div().debug_selector(|| "workspace-content".into()).relative().flex_1().min_w_0().h_full().child(content).children(back).children(toast))
+                    .child(div().debug_selector(|| "workspace-content".into()).relative().flex_1().min_w_0().h_full().child(content).children(back).children(heard).children(toast))
                     .children(activity)
                     .children(panel)
                     .children(sheet),

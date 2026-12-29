@@ -28,6 +28,7 @@ mod edit_resend;
 pub(crate) use edit_resend::sent_file;
 pub use edit_resend::BY_PERSON;
 mod handover;
+mod job;
 mod line;
 mod listed;
 mod metadata;
@@ -1233,6 +1234,17 @@ impl SessionStore {
         id: &str,
         native: impl std::future::Future<Output = ()> + Send,
     ) -> io::Result<bool> {
+        self.delete_retired(id, false, native).await
+    }
+
+    // Only the conversation actor can end a failed recovery. It has
+    // fenced off live edits and retired the conversation before this call.
+    pub(crate) async fn delete_retired(
+        &self,
+        id: &str,
+        recovering: bool,
+        native: impl std::future::Future<Output = ()> + Send,
+    ) -> io::Result<bool> {
         let Some(folder) = self.folder(id) else { return Ok(false) };
         if !native_delete::folder_is_plain(&self.root, &folder)? {
             return Ok(false);
@@ -1241,7 +1253,7 @@ impl SessionStore {
         if !native_delete::folder_is_plain(&self.root, &folder)? {
             return Ok(false);
         }
-        if self.edit_pending(id) {
+        if !recovering && self.edit_pending(id) {
             return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
         }
         let (check, session) = (folder.clone(), id.to_owned());
@@ -1262,7 +1274,7 @@ impl SessionStore {
             if !can_retire(&folder, &id_owned)? {
                 return Ok(false);
             }
-            if edit_resend::pending(&folder) {
+            if !recovering && edit_resend::pending(&folder) {
                 return Err(io::Error::new(ErrorKind::WouldBlock, "A message edit is being settled."));
             }
             let pending = native_delete::prepare(&root, &folder, &id_owned)?;

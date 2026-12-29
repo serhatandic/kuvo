@@ -1098,7 +1098,7 @@ fn computers(
             let status = plan.said(row.reach, kuvo_wire::keys::decode_exact::<32>(&row.key).and_then(|key| wake.wake_status(key)), &row.name);
             if ended {
                 row.actions.clear();
-                // (Said by its line: "Ended · 12 days to export", or when it deletes.)
+                // (Said by its line: "Plan ended · 3 days left", or how its export goes.)
                 if let Some(line) = &rental.line {
                     row.title = line.words.clone();
                     row.reach_titles.insert("away".into(), line.words.clone());

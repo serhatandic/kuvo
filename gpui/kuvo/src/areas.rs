@@ -180,6 +180,8 @@ pub enum Go {
     AddComputer,
     /// This computer's last setup was wiped, and its Kuvo can be set up again.
     Reinstall,
+    /// What was just bought is on screen: how they heard about Kuvo may be asked.
+    Bought(crate::heard_note::Bought),
     /// Back, as the window's Back button.
     Back,
     /// Marketplace with an integration's sheet open, by its id, at one computer's
@@ -383,8 +385,8 @@ impl AreaView {
             .as_ref()
             .map(|page| {
                 vec![cx.subscribe(page, |this: &mut AreaView, _, event: &ComputersEvent, cx| match event {
-                    // (A computer's settings are Settings'.)
-                    ComputersEvent::Select(Some(key)) if key.starts_with("box/") => cx.emit(Go::Setting(key.clone())),
+                    // (A computer's settings and yours are Settings'.)
+                    ComputersEvent::Select(Some(key)) if key.starts_with("box/") || key.starts_with("yours/") => cx.emit(Go::Setting(key.clone())),
                     ComputersEvent::Select(Some(key)) => this.pick(key.clone(), cx),
                     // (Add a Computer left: the window's own computer.)
                     ComputersEvent::Select(None) => this.pick("this".into(), cx),
@@ -394,6 +396,7 @@ impl AreaView {
                     ComputersEvent::ReadAgain => cx.emit(Go::ReadComputers),
                     ComputersEvent::ListerChanged => cx.emit(Go::ReadList),
                     ComputersEvent::Add => cx.emit(Go::AddComputer),
+                    ComputersEvent::Bought(bought) => cx.emit(Go::Bought(bought.clone())),
                     ComputersEvent::Reinstall => cx.emit(Go::Reinstall),
                 })]
             })

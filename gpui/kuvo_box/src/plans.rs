@@ -356,6 +356,9 @@ pub struct CheckoutRead {
     pub state: CheckoutState,
     #[serde(default)]
     pub reservation: Option<Reservation>,
+    /// Paid, and an account's first purchase: whoever made it may be asked how they heard about Kuvo.
+    #[serde(default, rename = "askHeard")]
+    pub ask_heard: bool,
 }
 
 /// How a checkout stands (`GET kuvo/account/holds/:id`).
@@ -504,12 +507,15 @@ impl RentalLine {
     }
 }
 
-/// An ended plan: when it deletes, said whole; the file name its export is saved under; Export
-/// Data where it can be exported here (else why not); Resubscribe where it can be taken again.
+/// An ended plan: until when everything on it is kept (with `words` under that, over a
+/// conversation); the file name its export is saved under; Export Data where it can be exported
+/// here (else why not); Resubscribe where it can be taken again; its computer's page.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Banner {
     pub title: String,
+    #[serde(default)]
+    pub words: Option<String>,
     #[serde(default)]
     pub file_name: String,
     #[serde(default)]
@@ -524,6 +530,80 @@ pub struct Banner {
     /// Said under its computer's name on its page, in red: only its last days.
     #[serde(default)]
     pub heading: Option<String>,
+    /// Its computer's page, as its box says it ([`Banner::page`]).
+    #[serde(default, rename = "page")]
+    said_page: Option<EndedPage>,
+}
+
+/// The page of a computer whose plan ended: its line under its name, the bots asleep on it (none
+/// where none are known), what's kept and until when, its one strong button, its export or why
+/// there's none here.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct EndedPage {
+    pub line: RentalLine,
+    pub title: String,
+    pub words: String,
+    #[serde(default)]
+    pub bots: Vec<SleepingBot>,
+    /// How many there are in all: `bots` has the first few.
+    #[serde(default, rename = "botCount")]
+    pub bot_count: Option<usize>,
+    #[serde(default)]
+    pub button: Option<EndedButton>,
+    #[serde(default)]
+    pub export: Option<EndedExport>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct SleepingBot {
+    pub id: String,
+    pub name: String,
+    /// None: its box has none for it.
+    #[serde(default)]
+    pub look: Option<crate::areas::Look>,
+}
+
+/// The page's strong button, what it does, and whether it can be pressed yet.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EndedButton {
+    pub label: String,
+    pub does: EndedDoes,
+    pub ready: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EndedDoes {
+    /// Plans, paying to bring that same sandbox back.
+    Resubscribe,
+    /// The billing page, to pay what's due.
+    Billing,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct EndedExport {
+    pub label: String,
+    pub ready: bool,
+}
+
+impl Banner {
+    /// Its computer's page. A box from before it said one gives the same facts in the words it has.
+    pub fn page(&self) -> EndedPage {
+        // COMPAT(2027-03-29): a box from before `banner.page`.
+        self.said_page.clone().unwrap_or_else(|| {
+            let button = |label: &Option<String>, does| label.clone().map(|label| EndedButton { label, does, ready: true });
+            EndedPage {
+                line: RentalLine { words: self.heading.clone().unwrap_or_default(), short: None, tone: if self.heading.is_some() { "urgent" } else { "quiet" }.into() },
+                title: self.title.clone(),
+                button: button(&self.resubscribe_label, EndedDoes::Resubscribe).or_else(|| button(&self.billing_label, EndedDoes::Billing)),
+                export: self.export_label.clone().map(|label| EndedExport { label, ready: true }),
+                note: self.export_note.clone(),
+                ..EndedPage::default()
+            }
+        })
+    }
 }
 
 /// An export to a file: `exporting`, `verifying`, `saved` or `failed`, in its box's words, with
@@ -623,6 +703,8 @@ pub struct Paid {
     /// The button that opens the billing page for it ("Fix Payment").
     pub billing_label: Option<String>,
     pub cancel: Option<RentalCancel>,
+    /// Its plan ended, and it's still kept: said among what you pay for all the same.
+    pub ended: bool,
 }
 
 impl Subscription {
@@ -755,6 +837,16 @@ impl BoxClient {
 
     pub fn checkout_state(&self, id: &str) -> Result<CheckoutRead> {
         self.get(&format!("kuvo/account/holds/{id}"))
+    }
+
+    /// How whoever paid checkout `id` heard about Kuvo: one of the account service's answers, and
+    /// the `words` they typed for another. The box sends it on by itself.
+    pub fn heard(&self, id: &str, answer: &str, words: Option<&str>) -> Result<()> {
+        let mut body = json!({ "answer": answer });
+        if let Some(words) = words {
+            body["words"] = json!(words);
+        }
+        self.nothing(&Request::post(format!("kuvo/account/holds/{id}/heard"), body))
     }
 
     /// Lets a checkout go (not a subscription's cancellation).

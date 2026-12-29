@@ -511,6 +511,7 @@ async fn publish_round(
     previous.copies.retain(|(key, _), _| view.roster.member(key).is_some());
     previous.activity.retain(|key, _| view.roster.member(key).is_some());
     previous.minutes.retain(|key| view.roster.member(key).is_some());
+    previous.plans.retain(|key, _| view.roster.member(key).is_some());
     previous.models.retain(|key, _| view.roster.member(key).is_some());
     let activity = activity::local(&view.local);
     let activity_digest: [u8; 32] =
@@ -852,7 +853,19 @@ async fn publish_round(
             fields["modelsAre"] = json!(models.fingerprint);
             previous.models.insert(peer.key, (models.fingerprint.clone(), now));
         }
-        let due = due || named.is_some();
+        let mut due = due || named.is_some();
+        if !away && known.is_some_and(|entry| entry.supports("line.plan-hint")) {
+            let changed = previous.plans.get(&peer.key) != view.plan_hint.as_ref();
+            if changed || (forced || refresh.heartbeat) && view.plan_hint.is_some() {
+                fields["planHint"] = json!(view.plan_hint.as_deref().unwrap_or_default());
+                if let Some(digest) = &view.plan_hint {
+                    previous.plans.insert(peer.key, digest.clone());
+                } else {
+                    previous.plans.remove(&peer.key);
+                }
+                due = true;
+            }
+        }
         // Keep the original publication order for older readers. New readers
         // can check all complete copies in the first activity part.
         if !revisions && due {
@@ -1063,6 +1076,7 @@ struct Sent {
     copies: BTreeMap<(ComputerKey, &'static str), (Arc<[u8]>, Millis)>,
     /// The fingerprint of the models each was last told, and when.
     models: BTreeMap<ComputerKey, (String, Millis)>,
+    plans: BTreeMap<ComputerKey, String>,
     minutes: relay::still::Said,
 }
 
@@ -1202,6 +1216,26 @@ pub(super) fn project_name(lists: &lists::Lists, facts: &lists::Facts) -> Option
 #[cfg(test)]
 mod long_tests {
     use super::*;
+
+    #[test]
+    fn a_plan_hint_costs_thirty_bytes_once_and_nothing_on_an_unchanged_minute() {
+        let sizes = |with_hint| {
+            let mut said = relay::still::Said::default();
+            [1_800_000_000_000_i64, 1_800_000_060_000].map(|at| {
+                let mut fields = json!({"at":at, "activity":{"same":1}});
+                if with_hint { fields["planHint"] = json!("BX5m9JZ8BWx6z1oa"); }
+                let mut mail = envelope(fields);
+                said.shorten([1; 32], &mut mail);
+                (mail.encode().len(), mail.packed_frame_size().unwrap() + 17)
+            })
+        };
+        let [(plain, packed), repeat] = sizes(false);
+        let [(with_hint, sealed), unchanged] = sizes(true);
+        assert_eq!(with_hint, plain + 30);
+        assert_eq!(unchanged, repeat);
+        assert!(sealed <= packed + 32);
+        println!("Full heartbeat {packed} to {sealed} bytes, unchanged {} bytes", repeat.1);
+    }
 
     #[test]
     fn a_short_list_measures_only_changed_rows() {

@@ -225,7 +225,9 @@ pub async fn run(
     }).map(|config| config.key);
     let relay = match relay_config {
         Some(config) => Some(Relay::start_resident(config, Some(messages.clone()))),
-        None => bootstrap.relay.map(|config| Relay::start_unmanaged(config, messages.clone())),
+        None => bootstrap.relay
+            .filter(|config| kuvo_setup::relay_allowed(&config.url))
+            .map(|config| Relay::start_unmanaged(config, messages.clone())),
     };
     let relay_numbers = relay.as_ref().map(Relay::handle);
     if !trying {
@@ -1590,18 +1592,14 @@ pub async fn run(
                 account_computers_told.send_modify(|told| *told = told.wrapping_add(1));
             }
         });
-        let mut plans_changed = account_plans.subscribe();
-        let read: kuvo_peers::routes::RentalRead = std::sync::Arc::new(move || account_plans.rentals());
-        // The lists say a rented computer is on standby only while its plan is live (#5625).
-        let (plans_read, plans_peers) = (read.clone(), peers.clone());
-        tokio::spawn(async move {
-            loop {
-                if let Some(rows) = plans_read() { plans_peers.rental_plans(rental::plans(&rows)).await; }
-                tokio::select! {
-                    changed = plans_changed.changed() => if changed.is_err() { break },
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {},
-                }
+        account_plans.follow_plans(peers.clone());
+        let bots = bots.clone();
+        let read: kuvo_peers::routes::RentalRead = std::sync::Arc::new(move || {
+            let mut rentals = account_plans.rentals()?;
+            for rental in &mut rentals {
+                rental_shown::name_bots(rental, |key, most| bots.living_on(key, most));
             }
+            Some(rentals)
         });
         Some(read)
     } else { None };

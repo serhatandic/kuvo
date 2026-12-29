@@ -303,7 +303,10 @@ test('Codex provenance: a fresh maker read and previous matching weekly evidence
   assert.equal(railed[0].rows.length,1);
 });
 
-test('Codex usage: two computers show the fresh weekly reading instead of a stale empty week', {timeout:90000}, async t => {
+for (const [name, drift] of [
+  ['two computers show the fresh weekly reading instead of a stale empty week', false],
+  ['two computers keep their weekly reset when the newer reading says one second earlier', true],
+]) test('Codex usage: '+name, {timeout:90000}, async t => {
   const {computer,leases}=await bench(t);
   const isolated=folder=>{
     const env=isolatedEnv(folder),bin=standInCodex(env.HOME,{signedIn:false});
@@ -312,18 +315,20 @@ test('Codex usage: two computers show the fresh weekly reading instead of a stal
   const peerBinary=process.env.KUVO_USAGE_PEER_BIN?boxBinary(process.env.KUVO_USAGE_PEER_BIN):undefined;
   const laptop=await computer('FixtureLaptop',undefined,isolated),mini=await computer('FixtureMini',peerBinary,isolated);
   const maker='fixture-work',id=identity(maker);
-  const now=Date.now(),hour=3600000,staleRead=now-26*hour,staleReset=Math.floor((staleRead+7*24*hour)/1000),freshReset=Math.floor((now+6.5*24*hour)/1000);
+  const now=Date.now(),hour=3600000,freshReset=Math.floor((now+6.5*24*hour)/1000);
+  const staleRead=now-(drift?3:26)*hour,staleReset=drift?freshReset+1:Math.floor((staleRead+7*24*hour)/1000);
+  const before=drift?0.43:0, after=drift?0.54:0.18;
   const seed=(box,used,at,reset)=>{
     const folder=path.join(box.env.HOME,'.codex');
     sign(folder,maker);
     write(path.join(folder,'codex-limits.json'),JSON.stringify(limits(used*100,reset)));
     write(path.join(box.home,'agents','limits.json'),JSON.stringify({accounts:{'codex-cli':{identity:id,plan:'Prolite',checked:at,next:now+600000,windows:[{id:'secondary',used,minutes:10080,resetsAt:reset*1000,read:at,source:'usage'}]}},paces:{}}));
   };
-  seed(laptop,0,staleRead,staleReset);
-  seed(mini,.18,now-1000,freshReset);
+  seed(laptop,before,staleRead,staleReset);
+  seed(mini,after,now-1000,freshReset);
   const main=laptop.connect(await laptop.start().ready());
   const setup=await main('GET','kuvo/setup');
-  assert.equal(rows(await read(main))[0].rings.long.used,0);
+  assert.equal(rows(await read(main))[0].rings.long.used,before);
   const invite=await main('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
   assert.equal(invite.status,201,invite.text);
   await until(()=>leases.leaseFor(setup.json.setup),'Laptop lease missing');
@@ -333,11 +338,11 @@ test('Codex usage: two computers show the fresh weekly reading instead of a stal
   // With an older sender, only the current receiver has the new merge rule.
   for(const call of peerBinary?[main]:[main,other]){
     const row=await until(async()=>{const item=rows(await read(call)).find(r=>r.identity===id);return item?.boxes.length===2&&item;},'Both Codex accounts did not join');
-    assert.equal(row.rings.long.used,.18,JSON.stringify(row));
-    assert.equal(row.rings.long.resetsAt,freshReset*1000);
-    assert.equal(Math.round(row.card.left*100),82);
+    assert.equal(row.rings.long.used,after,JSON.stringify(row));
+    assert.equal(row.rings.long.resetsAt,(drift&&call===main?staleReset:freshReset)*1000);
+    assert.equal(Math.round(row.card.left*100),100-after*100);
     assert.equal(row.card.asOf,undefined);
-    assert.equal(row.usage.meters[0].value,'18%');
+    assert.equal(row.usage.meters[0].value,after*100+'%');
   }
 });
 

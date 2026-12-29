@@ -220,21 +220,23 @@ const STDERR_TAIL: usize = 8_000;
 impl Rpc {
     /// Speak JSON-RPC with the agent behind `controller`.
     pub fn over(controller: Controller, options: Options) -> (Self, mpsc::Receiver<Incoming>) {
+        let (rpc, incoming, start) = Self::before_reading(controller, options);
+        start();
+        (rpc, incoming)
+    }
+
+    /// Shared agents install their addresses before starting the socket reader.
+    pub(crate) fn before_reading(controller: Controller, options: Options) -> (Self, mpsc::Receiver<Incoming>, impl FnOnce()) {
         let agent = AgentProcess::capture(&controller.welcome);
         let early = controller.welcome.stderr.clone();
         let cursor = controller.cursor;
         let (frames, read) = mpsc::channel(64);
         let (writes, written) = mpsc::channel::<Write>(64);
-        link::start(
-            controller,
-            agent.clone(),
-            frames,
-            written,
-            link::Dialect::JsonRpc,
-        );
         let (mut rpc, incoming) = Self::over_frames(read, writes, options, early, cursor);
-        rpc.agent = agent;
-        (rpc, incoming)
+        rpc.agent = agent.clone();
+        (rpc, incoming, move || {
+            link::start(controller, agent, frames, written, link::Dialect::JsonRpc);
+        })
     }
 
     pub(crate) fn over_frames(

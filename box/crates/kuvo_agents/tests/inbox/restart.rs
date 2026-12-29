@@ -47,6 +47,36 @@ async fn a_child_reopened_before_parent_replay_keeps_its_turn_open() {
 }
 
 #[tokio::test]
+async fn a_held_turn_is_not_released_when_its_header_cannot_be_read() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_late_header");
+    case.with(|s| s.mode = Mode::Works);
+    let first = case.send(&session, "Only once", Delivery::Queue).await;
+    until("the first turn", || case.with(|s| s.spoke) == 1).await;
+    let handover = case.runs.hand_over([session.clone()].into_iter().collect()).await.unwrap();
+    let _previous = case.with(|s| std::mem::take(&mut s.release));
+    let note = serde_json::from_value(json!({"session":session,"from":0,"turn":first})).unwrap();
+    let provider = kuvo_agents::accounts::Provider::parse("codex-cli").unwrap();
+    let update = Update {
+        adopted: vec![kuvo_agents::runtime::AdoptedTurn { provider, note }],
+        handover: Some(handover),
+    };
+    let folder = case.root.join("agents/sessions");
+    let file = folder.join(&session).join("session.json");
+    std::fs::rename(&file, file.with_extension("saved")).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    case.store = SessionStore::new(folder);
+    let next = start_after(&case.root, &case.store, &case.script, AgentKind::Codex, update).await;
+    let _before = std::mem::replace(&mut case.runs, next);
+    assert!(case.runs.active_turns().await.unwrap().is_empty());
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(file.with_extension("saved"), file).unwrap();
+    until("the same held turn", || case.with(|s| s.spoke) == 2).await;
+    assert_eq!(case.with(|s| s.turns[1].0.clone()), first);
+    case.release(Outcome::Succeeded);
+}
+
+#[tokio::test]
 async fn a_second_update_carries_on_recovery_before_the_file_is_readable() {
     use kuvo_agents::session_runs::{HandedRetry, HandedTurn};
     let mut case = Case::new().await;
@@ -324,4 +354,99 @@ async fn a_part_with_its_word_stays_after_a_turn_that_failed() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(case.inbox(id).await[0].id, "msg_part");
     assert_eq!(case.runs().len(), 2);
+}
+
+#[tokio::test]
+async fn an_unreadable_recovery_can_be_deleted_or_archived_and_expires_visibly() {
+    let mut case = Case::new().await;
+    assert!(case.runs.active_turns().await.unwrap().is_empty());
+    let ids = ["ses_forget", "ses_archive", "ses_expire"].map(|id| case.create(id));
+    for id in &ids {
+        std::fs::create_dir(case.root.join("agents/sessions").join(id).join("agent.json")).unwrap();
+    }
+    case.restart().await;
+    assert!(case.runs.active_turns().await.unwrap().is_empty());
+    let [delete, archive, expire] = ids;
+    let deleted = case.runs.delete(delete).await;
+    let patch = kuvo_agents::session_store::SessionPatch {
+        metadata: Some(json!({"kuvo.archived":true}).as_object().unwrap().clone()),
+        ..Default::default()
+    };
+    let archived = case.runs.archive_idle(archive.clone(), 1, [archive].into_iter().collect(),
+        Default::default(), patch, Arc::new(|| false)).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(200)).await;
+    tokio::time::resume();
+    let notice = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if case.rows(&expire).await.iter().any(|row| row["metadata"]["kuvo"]["notice"] == true) { break; }
+            tokio::task::yield_now().await;
+        }
+    }).await;
+    assert!(notice.is_ok(), "no recovery notice, delete={deleted:?}, archive={archived:?}");
+    assert!(deleted.unwrap());
+    assert!(archived.unwrap().is_some());
+    assert_eq!(case.rows(&expire).await.last().unwrap()["type"], "system", "the notice cannot start a new turn");
+    assert!(case.runs.delete(expire).await.unwrap());
+}
+
+#[tokio::test]
+async fn an_old_codex_start_without_a_request_or_handoff_is_still_bounded() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_old_request");
+    case.with(|s| s.mode = Mode::Works);
+    let first = case.send(&session, "Only once", Delivery::Queue).await;
+    until("the first turn", || case.with(|s| s.spoke) == 1).await;
+    let handover = case.runs.hand_over([session.clone()].into_iter().collect()).await.unwrap();
+    let _previous = case.with(|s| std::mem::take(&mut s.release));
+    assert!(case.inbox(&session).await.is_empty());
+    let note = serde_json::from_value(json!({"session":session,"from":0,"turn":first,
+        "state":{"model":{"provider":"codex-cli","id":"one"}}})).unwrap();
+    let provider = kuvo_agents::accounts::Provider::parse("codex-cli").unwrap();
+    let update = Update {
+        adopted: vec![kuvo_agents::runtime::AdoptedTurn { provider, note }],
+        handover: Some(handover),
+    };
+    case.with(|s| s.mode = Mode::NeverStarts);
+    case.store = SessionStore::new(case.root.join("agents/sessions"));
+    let next = start_after(&case.root, &case.store, &case.script, AgentKind::Codex, update).await;
+    let _before = std::mem::replace(&mut case.runs, next);
+    until("the resumed turn", || case.runs().len() == 2).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(181)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while case.idles(&session).await.is_empty() { tokio::task::yield_now().await; }
+    }).await.expect("a refusal without a saved RPC number left the turn running");
+    assert_eq!(case.idles(&session).await[0]["outcome"], "failed");
+    assert_eq!(case.runs().len(), 2);
+}
+
+#[tokio::test]
+async fn a_damaged_edit_does_not_block_delete_or_archive_after_recovery_expires() {
+    let mut case = Case::new().await;
+    let delete = case.create("ses_broken_delete");
+    let archive = case.create("ses_broken_archive");
+    let journal = |id: &str| case.root.join("agents/sessions").join(id).join("edit-resend-v1.json");
+    let keep = journal(&archive);
+    let idle = case.create("ses_broken_idle");
+    for id in [&delete, &archive, &idle] { std::fs::write(journal(id), b"{").unwrap(); }
+    case.restart().await;
+    assert!(case.runs.active_turns().await.unwrap().is_empty());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(200)).await;
+    tokio::time::resume();
+    let deleted = case.runs.delete(delete).await;
+    let patch = kuvo_agents::session_store::SessionPatch {
+        metadata: Some(json!({"kuvo.archived":true}).as_object().unwrap().clone()),
+        ..Default::default()
+    };
+    let archived = case.runs.archive_idle(archive.clone(), 1, [archive].into_iter().collect(),
+        Default::default(), patch, Arc::new(|| false)).await;
+    assert!(matches!(deleted, Ok(true)) && matches!(archived, Ok(Some(_))),
+        "delete={deleted:?}, archive={archived:?}");
+    assert_eq!(std::fs::read(keep).unwrap(), b"{");
+    let gone = case.runs.delete_idle(idle.clone(), Some(1), Default::default(), Default::default(),
+        Box::new(|_| {})).await.unwrap().unwrap();
+    assert!(gone.contains(&idle));
 }

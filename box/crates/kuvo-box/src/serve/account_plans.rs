@@ -1,7 +1,6 @@
 //! Account calls belong to one computer in the setup. Only the resident keeps the bearer;
 //! app replies contain no bearer credentials. Account ownership changes over encrypted peer mail.
-//! A release box talks to the live Kuvo Account service; a debug box only to a loopback service in
-//! a scratch home, and to nothing otherwise.
+//! The shared live service policy decides whether this computer can use Kuvo Account.
 use std::{
     collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
@@ -83,19 +82,29 @@ const LENIENT: &[kuvo_protocol::Lenient] = {
 pub(super) fn is_rental(home: &Path) -> bool {
     kuvo_setup::leaving::rented(home)
 }
+const LIST: &str = "kuvo/account/subscriptions";
+const REVISION: &str = "kuvo-plan-revision";
+const OUT: &str = "-";
+
+fn session_interval() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Ok(speed) = std::env::var("KUVO_TEST_ACCOUNT_SPEED") {
+        return Duration::from_secs(300) / speed.parse::<u32>().unwrap_or(1).clamp(1, 120);
+    }
+    Duration::from_secs(300)
+}
+
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// The Kuvo Account service a release box talks to.
 const LIVE_ENDPOINT: &str = "https://api.kuvo.run";
 
-/// Where account calls go: the live service in a release build. A debug build reaches only a
-/// loopback service named by `KUVO_TEST_ACCOUNT_URL`, and only from a scratch home, so a test or
-/// a developer's box never reaches the live one.
+/// Only a scratch home can substitute a loopback service for the account service.
 fn endpoint(
-    release: bool,
+    live: bool,
     test_url: Option<String>,
     scratch: impl FnOnce() -> std::io::Result<bool>,
 ) -> std::io::Result<Option<reqwest::Url>> {
-    if release {
+    if live {
         return Ok(Some(reqwest::Url::parse(LIVE_ENDPOINT).map_err(std::io::Error::other)?));
     }
     let Some(url) = test_url else { return Ok(None) };
@@ -162,21 +171,79 @@ struct Session {
     recovered: bool,
 }
 
+// A check belongs to this list and this account. A page read alone cannot
+// certify a session, and a session alone cannot certify a different list.
+struct ServicePlans {
+    revision: String,
+    value: Value,
+    account: Option<String>,
+    checked_at: Option<Instant>,
+}
+
+enum Lookup<'a> {
+    // No list means the checked account and revision matched the cached list.
+    Service { account: Option<&'a str>, revision: String, list: Option<&'a Value> },
+    Peer {
+        holder: ComputerKey,
+        route: PlanRoute,
+        revision: u64,
+        call: &'a Call,
+        answer: &'a Answer,
+        rows: bool,
+    },
+}
+
 #[derive(Default)]
 struct RentalCache {
     scope: Option<String>,
     loaded: bool,
     known: KnownAccount,
-    // Subscription refreshes run often. Reuse the routing hint between
-    // explicit account reads, never across setup changes.
+    // One complete answer, only in memory at the credential holder.
+    answer: Option<ServicePlans>,
+    checkout: Option<Instant>,
+    // Ended and no longer exportable. Only the provider can confirm removal.
+    removing: BTreeSet<String>,
+    refresh: bool,
+    legacy: bool,
+    // Reuse the routing hint between account calls, never across setup changes.
     holder: Option<(Instant, Option<ComputerKey>)>,
     fetching: bool,
-    checked: Option<Instant>,
+    // Throttle attempts against older peers. Never vouches for the result.
+    legacy_attempt: Option<Instant>,
     revision: u64,
+}
+
+impl RentalCache {
+    fn preparing(&self) -> bool {
+        // After export the provider deliberately waits up to a week. The
+        // regular session revision will tell us when removal is accepted.
+        self.known.rows.iter().flatten().any(|r| r.state == RentalState::Starting)
+    }
+}
+
+// A change of potential holders (including recovery on a beta) requires a
+// new lookup. A different digest from the same holder does not.
+#[derive(Clone, PartialEq)]
+struct PlanRoute {
+    scope: Option<String>,
+    owner: Option<ComputerKey>,
+    away: bool,
+    connected: bool,
+    candidates: Vec<(ComputerKey, bool)>,
+}
+
+struct Following {
+    route: PlanRoute,
+    holder: ComputerKey,
+    // An immediate change reply can arrive before its announcement. Once
+    // answered, the previous announcement needs no second request.
+    seen: Option<String>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq)]
 struct KnownAccount {
+    #[serde(default)]
+    digest: Option<String>,
     #[serde(default)]
     owner: Option<String>,
     #[serde(default)]
@@ -186,14 +253,20 @@ struct KnownAccount {
 }
 
 impl KnownAccount {
-    // A subscription survives a restart or an unanswered refresh. A reading of
-    // the rental's current sleep state doesn't, and older caches are strict.
-    fn forget_sleep(&mut self) -> bool {
+    fn digest(&self, account: &str) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        if !self.signed_in? { return Some(OUT.into()); }
+        let state = serde_json::to_vec(&(account, self.rows.as_ref()?)).ok()?;
+        Some(encode(&Sha256::digest(state)[..12]))
+    }
+
+    // Sleep readings are transient. Strip them only from the disk copies.
+    fn forget_sleep(&mut self) {
         let mut changed = false;
         for rental in self.rows.iter_mut().flatten() {
             changed |= rental.sleeping.take().is_some();
         }
-        changed
+        if changed { self.digest = None; }
     }
 }
 
@@ -216,8 +289,6 @@ pub struct Account {
     gate: Arc<Mutex<()>>,
     cache: Arc<std::sync::Mutex<RentalCache>>,
     changed: tokio::sync::watch::Sender<u64>,
-    // Until when enrollment looks often: just after this setup rented a computer.
-    enroll_soon: Arc<std::sync::Mutex<Option<Instant>>>,
     // One change of what's enrolled at a time (`update_enrolled`).
     enrolling: Arc<std::sync::Mutex<()>>,
     // Exports of ended rentals to files a client here picked.
@@ -271,7 +342,7 @@ impl Account {
         lease_holder: impl Fn() -> Option<ComputerKey> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
         let endpoint = endpoint(
-            !cfg!(debug_assertions),
+            kuvo_keeper::live_services::allows(LIVE_ENDPOINT),
             std::env::var("KUVO_TEST_ACCOUNT_URL").ok(),
             || kuvo_keeper::prepare_command::is_scratch(&kuvo_store::home::Home::new(home.to_owned())?),
         )?;
@@ -303,7 +374,6 @@ impl Account {
             gate: Default::default(),
             cache: Default::default(),
             changed,
-            enroll_soon: Default::default(),
             enrolling: Default::default(),
             exports: super::rental_export::Exports::new(move || told.send_modify(|stamp| *stamp = stamp.wrapping_add(1))),
             availability: Default::default(),
@@ -443,6 +513,9 @@ impl Account {
 
     fn remember(&self, cache: &mut RentalCache, mut known: KnownAccount) {
         known.epoch = (self.epoch)();
+        if let Some(id) = cache.answer.as_ref().and_then(|a| a.account.as_deref()) {
+            known.digest = known.digest(id);
+        }
         if known == cache.known {
             return;
         }
@@ -463,10 +536,17 @@ impl Account {
     /// The change response is the authority for this known rental, even if
     /// the next subscription-list read fails. Do not manufacture a partial list.
     fn remember_plan_change(&self, cache: &mut RentalCache, value: &Value) {
-        cache.checked = None;
+        cache.legacy_attempt = None;
         let Some(first) = rental_from_subscription(value) else { return };
         let Some(listed) = rentals_of_subscription(value) else { return };
+        if let Some(plans) = &mut cache.answer
+            && let Some(row) = plans.value["subscriptions"].as_array_mut()
+                .and_then(|subs| subs.iter_mut().find(|row| row["id"] == value["id"]))
+        {
+            *row = value.clone();
+        }
         let mut known = cache.known.clone();
+        known.digest = None;
         // (A change is for every sandbox that goes on; one cancelled by itself keeps its plan to
         // its end. A service before several per checkout says only the first.)
         let mut changed = false;
@@ -485,18 +565,107 @@ impl Account {
         self.remember(cache, known);
     }
 
-    fn signed_out(&self, scope: &Option<String>) {
-        let mut cache = self.cache(scope);
+    fn signed_out(&self, cache: &mut RentalCache, holder: Option<ComputerKey>) {
         cache.holder = None;
+        cache.answer = None;
+        cache.checkout = None;
+        cache.removing.clear();
         self.remember(
-            &mut cache,
+            cache,
             KnownAccount {
-                owner: self.owner().map(|key| encode(&key)),
+                owner: holder.map(|key| encode(&key)),
                 epoch: None,
+                digest: Some(OUT.into()),
                 signed_in: Some(false),
                 rows: Some(vec![]),
             },
         );
+    }
+
+    // Authority and the complete result are checked under the same lock
+    // that installs the rows. No caller applies the session separately.
+    fn apply_lookup(&self, scope: &Option<String>, lookup: Lookup<'_>) -> Option<()> {
+        if (self.setup)() != *scope { return None; }
+        let mut cache = self.cache(scope);
+        let view = self.peers.view();
+        match lookup {
+            Lookup::Service { account, revision, list } => {
+                if self.owner() != view.roster.here { return None; }
+                let mut rows = None;
+                if let Some(value) = list {
+                    rows = Some(rentals_from(value)?);
+                    let previous = cache.answer.take();
+                    if previous.is_none() {
+                        // On restart even an identical list can now serve requests.
+                        self.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+                    } else if previous.as_ref().is_some_and(|was| was.revision != revision) {
+                        cache.checkout = None;
+                    }
+                    cache.answer = Some(ServicePlans {
+                        revision, value: value.clone(),
+                        checked_at: previous.as_ref().and_then(|was| was.checked_at),
+                        account: previous.and_then(|was| was.account),
+                    });
+                } else {
+                    let plans = cache.answer.as_ref()?;
+                    if plans.account.as_deref() != account || plans.revision != revision { return None; }
+                }
+                let plans = cache.answer.as_mut()?;
+                if let Some(id) = account {
+                    plans.account = Some(id.to_owned());
+                    plans.checked_at = Some(Instant::now());
+                }
+                if let Some(rows) = rows {
+                    self.remember(&mut cache, KnownAccount {
+                        owner: view.roster.here.map(|key| encode(&key)), epoch: None,
+                        signed_in: Some(true), digest: None, rows: Some(rows),
+                    });
+                }
+            }
+            Lookup::Peer { holder, route, revision, call, answer, rows } => {
+                // A reply from the previous holder can be a perfectly valid
+                // sign-out for its old credential. It says nothing about ours.
+                let now = self.plan_route(scope, &view);
+                if self.session_path(scope).exists() || view.roster.member(&holder).is_none()
+                    || cache.holder.and_then(|(_, key)| key).or(now.owner) != Some(holder)
+                    || route.owner != now.owner || call.method == "GET" && route != now
+                {
+                    return None;
+                }
+                let value = &answer.value;
+                let signed_out = call.path == "kuvo/account/me" && answer.status == 200
+                    && value.get("account") == Some(&Value::Null);
+                if signed_out || call.path == LIST && answer.status == 401 && value["reason"] == "signed_out" {
+                    self.signed_out(&mut cache, Some(holder));
+                } else if matches!(call.path.as_str(), "kuvo/account/me" | "kuvo/account/signin/verify")
+                    && answer.status == 200 && cache.known.signed_in != Some(true)
+                {
+                    // An old holder sends no hint after sign-in. Let the next
+                    // read fetch its rows without waiting out the signed-out interval.
+                    cache.legacy_attempt = None;
+                } else if rows || call.path == LIST && answer.status == 200 && cache.legacy && cache.revision == revision {
+                    if answer.status != 200 { return None; }
+                    let (digest, rows) = if rows {
+                        let digest = value["digest"].as_str()?;
+                        (Some(digest.to_owned()), serde_json::from_value(value["rows"].clone()).ok()?)
+                    } else {
+                        (None, rentals_from(value)?)
+                    };
+                    self.remember(&mut cache, KnownAccount {
+                        owner: Some(encode(&holder)), epoch: None,
+                        signed_in: Some(digest.as_deref() != Some(OUT)), digest, rows: Some(rows),
+                    });
+                } else if answer.status == 200 && changes_subscription(&call.method, &call.path) {
+                    if cache.revision == revision {
+                        self.remember_plan_change(&mut cache, value);
+                    } else {
+                        // The complete answer may have beaten this change home.
+                        cache.legacy_attempt = None;
+                    }
+                }
+            }
+        }
+        Some(())
     }
 
     fn valid(call: &Call) -> bool {
@@ -579,7 +748,7 @@ impl Account {
         let answer = if target == here {
             self.local(call.clone(), scope.clone(), false).await
         } else if let Some(key) = target {
-            self.forward(&call, scope.clone(), key).await
+            self.forward(&call, scope.clone(), key, false).await
         } else {
             Answer::unavailable()
         };
@@ -618,24 +787,47 @@ impl Account {
             if let Some((at, key)) = cache.holder && at.elapsed() < Duration::from_secs(60) {
                 return key;
             }
-            if cache.known.signed_in == Some(false) { return None; }
+            if !cache.legacy && cache.known.signed_in == Some(false) { return None; }
         }
+        self.lookup_holder(scope, id).await.flatten()
+    }
+
+    // No reply is different from the service confirming that nobody holds a session.
+    async fn lookup_holder(&self, scope: &Option<String>, id: &str) -> Option<Option<ComputerKey>> {
         let url = self.endpoint.as_ref()?.join("/v1/signin/holder").ok()?;
         let response = self.http.as_ref()?.post(url).json(&json!({"setupId":id}))
             .send().await.ok()?.error_for_status().ok()?;
         let value: Value = response.json().await.ok()?;
-        let key = value["holder"].as_str().and_then(|digest| {
-            self.peers.view().roster.members.iter()
-                .find(|member| holder_hint(id, &member.key) == digest).map(|member| member.key)
-        });
+        let key = match value.get("holder")? {
+            Value::Null => None,
+            Value::String(digest) => Some(self.peers.view().roster.members.iter()
+                .find(|member| holder_hint(id, &member.key) == *digest)?.key),
+            _ => return None,
+        };
         if (self.setup)() == *scope {
             self.cache(scope).holder = Some((Instant::now(), key));
         }
-        key
+        Some(key)
     }
 
-    async fn forward(&self, call: &Call, scope: Option<String>, owner: ComputerKey) -> Answer {
+    fn plan_route(&self, scope: &Option<String>, view: &kuvo_peers::setup_lists::View) -> PlanRoute {
+        let owner = self.owner();
+        let candidates = view.roster.members.iter().filter(|p| !view.away(&p.key))
+            .filter_map(|p| {
+                let legacy = view.advertises(&p.key, FEATURE) && view.lacks(&p.key, "line.plan-hint");
+                let active = view.plan_hints.get(&p.key).is_some_and(|hint| hint != OUT);
+                (legacy || active).then_some((p.key, legacy))
+            }).collect();
+        PlanRoute {
+            scope: scope.clone(), owner, away: owner.is_some_and(|k| view.away(&k)),
+            connected: view.relay_connected, candidates,
+        }
+    }
+
+    async fn forward(&self, call: &Call, scope: Option<String>, owner: ComputerKey, rows: bool) -> Answer {
         let view = self.peers.view();
+        let route = self.plan_route(&scope, &view);
+        let revision = self.cache(&scope).revision;
         if !view.relay_connected || view.away(&owner) || !view.advertises(&owner, FEATURE) {
             return Answer::unavailable();
         }
@@ -655,7 +847,11 @@ impl Account {
             .sender
             .mail(
                 host,
-                account_mail("accountCall", json!({"id":id,"setup":scope,"call":call})),
+                account_mail("accountCall", {
+                    let mut entry = json!({"id":id,"setup":scope,"call":call});
+                    if call.path == LIST { entry["plans"] = json!(if rows { "rows" } else { "page" }); }
+                    entry
+                }),
             )
             .await
             .is_err()
@@ -678,12 +874,9 @@ impl Account {
                             && let Ok(answer) =
                                 serde_json::from_value::<Answer>(answer["answer"].clone())
                         {
-                            let answer = forwarded(call, answer);
-                            return if (self.setup)() == scope && self.peers.view().roster.member(&owner).is_some() {
-                                answer
-                            } else {
-                                Answer::unavailable()
-                            };
+                            let answer = if rows { answer } else { forwarded(call, answer) };
+                            let lookup = Lookup::Peer { holder: owner, route, revision, call, answer: &answer, rows };
+                            return if self.apply_lookup(&scope, lookup).is_some() { answer } else { Answer::unavailable() };
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => (),
@@ -834,6 +1027,8 @@ impl Account {
                 let renewal = entry["renew"].as_str().map(str::to_owned);
                 let call = serde_json::from_value::<Call>(entry["call"].clone()).ok().filter(Self::valid);
                 if call.is_some() == export.is_some() { continue; }
+                let rows = entry["plans"] == "rows";
+                let page = entry["plans"] == "page";
                 recent.retain(|(_, _, seen)| seen.elapsed() < Duration::from_secs(120));
                 if recent
                     .iter()
@@ -855,7 +1050,31 @@ impl Account {
                     // (Invited here, or by the computer that was main before.)
                     let sandbox = || known_rental(&account.home, &scope, &sender)
                         || account.update_enrolled(&Some(scope.clone()), |_| false).is_none_or(|enrolled| enrolled.invited.contains(&encode(&sender)));
-                    let answer = if rents && sandbox() {
+                    let answer = if call.path == LIST && !page {
+                        // Older callers expect the whole list. A current member only
+                        // needs the rows and their fingerprint from the same read.
+                        let _lock = account.gate.lock().await;
+                        let scoped = Some(scope.clone());
+                        let stale = {
+                            let cache = account.cache(&scoped);
+                            match &cache.answer {
+                                Some(plans) => plans.checked_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)),
+                                None => account.session_path(&scoped).exists(),
+                            }
+                        };
+                        let verified = !stale || account.check_saved(&scoped).await == Some(true);
+                        let cache = account.cache(&scoped);
+                        if !verified || account.owner() != account.peers.view().roster.here || (account.setup)() != scoped {
+                            Answer::unavailable()
+                        } else if rows && cache.known.digest.is_some()
+                            && (cache.answer.is_some() || cache.known.signed_in == Some(false)) {
+                            Answer { status: 200, value: json!({"rows":rows_for_peers(&cache.known.rows),"digest":cache.known.digest}) }
+                        } else if let Some(plans) = &cache.answer {
+                            Answer { status: 200, value: plans.value.clone() }
+                        } else if cache.known.signed_in == Some(false) {
+                            Answer::signed_out()
+                        } else { Answer::unavailable() }
+                    } else if rents && sandbox() {
                         Answer::error(409, "rent_elsewhere", "Rent a sandbox from one of your own computers.")
                     } else {
                         account.local(call, Some(scope.clone()), false).await
@@ -877,10 +1096,12 @@ impl Account {
 
     // A sleeping computer may wake with a retired token, even if it is still main.
     // Only a definitive refusal can discard it. Do not hand off an unchecked token.
+    // The caller holds the account gate through verification and use.
     async fn check_saved(&self, scope: &Option<String>) -> Option<bool> {
-        let _guard = self.gate.lock().await;
         let file = self.session_path(scope);
         if is_rental(&self.home) || (self.setup)() != *scope { return None; }
+        // An interrupted check is still due, even inside the previous minute.
+        if let Some(plans) = &mut self.cache(scope).answer { plans.checked_at = None; }
         let session: Session = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
         let url = self.endpoint.as_ref()?.join("/v1/me").ok()?;
         let mut request = self.http.as_ref()?.get(url).bearer_auth(&session.token);
@@ -889,17 +1110,38 @@ impl Account {
         {
             request = request.header("kuvo-account-holder", format!("{id} {}", holder_hint(id, &here)));
         }
-        let response = request.send().await.ok()?;
-        if response.status().is_success() { return Some(true); }
+        let response = request.header(REVISION, "1").send().await.ok()?;
+        if response.status().is_success() {
+            if (self.setup)() != *scope || self.owner() != self.peers.view().roster.here { return Some(true); }
+            let revision = response.headers().get(REVISION).and_then(|h| h.to_str().ok()).map(str::to_owned);
+            let me = response.json::<Value>().await.ok()?;
+            let account = Some(me["account"]["id"].as_str()?);
+            if let Some(revision) = revision
+                && self.apply_lookup(scope, Lookup::Service { account, revision, list: None }).is_some()
+            {
+                return Some(true);
+            }
+            let call = Call { method: "GET".into(), path: LIST.into(), body: None };
+            let answer = self.request(call, scope.clone(), false, account).await;
+            return (answer.status == 200).then_some(true);
+        }
         if response.status() == StatusCode::UNAUTHORIZED
             && response.json::<Value>().await.ok()?["error"] == "signed_out"
             && (self.setup)() == *scope
         {
-            std::fs::remove_file(file).ok()?;
-            self.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+            self.retire(scope)?;
             return Some(false);
         }
         None
+    }
+
+    // A refused credential might have been replaced elsewhere. Stop serving it
+    // and let holder discovery distinguish recovery from an actual sign-out.
+    fn retire(&self, scope: &Option<String>) -> Option<()> {
+        std::fs::remove_file(self.session_path(scope)).ok()?;
+        self.cache(scope).answer = None;
+        self.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+        Some(())
     }
 
     // Move a saved session when an accepted change makes another computer its owner (including
@@ -914,6 +1156,7 @@ impl Account {
         tokio::spawn(async move {
             let mut checked = None;
             let mut changes = this.changed.subscribe();
+            let mut resumes = kuvo_os::power::watch_resumes();
             let mut next_check = tokio::time::Instant::now();
             loop {
                 let scope = (this.setup)();
@@ -921,14 +1164,33 @@ impl Account {
                 let pending = saved && this.owner() != this.peers.view().roster.here;
                 let connected = peers.view().relay_connected;
                 let state = (scope.clone(), connected, pending);
+                // Opening Plans can discover a pending change between session checks.
+                if saved {
+                    let cache = this.cache(&scope);
+                    if cache.preparing() {
+                        next_check = next_check.min(tokio::time::Instant::now() + Duration::from_secs(5));
+                    }
+                }
                 if !saved {
                     checked = None;
-                } else if checked.as_ref().map(|(last, _)| last) != Some(&state)
+                } else if std::mem::take(&mut this.cache(&scope).refresh)
+                    || checked.as_ref().map(|(last, _)| last) != Some(&state)
                     || tokio::time::Instant::now() >= next_check
                 {
-                    let active = this.check_saved(&scope).await == Some(true);
+                    let active = {
+                        let _guard = this.gate.lock().await;
+                        this.check_saved(&scope).await == Some(true)
+                    };
                     checked = Some((state, active));
-                    next_check = tokio::time::Instant::now() + Duration::from_secs(if active { 300 } else { 15 });
+                    let mut cache = this.cache(&scope);
+                    if cache.checkout.is_some_and(|at| at.elapsed() >= Duration::from_secs(1800)) {
+                        cache.checkout = None;
+                    }
+                    let fast = cache.preparing() || cache.checkout.is_some();
+                    // A failed check never postpones the next ordinary one.
+                    let interval = if fast { Duration::from_secs(5) } else { session_interval() };
+                    next_check = tokio::time::Instant::now() + if active { interval }
+                        else { interval.min(Duration::from_secs(15)) };
                 }
                 if let Some(scope_id) = scope.as_ref() {
                     let view = peers.view();
@@ -980,6 +1242,7 @@ impl Account {
                     changed = peers.changed() => if changed.is_err() { break },
                     () = tokio::time::sleep(Duration::from_secs(5)), if pending => {},
                     () = tokio::time::sleep_until(next_check), if saved => {},
+                    Ok(()) = resumes.changed() => { checked = None; },
                     _ = changes.changed() => {},
                 }
             }
@@ -1071,7 +1334,13 @@ impl Account {
     }
 
     async fn local(&self, call: Call, scope: Option<String>, recovering: bool) -> Answer {
+        // A person opening Plans needs current room to change plans, which
+        // isn't covered by the revision used by background checks.
         let _lock = self.gate.lock().await;
+        self.request(call, scope, recovering, None).await
+    }
+
+    async fn request(&self, call: Call, scope: Option<String>, recovering: bool, account: Option<&str>) -> Answer {
         if is_rental(&self.home) || (self.setup)() != scope {
             return Answer::unavailable();
         }
@@ -1112,7 +1381,7 @@ impl Account {
             {
                 return Answer::unavailable();
             }
-            self.signed_out(&scope);
+            self.signed_out(&mut self.cache(&scope), self.owner());
             if !public {
                 return if path == "me" {
                     Answer::me_signed_out()
@@ -1138,6 +1407,7 @@ impl Account {
             return Answer::unavailable();
         };
         let mut request = http.request(method, url);
+        if path == "subscriptions" { request = request.header(REVISION, "1"); }
         // Availability is public, but signed in the service also shows the plans an admin granted
         // this account (on sale to it even while sales are paused).
         if (!public || path == "availability") && let Some(session) = &session {
@@ -1197,6 +1467,7 @@ impl Account {
             return Answer::unavailable();
         };
         let status = response.status().as_u16();
+        let revision = response.headers().get(REVISION).and_then(|h| h.to_str().ok()).unwrap_or_default().to_owned();
         // (In front of the service, one asked too often says when to come back only here.)
         let retry_after = response.headers().get("retry-after").and_then(|after| after.to_str().ok()?.parse::<u64>().ok());
         let mut bytes = Vec::new();
@@ -1228,8 +1499,7 @@ impl Account {
                 let _ = std::fs::remove_file(&file);
             }
             if reason == "signed_out" && !public {
-                let _ = std::fs::remove_file(&file);
-                self.signed_out(&scope);
+                if self.retire(&scope).is_none() { return Answer::unavailable(); }
                 if path == "me" {
                     return Answer::me_signed_out();
                 }
@@ -1259,12 +1529,14 @@ impl Account {
             }
             let mut cache = self.cache(&scope);
             cache.holder = None;
+            cache.answer = None;
+            cache.refresh = true;
             self.remember(
                 &mut cache,
                 KnownAccount {
                     owner: self.owner().map(|key| encode(&key)),
                     epoch: None,
-                    signed_in: Some(true),
+                    signed_in: Some(true), digest: None,
                     rows: None,
                 },
             );
@@ -1284,7 +1556,7 @@ impl Account {
                 .is_some_and(|s| path.strip_prefix("sessions/") == Some(&s.session_id))
         {
             let _ = std::fs::remove_file(&file);
-            self.signed_out(&scope);
+            self.signed_out(&mut self.cache(&scope), self.peers.view().roster.here);
         }
         // The service may add fields: drop those the route doesn't list, keep checking the rest.
         if !payment_link(&call.path, status, &mut value)
@@ -1294,18 +1566,31 @@ impl Account {
         if status == 200 && (path == "subscriptions" || changes_subscription(&call.method, &call.path)) {
             self.say_enrolled(&scope, path == "subscriptions", &mut value);
         }
+        if status == 200 && path == "subscriptions"
+            && self.apply_lookup(&scope, Lookup::Service { account, revision, list: Some(&value) }).is_none()
+        {
+            return Answer::unavailable();
+        }
+        if path == "holds" || path == "licence/checkout" || path.starts_with("holds/") || changes_subscription(&call.method, &call.path) {
+            let mut cache = self.cache(&scope);
+            if status == 201 { cache.checkout = Some(Instant::now()); }
+            if path.starts_with("holds/") && value["state"] != "pending" { cache.checkout = None; }
+            if value["state"] != "pending" || status == 201 {
+                cache.refresh = true;
+                self.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+            }
+        }
         if status == 200 && changes_subscription(&call.method, &call.path) {
             let mut cache = self.cache(&scope);
             self.remember_plan_change(&mut cache, &value);
         }
-        // A computer this setup rents: enroll it when it's made, and look often for a while.
+        // Only a checkout here can open a place for a rented computer.
         if status == 201 && call.method == "POST" && path == "holds" && self.rental_enrollment_enabled()
             && let Some(hold) = value["id"].as_str()
         {
             if self.update_enrolled(&scope, |enrolled| enrolled.started(hold, chosen, kuvo_store::now_ms_u64())).is_none() {
                 return Answer::unavailable();
             }
-            *self.enroll_soon.lock().expect("enroll timer") = Some(Instant::now() + Duration::from_secs(30 * 60));
         }
         Answer { status, value }
     }
@@ -1326,8 +1611,7 @@ impl Account {
         let enrolled = self.update_enrolled(scope, |enrolled| {
             let kept = (enrolled.names.len(), enrolled.keys.len());
             if whole {
-                let listed = |id: &String| rows.iter().any(|rental| rental.id == *id && (rental.state != RentalState::Ended || rental.saving_files == Some(true)
-                    || matches!(&rental.export_until, Some(kuvo_protocol::json::Nullable::Value(until)) if until.parse::<jiff::Timestamp>().is_ok_and(|until| until > now))));
+                let listed = |id: &String| rows.iter().any(|rental| rental.id == *id && !awaiting_removal(rental, now));
                 enrolled.names.retain(|id, _| listed(id));
                 enrolled.keys.retain(|id, _| listed(id));
             }
@@ -1341,6 +1625,11 @@ impl Account {
             news
         });
         let Some(enrolled) = enrolled else { return };
+        if whole && !enrolled.holds.is_empty() {
+            let mut cache = self.cache(scope);
+            cache.removing = rows.iter().filter(|r| awaiting_removal(r, now) && !enrolled.erased.contains_key(&r.id))
+                .map(|r| r.id.clone()).collect();
+        }
         each_sandbox(value, |sandbox| {
             let Some(id) = sandbox["id"].as_str().map(str::to_owned) else { return };
             for (field, known) in [("name", &enrolled.names), ("computerKey", &enrolled.keys)] {
@@ -1356,6 +1645,9 @@ impl Account {
         let _lock = self.gate.lock().await;
         let scope = Some(scope.to_owned());
         if is_rental(&self.home) || self.owner() != self.peers.view().roster.here || (self.setup)() != scope { return None; }
+        if tail.is_empty() && self.enrolled(&scope).erased.contains_key(id) {
+            return Some(json!({"revoke":true}));
+        }
         let session: Session = serde_json::from_slice(&std::fs::read(self.session_path(&scope)).ok()?).ok()?;
         let url = self.endpoint.as_ref()?.join(&format!("/v1/rentals/{id}{tail}")).ok()?;
         let mut request = match body { Some(body) => self.http.as_ref()?.post(url).json(&body), None => self.http.as_ref()?.get(url) };
@@ -1373,7 +1665,20 @@ impl Account {
             bytes.extend(part);
         }
         if (self.setup)() != scope || self.owner() != self.peers.view().roster.here { return None; }
-        serde_json::from_slice(&bytes).ok()
+        let view: Value = serde_json::from_slice(&bytes).ok()?;
+        if tail.is_empty() && view["revoke"] == true {
+            // Record acceptance even when the machine never had a key. Only a
+            // checkout here and our own invitation authorize a local removal.
+            self.update_enrolled(&scope, |enrolled| {
+                let ours = view["setupId"].as_str() == scope.as_deref()
+                    && view["holdId"].as_str().is_some_and(|id| enrolled.holds.iter().any(|h| h == id));
+                let key = view["computerKey"].as_str().filter(|key| ours && enrolled.invited.iter().any(|k| k == key));
+                enrolled.erased.insert(id.to_owned(), key.map(str::to_owned));
+                true
+            })?;
+            self.cache(&scope).removing.remove(id);
+        }
+        Some(view)
     }
 
     /// Recheck the buying setup and export window on renewal, just as on the first request.
@@ -1421,9 +1726,8 @@ impl Account {
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(5));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut last_full: Option<Instant> = None;
+            let mut inspected = None;
             let mut handover_asked: Option<Instant> = None;
-            let mut exportable = std::collections::BTreeSet::new();
             loop {
                 timer.tick().await;
                 let Some(scope) = (account.setup)() else { continue };
@@ -1447,31 +1751,34 @@ impl Account {
                     let _ = account.rental_call(&scope, &rental.id, "/wake", Some(json!({"handover": true}))).await;
                 }
                 if enrolled.holds.is_empty() { continue; }
-                // Often only while a rented computer is on its way in (just rented, or getting
-                // ready); otherwise every five minutes, for one that ended.
-                let state = |rental: &Rental| serde_json::to_value(&rental.state).ok().and_then(|v| v.as_str().map(str::to_owned));
-                let soon = account.enroll_soon.lock().expect("enroll timer").is_some_and(|until| Instant::now() < until);
-                let cached = account.cache(&scoped).known.rows.clone().unwrap_or_default();
-                let pending = cached.iter().any(|rental| state(rental).as_deref() == Some("starting"));
-                // (A debug scenario that opted in looks at every rental each time, as it waits on them.)
-                let every = if cfg!(debug_assertions) { Duration::from_secs(5) } else { Duration::from_secs(300) };
-                // (And at once when one's data was erased: its computer goes now, not in five minutes.)
-                let erased = erased_since(&mut exportable, &cached);
-                let full = erased || last_full.is_none_or(|at| at.elapsed() >= every);
-                if !(soon || pending || full) { continue; }
-                if full { last_full = Some(Instant::now()); }
-                let Some(rows) = account.known_rentals() else { continue };
-                // (Each was named as the account's answer was read: `say_enrolled`.)
-                let Some(enrolled) = account.update_enrolled(&scoped, |_| false) else { continue };
-                for rental in rows {
-                    if !full && state(&rental).as_deref() != Some("starting") { continue; }
-                    let id = rental.id;
+                // Removal can outlive the credential or process that received the
+                // irrevocable answer. Retry the local operation without another GET.
+                for key in enrolled.erased.values().flatten().filter(|key| member(key)) {
+                    if let Some(key) = kuvo_wire::keys::decode_exact::<32>(key) {
+                        let _ = setup.rental_revoke(key, &scope).await;
+                    }
+                }
+                let pending = {
+                    let cache = account.cache(&scoped);
+                    let Some(ServicePlans { revision, .. }) = &cache.answer else { continue };
+                    // Acceptance may change only the revision. Keep the ordinary
+                    // retry for an unanswered read, limited to pending removals.
+                    let check = !cache.removing.is_empty() && inspected.as_ref().is_none_or(|(was, at): &(String, Instant)|
+                        was != revision || at.elapsed() >= session_interval());
+                    if check { inspected = Some((revision.clone(), Instant::now())); }
+                    cache.known.rows.iter().flatten()
+                        .filter(|r| r.state == RentalState::Starting || check && cache.removing.contains(&r.id))
+                        .map(|r| r.id.clone()).collect::<Vec<_>>()
+                };
+                for id in pending {
                     let Some(view) = account.rental_call(&scope, &id, "", None).await else { continue };
                     // Only a computer this setup rented itself: the hold recorded which setup bought
                     // it, and this setup kept the hold. Another setup on the same account, or a
                     // service answering for rentals it never sold here, enrolls nothing.
-                    if view["setupId"] != scope { continue; }
-                    let Some(hold) = view["holdId"].as_str().filter(|hold| enrolled.holds.iter().any(|known| known == hold)) else { continue };
+                    let Some(hold) = view["holdId"].as_str().filter(|hold| view["setupId"] == scope && enrolled.holds.iter().any(|known| known == hold)) else {
+                        account.cache(&scoped).removing.remove(&id);
+                        continue;
+                    };
                     let now = kuvo_store::now_ms_u64();
                     let Some(key) = view["computerKey"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>) else { continue };
                     let invited = enrolled.invited.iter().any(|known| *known == encode(&key));
@@ -1534,7 +1841,7 @@ impl Account {
         let given = self.enrolled(&scope).names;
         let exports_here = self.export_offer(scope.as_deref());
         let availability = self.availability_for(&rows);
-        let on_sale = |plan: &str| availability.as_ref().is_some_and(|available| available["sales"] == "open"
+        let on_sale = |plan: &str| availability.as_ref().map(|available| available["sales"] == "open"
             && available["plans"].as_array().is_some_and(|plans| plans.iter().any(|p| p["id"] == plan && p["available"] == true)));
         let plan_name = |plan: &str| super::rental_shown::plan_name(availability.as_ref(), plan);
         let listed = |key: &str| listed_name(&view.roster, key);
@@ -1548,6 +1855,7 @@ impl Account {
             resubscribe: &on_sale,
             plan_name: &plan_name,
             price: &|plan, billing| availability.as_ref().and_then(|available| super::rental_shown::price(available, plan, billing)),
+            cost: &|plan, billing| availability.as_ref().and_then(|available| super::rental_shown::cost(available, plan, billing)),
             includes_licence: &|plan| availability.as_ref()?["plans"].as_array()?.iter().find(|p| p["id"] == plan)?["includesLicence"].as_bool(),
             export: &|id| self.exports.shown(id),
         };
@@ -1561,13 +1869,13 @@ impl Account {
         rows
     }
 
-    /// The last availability read, if there's a rented computer to say its plan of; read again now
-    /// and then while there is (without waiting for it).
+    /// Refresh on demand after ten minutes or when another plan ends.
     fn availability_for(&self, rows: &[Rental]) -> Option<Value> {
         if rows.is_empty() { return None; }
         let ended: Vec<String> = rows.iter().filter(|rental| rental.state == RentalState::Ended).map(|rental| rental.id.clone()).collect();
         let mut known = self.availability.lock().expect("availability");
-        let stale = known.as_ref().is_none_or(|(at, _, was)| at.elapsed() >= Duration::from_secs(600) || *was != ended);
+        let lifetime = session_interval() * 2;
+        let stale = known.as_ref().is_none_or(|(at, _, was)| at.elapsed() >= lifetime || *was != ended);
         if stale {
             // (Marked read now, so only one read is under way; what it said is kept meanwhile
             // unless another plan ended since, when it may no longer be true.)
@@ -1580,7 +1888,7 @@ impl Account {
                     account.remember_availability(answer.value);
                 } else if let Some((at, _, _)) = account.availability.lock().expect("availability").as_mut() {
                     // (Not read: asked again in a minute, not ten.)
-                    *at = Instant::now().checked_sub(Duration::from_secs(540)).unwrap_or(*at);
+                    *at = Instant::now().checked_sub(lifetime * 9 / 10).unwrap_or(*at);
                 }
             });
             return kept.filter(|value| !value.is_null());
@@ -1640,62 +1948,106 @@ impl Account {
         if changed { self.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1)); }
     }
 
+    // The directory only says that an answer changed. Use the existing call to
+    // get the rows and their digest together. No remote clock orders answers.
+    pub(super) fn follow_plans(&self, peers: Arc<kuvo_peers::setup_lists::ResidentPeers>) {
+        let account = self.clone();
+        let mut directory = peers.reader();
+        let mut changes = self.subscribe();
+        tokio::spawn(async move {
+            // A route is usable only together with the holder it resolved to.
+            let mut following: Option<Following> = None;
+            loop {
+                let scope = (account.setup)();
+                let view = directory.view();
+                let here = view.roster.here;
+                let route = account.plan_route(&scope, &view);
+                let owner = route.owner;
+                let saved = account.session_path(&scope).exists() && !is_rental(&account.home);
+                let mut retry = false;
+                if saved {
+                    following = None;
+                } else if following.as_ref().is_none_or(|last| last.route != route) {
+                    {
+                        let mut cache = account.cache(&scope);
+                        cache.legacy = false;
+                        cache.answer = None;
+                    }
+                    let source = if let [(candidate, false)] = route.candidates.as_slice() && Some(*candidate) == owner {
+                        // The default holder can answer over the relay even when
+                        // this member cannot reach the account service itself.
+                        account.cache(&scope).holder = Some((Instant::now(), owner));
+                        owner
+                    } else if let Some(id) = scope.as_deref() {
+                        match account.lookup_holder(&scope, id).await {
+                            Some(holder) if (account.setup)() == scope && !account.session_path(&scope).exists() => {
+                                if holder.is_none() && (owner == here || owner.is_none() || route.away) {
+                                    account.signed_out(&mut account.cache(&scope), owner);
+                                }
+                                holder.or(owner)
+                            }
+                            _ => None,
+                        }
+                    } else { None };
+                    retry = scope.is_some() && source.is_none();
+                    following = source.map(|holder| Following { route: route.clone(), holder, seen: None });
+                }
+                let source = following.as_ref().map(|last| last.holder);
+                let legacy = !saved && route.candidates.iter().any(|(key, old)| *old &&
+                    (source == Some(*key) || source.is_none_or(|s| view.away(&s))));
+                account.cache(&scope).legacy = legacy;
+                let known = account.cache(&scope).known.clone();
+                let local = owner == here && (saved && account.cache(&scope).answer.is_some()
+                    || !saved && source == here && known.signed_in == Some(false));
+                let hint = if local { known.digest.clone() } else { None };
+                peers.plan_hint(hint).await;
+                let needed = following.as_mut().and_then(|last| {
+                    let hint = view.plan_hints.get(&last.holder)?;
+                    if last.seen.as_ref() == Some(hint) { return None; }
+                    last.seen = Some(hint.clone());
+                    (known.digest.as_ref() != Some(hint)).then_some(last.holder)
+                });
+                if !legacy && let Some(key) = needed.filter(|key| Some(*key) != here && !view.away(key)) {
+                    let call = Call { method: "GET".into(), path: LIST.into(), body: None };
+                    let answer = account.forward(&call, scope.clone(), key, true).await;
+                    if answer.status != 200 {
+                        following = None;
+                        retry = true;
+                    }
+                }
+                let rows = account.known_rentals().unwrap_or_default();
+                peers.rental_plans(super::rental::plans(&rows)).await;
+                tokio::select! {
+                    result = directory.changed() => if result.is_err() { break },
+                    result = changes.changed() => if result.is_err() { break },
+                    _ = tokio::time::sleep(Duration::from_secs(10)), if legacy || retry => {},
+                }
+            }
+        });
+    }
+
     fn known_rentals(&self) -> Option<Vec<Rental>> {
         let scope = (self.setup)();
         let mut cache = self.cache(&scope);
         let rows = cache.known.rows.clone();
         if !self.enabled()
+            || !cache.legacy
             || cache.fetching
             || cache
-                .checked
+                .legacy_attempt
                 .is_some_and(|at| at.elapsed() < refresh_after(cache.known.signed_in))
         {
             return rows;
         }
         cache.fetching = true;
-        let revision = cache.revision;
+        cache.legacy_attempt = Some(Instant::now());
         let account = self.clone();
         tokio::spawn(async move {
-            let answer = account
-                .call(Call {
-                    method: "GET".into(),
-                    path: "kuvo/account/subscriptions".into(),
-                    body: None,
-                })
-                .await;
-            if (account.setup)() != scope {
-                let mut cache = account.cache.lock().expect("account cache");
-                if cache.scope == scope && cache.revision == revision {
-                    cache.fetching = false;
-                }
-                return;
+            account.call(Call { method: "GET".into(), path: LIST.into(), body: None }).await;
+            let mut cache = account.cache.lock().expect("account cache");
+            if cache.scope == scope {
+                cache.fetching = false;
             }
-            let mut cache = account.cache(&scope);
-            cache.fetching = false;
-            cache.checked = Some(Instant::now());
-            if cache.revision != revision {
-                return;
-            }
-            let rows = match answer.status {
-                200 => rentals_from(&answer.value),
-                401 if answer.value["reason"] == "signed_out" => Some(vec![]),
-                _ => None,
-            };
-            let Some(rows) = rows else {
-                if cache.known.forget_sleep() {
-                    account.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
-                }
-                return;
-            };
-            account.remember(
-                &mut cache,
-                KnownAccount {
-                    owner: account.owner().map(|key| encode(&key)),
-                    epoch: None,
-                    signed_in: Some(answer.status == 200),
-                    rows: Some(rows),
-                },
-            );
         });
         rows
     }
@@ -1813,19 +2165,12 @@ fn changes_subscription(method: &str, path: &str) -> bool {
     method == "POST" && path.starts_with("kuvo/account/subscriptions/") && (path.ends_with("/change") || path.ends_with("/cancel"))
 }
 
-/// The rented computers of a subscriptions answer, or None if one of its sandboxes can't be read
-/// (a main computer on a newer version passes on values this one doesn't know): then the rented
-/// computers already known stay, rather than one still paid for being forgotten.
-/// Whether any rental that could still be exported (`exportable`, by id, as last seen) no longer can
-/// though it's still listed: its data was erased (a revoke with erase, a full refund). `exportable`
-/// becomes what `rows` say now.
-fn erased_since(exportable: &mut std::collections::BTreeSet<String>, rows: &[Rental]) -> bool {
-    let now: std::collections::BTreeSet<String> = rows.iter()
-        .filter(|rental| matches!(&rental.export_until, Some(kuvo_protocol::json::Nullable::Value(_))))
-        .map(|rental| rental.id.clone()).collect();
-    let erased = exportable.iter().any(|id| !now.contains(id) && rows.iter().any(|rental| rental.id == *id));
-    *exportable = now;
-    erased
+/// Disappearance of the export window starts a check. Only revoke from the
+/// rental itself ends it, even when the subscription never changes again.
+fn awaiting_removal(rental: &Rental, now: jiff::Timestamp) -> bool {
+    rental.state == RentalState::Ended && rental.saving_files != Some(true)
+        && !matches!(&rental.export_until, Some(kuvo_protocol::json::Nullable::Value(until))
+            if until.parse::<jiff::Timestamp>().is_ok_and(|until| until > now))
 }
 
 fn listed_name(roster: &kuvo_peers::directory::Roster, key: &str) -> Option<String> {
@@ -1870,6 +2215,16 @@ fn rentals_of_subscription(sub: &Value) -> Option<Vec<Rental>> {
     }
 }
 
+/// The rows as another computer takes them. Released ones read them strictly, so what they don't
+/// know stays here (each says a price only where it knows one).
+fn rows_for_peers(rows: &Option<Vec<Rental>>) -> Option<Vec<Rental>> {
+    let mut rows = rows.clone();
+    for rental in rows.iter_mut().flatten() {
+        rental.resumes_on_grant = None;
+    }
+    rows
+}
+
 fn rental_from_subscription(sub: &Value) -> Option<Rental> {
     rental_of(sub, &sub["sandbox"])
 }
@@ -1890,6 +2245,20 @@ fn rental_of(sub: &Value, sandbox: &Value) -> Option<Rental> {
     serde_json::from_value(Value::Object(rental)).ok()
 }
 
+/// How long after each try that didn't reach the service the next one waits: then it's let go.
+const HEARD_AGAIN: [Duration; 4] = [Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600), Duration::from_secs(1800)];
+
+/// Sends how a buyer heard about Kuvo, again for a while where the service can't be reached. It
+/// counts one purchase's answer once, so a try whose reply was lost can go again. Kept nowhere: a
+/// box that stops meanwhile drops it.
+async fn say_heard<F: Future<Output = Answer>>(send: impl Fn() -> F) {
+    for wait in HEARD_AGAIN.map(Some).into_iter().chain([None]) {
+        let status = send().await.status;
+        let Some(wait) = wait.filter(|_| status >= 500 || status == 429) else { return };
+        tokio::time::sleep(wait).await;
+    }
+}
+
 fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
     let account = account.clone();
     registry.register::<R, _, _>(Access::Desktop, move |call| {
@@ -1901,46 +2270,21 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
                 None
             };
             let scope = (account.setup)();
-            let owner = account.owner();
-            let remote_change = changes_subscription(R::ROUTE.method, &call.request.path)
-                && owner != account.peers.view().roster.here;
-            let revision = remote_change.then(|| account.cache(&scope).revision);
             let asked = Call { method: R::ROUTE.method.into(), path: call.request.path.clone(), body };
             let answer = if asked.method == "DELETE" && asked.path.starts_with("kuvo/account/holds/") {
                 // (An app that quits lets its checkout go and doesn't wait: its spot is given back all the same.)
                 let account = account.clone();
                 tokio::spawn(async move { account.call(asked).await }).await.unwrap_or_else(|_| Answer::unavailable())
+            } else if asked.path.ends_with("/heard") {
+                // (Nobody waits for it, or hears that it didn't go.)
+                if !Account::valid(&asked) {
+                    return Ok(RouteReply::forwarded(Answer::error(400, "invalid_request", "That isn't an account request.").reply()));
+                }
+                tokio::spawn(async move { say_heard(|| account.call(asked.clone())).await });
+                return Ok(RouteReply::forwarded(Answer { status: 204, value: Value::Null }.reply()));
             } else {
                 account.call(asked).await
             };
-            if (account.setup)() == scope
-                && answer.status < 400
-                && matches!(
-                    call.request.path.as_str(),
-                    "kuvo/account/me" | "kuvo/account/signin/verify"
-                )
-            {
-                if answer.value["account"].is_null() {
-                    account.signed_out(&scope);
-                } else {
-                    let mut cache = account.cache(&scope);
-                    let mut known = cache.known.clone();
-                    known.signed_in = Some(true);
-                    known.owner = account.owner().map(|key| encode(&key));
-                    account.remember(&mut cache, known);
-                }
-            }
-            if answer.status == 200 && (account.setup)() == scope && account.owner() == owner
-                && let Some(revision) = revision
-            {
-                let mut cache = account.cache(&scope);
-                if cache.revision == revision {
-                    account.remember_plan_change(&mut cache, &answer.value);
-                } else {
-                    // Another result won; read the full authoritative snapshot again.
-                    cache.checked = None;
-                }
-            }
             if answer.status == 200 && call.request.path == "kuvo/account/availability" && (account.setup)() == scope {
                 account.remember_availability(answer.value.clone());
             }
@@ -1948,7 +2292,7 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
             // (A checkout asked about every few seconds changes no list until it's paid.)
             let waits = R::ROUTE.method == "GET" && call.request.path.starts_with("kuvo/account/holds/") && answer.value["state"] != "paid";
             if answer.status < 400 && !waits {
-                account.rentals();
+                account.known_rentals();
             }
             let mut answer = answer;
             if answer.status == 200 && (call.request.path == "kuvo/account/subscriptions" || changes_subscription(R::ROUTE.method, &call.request.path)) {
@@ -1974,6 +2318,7 @@ pub fn register(registry: &mut Registry, account: &Account) {
         post_kuvo_account_holds,
         get_kuvo_account_holds_id,
         delete_kuvo_account_holds_id,
+        post_kuvo_account_holds_id_heard,
         get_kuvo_account_subscriptions,
         post_kuvo_account_subscriptions_id_change,
         post_kuvo_account_subscriptions_id_cancel,
@@ -2067,20 +2412,35 @@ fn register_export_file(registry: &mut Registry, account: &Account) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Call, endpoint, erased_since, forwarded, refresh_after, rental_from_subscription, rentals_from};
+    use super::{Answer, Call, awaiting_removal, endpoint, forwarded, refresh_after, rental_from_subscription, rentals_from};
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn plan_hints_compare_content_even_if_the_clock_or_main_moves_backwards() {
+        let rows = rentals_from(&json!({"subscriptions":[{"id":"sub","kind":"sandbox","status":"active","periodEnd":null,
+            "sandbox":{"id":"sbx_a","plan":"starter","billing":"monthly","state":"ready","pendingPlan":null,"pendingBilling":null,"overCapacity":false}}]})).unwrap();
+        let mut known = super::KnownAccount { signed_in: Some(true), rows: Some(vec![rows[0].clone(); 4000]), ..Default::default() };
+        let first = known.digest("first").unwrap();
+        assert_eq!(first.len(), 16);
+        known.owner = Some("another".into());
+        known.epoch = Some(1);
+        assert_eq!(known.digest("first").unwrap(), first);
+        assert_ne!(known.digest("second").unwrap(), first);
+        known.rows.as_mut().unwrap()[1999].sleeping = Some(true);
+        assert_ne!(known.digest("first").unwrap(), first);
+        known.signed_in = Some(false);
+        assert_ne!(known.digest("first").unwrap(), first);
+    }
 
     #[test]
     fn a_rental_whose_data_is_erased_is_followed_at_once() {
         let rows = |until: Option<&str>| rentals_from(&json!({"subscriptions":[{"id":"sub_1","kind":"sandbox","status":"canceled","periodEnd":null,
             "sandbox":{"id":"sb_1","plan":"starter","billing":"monthly","state":"ended","pendingPlan":null,"pendingBilling":null,"overCapacity":false,"computerKey":"key","exportUntil":until}}]})).expect("rows");
-        let mut exportable = Default::default();
-        assert!(!erased_since(&mut exportable, &rows(Some("2026-12-21T09:00:00Z"))));
-        assert!(!erased_since(&mut exportable, &rows(Some("2026-12-21T09:00:00Z"))));
-        assert!(erased_since(&mut exportable, &rows(None)), "revoked with erase: its computer is removed now");
-        assert!(!erased_since(&mut exportable, &rows(None)), "once");
-        assert!(!erased_since(&mut exportable, &[]), "no longer listed is not an erase");
+        let now = "2026-12-20T09:00:00Z".parse().unwrap();
+        assert!(!awaiting_removal(&rows(Some("2026-12-21T09:00:00Z"))[0], now));
+        assert!(awaiting_removal(&rows(Some("2026-12-19T09:00:00Z"))[0], now));
+        assert!(awaiting_removal(&rows(None)[0], now));
     }
 
     #[test]
@@ -2152,6 +2512,33 @@ mod tests {
         let sent = started.clone();
         assert!(kuvo_protocol::conform_answer("POST", "kuvo/account/holds", 201, &mut started, super::LENIENT).is_ok());
         assert_eq!(started, sent);
+    }
+
+    #[test]
+    fn a_first_purchase_says_that_it_may_be_asked_about() {
+        for paid in [json!({"id":"hld_1","state":"paid","askHeard":true}), json!({"id":"hld_1","state":"paid"})] {
+            assert_eq!(conform("GET", "kuvo/account/holds/hld_1", paid.clone()), Some(paid));
+        }
+    }
+
+    /// Tried again while the service can't be reached, then let go; what it took or refused isn't.
+    #[tokio::test(start_paused = true)]
+    async fn how_they_heard_is_sent_again_for_a_while_and_then_let_go() {
+        let tries = |statuses: Vec<u16>| async move {
+            let sent = std::cell::Cell::new(0);
+            super::say_heard(|| {
+                let status = statuses.get(sent.get()).copied().unwrap_or(503);
+                sent.set(sent.get() + 1);
+                async move { Answer { status, value: json!(null) } }
+            }).await;
+            sent.get()
+        };
+        assert_eq!(tries(vec![204]).await, 1);
+        assert_eq!(tries(vec![503, 429, 204]).await, 3);
+        assert_eq!(tries(vec![400]).await, 1);
+        let began = tokio::time::Instant::now();
+        assert_eq!(tries(Vec::new()).await, 5);
+        assert_eq!(began.elapsed(), Duration::from_secs(30 + 120 + 600 + 1800));
     }
 
     #[test]
@@ -2272,6 +2659,19 @@ mod tests {
         let mut retyped = subscription("sub_1", "pro", "ready");
         retyped["sandbox"]["state"] = json!(3);
         assert_eq!(conform("GET", "kuvo/account/subscriptions", json!({"subscriptions":[retyped]})), None);
+    }
+
+    /// Your other computers read these rows strictly, released ones too: what they don't know isn't
+    /// sent, so a row is the same bytes as before.
+    #[test]
+    fn rows_for_other_computers_have_only_what_released_ones_know() {
+        let mut ended = subscription("sub_1", "pro", "ended");
+        let before = rentals_from(&json!({ "subscriptions": [ended.clone()] }));
+        ended["sandbox"]["resumesOnGrant"] = json!(true);
+        let now = rentals_from(&json!({ "subscriptions": [ended] }));
+        assert_eq!(now.as_ref().unwrap()[0].resumes_on_grant, Some(true), "known here");
+        let sent = |rows| serde_json::to_string(&super::rows_for_peers(&rows)).unwrap();
+        assert_eq!(sent(now), serde_json::to_string(&before).unwrap());
     }
 
     /// A checkout the service refuses says why: an open checkout and the hourly limit each have

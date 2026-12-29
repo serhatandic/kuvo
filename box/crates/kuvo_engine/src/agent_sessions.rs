@@ -760,6 +760,11 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Whether this message can help settle the bot's own starting job.
+    fn starting_job<'a>(&'a self, _id: &'a str, _message: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// Whether the conversation's agent reads a message sent while it works at its next step, and
     /// not only once it finishes.
     fn takes_steers<'a>(&'a self, _id: &'a str) -> AgentCall<'a, bool> {

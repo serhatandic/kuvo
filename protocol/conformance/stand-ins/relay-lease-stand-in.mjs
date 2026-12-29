@@ -62,7 +62,14 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
       leases.set(setup.id, lease);
       return lease;
     },
-    advance(ms) { offset += ms; },
+    // A running member waits for the grant it saw locally. When the same time
+    // passes there, its setup clock wakes it to check the relay again.
+    advance(ms, computers = []) {
+      offset += ms;
+      for (const { home } of computers) {
+        fs.writeFileSync(path.join(home, "run/test-setup-clock.json"), JSON.stringify({ offset }));
+      }
+    },
     restart() { waking.clear(); graceUntil = now() + 120_000; },
     disconnect(computer) {
       offline.add(computer);

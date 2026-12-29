@@ -409,6 +409,38 @@ impl Bots {
         (bots, turns)
     }
 
+    /// The bots of your other computers, `here` being those listed here.
+    fn elsewhere(&self, view: &View, here: &BTreeSet<String>, arriving: &[String], left: &[elsewhere::Left]) -> Vec<elsewhere::Elsewhere> {
+        let known = elsewhere::Known { run: &self.inner.run, bots: &self.inner.bots, here, arriving, left, places: &self.inner.places };
+        elsewhere::bots_elsewhere(view, &known, self.inner.peers.now())
+    }
+
+    /// The bots that live on the computer with `key`, as it last told of them and as you left them
+    /// here: `kuvo/bots`'s own, so one that moved away or is deleted isn't among them. The first
+    /// `most` (id, name and look), the one used last first, and how many there are. Nothing is
+    /// asked of that computer.
+    pub fn living_on(&self, key: &str, most: usize) -> (Vec<Value>, usize) {
+        let view = self.inner.peers.view();
+        let arriving = list::arriving(&self.inner.run);
+        let here = list::list(&self.place()).into_iter().map(|bot| bot.here.id).filter(|id| !arriving.contains(id)).collect();
+        let left = self.left(&here, &view);
+        let (held, refused) = self.held_lists(&view).unwrap_or_default();
+        let deleted = |id: &str| held.iter().any(|each| each["bot"] == id && each["delete"] == true);
+        let mut there = self.elsewhere(&view, &here, &arriving, &left);
+        there.retain(|bot| bot.key == key && !bot.unfinished && !deleted(&bot.id));
+        let used = kuvo_wire::keys::decode_exact::<32>(key).and_then(|key| view.peer_sessions(&key)).into_iter().flatten()
+            .filter_map(|row| Some((row.id.as_str(), row.facts.updated.as_f64()? as i64))).collect::<HashMap<_, _>>();
+        // (One whose last use isn't known comes where its computer told of it, after the others.)
+        there.sort_by_key(|bot| std::cmp::Reverse(used.get(bot.session.as_str()).copied()));
+        // (A computer tells of its latest 120 with their names, and what all of them are doing.)
+        let unnamed = view.bots_told(self.inner.peers.now()).into_iter()
+            .find(|told| kuvo_wire::keys::encode(&told.computer.key) == key && told.bots.len() >= kuvo_peers::directory::MOST_TOLD)
+            .and_then(|told| Some(told.activity?.keys().filter(|id| !told.bots.iter().any(|bot| bot.id.as_ref() == Some(*id))).count()));
+        let count = there.len() + unnamed.unwrap_or(0);
+        there.truncate(most);
+        (held::elsewhere_said(there.iter().map(elsewhere::Elsewhere::said).collect(), &held, &refused, |_| true), count)
+    }
+
     /// What `kuvo/bots` says.
     pub fn said(&self) -> (Value, Option<i64>) {
         let arriving = list::arriving(&self.inner.run);
@@ -437,18 +469,7 @@ impl Bots {
         // own), and a client keeps what it last heard.
         let mut order = order::Order::here(&said["bots"]);
         if let Some((held, refused)) = self.held_lists(&view) {
-            let elsewhere = elsewhere::bots_elsewhere(
-                &view,
-                &elsewhere::Known {
-                    run: &self.inner.run,
-                    bots: &self.inner.bots,
-                    here: &listed,
-                    arriving: &arriving,
-                    left: &left,
-                    places: &self.inner.places,
-                },
-                self.inner.peers.now(),
-            );
+            let elsewhere = self.elsewhere(&view, &listed, &arriving, &left);
             if primary_id.is_none() && let Some(setup) = setup_id.as_deref() {
                 if let Some(bot) = elsewhere.iter().find(|bot| !bot.unfinished &&
                     bot.primary_setup.as_deref() == Some(setup) && primary::is_primary(&bot.id))

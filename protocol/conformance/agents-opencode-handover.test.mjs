@@ -18,7 +18,8 @@ import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
 const skip = process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.";
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-for (const mode of ["slow", "unsaved", "stuck", "quit"]) test({
+for (const mode of ["crash", "slow", "unsaved", "stuck", "quit"]) test({
+  crash: "after a crash the next box follows the same OpenCode turn until its answer",
   slow: "an OpenCode turn whose pause outlasts the box's wait to make way finishes on the next box, on the same server",
   unsaved: "an OpenCode turn whose note can't be left for the next box ends as interrupted, not running unseen",
   stuck: "an OpenCode turn neither left for the next box nor stopped in time goes with its server, not running unseen",
@@ -43,7 +44,7 @@ for (const mode of ["slow", "unsaved", "stuck", "quit"]) test({
   const residents = [];
   let keeper, server;
   try {
-    const { old, next, control } = twoReleases(binary, home, env, relay);
+    const { old, next, control } = twoReleases(binary, home, env, relay, { released: mode !== "crash" });
     try {
       await control(["select", old]);
       keeper = boxCommand(binary, home, env, relay, ["keep"]);
@@ -84,7 +85,7 @@ for (const mode of ["slow", "unsaved", "stuck", "quit"]) test({
         // to make way, so it can't pause in time (nor hear its server stop).
         await fixtureRoute("slow-child", { child: "ses_slowchild", delay: 8000 });
         await waits(first, () => heard("child-read").length > 0, "The box never read the subagent's session.");
-      } else {
+      } else if (mode !== "crash") {
         // Where its turns' note goes, something it can't write over.
         fs.mkdirSync(notes, { recursive: true });
         // (And OpenCode slow to stop the turn, past the box's wait to make way.)
@@ -109,7 +110,12 @@ for (const mode of ["slow", "unsaved", "stuck", "quit"]) test({
         assert.deepEqual(all.filter(row => row.type === "idle").map(row => row.outcome), ["interrupted"], await said(again));
         return;
       }
-      await control(["select", next]);
+      if (mode === "crash") {
+        await waits(first, async () => JSON.stringify(await rows(first)).includes("Working."), "No work before the crash.");
+        process.kill(first.pid, "SIGKILL");
+      } else {
+        await control(["select", next]);
+      }
       const second = await keptListener(home, keeper, first.pid);
       residents.push(second.pid);
       if (mode === "stuck") {
@@ -123,7 +129,7 @@ for (const mode of ["slow", "unsaved", "stuck", "quit"]) test({
         const all = await rows(at);
         return all.some(row => row.type === "idle") && !(await working(at)) && all;
       }, "The turn never ended on the next box.", 45000);
-      if (mode === "slow") {
+      if (mode === "slow" || mode === "crash") {
         // Taken up by the next box: it hears the turn end there.
         await waits(second, () => working(second), "The next box didn't take the turn up.");
         await fixtureRoute("end", { words: "Finished after the switch." });

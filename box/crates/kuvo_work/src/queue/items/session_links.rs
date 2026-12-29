@@ -159,11 +159,20 @@ pub(in crate::queue) fn later_author(field: &str, a: &Value, b: &Value) -> Optio
     Some(rank(b.as_i64().unwrap_or_default()) > rank(a.as_i64().unwrap_or_default()))
 }
 
-pub(in crate::queue) fn retire(item: &mut Value, event: &Value) {
+fn visible_decision(events: &[Value], field: &str, revisions: Option<&Value>) -> i64 {
+    events.iter().rfind(|event| affects(event, field)).map_or(0, |event| decision(event, revisions))
+}
+
+/// A later decision still in the history already tells us who made it.
+/// Save it only when it too leaves, comparing each field of a combined edit separately.
+pub(in crate::queue) fn retire(item: &mut Value, event: &Value, kept: &[Value]) {
     for field in [WORDS, ASSIGNEE, STATUS, DELETED] {
         if affects(event, field) {
-            let edit = decision(event, item.get("revisions"));
-            if rank(edit) > rank(item[field].as_i64().unwrap_or_default()) {
+            let revisions = item.get("revisions");
+            let edit = decision(event, revisions);
+            if rank(edit) > rank(item[field].as_i64().unwrap_or_default())
+                && rank(edit) > rank(visible_decision(kept, field, revisions))
+            {
                 item[field] = edit.into();
             }
         }
@@ -172,9 +181,7 @@ pub(in crate::queue) fn retire(item: &mut Value, event: &Value) {
 
 fn persons_last(item: &Item, field: &str) -> bool {
     let saved = item.saved.get(field).and_then(Value::as_i64).unwrap_or_default();
-    let events = item.events();
-    let Some(event) = events.iter().rev().find(|event| affects(event, field)) else { return saved > 0 };
-    let visible = decision(event, item.saved.get("revisions"));
+    let visible = visible_decision(&item.events(), field, item.saved.get("revisions"));
     if rank(visible) > rank(saved) { visible > 0 } else { saved > 0 }
 }
 
@@ -437,6 +444,29 @@ fn set_on_it(row: &mut Value, session: &str, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_last_decision_leaving_history_needs_a_marker() {
+        let mut row = working_item();
+        for at in 2..=51 {
+            append_event(&mut row, json!({"at":at,"by":{"session":"ses_one"},"kind":"handed"}));
+        }
+        append_event(&mut row, json!({"at":52,"by":{"user":true},"kind":"handed"}));
+        for at in 53..=102 {
+            assert!(row.get(ASSIGNEE).is_none(), "unneeded marker at {at}");
+            append_event(&mut row, json!({"at":at,"by":{"session":"ses_one"},"kind":"edited","fields":["priority"]}));
+        }
+        assert_eq!(row[ASSIGNEE], 52);
+    }
+
+    #[test]
+    fn a_visible_handoff_must_outrank_the_one_leaving_history() {
+        let mut row = working_item();
+        let person = json!({"at":10,"by":{"user":true},"kind":"handed"});
+        let agent = json!({"at":10,"by":{"session":"ses_one"},"kind":"handed"});
+        retire(&mut row, &person, &[agent]);
+        assert_eq!(row[ASSIGNEE], 10, "the person's decision wins a tie");
+    }
 
     #[test]
     fn only_the_person_takes_a_group_chats_task_back() {

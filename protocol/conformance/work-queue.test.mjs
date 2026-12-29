@@ -1849,7 +1849,7 @@ test("a new main keeps a confirmed edit from another copy at the same count", { 
     await until(async () => (await ask("GET", "kuvo/computers")).json.computers
       .some(row => row.key === key && row.features?.includes("work-queue.main")), "The two copies did not connect.", 30000);
   }
-  leases.advance(125000);
+  leases.advance(125000, [lab, spare]);
   await until(() => savedState(queueRoot(lab), "main")?.ready, "Lab did not take over.", 75000, 50);
   assert.equal(ownRows(lab).find(row => row.id === id)?.title, "Confirmed");
   const changed = await local("PATCH", "kuvo/work-queue/items/" + id, { priority: "high" }, { "x-kuvo-from": "app" });
@@ -2185,7 +2185,7 @@ test("a new main shows the files both copies attached under one name, each as it
     await until(async () => (await ask("GET", "kuvo/computers")).json.computers
       .some(row => row.key === key && row.features?.includes("work-queue.main")), "The two copies did not connect.", 30000);
   }
-  leases.advance(125000);
+  leases.advance(125000, [lab, spare]);
   await until(() => savedState(queueRoot(lab), "main")?.ready, "Lab did not take over.", 75000, 50);
   assert.deepEqual(ownRows(lab).find(row => row.id === id)?.files.map(file => file.name), ["spec.txt", "spec 2.txt"]);
   const texts = [];
@@ -4313,7 +4313,7 @@ test("the new main allocates above the old main's relay high mark", { timeout: 1
   const previousHigh = leases.leaseFor(setup.json.setup).high;
   assert.ok(previousHigh > 0);
   await mainProcess.stop();
-  leases.advance(125000);
+  leases.advance(125000, [studio, lab]);
   await until(async () => {
     const answer = await remote("GET", "kuvo/setup");
     assert.equal(answer.status, 200, answer.text);

@@ -44,15 +44,18 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             // (Kept past its window as its owner's main computer: deleted then anyway.)
             ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
             ("granted", serde_json::json!("bool")),
-            // (Ended: whether Resubscribe brings it back now, as the account service says.)
+            // (Ended: whether Resubscribe brings it back now, as the account service says, and
+            // whether that's on its grant, with nothing to pay.)
             ("resumable", serde_json::json!("bool")),
+            ("resumesOnGrant", serde_json::json!("bool")),
             // Only the account can confirm sleep. The box words the bots' state here
             // so a wake can supersede sleep before the rental answers.
             ("botStatus", serde_json::json!({"object":{"asleep":"bool","words":"string"}})),
             ("standby", serde_json::json!({"object":{"words":"string"}})),
             ("line", serde_json::json!({"object":{"words":"string","short?":"string","tone":{"oneOf":[{"literal":"quiet"},{"literal":"urgent"}]}}})),
             ("planOnly", serde_json::json!("bool")),
-            ("banner", serde_json::json!({"object":{"title":"string","deletesAt":"string","fileName":"string","exportLabel?":"string","exportNote?":"string","resubscribeLabel?":"string","billingLabel?":"string","heading?":"string"}})),
+            // (`words` under its title over a conversation; `page`: its computer's page, whole.)
+            ("banner", serde_json::json!({"object":{"title":"string","words?":"string","deletesAt":"string","fileName":"string","exportLabel?":"string","exportNote?":"string","resubscribeLabel?":"string","billingLabel?":"string","heading?":"string","page?":ended_page()}})),
             ("export", export_shape()),
             ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
             // Its plan as its page says it (price, renewal, a change at renewal), what needs doing
@@ -93,6 +96,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             // (Said by the box, as on the Computers row: a granted plan's one line.)
             ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
             ("resumable", serde_json::json!("bool")),
+            ("resumesOnGrant", serde_json::json!("bool")),
             // (Cancelled by itself while the others of its subscription go on: when it stops.)
             ("endsAt", serde_json::json!({"oneOf":["string","null"]})),
             ("paid", paid_shape()),
@@ -107,6 +111,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             ("erasesAt", serde_json::json!({"oneOf":["string","null"]})),
                 ("grant", serde_json::json!({"object":{"title":"string","words":"string"}})),
                 ("resumable", serde_json::json!("bool")),
+                ("resumesOnGrant", serde_json::json!("bool")),
                 ("endsAt", serde_json::json!({"oneOf":["string","null"]})),
                 ("paid", paid_shape()),
             ])?;
@@ -129,6 +134,19 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         add(fields, &[("reservation", serde_json::json!({"object":{
             "state":{"oneOf":[{"literal":"held"},{"literal":"ended"},{"literal":"none"}]},"secondsLeft?":"number","room":"bool"}}))])?;
     }
+    // How they heard about Kuvo, which a first purchase may be asked: whether this one is, and the
+    // answer. The box takes it at once and sends it on by itself.
+    {
+        let (paid, gone) = ("GET kuvo/account/holds/:id", "DELETE kuvo/account/holds/:id");
+        let mismatch = || format!("{paid}: the checkout's shape has changed");
+        let route = answers.routes.iter_mut().find(|route| route.route == paid).ok_or_else(mismatch)?;
+        let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200) else { return Err(mismatch().into()) };
+        add(fields, &[("askHeard", serde_json::json!("bool"))])?;
+        let mut heard = answers.routes.iter().find(|route| route.route == gone).cloned().ok_or("no route lets a checkout go")?;
+        heard.route = "POST kuvo/account/holds/:id/heard".into();
+        heard.body = Some(serde_json::from_value(serde_json::json!({"object":{"answer":"string","words?":"string"}}))?);
+        answers.routes.push(heard);
+    }
     // A plan off sale only because sales are paused (not full), and the most of it one rent takes
     // now (said by the account service where a grant puts it on sale; the box adds the account's
     // room).
@@ -146,10 +164,24 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// The page of a computer whose plan ended: its line under its name, the bots asleep on it (none
+/// where none are known; the first few, of `botCount` in all), what's kept and until when, its one strong button, its export or, in its
+/// place, why there's none here.
+fn ended_page() -> serde_json::Value {
+    let look = serde_json::json!({"object":{"color":"string","shape":"string","face":"string","material?":"string"}});
+    serde_json::json!({"object":{
+        "line":{"object":{"words":"string","tone":{"oneOf":[{"literal":"quiet"},{"literal":"urgent"}]}}},
+        "title":"string","words":"string",
+        "bots?":{"list":{"object":{"id":"string","name":"string","look?":look}}},"botCount?":"number",
+        "button?":{"object":{"label":"string","does":{"oneOf":[{"literal":"resubscribe"},{"literal":"billing"}]},"ready":"bool"}},
+        "export?":{"object":{"label":"string","ready":"bool"}},
+        "note?":"string"}})
+}
+
 /// What it costs and when it renews, or what's wrong with paying it, with what can be done about it
 /// (`src/paid.rs`).
 fn paid_shape() -> serde_json::Value {
-    serde_json::json!({"object":{"words":"string","warning?":"bool","billingLabel?":"string",
+    serde_json::json!({"object":{"words":"string","warning?":"bool","ended?":"bool","billingLabel?":"string",
         "cancel?":{"object":{"label":"string","title":"string","message":"string"}}}})
 }
 

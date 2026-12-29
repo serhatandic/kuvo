@@ -438,7 +438,7 @@ struct ChildLane {
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ChildCheckpoint {
     pub from: u64,
-    native: String,
+    pub(super) native: String,
     id: String,
     turn: String,
     call: String,
@@ -1562,8 +1562,16 @@ impl Actor {
                     Some(json!({"threadId":native,"includeTurns":true})),
                     Some(STOP),
                 )
-                .await?;
+                .await;
+            // An exit can already be behind the actual answer in our mailbox.
+            let history = match history {
+                Ok(history) => history,
+                Err(_) if server.closed() => Value::Null,
+                Err(error) => return Err(error.into()),
+            };
             if let Some(turn) = answer_turn(&history["thread"], &message) {
+                // The saved native turn already proves this request succeeded.
+                note.request = None;
                 if let Some(state) = note.state.as_mut().and_then(Value::as_object_mut) {
                     state.insert("codexTurn".into(), json!(turn));
                     state.insert("startsWith".into(), json!([message]));
@@ -1630,7 +1638,7 @@ impl Actor {
         });
         self.set_busy();
         self.emit_all(events).await?;
-        server.ready(&native);
+        self.shared.listen(server.id, &self.session);
         Ok(())
     }
 
@@ -1641,6 +1649,7 @@ impl Actor {
         let Some(server) = self.shared.for_turn(&native, &note.session).await else {
             return Ok(());
         };
+        self.shared.discard_mail(server.id, &self.session).await;
         server.note_turn(&native, None).await;
         if let Some(turn) = note
             .state
@@ -1656,7 +1665,6 @@ impl Actor {
                 )
                 .await;
         }
-        server.ready(&native);
         Ok(())
     }
 
@@ -1681,6 +1689,10 @@ impl Actor {
 
     async fn event(&mut self, event: Event) -> io::Result<()> {
         match event {
+            Event::Gap => self.emit_all(vec![TurnEvent::ReplayGap]).await,
+            Event::StartAnswer { server, request, answer } => {
+                self.recovered_start(server, request, answer).await
+            }
             Event::Stopped { server, gap } => {
                 if self
                     .server
@@ -1742,6 +1754,46 @@ impl Actor {
                     return Ok(());
                 }
                 self.notification(&method, &params, sequence, sign_in).await
+            }
+        }
+    }
+
+    /// The holder can have the reply even when the resident that asked
+    /// never got to save the native turn. Recheck ownership in the actor
+    /// in case another turn started after the server routed this line.
+    async fn recovered_start(&mut self, source: u64, request: Value, answer: Result<Value, RpcError>) -> io::Result<()> {
+        let Some(server) = self.server.clone().filter(|s| s.id == source) else { return Ok(()) };
+        let (Some(native), Some(active)) = (self.native.clone(), self.active.as_mut()) else { return Ok(()) };
+        let Some(mut note) = server.turn_note(&native).filter(|note|
+            note.get("request") == Some(&request) && note["turn"] == active.id)
+        else { return Ok(()) };
+        note.as_object_mut().expect("turn note").remove("request");
+        let continuation = note["state"].get("pendingAnswer").is_some();
+        match answer {
+            Err(error) if continuation => {
+                // A refused follow-up leaves the earlier question open.
+                note["state"].as_object_mut().expect("pending answer").remove("pendingAnswer");
+                active.between = true;
+                active.lane.notice(error.message);
+                active.lane.end_step(None);
+                server.note_turn(&native, Some(note)).await;
+                self.flush().await
+            }
+            Err(error) => {
+                active.took_prompt = false;
+                active.sink.refused();
+                self.finish(Outcome::Failed(failure(error.message))).await
+            }
+            Ok(result) => {
+                if let Some(id) = result["turn"]["id"].as_str() {
+                    active.turn = Some(id.into());
+                    active.took_prompt = true;
+                    *lock(&self.current) = Some((native.clone(), id.into(), server.answer_source()));
+                    note["state"]["codexTurn"] = json!(id);
+                    active.sink.event(envelope(TurnEvent::PromptStarted)).await?;
+                }
+                server.note_turn(&native, Some(note)).await;
+                Ok(())
             }
         }
     }
@@ -2927,6 +2979,9 @@ impl Actor {
                     active.lane.note_reported_model(model);
                 }
                 if let Some(turn) = params["turn"]["id"].as_str() {
+                    if active.turn.is_none() {
+                        active.sink.event(envelope(TurnEvent::PromptStarted)).await?;
+                    }
                     active.turn.get_or_insert_with(|| turn.to_owned());
                     if let (Some(native), Some(server)) =
                         (self.native.clone(), self.server.as_ref())

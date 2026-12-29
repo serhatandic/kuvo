@@ -234,9 +234,9 @@ fn line(row: &Row) -> String {
             RentalState::Failed => return format!("{NOT_MADE} · Kuvo has been told"),
             _ => {}
         }
-        // (Once its plan ended its banner says it: only the banner's heading, its last days.)
-        if let Some(banner) = &rental.banner {
-            return banner.heading.clone().unwrap_or_default();
+        // (Once its plan ended: how long it's kept, also while its row says how its export goes.)
+        if let Some(page) = rental.banner.as_ref().and_then(|banner| banner.page.as_ref()) {
+            return page.line.words.clone();
         }
         if let Some(line) = &rental.line {
             return line.words.clone();

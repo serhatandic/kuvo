@@ -90,6 +90,8 @@ impl Sandbox {
 #[derive(Clone, Debug, Default)]
 pub struct Cloud {
     pub signed_in: bool,
+    /// Who it's signed in as, by id and email (none: Sam, the sample account).
+    pub who: Option<(&'static str, &'static str)>,
     pub refuse_me: bool,
     pub holder_away: bool,
     /// The licence's last payment didn't go through.
@@ -130,6 +132,10 @@ pub struct Cloud {
     /// The ended sandboxes checkouts were for, to bring back (`resubscribe`).
     pub resubscribed: Vec<String>,
     pub released: Vec<String>,
+    /// A paid checkout is the account's first: how they heard about Kuvo may be asked; and what was
+    /// answered, by its checkout.
+    pub ask_heard: bool,
+    pub heard: Vec<(String, Value)>,
     /// How a checkout stands is asked too often: answered 429, with the seconds to wait.
     pub limited: Option<u64>,
     /// Which plans a subscription can change to (`changes`), as the service says of each (none: a
@@ -223,6 +229,11 @@ impl Cloud {
         Cloud { checkout: "pending", ..Cloud::default() }
     }
 
+    fn me(&self) -> Value {
+        let (id, email) = self.who.unwrap_or(("acc_1", "sam@example.com"));
+        json!({ "account": { "id": id, "email": email }, "sessionId": "as_1" })
+    }
+
     fn availability(&self) -> Value {
         let plan = |id: &str, name: &str, monthly: u64, licence: bool| {
             let (cpus, memory, disk) = size(id);
@@ -280,6 +291,15 @@ impl Cloud {
         for subscription in &mut subscriptions {
             let day = day(subscription);
             let paid = |sandbox: &mut Value| {
+                if let Some(ended) = self.sandboxes.iter().find(|each| sandbox["id"] == json!(each.id) && each.state == "ended") {
+                    let until = ended.said["exportUntil"].as_str().and_then(crate::plans::long_day);
+                    sandbox["paid"] = match &until {
+                        _ if ended.said["savingFiles"] == true => paid::ended(&paid::Ended::Saving),
+                        Some(day) => paid::ended(&paid::Ended::Kept(day)),
+                        None => json!({ "words": "Ended." }),
+                    };
+                    return;
+                }
                 if sandbox.get("grant").is_some() || self.sandboxes.iter().any(|each| sandbox["id"] == json!(each.id) && each.said.get("grant").is_some()) {
                     return;
                 }
@@ -399,7 +419,7 @@ impl Cloud {
                 "action": {"route":"kuvo/account/signin/start","label":"Sign In"}
             })), false),
             ("GET", "me") if self.refuse_me => ((503, json!({ "reason": "account_unavailable", "message": "Your account couldn’t be read." })), false),
-            ("GET", "me") if self.signed_in => ((200, json!({ "account": { "id": "acc_1", "email": "sam@example.com" }, "sessionId": "as_1" })), false),
+            ("GET", "me") if self.signed_in => ((200, self.me()), false),
             ("GET", "me") => ((200, json!({ "account": null, "sessionId": null })), false),
             ("POST", "signin/start") => {
                 let email = body["email"].as_str().unwrap_or_default().to_owned();
@@ -417,7 +437,7 @@ impl Cloud {
             }
             ("POST", "signin/verify") if body["code"] == json!("ABCD1234") => {
                 self.signed_in = true;
-                ((200, json!({ "account": { "id": "acc_1", "email": "sam@example.com" }, "sessionId": "as_1" })), false)
+                ((200, self.me()), false)
             }
             ("POST", "signin/verify") => ((400, json!({ "reason": "wrong_code", "message": "That code isn’t right. Check it and try again.", "attemptsLeft": 4 })), false),
             ("GET", "sessions") if self.signed_in => ((200, json!({ "sessions": [{ "id": "as_1", "label": "Studio", "createdAt": "2026-12-01T09:00:00.000Z", "lastUsedAt": "2026-12-03T09:00:00.000Z", "current": true }] })), false),
@@ -455,8 +475,15 @@ impl Cloud {
             ("GET", hold) if hold.starts_with("holds/") && self.limited.is_some() => ((429, json!({ "reason": "rate_limited", "message": "Kuvo Account couldn’t complete that request. Try again.", "retryAfterSeconds": self.limited })), false),
             ("GET", hold) if hold.starts_with("holds/") => {
                 let id = hold.trim_start_matches("holds/");
-                let answer = json!({ "id": id, "state": self.checkout });
+                let mut answer = json!({ "id": id, "state": self.checkout });
+                if self.ask_heard && self.checkout == "paid" {
+                    answer["askHeard"] = json!(true);
+                }
                 ((200, if self.checkout == "pending" && id.starts_with("hold_") { self.with_spot(answer) } else { answer }), false)
+            }
+            ("POST", hold) if hold.starts_with("holds/") && hold.ends_with("/heard") => {
+                self.heard.push((hold.trim_start_matches("holds/").trim_end_matches("/heard").to_owned(), body.clone()));
+                ((204, Value::Null), false)
             }
             ("DELETE", hold) if hold.starts_with("holds/") => {
                 self.released.push(hold.trim_start_matches("holds/").to_owned());

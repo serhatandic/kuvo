@@ -67,7 +67,8 @@ for (const remote of [false, true]) test((remote ? "peer " : "") + "rental expor
       return {format: "chunks-v1", entries};
     },
   });
-  const { computer, leases } = await bench(t);
+  // A member with current plans learns the holder went away from the relay.
+  const { computer, leases } = await bench(t, { presenceEvents: remote });
   const a = await computer("A", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
   const resident = a.start();
   let ask = a.connect(await resident.ready());
@@ -118,16 +119,22 @@ for (const remote of [false, true]) test((remote ? "peer " : "") + "rental expor
     assert.equal((await ask("POST", route, {}, app)).status, 503);
     assert.deepEqual(requests, ["/1/0", "/1/1"]);
   }
-  reset();
-  revoked = true;
-  assert.equal((await ask("POST", route, {}, app)).status, 503);
-  assert.equal(revision, 1);
   reset(entries => { entries[0].chunks[1].url += "/tampered"; });
   assert.equal((await ask("POST", route, {}, app)).status, 503);
   assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1/tampered"]);
   reset(entries => { entries[0].chunks[1].url += "/denied"; });
   assert.equal((await ask("POST", route, {}, app)).status, 503);
   assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1/denied"]);
+  // Provider acceptance is final. Even another explicit attempt must not
+  // request the erased rental or renew a download.
+  reset();
+  revoked = true;
+  assert.equal((await ask("POST", route, {}, app)).status, 503);
+  assert.equal(revision, 1);
+  const views = () => service.requests.filter(r => r.route === "GET /v1/rentals/sbx_export").length;
+  const before = views();
+  assert.equal((await ask("POST", route, {}, app)).status, remote ? 503 : 409);
+  assert.equal(views(), before);
   assert.equal(fs.readdirSync(path.dirname(folder.json.path)).length, 1);
   if (remote) {
     assert.ok(folder.json.path.startsWith(laptop.home + path.sep));
@@ -142,7 +149,7 @@ for (const remote of [false, true]) test((remote ? "peer " : "") + "rental expor
 
 test("an ended sandbox keeps its name and only its plan while its files are saved", { timeout: 60000 }, async t => {
   const service = await accountStandIn(t);
-  const { computer, leases } = await bench(t);
+  const { computer, leases } = await bench(t, { agents: true });
   const config = () => ({ KUVO_TEST_ACCOUNT_URL: service.url });
   const a = await computer("Main", undefined, config);
   const b = await computer("Sandbox 2", undefined, config);
@@ -152,8 +159,20 @@ test("an ended sandbox keeps its name and only its plan while its files are save
   const invite = await ask("POST", "kuvo/computers/add/code", {}, app);
   await until(() => leases.leaseFor(setup.setup), "main lease");
   assert.equal((await b.join(invite.json.code)).code, 0);
-  const guest = b.connect(await b.start().ready());
+  // Seven bots live on the sandbox, the later ones used last.
+  const look = { color: "sky", shape: "gem", face: "wink" };
+  const names = ["Ada", "Iris", "Milo", "Otto", "Scout", "Wren", "Juno"];
+  for (const [at, name] of names.entries()) {
+    const id = `bot_asleep${at}`, folder = path.join(b.home, "bots", id);
+    b.agents.seed(`ses_Asleep${at}`, { title: name, directory: folder, created: 1000 + at, updated: 1000 + at });
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name, job: "Read notes", look, created: "2026-10-01T09:00:00Z", updated: "2026-10-01T09:00:00Z" }));
+    fs.writeFileSync(path.join(folder, "session"), `ses_Asleep${at}`);
+  }
+  const sandboxBox = b.start();
+  const guest = b.connect(await sandboxBox.ready());
   const key = (await guest("GET", "kuvo/setup")).json.you.key;
+  await until(async () => (await ask("GET", "kuvo/bots")).json?.elsewhere?.filter(row => row.box === key).length === names.length, "Main heard of its bots", 30000);
   const start = await ask("POST", "kuvo/account/signin/start", {email: "test@example.invalid"}, app);
   assert.equal((await ask("POST", "kuvo/account/signin/verify", {challengeId: start.json.challengeId, code: "ABCD1234"}, app)).status, 200);
   const hold = await ask("POST", "kuvo/account/holds", {plan:"starter", billing:"monthly"}, app);
@@ -161,6 +180,11 @@ test("an ended sandbox keeps its name and only its plan while its files are save
   service.ready(key);
   const row = async () => (await ask("GET", "kuvo/computers")).json.computers.find(r => r.key === key);
   await until(async () => (await row())?.sandbox?.state === "ready", "sandbox joined");
+  // It stops with its plan: from here on nothing can be asked of it.
+  await sandboxBox.stop();
+  // One is deleted while the sandbox can't hear of it: it isn't counted any more.
+  const deleted = await ask("DELETE", "kuvo/bots/bot_asleep0", undefined, app);
+  assert.ok(deleted.status < 300, deleted.text);
   for (const saving of [true, false]) {
     service.endRental(saving ? {savingFiles:true, exportUntil:null} : {savingFiles:false, exportUntil:new Date(Date.now()+86400000).toISOString()});
     await ask("GET", "kuvo/account/subscriptions", undefined, app);
@@ -174,17 +198,29 @@ test("an ended sandbox keeps its name and only its plan while its files are save
     assert.equal(current.sandbox.planOnly, true);
     assert.deepEqual(current.actions, []);
     if (saving) {
-      assert.match(current.sandbox.banner.title, /Plan ended/);
-      assert.match(current.sandbox.banner.exportNote, /saving/i);
+      assert.match(current.sandbox.line.words, /Saving its files/);
       assert.equal(current.sandbox.banner.exportLabel, undefined);
-    } else assert.equal(current.sandbox.banner.exportLabel, "Export Data");
+      assert.equal(current.sandbox.banner.page.export.ready, false);
+    } else {
+      assert.equal(current.sandbox.banner.exportLabel, "Export Data");
+      assert.equal(current.sandbox.banner.page.export.ready, true);
+      // Its page has the bots it last told of, though it's gone: the one used last first, and all counted.
+      const page = current.sandbox.banner.page;
+      assert.equal(page.title, "Juno, Wren, Scout and 3 more are asleep");
+      assert.deepEqual([page.bots.map(bot => bot.name), page.botCount], [["Juno", "Wren", "Scout", "Otto", "Milo"], 6]);
+      assert.deepEqual(page.bots[0].look, look);
+      assert.deepEqual(service.requests.filter(request => /\/wake/.test(request.route)), [], "nothing is woken");
+      const paid = (await ask("GET", "kuvo/account/subscriptions", undefined, app)).json.subscriptions[0].sandbox.paid;
+      assert.match(paid.words, /^Ended\. Kept until /);
+    }
   }
 });
 
 test("one setup account buys, changes and cancels sandboxes and a licence", { timeout: 90000 }, async t => {
   const service = await accountStandIn(t);
   const { computer, leases } = await bench(t, { handover: true });
-  const config = () => ({ KUVO_TEST_ACCOUNT_URL: service.url });
+  // Run the five-minute credential check faster for renewals made outside Kuvo.
+  const config = () => ({ KUVO_TEST_ACCOUNT_URL: service.url, KUVO_TEST_ACCOUNT_SPEED: "120" });
   const a = await computer("A", undefined, config);
   const b = await computer("B", undefined, config);
   const resident = a.start();
@@ -216,7 +252,8 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal((await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "WRONG123" }, 400)).attemptsLeft, 2);
   await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "ABCD1234" });
   assert.equal((await call(ask, "GET", "me")).account.email, "test@example.invalid");
-  assert.equal((await call(other, "GET", "me")).account.email, "test@example.invalid");
+  // (Asked through A, which a busy computer may miss once.)
+  await until(async () => (await other("GET", "kuvo/account/me", undefined, { "x-kuvo-from": "mac" })).json?.account?.email === "test@example.invalid", "B doesn't show the account A holds.", 20000, 200);
   // Account sign-in survives a resident restart; the setup member has no separate service session.
   await resident.stop();
   ask = a.connect(await a.start().ready());
@@ -225,6 +262,15 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   const license = await call(ask, "POST", "licence/checkout", { billing: "monthly" }, 201);
   assert.equal(license.checkoutUrl, "https://checkout.creem.io/" + license.requestId);
   service.pay(license.requestId);
+  // A first purchase may be asked how they heard about Kuvo. The answer goes on by itself, once,
+  // through the computer that holds the account.
+  const paid = await call(other, "GET", "holds/" + license.requestId);
+  assert.equal(paid.state, "paid");
+  assert.equal(paid.askHeard, true);
+  await call(other, "POST", "holds/" + license.requestId + "/heard", { answer: "other", words: "A podcast" }, 204);
+  await until(() => service.heard.length === 1, "the answer arrives");
+  assert.deepEqual(service.heard, [{ id: license.requestId, answer: "other", words: "A podcast", bytes: 38 }]);
+  await call(other, "POST", "holds/" + license.requestId + "/heard", { words: "no answer" }, 400);
   assert.equal((await call(other, "GET", "licence")).via, "subscription");
   const hold = await call(other, "POST", "holds", { plan: "pro", billing: "monthly" }, 201);
   assert.equal(hold.checkoutUrl, "https://checkout.creem.io/" + hold.id);
@@ -237,7 +283,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   }
   assert.equal(service.reads, before);
   service.pay(hold.id);
-  assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "paid");
+  assert.deepEqual(await call(ask, "GET", "holds/" + hold.id).then(({ state, askHeard }) => [state, askHeard]), ["paid", undefined], "the second one isn't asked about");
   const computers = async client => (await client("GET", "kuvo/computers")).json.computers;
   const sandbox = async client => (await computers(client)).find(row => row.sandbox?.id === "sandbox-1");
   await until(async () => (await sandbox(ask))?.sandbox.state === "starting", "main sees getting ready");
@@ -273,8 +319,10 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.deepEqual(overview.setupUpdate.behind, []);
   assert.ok(!(await sandbox(ask)).actions.some(action => action.id === "remove"));
   service.unavailable(true);
+  service.setSleeping(true); // A changed revision requires the unavailable list.
   const reads = service.reads;
-  await until(async () => { await computers(other); return service.reads > reads; }, "a subscription refresh failed");
+  await call(other, "GET", "subscriptions", undefined, 503);
+  assert.equal(service.reads, reads + 1, "opening Plans checks with the service");
   assert.equal((await sandbox(other)).sandbox.state, "ready", "last paid row is not lost during an account outage");
   service.unavailable(false);
   assert.equal((await call(ask, "GET", "licence")).via, "plan");

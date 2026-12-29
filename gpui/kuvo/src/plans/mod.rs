@@ -25,6 +25,8 @@ pub struct Account {
     pub availability: Reading<Availability>,
     /// Who it's signed in as; none while not read.
     pub me: Option<Me>,
+    /// Whose what's paid for under this is, by the account's id.
+    owner: Option<String>,
     pub subscriptions: Vec<Subscription>,
     pub licence: Option<Licence>,
     /// Whether what's paid for is known: until it is, nobody is told they pay nothing.
@@ -57,7 +59,7 @@ type Read = (kuvo_box::Result<Availability>, kuvo_box::Result<Me>, Option<kuvo_b
 
 impl Account {
     pub fn new(client: BoxClient, live: bool) -> Account {
-        Account { client, live, supported: false, availability: Reading::NotYet, me: None, subscriptions: Vec::new(), licence: None, billing: Reading::NotYet, problem: None, holder_away: None, asking: false, reading: None }
+        Account { client, live, supported: false, availability: Reading::NotYet, me: None, owner: None, subscriptions: Vec::new(), licence: None, billing: Reading::NotYet, problem: None, holder_away: None, asking: false, reading: None }
     }
 
     pub fn client(&self) -> &BoxClient {
@@ -112,9 +114,11 @@ impl Account {
             _ => None,
         };
         if let Ok(me) = me {
-            let out = me.account.is_none();
+            // (What another account pays for goes, also while this one's can't be read.)
+            let owner = me.account.as_ref().map(|account| account.id.clone());
             self.me = Some(me);
-            if out {
+            if owner != self.owner {
+                self.owner = owner;
                 self.subscriptions.clear();
                 self.licence = None;
                 self.billing = Reading::NotYet;
@@ -146,6 +150,11 @@ impl Account {
     /// The rented sandboxes, those not ended.
     pub fn sandboxes(&self) -> Vec<(&Subscription, &Rental)> {
         self.subscriptions.iter().flat_map(|subscription| subscription.rentals().map(move |sandbox| (subscription, sandbox))).filter(|(_, sandbox)| sandbox.state != "ended").collect()
+    }
+
+    /// Those of ended plans, while everything on them is still kept.
+    pub fn ended_sandboxes(&self) -> impl Iterator<Item = &Rental> {
+        self.subscriptions.iter().flat_map(Subscription::rentals).filter(|sandbox| sandbox.paid.as_ref().is_some_and(|paid| paid.ended))
     }
 
     pub fn subscription(&self, id: &str) -> Option<&Subscription> {

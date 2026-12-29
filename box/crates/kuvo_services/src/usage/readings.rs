@@ -14,6 +14,15 @@ const JITTER: u64 = 5 * MINUTE;
 const CORROBORATE_MS: u64 = 30 * MINUTE;
 const DROP: f64 = 0.02;
 
+/// Compare resets only after matching the account and limit. Makers round in either
+/// direction. Always compare with the reset already shown so successive readings can't drift.
+pub(super) fn same_reset(a: Option<u64>, b: Option<u64>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.abs_diff(b) <= JITTER,
+        _ => a == b,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
@@ -130,20 +139,20 @@ impl Window {
             && (self.resets_at.is_some() || self.go_session_idle())
             && (next.resets_at.is_some() || next.go_session_idle())
     }
-    /// Accepted observations may normalize small forward reset jitter, or keep
+    pub(super) fn keep_reset(&mut self, previous: &Self) {
+        if same_reset(previous.resets_at, self.resets_at) {
+            self.resets_at = previous.resets_at;
+        }
+    }
+    /// Accepted observations may normalize small reset jitter, or keep
     /// the previously known reset when a response omitted it.
     pub(super) fn same_observation(&self, observed: &Self) -> bool {
         self.limit_key() == observed.limit_key()
             && self.read == observed.read
             && self.used == observed.used
             && self.source == observed.source
-            && (self.resets_at == observed.resets_at
-                || match (self.resets_at, observed.resets_at) {
-                    (Some(before), Some(after)) => after >= before && after - before <= JITTER
-                        || self.source == Source::Usage && before.abs_diff(after) <= 2_000,
-                    (Some(_), None) => !observed.go_session_idle(),
-                    _ => false,
-                })
+            && (same_reset(self.resets_at, observed.resets_at)
+                || observed.resets_at.is_none() && !observed.go_session_idle())
     }
     pub fn title(&self) -> String {
         if let Some(name) = self.name.as_ref().or(self.model.as_ref()) {
@@ -285,12 +294,8 @@ impl Trail {
                     && next.age_deadline().is_some_and(|end| after <= end.saturating_add(JITTER))
             })
     }
-    /// Antigravity's direct readings move a reset without starting another
-    /// window: by a second or two between answers, and forward for as long as
-    /// the limit is untouched. Bring both to the same reset, then let the
-    /// usual checks decide about the reading itself.
-    fn align_antigravity_reset(&mut self, next: &mut Window, now: u64) {
-        self.normalize_direct_reset(next);
+    /// Antigravity moves the reset forward for as long as the limit is untouched.
+    fn align_antigravity_reset(&mut self, next: &Window, now: u64) {
         if self.current.source == Source::Usage
             && next.source == Source::Usage
             && !self.current.expired(next.read)
@@ -314,6 +319,7 @@ impl Trail {
         toggles: Option<&BTreeSet<Milestone>>,
         now: u64,
     ) -> Option<Vec<Milestone>> {
+        next.keep_reset(&self.current);
         match provider {
             Provider::Claude => self.observe_claude(next, toggles),
             Provider::Codex if self.unspent_reset_moves_later(&next, now) => {
@@ -324,31 +330,29 @@ impl Trail {
                 Some(vec![])
             }
             Provider::Antigravity => {
-                self.align_antigravity_reset(&mut next, now);
+                self.align_antigravity_reset(&next, now);
                 self.observe_visible(next, toggles)
             }
             _ => self.observe_visible(next, toggles),
         }
     }
 
-    pub(super) fn merge_for(&mut self, provider: &Provider, candidate: &Self, now: u64) {
+    pub(super) fn merge_for(&mut self, provider: &Provider, mut candidate: Self, now: u64) {
+        candidate.current.keep_reset(&self.current);
         match provider {
             Provider::Claude => self.merge_claude_accepted(candidate, now),
             Provider::Codex if self.unspent_reset_moves_later(&candidate.current, now) => {
-                *self = candidate.clone();
+                *self = candidate;
             }
             Provider::Antigravity => {
-                let mut candidate = candidate.clone();
-                self.align_antigravity_reset(&mut candidate.current, now);
+                self.align_antigravity_reset(&candidate.current, now);
                 self.merge_accepted(&candidate, now);
             }
-            _ => self.merge_accepted(candidate, now),
+            _ => self.merge_accepted(&candidate, now),
         }
     }
 
-    // A reset never goes backwards. Small forward jitter is treated as belonging to
-    // the same window. A large jump requires a drop and either the expected boundary
-    // passing or a second consistent reading of an early refill.
+    // Outside the same window, an earlier reset is old and an early refill needs proof.
     pub fn observe(
         &mut self,
         mut next: Window,
@@ -359,25 +363,19 @@ impl Trail {
             return None;
         }
         next.used = next.used.clamp(0.0, 1.0);
-        // Go rounds its rolling reset to seconds. Preserve the warning history for that same instant, in either direction.
-        if old.go_session_pair(&next)
-            && old.resets_at.zip(next.resets_at)
-                .is_some_and(|(before, after)| before.abs_diff(after) <= 2_000)
-        {
-            next.resets_at = old.resets_at;
-        }
+        next.keep_reset(old);
         let proven = self.reset_used.is_some_and(|used| used > old.read);
         let mut restarted = false;
         let mut corrected = false;
         match (old.resets_at, next.resets_at) {
+            (Some(before), Some(after)) if after < before => return None,
             // Go's rolling reset follows the oldest call, not a fixed
             // five-hour period. The next maker answer can be reanchored even
             // if this computer missed an intervening idle reading. The
             // mapper proves the idle placeholder; neither transition is an
             // uncorroborated refill of the previous window.
             _ if old.go_session_reanchored(&next) => restarted = true,
-            (Some(before), Some(after)) if after < before => return None,
-            (Some(before), Some(after)) if after > before.saturating_add(JITTER) => {
+            (Some(before), Some(after)) if after > before => {
                 // Once the old window has reset, its next is taken as first read, whenever the
                 // maker says it began. Before then, a later window needs a drop and a second
                 // matching reading: an early refill, or the accepted window was never the current
@@ -390,8 +388,7 @@ impl Trail {
                     }
                 }
                 if next.read < before && next.read.saturating_sub(old.read) <= CORROBORATE_MS {
-                    let same_window =
-                        |c: &Window| c.resets_at.is_some_and(|at| at.abs_diff(after) <= JITTER);
+                    let same_window = |c: &Window| same_reset(c.resets_at, Some(after));
                     let corroborated = self.candidate.as_ref().is_some_and(|candidate| {
                         same_window(candidate)
                             && next.read >= candidate.read.saturating_add(MINUTE)
@@ -415,13 +412,13 @@ impl Trail {
                 next.resets_at = Some(before);
                 if next.used < old.used - DROP {
                     let corroborated = self.candidate.as_ref().is_some_and(|candidate| {
-                        candidate.resets_at == Some(before)
+                        same_reset(candidate.resets_at, Some(before))
                             && next.read >= candidate.read.saturating_add(MINUTE)
                             && (next.used - candidate.used).abs() <= DROP
                     });
                     if !corroborated && !proven {
                         if self.candidate.as_ref().is_none_or(|c| {
-                            c.resets_at != Some(before) || (c.used - next.used).abs() > DROP
+                            !same_reset(c.resets_at, Some(before)) || (c.used - next.used).abs() > DROP
                         }) {
                             self.candidate = Some(next);
                         }
@@ -483,7 +480,7 @@ impl Trail {
     /// Keep the ordinary reset/corroboration checks while the previous reading
     /// is current. But a stale accepted snapshot must not veto a later valid
     /// observation of the same or a newer maker window indefinitely.
-    pub(super) fn merge_accepted(&mut self, candidate: &Self, now: u64) {
+    fn merge_accepted(&mut self, candidate: &Self, now: u64) {
         let next = &candidate.current;
         let old = &self.current;
         if next.limit_key() != old.limit_key() || !next.valid_kept() || next.read > now {
@@ -509,14 +506,12 @@ impl Trail {
             && next.read > old.read
             && next.usable_at(now)
             && next.resets_at == old.resets_at;
+        // Both reset times are already aligned by merge_for. An omitted reset
+        // cannot supersede a known one, even when the reading is stale.
         let replace_stale = next.read > old.read
             && next.usable_at(now)
             && (!old.fresh(next.read) || next.fresh(now) && !old.fresh(now))
-            && match (old.resets_at, next.resets_at) {
-                (Some(before), Some(after)) => after >= before,
-                (Some(_), None) => false,
-                _ => true,
-            };
+            && next.resets_at >= old.resets_at;
         if replace_invalid
             || replace_tie
             || self.observe(next.clone(), &BTreeSet::new()).is_none()
@@ -539,16 +534,6 @@ impl Trail {
     /// Turn events are useful when we have no current maker reading, but use
     /// coarser reset timestamps and may report a cached limit. A later direct
     /// read can correct those timestamps in either direction.
-    fn normalize_direct_reset(&self, next: &mut Window) {
-        // The maker can vary the fractional seconds of a reset between
-        // direct responses. It remains the same window (and notice history).
-        if self.current.source == Source::Usage && next.source == Source::Usage
-            && self.current.resets_at.zip(next.resets_at)
-                .is_some_and(|(old, new)| old.abs_diff(new) <= 2_000)
-        {
-            next.resets_at = self.current.resets_at;
-        }
-    }
     fn claude_preference(&self, next: &Window, now: u64) -> Option<bool> {
         let old = &self.current;
         if next.limit_key() != old.limit_key() || !next.usable_at(now) {
@@ -558,29 +543,27 @@ impl Trail {
             (Source::Usage, Source::Turn) if old.fresh(now) => Some(false),
             (Source::Turn, Source::Usage) if next.fresh(now) || next.read > old.read => Some(true),
             (Source::Usage, Source::Usage) if next.read > old.read
-                && next.resets_at != old.resets_at => Some(true),
+                && next.resets_at != old.resets_at => Some(
+                    !old.usable_at(now) || next.resets_at.is_none() || next.resets_at > old.resets_at
+                ),
             _ => None,
         }
     }
-    pub(super) fn merge_claude_accepted(&mut self, candidate: &Self, now: u64) {
-        let mut candidate = candidate.clone();
-        self.normalize_direct_reset(&mut candidate.current);
+    fn merge_claude_accepted(&mut self, mut candidate: Self, now: u64) {
         match self.claude_preference(&candidate.current, now) {
             Some(true) => {
-                let mut replacement = candidate.clone();
-                replacement.merge_fired(self);
-                *self = replacement;
+                candidate.merge_fired(self);
+                *self = candidate;
             }
             Some(false) => self.merge_fired(&candidate),
             None => self.merge_accepted(&candidate, now),
         }
     }
-    pub(super) fn observe_claude(
+    fn observe_claude(
         &mut self,
-        mut next: Window,
+        next: Window,
         toggles: Option<&BTreeSet<Milestone>>,
     ) -> Option<Vec<Milestone>> {
-        self.normalize_direct_reset(&mut next);
         match self.claude_preference(&next, next.read.max(self.current.read)) {
             Some(false) => None,
             Some(true) => {
@@ -686,7 +669,7 @@ impl Trail {
         self.recovering.remove(&m);
     }
     pub(crate) fn take_notice_state(&mut self, state: &NoticeState) {
-        if state.primed && state.resets_at == self.current.resets_at {
+        if state.primed && same_reset(state.resets_at, self.current.resets_at) {
             for m in [
                 Milestone::UnderTenPercent,
                 Milestone::HealthyToClose,
@@ -730,7 +713,7 @@ impl Trail {
         self.fired.insert(milestone);
     }
     pub fn merge_fired(&mut self, other: &Self) {
-        if self.current.resets_at != other.current.resets_at {
+        if !same_reset(self.current.resets_at, other.current.resets_at) {
             return;
         }
         for m in [

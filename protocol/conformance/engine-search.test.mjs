@@ -5,8 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { boxBinary, request, until } from "./adapter.mjs";
-import { bench } from "./bench.mjs";
+import { request, until } from "./adapter.mjs";
+import { bench, namedBeta } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
 import { readSetup } from "./setup-store.mjs";
 import { savedChanges } from "./queue-store.mjs";
@@ -333,7 +333,10 @@ async function rentalSearch(t, { begin = true, holderBinary, guestBinary } = {})
   sandbox.service.ready(key);
   const plan = async (asleep, owner = desk) => {
     sandbox.service.setSleeping(asleep);
-    assert.equal((await owner.ask("GET", "kuvo/account/subscriptions", undefined, headers)).status, 200);
+    // (Right after a restart or a change of main, the account may not have arrived there yet.)
+    let status;
+    await until(async () => (status = (await owner.ask("GET", "kuvo/account/subscriptions", undefined, headers)).status) === 200,
+      () => "The subscriptions answered " + status + ".", 20000, 200);
   };
   await plan(false);
   const file = box => path.join(box.home, "search-index", "sandbox-" + key + ".sqlite");
@@ -380,11 +383,12 @@ async function rentalSearch(t, { begin = true, holderBinary, guestBinary } = {})
   return { ...setup, awake, child };
 }
 
+const beta105 = namedBeta("KUVO_CONFORMANCE_BETA105_BOX_BIN", { debug: true });
 for (const older of ["holder", "sandbox"]) {
   test(`Search with beta 105 as the ${older} uses live answers only`, {
-    timeout: 90000, skip: !process.env.KUVO_LEAD_BIN && "Supply beta 105 as KUVO_LEAD_BIN",
+    timeout: 90000, skip: beta105.skip,
   }, async t => {
-    const previous = boxBinary(process.env.KUVO_LEAD_BIN);
+    const previous = await beta105.load();
     const { desk, guest, file, search, stop, leases } = await rentalSearch(t,
       older === "holder" ? { holderBinary: previous } : { guestBinary: previous });
     await stop();
@@ -406,6 +410,8 @@ test("Search finds a sleeping sandbox without waking it and loses deleted words 
   await copied(desk, 4);
   const raw = () => ["", "-wal"].map(end => file(desk) + end).filter(fs.existsSync).map(name => fs.readFileSync(name, "latin1")).join("");
   assert.ok(raw().includes("searchFixturetwo"));
+  // The log is emptied right after the deletion is saved, so the row can be gone a moment before its words are.
+  const forgotten = word => until(() => !raw().includes(word), word + " is still in the search file.", 10000, 100);
   if (process.platform !== "win32") assert.equal(fs.statSync(file(desk)).mode & 0o077, 0);
   await stop();
   assert.deepEqual(await search(desk), awake);
@@ -416,15 +422,15 @@ test("Search finds a sleeping sandbox without waking it and loses deleted words 
   await plan(false);
   await start(guest);
   await copied(desk, 3);
-  assert.ok(!raw().includes("searchFixturechild"));
+  await forgotten("searchFixturechild");
   await remove("two");
   await copied(desk, 2);
-  assert.ok(!raw().includes("searchFixturetwo"));
+  await forgotten("searchFixturetwo");
   await desk.process.stop();
   await remove("three");
   await start(desk);
   await copied(desk, 1);
-  assert.ok(!raw().includes("searchFixturethree"));
+  await forgotten("searchFixturethree");
   await stop();
   assert.deepEqual(ids((await search(desk)).results), ["ses_one"]);
   await desk.process.stop();

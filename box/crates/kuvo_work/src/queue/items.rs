@@ -1559,9 +1559,11 @@ pub(super) fn append_event(item: &mut Value, event: Value) {
     } else {
         events.push(event);
     }
-    for retired in events.drain(..events.len().saturating_sub(50)) {
-        session_links::retire(item, &retired);
+    let skip = events.len().saturating_sub(50);
+    for retired in &events[..skip] {
+        session_links::retire(item, retired, &events[skip..]);
     }
+    events.drain(..skip);
     item["events"] = events.into();
 }
 

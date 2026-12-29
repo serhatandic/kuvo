@@ -1,4 +1,5 @@
 import http from "node:http";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 
 // Mirrors the account service contract, plus the provisioning and checkout-status fields
@@ -11,8 +12,10 @@ export async function accountStandIn(t, rental = undefined) {
   const answered = value => Array.isArray(value) ? value.map(answered)
     : value && typeof value === "object" ? Object.fromEntries([...Object.entries(value).filter(([key]) => !missing.has(key)).map(([key, item]) => [key, answered(item)]), ...(extra ? [["addedLater", { by: "a newer service" }]] : [])])
     : value;
-  const holds = new Map(), subscriptions = [];
-  const end = "2027-01-01T00:00:00Z";
+  const holds = new Map(), subscriptions = [], requests = [], heard = [];
+  let holder = null, token = "fixture-token", sessionId = "session-1";
+  let offlineLookup = false, monthly = 4900;
+  const end = new Date(Date.now() + 30 * 86400000).toISOString();
   const account = { id: "account-1", email: "test@example.invalid" };
   const server = http.createServer(async (req, res) => {
     const chunks = [];
@@ -20,7 +23,14 @@ export async function accountStandIn(t, rental = undefined) {
     const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
     const reply = (status, value) => { res.writeHead(status, {"content-type":"application/json"}); res.end(value === undefined ? "" : JSON.stringify(status < 400 ? answered(value) : value)); };
     const route = req.method + " " + req.url;
-    if (route === "GET /v1/availability") return reply(200, { sales: paused ? "paused" : "open", sandboxLimit: 5, plans: ["starter","pro","max"].map((id,i) => ({id, name: ["Small","Medium","Large"][i], units: 2**i, currency:"USD", monthlyCents:[1900,4900,9900][i],yearlyCents:[19000,49000,99000][i],available:!soldOut && !paused, includesLicence:i>0, launchPrice:true,cpus:2**(i+1),memoryGb:4*2**i,diskGb:[50,50,110][i]})).concat(newerPlan ? [{id:"ultra",name:"Ultra",units:8,currency:"USD",monthlyCents:19900,yearlyCents:199000,available:true,includesLicence:true}] : []), licence:{name:"Work licence",currency:"USD",monthlyCents:1200,yearlyCents:12000,launchPrice:true} });
+    requests.push({ route });
+    if (route === "POST /v1/signin/holder" && offlineLookup) return reply(503, {});
+    if (route === "POST /v1/signin/holder") return reply(200, { holder: authenticated ? holder : null });
+    if (route === "POST /v1/signin/verify" && body.code === "ABCD1234") holder = body.holder;
+    if (req.headers["kuvo-plan-revision"] && ["GET /v1/me","GET /v1/subscriptions"].includes(route)) {
+      res.setHeader("kuvo-plan-revision", createHash("sha256").update(JSON.stringify([subscriptions,rental?.connections?.()], (key, value) => key === "changes" ? undefined : value)).digest("hex"));
+    }
+    if (route === "GET /v1/availability") return reply(200, { sales: paused ? "paused" : "open", sandboxLimit: 5, plans: ["starter","pro","max"].map((id,i) => ({id, name: ["Small","Medium","Large"][i], units: 2**i, currency:"USD", monthlyCents:[1900,monthly,9900][i],yearlyCents:[19000,49000,99000][i],available:!soldOut && !paused, includesLicence:i>0, launchPrice:true,cpus:2**(i+1),memoryGb:4*2**i,diskGb:[50,50,110][i]})).concat(newerPlan ? [{id:"ultra",name:"Ultra",units:8,currency:"USD",monthlyCents:19900,yearlyCents:199000,available:true,includesLicence:true}] : []), licence:{name:"Work licence",currency:"USD",monthlyCents:1200,yearlyCents:12000,launchPrice:true} });
     if (route === "POST /v1/signin/start") { assert.ok(req.headers["idempotency-key"]); return reply(202,{challengeId:"challenge-1",expiresAt:end,resendAt:end}); }
     if (route === "POST /v1/signin/verify") { if (body.code !== "ABCD1234") return reply(400,{error:"wrong_code",attemptsLeft:2}); authenticated=true; signIns++; return reply(200,{token:"fixture-token",sessionId:"session-1",account:{...account,created:true}}); }
     if (route === "POST /v1/waitlist" && !req.headers.authorization) {
@@ -28,16 +38,23 @@ export async function accountStandIn(t, rental = undefined) {
       if (body.email !== "waitlist@example.invalid") return reply(400,{error:"invalid_email"});
       waiting=true; return reply(202,{joined:true});
     }
-    if (!authenticated || req.headers.authorization !== "Bearer fixture-token") return reply(401,{error:"signed_out"});
+    if (route === "POST /v1/signin/recover" && authenticated && body.code === "ABCD1234") {
+      token = body.token;
+      sessionId = "session-2";
+      holder = body.holder;
+      return reply(200, { token, sessionId, account:{...account,created:false} });
+    }
+    if (!authenticated || req.headers.authorization !== "Bearer " + token) return reply(401,{error:"signed_out"});
+    if (route === "GET /v1/me" && req.headers["kuvo-account-holder"]) holder = req.headers["kuvo-account-holder"].split(" ")[1];
     // (A scenario's own rented computer: what the service answers about it.)
     const rented = rental?.answer?.(req.method, req.url, body);
     if (rented) return reply(200, rented);
     if (rental && route === "GET /v1/rentals/sbx_export") return reply(200, rental.view());
     if (rental && route === "GET /v1/rentals/sbx_export/export?format=chunks-v2") return reply(200, { ...rental.manifest(), format: "chunks-v2" });
     if (rental && route === "GET /v1/rentals/sbx_export/export?format=chunks-v1") return reply(200, rental.manifest());
-    if (route === "GET /v1/me") return reply(200,{account,sessionId:"session-1"});
-    if (route === "GET /v1/sessions") return reply(200,{sessions:[{id:"session-1", label:"Kuvo",createdAt:end,lastUsedAt:end,current:true}]});
-    if (route === "DELETE /v1/sessions/session-1") { authenticated=false; return reply(204); }
+    if (route === "GET /v1/me") return reply(200,{account,sessionId});
+    if (route === "GET /v1/sessions") return reply(200,{sessions:[{id:sessionId, label:"Kuvo",createdAt:end,lastUsedAt:end,current:true}]});
+    if (route === "DELETE /v1/sessions/" + sessionId) { authenticated=false; return reply(204); }
     if (route === "POST /v1/holds" || route === "POST /v1/licence/checkout") {
       if (paused) return reply(409,{error:"sales_paused"});
       if (body.plan && soldOut) return reply(409,{error:"sold_out"});
@@ -46,6 +63,11 @@ export async function accountStandIn(t, rental = undefined) {
       const hold = {id, ...body, state:"pending", expiresAt:end, units:2, checkoutUrl:"https://checkout.creem.io/"+id};
       holds.set(id,hold);
       return reply(201,body.plan ? hold : {requestId:id,checkoutUrl:hold.checkoutUrl});
+    }
+    // How a buyer heard about Kuvo, after a first purchase.
+    if (req.method === "POST" && /^\/v1\/holds\/[^/]+\/heard$/.test(req.url)) {
+      if (unavailable) return reply(503,{error:"payments_unavailable"});
+      heard.push({ id: req.url.split("/").at(-2), ...body, bytes: Buffer.concat(chunks).length }); return reply(204);
     }
     if (req.url.startsWith("/v1/holds/")) {
       const hold = holds.get(req.url.split("/").at(-1));
@@ -96,9 +118,23 @@ export async function accountStandIn(t, rental = undefined) {
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
   return {
+    requests,
+    heard,
+    holderUnavailable(value){ offlineLookup = value; },
+    retire(){ authenticated = false; },
+    offer(price, max){
+      monthly = price;
+      subscriptions[0].changes = {starter:"room", pro:"room", max};
+    },
+    anotherSandbox(id = "sbx_other", ended = false){
+      const first = subscriptions[0];
+      const computerKey = Buffer.alloc(32, subscriptions.length).toString("base64url");
+      subscriptions.push({...first, id:"sub_"+id, status:ended ? "canceled" : "active",
+        sandbox:{...first.sandbox, id, state:ended ? "ended" : "ready", computerKey}});
+    },
     url:"http://127.0.0.1:"+server.address().port,
     pay(id) {
-      const hold = holds.get(id); assert.ok(hold); hold.state="paid";
+      const hold = holds.get(id); assert.ok(hold); hold.state="paid"; if (!subscriptions.length) hold.askHeard = true;
       const sandbox = hold.plan ? {id:rental?.id ?? "sandbox-"+(subscriptions.filter(s=>s.sandbox).length+1),name:"runner",plan:hold.plan,billing:hold.billing,state:"starting",pendingPlan:null,pendingBilling:null,overCapacity:false,region:"test-region"} : null;
       const sandboxes = hold.count ? Array.from({length:hold.count},(_, i)=>({...sandbox,id:"sandbox-"+(i+1),name:"runner-"+(i+1),state:"ready",computerKey:null,endsAt:null})) : undefined;
       subscriptions.push({id:"sub-"+id,kind:sandbox?"sandbox":"licence",status:"active",billing:hold.billing,periodEnd:end,sandbox:sandboxes?.[0]??sandbox,sandboxes,...(sandboxes && {changes:{starter:"room",pro:"room",max:"sold_out"}})});

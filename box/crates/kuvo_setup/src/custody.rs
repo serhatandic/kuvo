@@ -97,6 +97,7 @@ pub(crate) fn client(
     identity: &crate::model::Identity,
     name: &str,
 ) -> Option<Arc<Current>> {
+    if !crate::relay_allowed(relay) { return None; }
     let url = reqwest::Url::parse(relay).ok()?;
     let mut endpoint = match url.scheme() {
         "ws" => reqwest::Url::parse(&format!("http{}", &url.as_str()[2..])),

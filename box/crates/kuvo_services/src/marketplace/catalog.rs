@@ -247,7 +247,9 @@ impl CatalogStore {
             std::env::var("KUVO_TEST_MARKETPLACE_CATALOG").ok()
                 .filter(|s| url::Url::parse(s).is_ok_and(|u| u.scheme() == "http" && u.host_str() == Some("127.0.0.1")))
                 .unwrap_or_default()
-        } else if std::env::var_os("KUVO_TEST_RELAY").is_some() {
+        } else if std::env::var_os("KUVO_TEST_RELAY").is_some()
+            || !kuvo_keeper::live_services::allows(CATALOG_URL)
+        {
             String::new()
         } else {
             CATALOG_URL.into()
@@ -396,6 +398,16 @@ pub(crate) mod fixture {
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn a_development_home_stays_on_the_bundled_catalog() {
+        let profile = tempfile::tempdir().unwrap();
+        let home = profile.path().join(".kuvo-code");
+        fs::create_dir(&home).unwrap();
+        let store = CatalogStore::new(&home, profile.path());
+        assert!(store.refresh_url.is_empty());
+        assert!(!store.catalog().apps.is_empty());
+    }
 
     #[test]
     fn an_entry_it_cannot_read_is_left_out_and_a_long_list_is_taken_whole() {
