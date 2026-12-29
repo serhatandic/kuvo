@@ -109,7 +109,9 @@ def compile_in_turn(kind, command):
             failed(command, answer)
         return answer
     finally:
-        path.unlink()
+        # (Another may just have listed this one, and is about to open its file.)
+        with guard(turns):
+            path.unlink()
 
 
 if __name__ == "__main__":

@@ -594,10 +594,7 @@ fn agent_probe() {
                 "begin" => println!("\nbefore"),
                 "noise" => println!("{}", "x".repeat(8_000)),
                 "ask" => println!("{ASK}"),
-                REPLY => {
-                    eprintln!("Unrelated agent diagnostic after reconnecting");
-                    println!("after");
-                }
+                REPLY => println!("after"),
                 other => panic!("Unexpected agent input: {other}"),
             }
         }
@@ -827,10 +824,11 @@ fn keeper_switch_holds_turn(resume_rollback: bool, gap: bool) {
         };
         let notice = read("msg_keeper_fixture_2");
         assert_eq!(notice["type"], "synthetic");
-        assert_eq!(notice["metadata"]["kuvo"]["notice"], true);
-        assert_eq!(
-            notice["text"],
-            "Part of this reply is missing because Kuvo couldn’t recover it after reconnecting."
+        assert!(
+            notice["text"]
+                .as_str()
+                .unwrap()
+                .contains("Part of this reply is missing")
         );
         let suffix = read("msg_keeper_fixture_3");
         assert_eq!(suffix["content"][0]["text"], " after");

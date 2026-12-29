@@ -841,6 +841,11 @@ impl Element for Held {
         if let Some(top) = held && self.state.list.is_following_tail() && self.state.list.is_scrolled_to_end() == Some(false) {
             self.state.list.scroll_to(top);
         }
+        // (The room under it as well: brought to its very end as that room changed, it didn't take it
+        // for the latest, and wouldn't go on with what comes.)
+        if held.is_none() && !self.state.is_following() && self.state.item_count() > 0 && self.state.list.logical_scroll_top().item_ix >= self.state.item_count() {
+            self.state.list.set_follow_mode(FollowMode::Tail);
+        }
         // (GPUI's list follows the latest again as soon as it's there.)
         if self.state.at_line.get() {
             self.state.hold_above();

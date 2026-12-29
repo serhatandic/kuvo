@@ -494,26 +494,35 @@ const MARK_DISC: Pixels = px(18.);
 /// it rather than laid over it.
 /// `out`: how far the disc reaches past the face's own square. `on`: what it's pressed by.
 fn marked_face(face: AnyElement, mark: Option<AnyElement>, out: Pixels, on: &str, selected: bool, cx: &App) -> Div {
+    div().relative().flex_none().child(face).children(mark.map(|mark| face_mark(mark, on, selected, cx).absolute().right(-out).bottom(-out)))
+}
+
+/// How far the disc of a mark reaches past a [`PinnedFace`] `size` large, on each side.
+pub fn pinned_mark_out(size: Pixels) -> Pixels {
+    (MARK_DISC / 2. - size * 0.12).max(px(0.))
+}
+
+/// How far it reaches past a [`narrow_face`].
+pub const NARROW_MARK_OUT: Pixels = px(3.);
+
+/// A face's mark on its disc: for a face that's drawn over its row, its mark over that. `on`: the
+/// group it's hovered and pressed with.
+pub fn face_mark(mark: AnyElement, on: &str, selected: bool, cx: &App) -> Stateful<Div> {
     let c = &cx.theme().colors;
     let behind = if selected { c.sidebar.blend(c.selected) } else { c.sidebar };
     let (hover, pressed) = (if selected { behind } else { c.sidebar.blend(c.hover) }, c.sidebar.blend(c.pressed));
     let on = SharedString::from(on.to_owned());
-    div().relative().flex_none().child(face).children(mark.map(|mark| {
-        div()
-            .id("mark")
-            .absolute()
-            .right(-out)
-            .bottom(-out)
-            .size(MARK_DISC)
-            .rounded(radius::PILL)
-            .bg(behind)
-            .group_hover(on.clone(), move |disc| disc.bg(hover))
-            .group_active(on, move |disc| disc.bg(pressed))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(mark)
-    }))
+    div()
+        .id("mark")
+        .size(MARK_DISC)
+        .rounded(radius::PILL)
+        .bg(behind)
+        .group_hover(on.clone(), move |disc| disc.bg(hover))
+        .group_active(on, move |disc| disc.bg(pressed))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(mark)
 }
 
 /// A bot or a group chat pinned on top of the sidebar: its face with its mark, and its name under
@@ -552,7 +561,7 @@ impl PinnedFace {
             .child(div().w_full().line_clamp(if self.beside.is_some() { 1 } else { 2 }).text_ellipsis().text_color(if self.quiet { color(c.text_muted) } else { c.text }).child(self.name))
             .children(self.beside.map(|computer| div().debug_selector({ let said = format!("{}-beside-{computer}", self.selector); move || said }).w_full().truncate().text_size(crate::theme::scaled(px(11.))).text_color(color(c.text_muted)).child(computer)));
         let pressed = c.pressed;
-        let marked = marked_face(self.face, self.mark, (MARK_DISC / 2. - self.size * 0.12).max(px(0.)), &self.selector, self.selected, cx);
+        let marked = marked_face(self.face, self.mark, pinned_mark_out(self.size), &self.selector, self.selected, cx);
         pressed_with_a_face(self.selector, self.selected, focus, self.said, cx)
             .relative()
             .flex_col()
@@ -647,7 +656,7 @@ pub fn pin_place(words: impl Into<SharedString>, size: Pixels, cx: &App) -> Div 
 
 /// A bot or a group chat in the narrow sidebar: its face, drawn at [`NARROW_FACE`], and its mark.
 pub fn narrow_face(selector: String, face: AnyElement, mark: Option<AnyElement>, selected: bool, focus: &FocusHandle, said: String, cx: &App) -> Stateful<Div> {
-    let marked = marked_face(face, mark, px(3.), &selector, selected, cx);
+    let marked = marked_face(face, mark, NARROW_MARK_OUT, &selector, selected, cx);
     pressed_with_a_face(selector, selected, focus, said, cx)
         .flex_none()
         .justify_center()
