@@ -63,18 +63,25 @@ the later holds by ID, nine duplicate uploads cost 156,213 bytes.
 
 | Owner over ten minutes | Earlier frames | Earlier bytes | Frames | Bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Sleeping | 3,615 | 27,999,380 | 50 | 350,179 |
-| Absent | 3,606 | 27,929,672 | 50 | 350,179 |
-| Back halfway | 1,916 | 15,248,177 | 100 | 535,324 |
+| Sleeping | 3,615 | 27,999,380 | 68 | 353,734 |
+| Absent | 3,606 | 27,929,672 | 68 | 353,734 |
+| Back halfway | 1,916 | 15,248,177 | 125 | 539,880 |
 
 The first two runs each uploaded ten drafts twice, once per five-minute hold.
-The uploads took 347,125 bytes and their replies 1,157. The three checks and
-two separate start requests, including replies, took 1,227 and 670 bytes.
-On return the owner downloaded ten payloads, down from 46. The ten questions
-by ID and their replies were another 20 peer frames and 6,378 bytes. The short
+The uploads took 347,125 bytes and their replies 1,157. Twelve checks for a
+decision and two separate start requests, including replies, took 4,782 and
+670 bytes respectively. On return the owner downloaded ten payloads, down
+from 46. The ten questions by ID and their replies were another 20 peer
+frames and 6,373 bytes. The short
 run bounds those at 3,200 and 3,800 bytes respectively. An older owner still
 needs one same-ID request with the draft for each answer. No idle computer
 asks for a receipt.
+
+For the ten-minute restart case the owner comes back at 225 seconds so the
+interrupted take is within a live hold. Even with the three lost replies,
+the relay received just ten uploads and the owner took ten drafts in order.
+Custody cost 107 frames and 367,445 bytes. The interrupted owner exchange
+added 21 peer frames and 6,677 bytes.
 
 ### Drafts for an ordinary computer
 
