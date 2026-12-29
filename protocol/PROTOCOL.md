@@ -5,6 +5,8 @@ How boxes and clients talk. Every computer runs a box (`box/crates`). Kuvo's des
 through the paired relay. A computer is added with a code and an approval, never over SSH. Boxes talk to each
 other as peers, by end-to-end encrypted mail through the relay. Read [How Kuvo works](../docs/architecture/how-kuvo-works.md) first.
 
+This protocol is internal and changes without notice. The README names [what's meant for others to use](../README.md#build-on-kuvo).
+
 Run `scripts/route-shapes.sh` from the root for `protocol/ROUTES.md` (kept out of Git).
 It combines the [baseline schema](../box/crates/kuvo_protocol/schema/README.md) with the Rust
 additions. Check the feature on the serving box before calling a route. This file holds only what a route can't say:
