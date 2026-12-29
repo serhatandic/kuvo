@@ -10,7 +10,7 @@
 #              Cargo commands (including in shell wrappers) belong
 #              in their own lane; match whole command words, not quoted test-name patterns.
 #   rust       Desktop Cargo builds, test compilation and shots. One slot across all checkouts.
-#   rust-box   Box Cargo builds and test compilation. One separate slot across all checkouts.
+#   rust-box   Box Cargo builds and test compilation. Up to three different targets.
 #   observe    One passive measurement or long watch. It holds no test slot.
 #   pc         Runs on the shared Windows PC and its WSL. One slot: sessions queue for the one PC.
 #   lokum      Runs on lokum, the shared Linux test server (one Kuvo test container at a time:
@@ -22,7 +22,7 @@
 # refused).
 #
 # Each slot runs one job at a time. Each Cargo output folder has a single writer.
-# mac-build has two slots, box up to four. All other lanes have one. Each job waits on
+# mac-build has two slots, box up to four, rust-box up to three. All other lanes have one. Each job waits on
 # its slot's lock in this user's own temporary folder (getconf's, not $TMPDIR, which a caller may point
 # elsewhere). Jobs of different kinds run side by side. Before it joins its lane's line, a new job waits while the Mac is thrashing: swapping more than
 # KUVO_HEAVY_SWAP MB a second (10 unless set) or its memory pressure critical, for
@@ -40,6 +40,13 @@
 # legacy caller may still build in, so
 # nothing builds twice in one folder. (A package's .build and a checkout's build/ are its own to each
 # checkout.) Never start a build in a folder that isn't the slot's.
+#
+# At 05:56 on the Mini 17 of 18 waiting commands used cargo-worktree.sh. The
+# shared cache was 15 GiB (12.55 GiB in Kuvo libraries). A dependency seed
+# measured 1.51 GiB with rsync, about 3.03 GiB for both. Keep each checkout
+# on its previous cache. Cargo itself checks freshness, even for a likely
+# no-op. A busy target never costs a second slot. After two minutes stop
+# passing it. A release or an unknown writer drains the lane first.
 #
 # box keeps kuvo-code-heavy-box-<uid>.lock and kuvo-code-heavy-box-2-<uid>.lock. Only the
 # first ticket can take -3- or -4-, and only if both original slots are busy. All copies still
@@ -226,6 +233,7 @@ uid=$(id -u)
 lane_slots() {
     case "$1" in
         box) numbers="1 2 3 4" ;;
+        rust-box) numbers="1 2 3" ;;
         mac-build) numbers="1 2" ;;
         *) numbers=1 ;;
     esac
@@ -239,14 +247,16 @@ slot_lock() {
 # an older checkout or still starting has no such word. Leave it room too. Check the lock,
 # since a holder file stays after a job ends, and a cancelled compiler may still be stopping.
 build_hold() {
-    for build in rust-box rust mac-build mac-build-2 mac; do
+    for build in rust-box rust-box-2 rust-box-3 rust mac-build mac-build-2 mac; do
         file="$DIR/kuvo-code-heavy-$build-$uid.lock"
         [ -f "$file" ] || continue
         if lockf -ks -t 0 "$file" true; then
             [ ! -f "$file.running" ] || lockf -ks -t 0 "$file.running" true || { echo "build stopping"; return; }
             continue
         fi
-        case "$build" in mac-build-2) record="$DIR/kuvo-code-heavy-mac-build-$uid.queue/holder-2" ;;
+        case "$build" in
+            rust-box-2|rust-box-3) record="$DIR/kuvo-code-heavy-rust-box-$uid.queue/holder-${build##*-}" ;;
+            mac-build-2) record="$DIR/kuvo-code-heavy-mac-build-$uid.queue/holder-2" ;;
             *) record="${file%.lock}.queue/holder-1" ;;
         esac
         if [ -f "$record" ] && { read -r _ parent _ && read -r mode; } < "$record" &&
@@ -278,6 +288,163 @@ box_hold() {
     build_hold
 }
 
+# Describe a writer once, before queueing. Cargo's exported target and, if
+# different, its intermediate build folder must BOTH be free. Unknown shell
+# commands, custom configurations and releases keep the original exclusive turn.
+rust_plan() {
+    [ "$PRIORITY" = 1 ] || return 0
+    case "$1" in
+        */cargo-worktree.sh) [ "${2-}" = rust-box ] || return 0
+            scripts=$(CDPATH="" cd -- "$(dirname "$1")" && pwd -P) || return 0
+            shift 2 ;;
+        cargo|*/cargo) scripts=; shift ;;
+        *) return 0 ;;
+    esac
+    case "${1-}" in build|test|check|run) ;; *) return 0 ;; esac
+    target=${CARGO_TARGET_DIR:-${CARGO_BUILD_TARGET_DIR:-}}
+    build=${CARGO_BUILD_BUILD_DIR:-}
+    case "$target$build" in *'{'*|*'}'*) return 0 ;; esac
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --) break ;;
+            --target-dir) shift; target=${1-} ;;
+            --target-dir=*) target=${1#*=} ;;
+            --release|-r|--config*|--build-dir*|--target|--target=*|--profile*|--manifest-path*|--artifact-dir*|--out-dir*|-Z*) return 0 ;;
+        esac
+        shift
+    done
+    [ -z "${CI:-}${CARGO_BUILD_TARGET:-}${RUSTC_WORKSPACE_WRAPPER:-}${CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER:-}" ] || return 0
+    pool=local
+    if [ -z "$target" ]; then
+        [ -n "$scripts" ] && [ "$(pwd -P)" = "${scripts%/*}/box" ] && [ -f Cargo.toml ] || return 0
+        target=$PWD/target
+        if [ "${KUVO_SHARED_CARGO:-1}" != 0 ] && [ -z "$build" ]; then pool=shared; fi
+    fi
+    # Resolve symlinked parents even when Cargo has yet to create the
+    # final directory. Store opaque folder keys only.
+    python3 -I - "$pool" "$target" "${build:-$target}" <<'PY'
+import hashlib, os, re, sys
+# Cargo configuration may redirect even a default build. Leave such
+# checkouts on the original exclusive path.
+from pathlib import Path
+for folder in [Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")),
+               *(p / ".cargo" for p in (Path.cwd(), *Path.cwd().parents))]:
+    for name in ("config", "config.toml"):
+        file = folder / name
+        if file.is_file() and re.search(r"(?:target-dir|build-dir|include)\s*=", file.read_text()):
+            sys.exit()
+def key(path):
+    path = os.path.realpath(path).casefold()
+    return hashlib.sha256(os.fsencode(path)).hexdigest()
+# A manually chosen cache path must also exclude its automatic users.
+home = os.path.expanduser("~")
+reserved = {key(home + "/.kuvo-code/build/rust-box")}
+reserved.update(key(home + "/.kuvo-code-build/heavy-rust-box-" + i) for i in "23")
+outputs = [key(folder) for folder in sys.argv[2:]]
+if reserved.isdisjoint(outputs):
+    print(sys.argv[1], *outputs)
+PY
+}
+
+# Executed by TURN under the same guard as the original single-slot lane.
+# Each new waiter names both outputs. A missing record is an older writer.
+rust_pick() {
+    free=$1 ticket=$2 now=$3
+    [ -n "$free" ] || return 0
+    busy_keys=" "
+    disk=$(df -Pk "$HOME" 2>/dev/null | awk 'END {print $4}')
+    if [ "${disk:-0}" -lt $((41*1024*1024)) ]; then
+        [ "$free" = 123 ] || return 0
+        free=1
+    fi
+    if [ "$1" != 123 ]; then
+        [ -z "$(box_hold "$PWD")" ] || return 0
+        for n in 1 2 3; do
+            case "$free" in *"$n"*) continue ;; esac
+            [ -s "writer-$n" ] || return 0
+            read -r pid pool target build < "writer-$n" || return 0
+            [ "$pool" != exclusive ] && kill -0 "$pid" 2>/dev/null || return 0
+            busy_keys="$busy_keys$target $build "
+        done
+    fi
+    for entry in [01]-*; do
+        [ -f "$entry" ] || continue
+        [ -s "outputs-$entry" ] || return 0
+        read -r pool target build since < "outputs-$entry" || return 0
+        if [ "$pool" = exclusive ]; then
+            if [ "$entry" = "$ticket" ] && [ "$1" = 123 ]; then echo 1; fi
+            return 0
+        fi
+        options=$free
+        case "$busy_keys" in *" $target "*|*" $build "*) options= ;; esac
+        if [ "$pool" = shared ] && [ -n "$options" ]; then
+            # Only the caller knows which caches exist in its HOME. Re-read
+            # affinity after waiting, since a previous request could have moved it.
+            preferred=
+            if [ -f affinity ] && [ "${disk:-0}" -ge $((41*1024*1024)) ]; then preferred=$(awk -v k="$target" '$1==k {print $2}' affinity); fi
+            case "$preferred" in
+                1|2|3) case "$options" in *"$preferred"*) options=$preferred ;; *) options= ;; esac ;;
+            esac
+        fi
+        if [ -z "$options" ]; then
+            # A blocked folder may be passed, but after two minutes drain
+            # earlier writers instead of continuously admitting more work.
+            [ "$entry" != "$ticket" ] && [ "$((now - since))" -lt 120 ] || return 0
+            continue
+        fi
+        [ "$entry" = "$ticket" ] || return 0
+        for n in 1 2 3; do
+            case "$options" in *"$n"*) ;; *) continue ;; esac
+            if [ "$pool" = shared ] && [ "$n" != 1 ]; then
+                [ -f "$HOME/.kuvo-code-build/heavy-rust-box-$n/.seeded" ] || continue
+            fi
+            echo "$n"
+            return 0
+        done
+        # A pruned cache loses its affinity.
+        case "$free" in *1*) echo 1 ;; esac
+        return 0
+    done
+}
+
+# Seed only registry dependencies, once, while the original cache has a
+# single owner. Never clone another checkout's binaries or incremental data.
+rust_cache() {
+    base=$HOME/.kuvo-code-build
+    if [ "$1" = 1 ]; then
+        src=$HOME/.kuvo-code/build/rust-box
+        [ -d "$src/debug/deps" ] || return 0
+        for i in 2 3; do
+            dest=$base/heavy-rust-box-$i
+            [ ! -e "$dest" ] || continue
+            [ "$(df -Pk "$src" | awk 'END {print $4}')" -ge $((46*1024*1024)) ] || break
+            mkdir -p "$base" || break
+            seed=$(mktemp -d "$base/.seed-box.XXXXXXXX") || break
+            if /usr/bin/rsync -a --exclude='kuvo*' --exclude='libkuvo*' --exclude='incremental/' --exclude='.cargo*-lock' \
+                    --exclude='examples/' --include='debug/deps/*.*' --exclude='debug/deps/*' "$src/" "$seed/"; then
+                touch "$seed/.seeded" && mv "$seed" "$dest"
+            else
+                rm -rf -- "$seed"
+                break
+            fi
+        done
+    else
+        extra_cache="$base/heavy-rust-box-$1"
+        export CARGO_BUILD_BUILD_DIR="$extra_cache"
+        export RUSTC_WORKSPACE_WRAPPER="${2%/*}/rustc-worktree.sh"
+        export CARGO_PROFILE_DEV_DEBUG="${CARGO_PROFILE_DEV_DEBUG:-0}"
+        export CARGO_PROFILE_DEV_STRIP="${CARGO_PROFILE_DEV_STRIP:-none}"
+        export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+        export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
+    fi
+}
+
+if [ "${1:-}" = --rust-pick ]; then
+    shift
+    rust_pick "$@"
+    exit 0
+fi
+
 # TURN asks this copy under the guard, only when it could give the first ticket an extra
 # slot. The wait for the guard itself can outlast a change in load or the start of a build.
 if [ "${1:-}" = --box-hold ]; then
@@ -293,12 +460,12 @@ status() {
         queue="$prefix-$uid.queue"
         line="$lane:"
         hold=
-        [ "$lane" != box ] || hold=$(box_hold "$queue")
+        [ "$lane" != box ] && [ "$lane" != rust-box ] || hold=$(box_hold "$queue")
         for n in $numbers; do
             slot_lock "$n"
             slot_said=
             if [ -f "$lock" ]; then describe_slot "$lock" "$n" "$queue"; fi
-            if [ "$n" -gt 2 ] && [ -z "$slot_said" ] && [ -n "$hold" ]; then
+            if { [ "$n" -gt 2 ] || { [ "$lane" = rust-box ] && [ "$n" = 2 ]; }; } && [ -z "$slot_said" ] && [ -n "$hold" ]; then
                 slot_said="held back ($hold)"
             fi
             line="$line slot $n ${slot_said:-free};"
@@ -391,7 +558,7 @@ fi
 
 lane_slots "$kind"
 SLOTS=1
-[ "$numbers" = 1 ] || SLOTS=2
+[ "$numbers" = 1 ] || [ "$kind" = rust-box ] || SLOTS=2
 OLD="$DIR/kuvo-code-heavy-$uid.lock"
 MAX_LOAD="${KUVO_HEAVY_LOAD:-}"
 WAITS="${KUVO_HEAVY_WAIT:-1}"
@@ -557,6 +724,12 @@ esac
 #   claim-<slot>      the process a slot was just given to and when, until its `lockf` holds it
 #   guard             the lock whoever reads or changes the queue holds, for milliseconds
 QUEUE="$prefix-$uid.queue"
+plan=
+if [ "$kind" = rust-box ]; then
+    case "${KUVO_RELEASE_BUILD:-0}:${RELEASE:-0}: $* " in
+        1:*|*:1:*|*" --release "*|*" -r "*|*" --profile=release "*|*" --profile release "*) PRIORITY=0 ;;
+    esac
+fi
 case "$0" in /*) helper=$0 ;; *) helper=$PWD/$0 ;; esac
 # Whose turn it is, run under the guard ($1 the queue, $2 and $3 the lock prefix and uid, $4 this job's
 # entry or "new", $5 its priority, $6 its pid, $7 the slots it may take, $8 0 when it doesn't wait,
@@ -655,6 +828,14 @@ for identity in identity-[01]-*; do
 done
 [ -f "identity-$ticket" ] || start_of "$me" > "identity-$ticket"
 echo "$now" > "$ticket"
+case "$prefix" in
+    */kuvo-code-heavy-rust-box)
+        for file in outputs-[01]-*; do
+            [ ! -f "$file" ] || [ -f "${file#outputs-}" ] || rm -f "$file"
+        done
+        [ -s "outputs-$ticket" ] || echo "${11:-exclusive - -} $now" > "outputs-$ticket"
+        ;;
+esac
 free=
 extra=
 occupied=0
@@ -684,6 +865,19 @@ for n in $numbers; do
     fi
 done
 case "$slots:$free" in 2:?* | 1:*1*) open=1 ;; *) open= ;; esac
+case "$prefix" in
+*/kuvo-code-heavy-rust-box)
+    mine=$(KUVO_HEAVY_CANONICAL= /bin/sh "$helper" --rust-pick "$free$extra" "$ticket" "$now") || exit 1
+    if [ -n "$mine" ]; then
+        read -r pool target build since < "outputs-$ticket" || exit 1
+        echo "$me $pool $target $build" > "writer-$mine" || exit 1
+        if [ "$pool" = shared ]; then
+            { echo "$target $mine"; if [ -f affinity ]; then grep -v "^$target " affinity | head -255; fi; } > affinity.new && mv -f affinity.new affinity
+        fi
+    fi
+    if [ -n "$mine" ] || [ "$waits" = 0 ]; then rm -f "outputs-$ticket"; fi
+    ;;
+*)
 singles=0
 for entry in [01]-*; do
     if [ -f "$entry" ] && [ "${entry##*-}" = 1 ]; then singles=$((singles + 1)); fi
@@ -721,6 +915,8 @@ for entry in [01]-*; do
         break
     fi
 done
+    ;;
+esac
 if [ -n "$mine" ]; then
     start_of "$me" > "identity-claim-$mine"
     echo "$me $now" > "claim-$mine"
@@ -777,6 +973,23 @@ swap_at=
 swap_rate=0
 # Looks again: how much it swapped a second since the last look (the first, over three seconds).
 look_at_memory() {
+    # A busy compile queue already samples swap every second. Reuse a
+    # recent baseline for a quick Cargo freshness check, never a cached
+    # verdict. Still measure the current counters and pressure ourselves.
+    if [ "$kind" = rust-box ] && [ -z "$swap_pages" ] && [ -s "$QUEUE/sample" ]; then
+        while read -r prior count; do
+            case "$prior$count" in ""|*[!0-9]*) continue ;; esac
+            age=$(($(date +%s) - prior))
+            [ "$age" -ge 1 ] || continue
+            # If counters are unchanged there was no swap even over a
+            # longer gap. A change needs a recent baseline for the rate.
+            if [ "$age" -le 5 ] || [ "$(swapped)" = "$count" ]; then
+                swap_pages=$count
+                swap_at=$prior
+            fi
+            break
+        done < "$QUEUE/sample"
+    fi
     if [ -z "$swap_pages" ]; then
         swap_pages=$(swapped)
         swap_at=$(date +%s)
@@ -786,9 +999,16 @@ look_at_memory() {
     at=$(date +%s)
     seconds=$((at - swap_at))
     [ "$seconds" -gt 0 ] || seconds=1
+    baseline_at=$swap_at baseline_pages=$swap_pages
+    swapped_pages=$((pages - swap_pages))
     swap_rate=$(((pages - swap_pages) * page_size / 1000000 / seconds))
     swap_pages=$pages
     swap_at=$at
+    if [ "$kind" = rust-box ] && [ -d "$QUEUE" ]; then
+        # Retain one earlier reading for arrivals in this same second.
+        printf '%s %s\n%s %s\n' "$at" "$pages" "$baseline_at" "$baseline_pages" > "$QUEUE/sample.$$" &&
+            mv -f "$QUEUE/sample.$$" "$QUEUE/sample"
+    fi
 }
 memory_short() {
     [ "$swap_rate" -gt "$SWAP_MB" ] || [ "$(memory_level)" -ge 4 ] || { [ -n "$MIN_FREE" ] && [ "$(memory_free)" -lt "$MIN_FREE" ]; }
@@ -903,6 +1123,11 @@ if [ -n "$TAKEN" ]; then
         { printf '%s %s %s %s %s\n%s\n' "$$" "$PPID" "$taken_at" "$1" "$PWD" "$mode" > "$holder_file.$$" && mv -f "$holder_file.$$" "$holder_file"; } 2>/dev/null || true
     }
     say_holder 0
+    extra_cache=
+    if [ "$kind" = rust-box ] && [ -s "$QUEUE/writer-$n" ] &&
+        read -r writer pool _ < "$QUEUE/writer-$n" && [ "$writer" = "$PPID" ] && [ "$pool" = shared ]; then
+        rust_cache "$n" "$1"
+    fi
     # COMPAT(2027-03-11): Coordinate the former common build lock until no old checkout uses it.
     # While jobs were still started the old way, under one lock for every kind (older checkouts'
     # test-app.sh), one of these waited for them, and held that lock too as it ran.
@@ -955,6 +1180,10 @@ else
             fi
         done
     }
+    if [ "$kind" = rust-box ]; then
+        mkdir -p "$QUEUE" 2>/dev/null || true
+        plan=$(rust_plan "$@" 2>/dev/null) || plan=
+    fi
     # Room on the Mac first, while it holds nothing (not for a lane whose work runs elsewhere).
     [ -n "$remote_lane" ] || wait_for_room
     # Its kind's turn, through the lane's queue (TURN, above): in line until a slot is its own,
@@ -966,17 +1195,17 @@ else
     failed=0
     while :; do
         mkdir -p "$QUEUE" 2>/dev/null || true
-        if [ "$kind" = box ]; then
+        if [ "$kind" = box ] || [ "$kind" = rust-box ]; then
             # The original memory check can be minutes old after a wait in line.
             if [ -n "$swap_pages" ] && [ "$ticket" != new ]; then look_at_memory; fi
-            if [ "$swap_rate" -gt "$SWAP_MB" ]; then echo "$swap_at" > "$QUEUE/swapping"; fi
+            if [ "$swap_rate" -gt "$SWAP_MB" ] || { [ "$kind" = rust-box ] && [ "${swapped_pages:-0}" -gt 0 ]; }; then echo "$swap_at" > "$QUEUE/swapping"; fi
         fi
         # Told not to wait, it waits at most a moment for the guard (lockf exits 75).
         looked=0
         if [ "$WAITS" = 0 ]; then
-            turn=$(lockf -k -t "$guard_wait" "$QUEUE/guard" /bin/sh -c "$TURN" sh "$QUEUE" "$prefix" "$uid" "$ticket" "$PRIORITY" "$$" "$SLOTS" 0 "$numbers" "$helper") || looked=$?
+            turn=$(lockf -k -t "$guard_wait" "$QUEUE/guard" /bin/sh -c "$TURN" sh "$QUEUE" "$prefix" "$uid" "$ticket" "$PRIORITY" "$$" "$SLOTS" 0 "$numbers" "$helper" "$plan") || looked=$?
         else
-            turn=$(lockf -k "$QUEUE/guard" /bin/sh -c "$TURN" sh "$QUEUE" "$prefix" "$uid" "$ticket" "$PRIORITY" "$$" "$SLOTS" 1 "$numbers" "$helper") || looked=$?
+            turn=$(lockf -k "$QUEUE/guard" /bin/sh -c "$TURN" sh "$QUEUE" "$prefix" "$uid" "$ticket" "$PRIORITY" "$$" "$SLOTS" 1 "$numbers" "$helper" "$plan") || looked=$?
         fi
         case "$turn" in
             "slot "*)
@@ -1138,4 +1367,12 @@ wait "$group" || status=$?
 trap '' USR1
 end_group TERM
 end_watch
+# Retire a whole cache only after Cargo exits, still holding its slot.
+# The next owner of slot one will seed a replacement from fresh dependencies.
+if [ -n "${extra_cache:-}" ] && [ -f "$extra_cache/.seeded" ]; then
+    if [ "$(du -sk "$extra_cache" | awk '{print $1}')" -ge $((5*1024*1024)) ] ||
+        [ "$(df -Pk "$extra_cache" | awk 'END {print $4}')" -lt $((41*1024*1024)) ]; then
+        rm -rf -- "$extra_cache"
+    fi
+fi
 exit "$status"
