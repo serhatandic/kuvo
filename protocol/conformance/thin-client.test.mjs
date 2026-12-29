@@ -288,17 +288,19 @@ describe("a client with no rules of its own", () => {
       assert.equal(draw.working(running), "Looking through the files");
       const { step, elapsed, ...line } = running.activity.line;
       assert.ok(step && elapsed >= 0, JSON.stringify(running.activity));
-      assert.deepEqual(line, { verb: "Looking", object: "through the files", running: true, look: "work", nods: 0, timed: "{}", from: 10000 });
+      assert.deepEqual(line, { verb: "Looking", object: "through the files", running: true, look: "work", kind: "searching", nods: 0, timed: "{}", from: 10000 });
       assert.equal(running.activity.mark, "look");
       assert.equal(running.activity.steps, 0);
       assert.ok(running.activity.elapsed >= 0);
       const told = await until(() => heard.find(each => each?.phase === "running"), "The command was never heard.");
       assert.deepEqual([told.title, told.mark], ["Looking through the files", "look"]);
-      // Done: the same step's words in the past, one nod, and the step counted.
+      // Done: the step is counted, its words stay a while, and then it thinks. Nothing says how it went.
       codex.go("thin-line-command");
+      const counted = await until(() => heard.find(each => each?.steps === 1), () => `It was never counted: ${JSON.stringify(heard)}`);
+      assert.deepEqual([counted.title, counted.line.step, counted.line.nods], ["Looking through the files", step, 1]);
       const next = await until(() => heard.find(each => each?.steps === 1 && each.phase !== "running"), () => `Nothing followed it: ${JSON.stringify(heard)}`);
       assert.ok(next.order > told.order);
-      assert.deepEqual([next.title, next.line.step, next.line.running, next.line.nods], ["Looked through the files", step, false, 1]);
+      assert.deepEqual([next.title, next.line.running, next.line.look], ["Thinking", false, "think"]);
       assert.ok(heard.every((each, at) => at === 0 || !each || !heard[at - 1] || each.order > heard[at - 1].order), JSON.stringify(heard));
     } finally {
       stop();

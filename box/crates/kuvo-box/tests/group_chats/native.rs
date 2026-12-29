@@ -847,7 +847,7 @@ impl Machine {
             line => {
                 assert!(told["waiting"].is_null() || told["waiting"]["whyWords"] == "", "{told}");
                 let words = [&line["verb"], &line["object"]].map(|words| words.as_str().unwrap_or_default());
-                (line["look"].as_str().unwrap().into(), words.concat())
+                (line["look"].as_str().unwrap().into(), words.join(" ").trim().into())
             }
         }
     }
@@ -2141,7 +2141,9 @@ async fn whoever_the_chat_waits_for_is_said_to_work_or_to_need_your_answer_on_an
             a.ask(json!({"session":session}), need("a")).await;
             let on = if there { &mut b } else { &mut a };
             on.take(session).await;
-            for (asks, said) in [(false, ("work", "Working")), (true, ("you", "Needs your answer")), (false, ("work", "Working"))] {
+            // (Of one on another computer it's only known that it asks something.)
+            let needs = if there { "Needs your answer" } else { "Needs your OK" };
+            for (asks, said) in [(false, ("work", "Working")), (true, ("you", needs)), (false, ("work", "Working"))] {
                 let on = if there { &b } else { &a };
                 on.asks_you(session, asks).await;
                 let said = (said.0.to_owned(), said.1.to_owned());

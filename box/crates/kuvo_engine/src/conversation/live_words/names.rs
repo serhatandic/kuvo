@@ -32,7 +32,7 @@ pub(super) fn file(path: &str) -> Option<String> {
     (plain(name) && !matches!(name, "." | "..") && !name.starts_with('-')).then(|| name.to_owned())
 }
 
-static SCRIPT: LazyLock<Regex> = LazyLock::new(|| pattern(r"\w\.(sh|zsh|bash|command|[cm]?[jt]s|tsx|py|rb|pl|ps1)$"));
+static SCRIPT: LazyLock<Regex> = LazyLock::new(|| pattern(r"\w\.(sh|zsh|bash|command|[cm]?[jt]s|tsx|py|rb|pl|ps1|php|lua|swift)$"));
 
 /// The name of a script, where its path ends as one's does.
 pub(super) fn script_file(path: &str) -> Option<String> {
@@ -64,8 +64,8 @@ pub(super) fn only_words(text: &str) -> bool {
 /// Where a text begins that a command is given (`<<EOF`), with the word it ends at.
 pub(super) static HERE: LazyLock<Regex> = LazyLock::new(|| pattern(r#"<<-?\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|\\?([A-Za-z_]\w*))"#));
 
-/// What only prints lines of a file, in sed's words.
-pub(super) static PRINTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"^((\d+|\$)(,(\d+|\$|\+\d+))?p;?\s*)+$|^/[^/;]*/(,(/[^/;]*/|\d+|\$))?p$"));
+/// What also writes a file, in sed's words (`s/a/b/w out`).
+pub(super) static WRITES: LazyLock<Regex> = LazyLock::new(|| pattern(r"(^|[;/}])\s*w\s+\S|^\d+w\s"));
 
 /// "a.rs", "a.rs and b.rs", "a.rs and 3 more", "4 files": the names known of `whole` files.
 pub(super) fn list(names: impl IntoIterator<Item = String>, whole: usize) -> String {

@@ -6,6 +6,9 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- The line under a chat always says what the agent does now, never what it did. It changes calmly: words stay 2 seconds or longer, and quick steps no longer flash by.
+- Commands with several parts, loops or conditions say what they do (“Running the tests”) instead of “Running a command” or “Running several commands”.
+- A permission says “Needs your OK” in the line under a chat, a question still “Needs your answer”. Steps that fail no longer show there.
 - After a reconnect, OpenCode restores missing reply text and permission requests from subagents.
 - Stop can interrupt a long OpenCode history check. If Kuvo can’t confirm that a subagent stopped, it tells you within three minutes.
 - OpenCode keeps the last words of a long reply when a child finishes or the connection drops.

@@ -474,6 +474,35 @@ pub(crate) fn sensitive(text: &str) -> bool {
         || text.match_indices(|c: char| !c.is_ascii_alphanumeric()).any(|(at, c)| KEY_STARTS.is_match(&text[at + c.len()..]))
 }
 
+/// [`sensitive`], for a whole command however long it is: in pieces of whole lines, each half of the
+/// one before, so that nothing that spans two of them is missed.
+pub(crate) fn sensitive_command(text: &str) -> bool {
+    if text.chars().count() <= SHOWN_LENGTH {
+        return sensitive(text);
+    }
+    let lines: Vec<(&str, usize)> = text.split_inclusive('\n').map(|line| (line, line.chars().count())).collect();
+    let mut from = 0;
+    while from < lines.len() {
+        let (mut to, mut long, mut half) = (from, 0, from + 1);
+        while to < lines.len() && long + lines[to].1 <= SHOWN_LENGTH {
+            long += lines[to].1;
+            to += 1;
+            if long <= SHOWN_LENGTH / 2 {
+                half = to.max(from + 1);
+            }
+        }
+        // (A line longer than what's looked at in one: nobody knows.)
+        if to == from || sensitive(&lines[from..to].iter().map(|(line, _)| *line).collect::<String>()) {
+            return true;
+        }
+        if to == lines.len() {
+            break;
+        }
+        from = half;
+    }
+    false
+}
+
 /// Whether a notice shows all of `text`: one that hides some of it doesn't answer from its
 /// buttons, as you'd answer what you can't see.
 pub fn shows_all(text: &str) -> bool {
@@ -482,7 +511,18 @@ pub fn shows_all(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{masked, shows_all};
+    use super::{masked, sensitive_command, shows_all};
+
+    #[test]
+    fn a_long_command_is_looked_through_to_its_end() {
+        let plain = "echo a line of its own\n".repeat(2_000);
+        assert!(!sensitive_command(&plain));
+        for at in [0, 3_990, 4_010, plain.len()] {
+            let at = plain[..at].rfind('\n').map_or(0, |end| end + 1);
+            assert!(sensitive_command(&format!("{}export API_TOKEN=abcdefghijkl1234\n{}", &plain[..at], &plain[at..])), "{at}");
+        }
+        assert!(sensitive_command(&"a b ".repeat(2_000)), "a line nobody can look at in one");
+    }
 
     #[test]
     fn the_masking_fixture_is_masked_as_the_clients_mask_it() {

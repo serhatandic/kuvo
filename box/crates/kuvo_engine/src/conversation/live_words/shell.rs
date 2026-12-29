@@ -1,9 +1,13 @@
-//! What a shell command does, said only where that's known: the program, its form and the place of
-//! the name in it are all on this list. Anything else is "Running a command". Of several commands
-//! in one, only what holds for the whole is said. Nothing here calls itself.
+//! What a shell command does, said only where that's known. A command is often several, and in
+//! loops, conditions and brackets: every part is read by itself, and the line says the most telling
+//! one Kuvo knows ([`rank`]). A part it doesn't know is left out, and where it knows none it's
+//! "Running a command". The program says what's done; a name is said only where the place of the
+//! name in that program's form is known too. Nothing here calls itself.
+//!
+//! This is what goes on, never what came of it: that a part is named doesn't say it ran, or well.
 
 use super::names::{self, file, host, list, script_file};
-use super::{End, Exits, Words};
+use super::Words;
 
 /// One command of a line: its words, where its output goes, and whether a text is given to it.
 #[derive(Debug, Default)]
@@ -11,18 +15,20 @@ struct Simple {
     words: Vec<String>,
     to: Option<String>,
     body: Option<String>,
+    /// The commands in its `$(…)`.
+    inner: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Join {
-    /// `;` or a new line: it runs whatever came of the one before.
-    Then,
-    And,
-    Or,
+/// Commands joined by pipes, and where they stand.
+#[derive(Debug, Default)]
+struct Part {
+    piped: Vec<Simple>,
+    /// After `||`: it runs only if something else didn't.
+    or: bool,
+    /// In a loop, and in one that goes on until something is so.
+    loops: bool,
+    polls: bool,
 }
-
-/// Commands joined by pipes, and how they follow those before.
-type Piped = (Join, Vec<Simple>);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
@@ -36,264 +42,314 @@ enum Kind {
 struct Act {
     kind: Kind,
     doing: &'static str,
-    did: &'static str,
     object: String,
-    /// What's said once it ended and nobody knows how that went: none where its past says it worked.
-    ended: Option<(&'static str, String)>,
-    /// The files it reads.
+    /// Whether it reads files, and which.
     reads: Vec<String>,
-    /// Its exit code 1 is an answer: nothing found, or they differ.
-    answers: bool,
 }
 
-/// One whose past says it worked.
-fn does(doing: &'static str, did: &'static str, object: impl Into<String>) -> Option<Act> {
-    Some(Act { kind: Kind::Does, doing, did, object: object.into(), ended: None, reads: Vec::new(), answers: false })
+fn does(doing: &'static str, object: impl Into<String>) -> Option<Act> {
+    Some(Act { kind: Kind::Does, doing, object: object.into(), reads: Vec::new() })
 }
 
-/// One whose past says only that it ended.
-fn runs(doing: &'static str, did: &'static str, object: impl Into<String>) -> Option<Act> {
-    let object = object.into();
-    Some(Act { ended: Some((did, object.clone())), ..does(doing, did, object)? })
-}
-
-fn looks(doing: &'static str, did: &'static str, object: impl Into<String>) -> Option<Act> {
-    Some(Act { kind: Kind::Looks, ..runs(doing, did, object)? })
+fn looks(doing: &'static str, object: impl Into<String>) -> Option<Act> {
+    Some(Act { kind: Kind::Looks, ..does(doing, object)? })
 }
 
 fn nothing() -> Option<Act> {
-    Some(Act { kind: Kind::Nothing, ..does("", "", "")? })
+    Some(Act { kind: Kind::Nothing, ..does("", "")? })
 }
 
 fn tests() -> Option<Act> {
-    runs("Running", "Ran", "the tests")
+    does("Running", "the tests")
 }
 
 fn checks() -> Option<Act> {
-    runs("Checking", "Checked", "the code")
+    does("Checking", "the code")
 }
 
 fn builds() -> Option<Act> {
-    Some(Act { ended: Some(("Ran", "the build".into())), ..does("Building", "Built", "the project")? })
+    does("Building", "the project")
 }
 
 fn tidies() -> Option<Act> {
-    does("Tidying", "Tidied", "the code")
+    does("Tidying", "the code")
 }
 
 fn small_script() -> Option<Act> {
-    runs("Running", "Ran", "a small script")
+    does("Running", SMALL)
 }
 
 fn server() -> Option<Act> {
-    runs("Running", "Ran", "a local server")
+    does("Running", SERVER)
+}
+
+fn computer() -> Option<Act> {
+    looks("Checking", "this computer")
+}
+
+fn processes() -> Option<Act> {
+    looks("Checking", "what’s running")
 }
 
 const FILES: &str = "through the files";
-const SEVERAL: &str = "several commands";
+const SMALL: &str = "a small script";
+const SERVER: &str = "a local server";
 
-/// The longest command that's read at all.
+/// The longest command that's read: of a longer one, its first whole lines.
 const LONGEST: usize = 10_000;
+/// How many commands within a command are read.
+const WITHIN: usize = 40;
 
-/// The words of a whole command, and what its exit code will say of them.
-pub(super) fn words(command: &str) -> Words {
-    let Some(line) = Line::read(command) else { return Words { exits: Some(Exits::unread()), ..Words::command() } };
-    if line.left == Some(true) {
-        return Words { exits: Some(line.exits()), ..Words::new("Starting", "Started", "a command in the background") };
+/// How telling a part is. A step is named only once it has lasted a while, so what lasts goes before
+/// what's over at once.
+fn rank(act: &Act) -> u8 {
+    match (act.doing, act.object.as_str()) {
+        _ if act.kind == Kind::Nothing => 0,
+        ("Running", "the tests" | "the benchmarks") => 12,
+        ("Building", _) => 11,
+        ("Checking", "the code") | ("Tidying", "the code") => 10,
+        ("Installing", _) => 9,
+        ("Committing" | "Pushing" | "Merging" | "Rebasing" | "Getting" | "Downloading", _) | ("Opening", "a pull request") => 8,
+        ("Running", SMALL) => 4,
+        ("Running", SERVER) | ("Waiting", _) => 6,
+        ("Running", _) | ("Working", _) => 7,
+        ("Checking" | "Calling", _) if act.kind == Kind::Does => 4,
+        _ if act.kind == Kind::Does => 5,
+        ("Searching", _) => 3,
+        ("Reading", _) => 2,
+        _ => 1,
     }
-    let exits = line.exits();
-    let Some(act) = line.whole() else { return Words { exits: Some(exits), ..Words::command() } };
-    let mut words = Words::new(act.doing, act.did, act.object);
-    words.ended = act.ended.map(|(verb, object)| (verb.into(), object));
-    if !act.reads.is_empty() {
-        words = words.of(act.reads);
-    }
-    Words { exits: Some(exits), ..words }
 }
 
-/// What the exit code of `command` says of all of it, for words that are about all of it.
-pub(super) fn exits(command: &str) -> Exits {
-    Line::read(command).map_or(Exits::unread(), |line| line.exits())
+/// The words of a whole command; none where nothing of what it does is known.
+pub(super) fn words(command: &str) -> Option<Words> {
+    let (acts, starts) = acts(command);
+    let act = telling(acts)?;
+    let doing = if starts && act.doing == "Running" { "Starting" } else { act.doing };
+    Some(Words::new(doing, act.object))
 }
 
-/// A command as it was understood.
-struct Line {
-    pipes: Vec<Piped>,
-    /// What each of `pipes` does; none where any of it isn't known.
-    acts: Option<Vec<Act>>,
-    /// Whether it leaves something running: all of it, or a part.
-    left: Option<bool>,
-}
-
-impl Line {
-    fn read(command: &str) -> Option<Self> {
-        if command.len() > LONGEST {
-            return None;
+/// The most telling: at a tie the last. What runs only if something else didn't is said only where
+/// nothing else is known.
+fn telling(acts: Vec<(bool, Act)>) -> Option<Act> {
+    let known = |or: bool| acts.iter().filter(move |(only, act)| *only == or && act.kind != Kind::Nothing).map(|(_, act)| act);
+    let of = |or: bool| {
+        let best = known(or).max_by_key(|act| rank(act))?;
+        if best.reads.is_empty() {
+            return Some(best.clone());
         }
-        let mut command = command.to_owned();
-        // (`bash -lc '…'` around all of it. Each time what's left is shorter.)
-        let (pipes, left) = loop {
-            let (pipes, left) = split(&command)?;
-            match pipes.as_slice() {
-                [(_, one)] if left.is_none() && one.len() == 1 && one[0].body.is_none() => match one[0].words.as_slice() {
-                    [shell, flag, inner] if is_shell(base(shell)) && matches!(flag.as_str(), "-c" | "-lc" | "-ic" | "-lic") => command = inner.clone(),
-                    _ => break (pipes, left),
-                },
-                _ => break (pipes, left),
-            }
-        };
-        let acts = pipes.iter().map(|(join, piped)| does_what(*join, piped)).collect();
-        Some(Self { pipes, acts, left })
-    }
-
-    /// What holds for all of it, from its start to its end.
-    fn whole(&self) -> Option<Act> {
-        if self.left.is_some() {
-            return None;
-        }
-        let real: Vec<&Act> = self.acts.as_ref()?.iter().filter(|act| act.kind != Kind::Nothing).collect();
-        match real.as_slice() {
-            [] => None,
-            [one] => Some((*one).clone()),
-            // (Staging is a part of committing.)
-            [add, commit] if add.doing == "Staging" && commit.doing == "Committing" => Some((*commit).clone()),
-            [first, rest @ ..] if rest.iter().all(|act| (act.doing, &act.object) == (first.doing, &first.object)) => Some((*first).clone()),
-            all if all.iter().all(|act| !act.reads.is_empty()) => reading(all.iter().flat_map(|act| act.reads.clone()).collect()),
-            all if all.iter().all(|act| !act.reads.is_empty() || matches!(act.doing, "Searching" | "Comparing") || act.object == FILES) => looks("Looking", "Looked", FILES),
-            all if all.iter().all(|act| act.kind == Kind::Looks) => looks("Looking", "Looked", "around"),
-            _ => runs("Running", "Ran", SEVERAL),
-        }
-    }
-
-    /// What its exit code says of what it does.
-    fn exits(&self) -> Exits {
-        let acts = self.acts.as_deref().unwrap_or_default();
-        // Whether the one at `at` runs whatever came of those before; all from `last` on ended well
-        // where the whole did, but for what `||` excused and what a pipe hides.
-        let begins = |at: usize| at == 0 || self.pipes[at].0 == Join::Then;
-        let last = (0..self.pipes.len()).rfind(|at| begins(*at)).unwrap_or(0);
-        let excuses = self.pipes.iter().any(|(join, _)| *join == Join::Or);
-        // (Where any of them isn't known, any may be what matters.)
-        let real: Vec<usize> = (0..self.pipes.len()).filter(|at| acts.get(*at).is_none_or(|act| act.kind != Kind::Nothing)).collect();
-        let looks = !acts.is_empty() && real.iter().all(|at| acts[*at].kind == Kind::Looks);
-        let ran = |at: &usize| *at >= last && !excuses;
-        let zero = match self.left {
-            Some(true) => End::Left,
-            Some(false) => End::Unsure,
-            None if real.iter().all(|at| ran(at) && self.pipes[*at].1.len() == 1) => End::Did,
-            None if real.iter().all(|at| ran(at) || begins(*at)) => End::Ended(looks),
-            None => End::Unsure,
-        };
-        let alone = self.pipes.len() == 1 && self.pipes[0].1.len() == 1;
-        // (`grep -q x a.rs && echo yes`: nothing found is no failure.)
-        let end = real.last().copied().unwrap_or(0);
-        let finds = |command: &Simple| matches!(base(&command.words[0]), "grep" | "egrep" | "fgrep" | "rg");
-        let answers = acts.get(end).is_some_and(|act| act.answers) || self.pipes[end].1.last().is_some_and(finds);
-        Exits { zero, one: answers.then_some(if alone { End::Ended(looks) } else { End::Unsure }), alone }
-    }
-}
-
-/// What several commands joined by pipes do: what the first does, as the others only shape what it
-/// printed.
-fn does_what(join: Join, piped: &[Simple]) -> Option<Act> {
-    let first = piped.first()?;
-    if !piped[1..].iter().all(|next| next.body.is_none() && filters(next)) {
-        return None;
-    }
-    if matches!(first.words[0].as_str(), "exit" | "return") {
-        return if join == Join::Or { nothing() } else { None };
-    }
-    // (What's looked at goes into a file: that's what it's for.)
-    let act = match piped.iter().find_map(|each| each.to.as_deref()) {
-        Some(to) => one(first).and_then(|act| if act.kind == Kind::Looks { about("Writing", "Wrote", &[to]) } else { Some(act) }),
-        None => one(first),
+        reading(known(or).flat_map(|act| act.reads.clone()).collect())
     };
-    // (What runs only if something else didn't may never have run.)
-    act.filter(|act| join != Join::Or || act.kind == Kind::Nothing)
+    of(false).or_else(|| of(true))
+}
+
+/// What each part known does, whether only if another didn't, and whether all of it is left running.
+fn acts(command: &str) -> (Vec<(bool, Act)>, bool) {
+    let (text, mut bodies) = here_documents(beginning(command));
+    let (mut found, mut starts) = (Vec::new(), None);
+    // (What's within is shorter each time, and only so many are read.)
+    let mut texts = std::collections::VecDeque::from([(false, text)]);
+    let mut read = 0;
+    while let Some((or, text)) = texts.pop_front().filter(|_| read < WITHIN) {
+        read += 1;
+        let (parts, left) = split(&text, &mut bodies);
+        starts.get_or_insert(left);
+        for part in &parts {
+            let or = or || part.or;
+            for simple in &part.piped {
+                let w = within(&simple.words).unwrap_or_default();
+                if let Some(inner) = w.first().filter(|head| is_shell(base(head))).and_then(|_| w.iter().position(|word| matches!(word.as_str(), "-c" | "-lc" | "-ic" | "-lic")).filter(|at| *at <= 2)).and_then(|at| w.get(at + 1)) {
+                    texts.push_back((or, inner.clone()));
+                }
+                // (`x=$(git log)` is that command.)
+                if w.first().is_none_or(|head| matches!(head.as_str(), "echo" | "printf" | "for")) {
+                    texts.extend(simple.inner.iter().map(|inner| (or, inner.clone())));
+                }
+            }
+            found.extend(does_what(part).map(|act| (or, act)));
+        }
+    }
+    (found, starts.unwrap_or_default())
+}
+
+/// As much of a command as is read: up to the end of a line.
+fn beginning(command: &str) -> &str {
+    if command.len() <= LONGEST {
+        return command;
+    }
+    let read = &command[..command.floor_char_boundary(LONGEST)];
+    read.rfind('\n').map_or("", |end| &read[..end])
+}
+
+/// What several commands joined by pipes do: what the first does or what another does with it, as
+/// most only shape what it printed.
+fn does_what(part: &Part) -> Option<Act> {
+    let acts = part.piped.iter().enumerate().filter(|(at, next)| *at == 0 || next.body.is_some() || !filters(next)).filter_map(|(_, simple)| one(simple, part));
+    let mut act = acts.reduce(|a, b| if rank(&b) >= rank(&a) { b } else { a })?;
+    // (What's looked at goes into a file: that's what it's for, but where it's only a scratch one.)
+    if act.kind == Kind::Looks
+        && let Some(to) = part.piped.iter().find_map(|each| each.to.as_deref())
+        && !["/tmp/", "/private/", "/var/", "$"].iter().any(|scratch| to.starts_with(scratch))
+    {
+        act = about("Writing", &[to])?;
+    }
+    Some(if part.loops { of_several(act) } else { act })
+}
+
+/// What's done to one file after another.
+fn of_several(act: Act) -> Act {
+    if act.object == "a file" { Act { object: "files".into(), reads: Vec::new(), ..act } } else { act }
 }
 
 fn filters(command: &Simple) -> bool {
-    match base(&command.words[0]) {
+    let Some(first) = command.words.first() else { return true };
+    match base(first) {
         "sed" => !command.words.iter().any(|word| word.starts_with("-i") || word.starts_with("--in-place")),
-        "sort" => !command.words.iter().any(|word| word.starts_with("-o") || word.starts_with("--output")),
-        "awk" => !command.words.iter().any(|word| word.contains("system") || word.contains(">\"") || word.contains("> \"")),
         head => matches!(
             head,
-            "head" | "tail" | "uniq" | "wc" | "cut" | "tr" | "column" | "nl" | "less" | "more" | "cat" | "grep" | "egrep" | "fgrep" | "rg" | "jq" | "tee" | "fold"
+            "head" | "tail" | "uniq" | "wc" | "cut" | "tr" | "column" | "nl" | "less" | "more" | "cat" | "grep" | "egrep" | "fgrep" | "rg" | "jq" | "tee" | "fold" | "sort" | "awk"
+                | "gawk" | "strings" | "rev" | "tac" | "paste" | "xxd" | "hexdump" | "od" | "base64" | "shasum" | "md5" | "sha256sum" | "comm" | "join" | "read" | "expand" | "fmt" | "iconv"
         ),
     }
 }
 
-/// Splits a command where the shell does. None for what this doesn't read: a loop, a condition,
-/// brackets, a quote that never closes.
-fn split(command: &str) -> Option<(Vec<Piped>, Option<bool>)> {
-    let (text, mut bodies) = here_documents(command)?;
+/// What a command stands in, by the word that opened it.
+#[derive(Clone, Copy, PartialEq)]
+enum Block {
+    Until,
+    Each,
+    Case,
+    Bracket,
+    Other,
+}
+
+/// The parts of a command as they're found.
+#[derive(Default)]
+struct Parts {
+    all: Vec<Part>,
+    piped: Vec<Simple>,
+    simple: Simple,
+    or: bool,
+    within: Vec<Block>,
+    /// Nothing after this runs.
+    over: bool,
+}
+
+impl Parts {
+    /// Whether what's next is a command's first word.
+    fn begins(&self) -> bool {
+        self.simple.words.iter().all(|word| OPENS.contains(&word.as_str()))
+    }
+
+    /// One command is whole: without the words that only say when or how often it runs.
+    fn command(&mut self) {
+        let mut simple = std::mem::take(&mut self.simple);
+        while let Some(first) = simple.words.first() {
+            match first.as_str() {
+                "if" => self.within.push(Block::Other),
+                "{" => self.within.push(Block::Other),
+                "while" | "until" => self.within.push(Block::Until),
+                "then" | "else" | "elif" | "do" | "!" => {}
+                "fi" | "done" | "esac" | "}" => {
+                    self.within.pop();
+                }
+                "for" | "select" => {
+                    self.within.push(Block::Each);
+                    simple.words.truncate(1);
+                    break;
+                }
+                "case" => {
+                    self.within.push(Block::Case);
+                    return;
+                }
+                "function" => return,
+                _ => break,
+            }
+            simple.words.remove(0);
+        }
+        if !simple.words.is_empty() {
+            self.piped.push(simple);
+        }
+    }
+
+    /// The commands so far are whole, as `;`, a new line, `&&` or `||` says.
+    fn ends(&mut self) {
+        self.command();
+        let piped = std::mem::take(&mut self.piped);
+        let Some(first) = piped.first() else { return };
+        self.over |= matches!(first.words[0].as_str(), "exit" | "return") && self.within.is_empty() && !self.or;
+        let has = |block: Block| self.within.contains(&block);
+        self.all.push(Part { piped, or: self.or, loops: has(Block::Until) || has(Block::Each), polls: has(Block::Until) });
+        self.or = false;
+    }
+}
+
+const OPENS: &[&str] = &["if", "then", "else", "elif", "while", "until", "do", "{", "!"];
+
+/// Splits a command where the shell does, and says whether all of it is left running. What can't be
+/// read, as a quote that never closes, ends it: what stood before is all that's known.
+fn split(text: &str, bodies: &mut [String]) -> (Vec<Part>, bool) {
     let c: Vec<char> = text.chars().collect();
+    let mut parts = Parts::default();
+    let left = walk(&c, bodies, &mut parts).unwrap_or_default();
+    let alone = left && parts.all.len() == 1 && text.trim_end().ends_with('&');
+    (parts.all, alone)
+}
+
+/// Whether any of it is left running; none where it ends in something that can't be read.
+fn walk(c: &[char], bodies: &mut [String], parts: &mut Parts) -> Option<bool> {
     let at = |i: usize| c.get(i).copied();
-    let (mut all, mut piped): (Vec<Piped>, Vec<Simple>) = (Vec::new(), Vec::new());
-    let (mut simple, mut word, mut join) = (Simple::default(), None::<String>, Join::Then);
-    let (mut left, mut into, mut errors, mut i) = (None, None::<bool>, false, 0);
-    loop {
+    let text = |from: usize, to: usize| c[from..to].iter().collect::<String>();
+    let mut word = None::<String>;
+    let (mut left, mut into, mut errors, mut i) = (false, None::<bool>, false, 0);
+    while !parts.over {
         let x = at(i);
         let next = at(i + 1);
         // (A pipe goes on over the end of its line.)
-        if x == Some('\n') && word.is_none() && simple.words.is_empty() && !piped.is_empty() {
+        if x == Some('\n') && word.is_none() && parts.simple.words.is_empty() && !parts.piped.is_empty() {
             i += 1;
             continue;
         }
-        if x.is_none_or(|x| x.is_whitespace() || "|&;<>".contains(x)) {
+        if x.is_none_or(|x| x.is_whitespace() || "|&;<>)".contains(x)) {
             // (`2>`: the number is no word.)
             let numbers = matches!(x, Some('<' | '>')) && word.as_ref().is_some_and(|word| word.len() == 1 && word.starts_with(|c: char| c.is_ascii_digit()));
             errors = numbers && word.as_deref() == Some("2");
             if let Some(word) = word.take().filter(|_| !numbers) {
                 match into.take() {
-                    Some(true) if !word.starts_with("/dev/") => simple.to = Some(word),
+                    Some(true) if !word.starts_with("/dev/") => parts.simple.to = Some(word),
                     Some(_) => {}
-                    None => simple.words.push(word),
-                }
-            }
-        }
-        let ends = match x {
-            None | Some('\n') => Some(Join::Then),
-            Some(';') if next != Some(';') => Some(Join::Then),
-            Some('|' | '&') if next == x => {
-                i += 1;
-                Some(if x == Some('|') { Join::Or } else { Join::And })
-            }
-            Some('|') => {
-                i += usize::from(next == Some('&'));
-                None
-            }
-            Some('&') if next != Some('>') => {
-                left = Some(false);
-                Some(Join::Then)
-            }
-            _ => None,
-        };
-        if ends.is_some() || x == Some('|') {
-            if into.is_some() {
-                return None;
-            }
-            let done = std::mem::take(&mut simple);
-            if !done.words.is_empty() {
-                if KEYWORDS.contains(&done.words[0].as_str()) {
-                    return None;
-                }
-                piped.push(done);
-            } else if done.to.is_some() || done.body.is_some() || !piped.is_empty() || matches!(x, Some('|' | '&')) {
-                return None;
-            }
-            if let Some(then) = ends {
-                if !piped.is_empty() {
-                    all.push((join, std::mem::take(&mut piped)));
-                    join = then;
-                } else if then != Join::Then {
-                    return None;
+                    None => parts.simple.words.push(word),
                 }
             }
         }
         match x {
-            None => break,
+            None => {
+                parts.ends();
+                return Some(left);
+            }
+            Some('\n') => parts.ends(),
+            Some(';') => {
+                parts.ends();
+                i += usize::from(matches!(next, Some(';' | '&')));
+            }
+            Some('|') if next == Some('|') => {
+                parts.ends();
+                parts.or = true;
+                i += 1;
+            }
+            Some('|') => {
+                parts.command();
+                i += usize::from(next == Some('&'));
+            }
+            Some('&') if next == Some('&') => {
+                parts.ends();
+                i += 1;
+            }
+            Some('&') if next == Some('>') => {}
+            Some('&') => {
+                left = true;
+                parts.ends();
+            }
             Some('\\') => {
                 // (A Windows path's own: nobody escapes a letter.)
                 if next.is_some_and(|next| next.is_alphanumeric()) {
@@ -325,9 +381,16 @@ fn split(command: &str) -> Option<(Vec<Piped>, Option<bool>)> {
                         }
                         ('$', Some('(')) => {
                             word.push_str("$()");
-                            i = closes(&c, i + 1)?;
+                            let end = closes(c, i + 1)?;
+                            parts.simple.inner.push(text(i + 2, end));
+                            i = end;
                         }
-                        ('`', _) => return None,
+                        ('`', _) => {
+                            word.push_str("$()");
+                            let end = (i + 1..c.len()).find(|at| c[*at] == '`')?;
+                            parts.simple.inner.push(text(i + 1, end));
+                            i = end;
+                        }
                         (x, _) => word.push(x),
                     }
                     i += 1;
@@ -335,26 +398,77 @@ fn split(command: &str) -> Option<(Vec<Piped>, Option<bool>)> {
             }
             Some('$') if next == Some('(') => {
                 word.get_or_insert_default().push_str("$()");
-                i = closes(&c, i + 1)?;
+                let end = closes(c, i + 1)?;
+                parts.simple.inner.push(text(i + 2, end));
+                i = end;
             }
-            Some('`' | '(' | ')') => return None,
-            Some(';') if next == Some(';') => return None,
+            Some('$') if next == Some('{') => {
+                word.get_or_insert_default().push_str("${}");
+                i = (i + 1..c.len()).find(|at| c[*at] == '}')?;
+            }
+            Some('`') => {
+                word.get_or_insert_default().push_str("$()");
+                let end = (i + 1..c.len()).find(|at| c[*at] == '`')?;
+                parts.simple.inner.push(text(i + 1, end));
+                i = end;
+            }
+            // (`[[ a && b ]]` and `((…))` only look at a value.)
+            Some('[') if word.is_none() && next == Some('[') && parts.begins() => {
+                parts.simple.words.push("[[".into());
+                i = (i + 2..c.len()).find(|at| c[*at] == ']' && c.get(at + 1) == Some(&']'))? + 1;
+            }
+            Some('(') if word.is_none() && next == Some('(') && (parts.begins() || parts.simple.words == ["for"]) => {
+                parts.simple.words.push("((".into());
+                i = closes(c, i)?;
+            }
+            // (A list: `a=(1 2)`.)
+            Some('(') if word.as_ref().is_some_and(|word| word.ends_with('=')) => i = closes(c, i)?,
+            // (A function's name: what it does is read where it's written.)
+            Some('(') if word.is_some() || !parts.begins() => {
+                let end = (i + 1..c.len()).find(|at| !c[*at].is_whitespace()).filter(|at| c[*at] == ')')?;
+                (word, parts.simple) = (None, Simple::default());
+                i = end;
+            }
+            Some('(') => {
+                parts.command();
+                parts.within.push(Block::Bracket);
+            }
+            Some(')') => match parts.within.last() {
+                Some(Block::Bracket) => {
+                    parts.ends();
+                    parts.within.pop();
+                }
+                // (Which value this is for: no command.)
+                Some(Block::Case) => (parts.simple, parts.piped) = Default::default(),
+                _ if parts.simple.words.first().is_some_and(|word| word == "case") => {
+                    parts.command();
+                }
+                _ => return None,
+            },
             Some('#') if word.is_none() => {
                 while at(i + 1).is_some_and(|x| x != '\n') {
                     i += 1;
                 }
             }
             Some('<') if next == Some('<') && at(i + 2) == Some('=') => {
-                simple.body = Some(std::mem::take(bodies.get_mut(at(i + 3)?.to_digit(10)? as usize)?));
-                i += 3;
+                let digits: String = c[i + 3..].iter().take_while(|x| x.is_ascii_digit()).take(4).collect();
+                parts.simple.body = Some(digits.parse().ok().and_then(|at: usize| bodies.get_mut(at)).map(std::mem::take).unwrap_or_default());
+                i += 2 + digits.len();
             }
-            Some('<') if matches!(next, Some('<' | '(' | '&')) => return None,
+            Some('<') if next == Some('<') && at(i + 2) == Some('<') => {
+                parts.simple.body = Some(String::new());
+                into = Some(false);
+                i += 2;
+            }
+            Some('<' | '>') if next == Some('(') => {
+                word = Some("$()".into());
+                let end = closes(c, i + 1)?;
+                parts.simple.inner.push(text(i + 2, end));
+                i = end;
+            }
+            Some('<') if matches!(next, Some('<' | '&')) => return None,
             Some('<') => into = Some(false),
-            Some('&') if next == Some('>') => {}
             Some('>') => {
-                if next == Some('(') {
-                    return None;
-                }
                 i += usize::from(matches!(next, Some('>' | '|')));
                 if at(i + 1) == Some('&') {
                     i += 1;
@@ -365,18 +479,13 @@ fn split(command: &str) -> Option<(Vec<Piped>, Option<bool>)> {
                     into = Some(!errors);
                 }
             }
-            Some(x) if x.is_whitespace() || "|&;".contains(x) => {}
+            Some(x) if x.is_whitespace() => {}
             Some(x) => word.get_or_insert_default().push(x),
         }
         i += 1;
     }
-    let alone = all.len() == 1 && text.trim_end().ends_with('&');
-    Some((all, left.map(|_| alone))).filter(|(all, _)| !all.is_empty())
+    Some(left)
 }
-
-const KEYWORDS: &[&str] = &[
-    "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "select", "function", "{", "}", "!", "[[", "eval", "coproc",
-];
 
 /// Past the bracket that closes the one at `from`.
 fn closes(c: &[char], from: usize) -> Option<usize> {
@@ -398,9 +507,9 @@ fn closes(c: &[char], from: usize) -> Option<usize> {
     }
 }
 
-/// The command with the text of each `<<EOF` taken out and `<<=n` in its place. None where one
-/// never ends, or there are more than ten.
-fn here_documents(command: &str) -> Option<(String, Vec<String>)> {
+/// The command with the text of each `<<EOF` taken out and `<<=n` in its place. (One that never ends
+/// goes on to the end.)
+fn here_documents(command: &str) -> (String, Vec<String>) {
     let (mut out, mut bodies) = (Vec::new(), Vec::new());
     let mut lines = command.split('\n');
     while let Some(line) = lines.next() {
@@ -409,20 +518,11 @@ fn here_documents(command: &str) -> Option<(String, Vec<String>)> {
             out.push(line.to_owned());
             continue;
         };
-        let mut body = Vec::new();
-        loop {
-            match lines.next()? {
-                line if line.trim() == end => break,
-                line => body.push(line),
-            }
-        }
-        if bodies.len() == 10 {
-            return None;
-        }
+        let body: Vec<&str> = lines.by_ref().take_while(|line| line.trim() != end).collect();
         out.push(format!("{}<<={} {}", &line[..whole.start], bodies.len(), &line[whole.end..]));
         bodies.push(body.join("\n"));
     }
-    Some((out.join("\n"), bodies))
+    (out.join("\n"), bodies)
 }
 
 fn base(path: &str) -> &str {
@@ -440,19 +540,36 @@ fn assigns(word: &str) -> bool {
 
 /// The command itself, without what only runs it. Every turn takes at least a word away.
 fn within(mut w: &[String]) -> Option<&[String]> {
+    // (Past a runner's own options: those that stand alone, and those followed by a value.)
+    fn past<'a>(w: &'a [String], valued: &[&str]) -> &'a [String] {
+        let mut rest = &w[1..];
+        while let Some(word) = rest.first().filter(|word| word.starts_with('-') && word.len() > 1) {
+            rest = rest.get(1 + usize::from(valued.contains(&word.as_str()))..).unwrap_or_default();
+            if word == "--" {
+                break;
+            }
+        }
+        rest
+    }
     while let Some(first) = w.first() {
         let second = w.get(1).map_or("", String::as_str);
-        let skip = match first.as_str() {
-            _ if assigns(first) => 1,
-            "command" if second == "-v" => break,
-            "time" | "nice" | "caffeinate" | "sudo" | "command" | "env" => 1,
-            "npx" | "bunx" | "pnpx" => 1 + usize::from(matches!(second, "-y" | "--yes")),
-            "uv" if second == "run" => 2,
-            "npm" | "pnpm" | "yarn" if second == "exec" => 2 + usize::from(w.get(2).is_some_and(|word| word == "--")),
-            "timeout" | "gtimeout" if !second.is_empty() && second.trim_end_matches(['s', 'm', 'h']).chars().all(|c| c.is_ascii_digit()) => 2,
+        w = match first.as_str() {
+            _ if assigns(first) => &w[1..],
+            "command" if second == "-v" || second == "-V" => break,
+            "env" if w.len() == 1 => break,
+            "xcrun" if second == "simctl" || second.starts_with("--find") || second.starts_with("--show") => break,
+            "time" | "command" | "nohup" | "exec" | "builtin" | "caffeinate" | "stdbuf" | "arch" => past(w, &[]),
+            "nice" => past(w, &["-n"]),
+            "env" => past(w, &["-u", "-C", "-S"]),
+            "sudo" => past(w, &["-u", "-g"]),
+            "xcrun" => past(w, &["-sdk", "--sdk", "--toolchain"]),
+            "npx" | "bunx" | "pnpx" => past(w, &["-p", "--package"]),
+            "uv" | "poetry" | "pipenv" if second == "run" => past(&w[1..], &["--with", "--python", "-p", "--project", "--directory"]),
+            "bundle" if second == "exec" => &w[2..],
+            "npm" | "pnpm" | "yarn" if second == "exec" => past(&w[1..], &["--package"]),
+            "timeout" | "gtimeout" => past(w, &["-k", "-s", "--signal", "--kill-after"]).get(1..)?,
             _ => break,
         };
-        w = w.get(skip..)?;
     }
     Some(w)
 }
@@ -500,7 +617,7 @@ fn only_says(w: &[String]) -> bool {
     w.iter().any(|word| {
         matches!(
             word.as_str(),
-            "--help" | "-h" | "help" | "--version" | "-V" | "--dry-run" | "--no-run" | "--list" | "--collect-only" | "--listTests" | "--init" | "--delete" | "--abort" | "--print-config" | "--showConfig"
+            "--help" | "-h" | "help" | "--version" | "-V" | "--dry-run" | "--list" | "--collect-only" | "--listTests" | "--init" | "--delete" | "--abort" | "--print-config" | "--showConfig"
         )
     })
 }
@@ -509,153 +626,289 @@ fn reading(mut files: Vec<String>) -> Option<Act> {
     files.sort_unstable();
     files.dedup();
     let object = list(files.iter().filter_map(|path| file(path)), files.len());
-    Some(Act { ended: Some(("Looked at", object.clone())), reads: files, ..looks("Reading", "Read", object)? })
+    Some(Act { reads: files, ..looks("Reading", object)? })
 }
 
-fn look(files: Vec<&str>) -> Option<Act> {
-    if files.is_empty() { None } else { reading(files.into_iter().map(str::to_owned).collect()) }
+/// "Reading a.rs"; "Reading files" where its form isn't known, and so which words are files.
+fn look(files: Option<Vec<&str>>) -> Option<Act> {
+    match files {
+        None => looks("Reading", "files"),
+        Some(files) if files.is_empty() => None,
+        Some(files) => reading(files.into_iter().map(str::to_owned).collect()),
+    }
+}
+
+/// What reads as another program does, from its `at`th word on.
+fn from(words: Option<Vec<&str>>, at: usize) -> Option<Vec<&str>> {
+    words.map(|words| words.get(at..).unwrap_or_default().to_vec())
 }
 
 /// "Copying a.rs": the one it's about, where it can be named.
-fn about(doing: &'static str, did: &'static str, files: &[&str]) -> Option<Act> {
+fn about(doing: &'static str, files: &[&str]) -> Option<Act> {
     match files {
-        [] => None,
-        [one] => does(doing, did, file(one).unwrap_or_else(|| "files".into())),
-        _ => does(doing, did, "files"),
+        [one] => does(doing, file(one).unwrap_or_else(|| "files".into())),
+        _ => does(doing, "files"),
     }
 }
 
 /// What one command does; none where that isn't known.
-fn one(command: &Simple) -> Option<Act> {
+fn one(command: &Simple, part: &Part) -> Option<Act> {
     let w = within(&command.words)?;
+    let head = w.first().map_or("", |first| base(first));
+    // (What it's to do with each of what it's given.)
+    let each: Vec<String> = match head {
+        "xargs" => {
+            let mut rest = &w[1..];
+            while let Some(word) = rest.first().filter(|word| word.starts_with('-')) {
+                rest = rest.get(1 + usize::from(matches!(word.as_str(), "-n" | "-P" | "-I" | "-L" | "-d" | "-s" | "-J"))..).unwrap_or_default();
+            }
+            rest.to_vec()
+        }
+        "find" | "fd" => {
+            let given = w.iter().position(|word| matches!(word.as_str(), "-exec" | "-execdir" | "-ok" | "-x" | "-X" | "--exec" | "--exec-batch"));
+            given.map(|at| w[at + 1..].iter().take_while(|word| !matches!(word.as_str(), ";" | "+")).cloned().collect()).unwrap_or_default()
+        }
+        _ => return simple(w, command, part),
+    };
+    if !each.is_empty() {
+        let mut each = each;
+        each.retain(|word| word != "{}");
+        each.push("$()".into());
+        return simple(within(&each)?, &Simple::default(), part).map(of_several);
+    }
+    simple(w, command, part)
+}
+
+fn simple(w: &[String], command: &Simple, part: &Part) -> Option<Act> {
     let Some(first) = w.first() else { return nothing() };
+    let rest = &w[1..];
+    let sub = rest.first().map_or("", String::as_str);
+    if rest.len() == 1 && matches!(sub, "--version" | "-V") {
+        return computer();
+    }
+    if rest.iter().any(|word| word == "--help") {
+        return looks("Reading", "a program’s help");
+    }
     // (A program of the project's own packages is that program.)
     let head = match first.rsplit_once('/') {
         Some((folder, head)) if folder.ends_with("bin") => head,
-        Some(_) => return script(first, &w[1..]),
+        Some(_) => return script(first, rest),
         None => first.as_str(),
     };
-    let rest = &w[1..];
-    let sub = rest.first().map_or("", String::as_str);
     let after = rest.get(1..).unwrap_or_default();
     let body = command.body.as_deref();
+    let has = |of: &[&str]| rest.iter().any(|word| of.contains(&word.as_str()));
     match head {
         "echo" | "printf" | "cat" if command.to.is_some() && (head != "cat" || body.is_some() && rest.is_empty()) => {
-            does("Writing", "Wrote", command.to.as_deref().and_then(file).unwrap_or_else(|| "a file".into()))
+            does("Writing", command.to.as_deref().and_then(file).unwrap_or_else(|| "a file".into()))
         }
         "apply_patch" => {
             let files = patched(body?);
-            does("Editing", "Edited", list(files.iter().filter_map(|path| file(path)), files.len()))
+            does("Editing", list(files.iter().filter_map(|path| file(path)), files.len()))
         }
-        "cd" | "pushd" | "popd" | "export" | "unset" | "set" | "true" | ":" | "echo" | "printf" | "pwd" | "date" | "source" | "." | "mkdir" => nothing(),
+        "cd" | "pushd" | "popd" | "export" | "unset" | "set" | "true" | "false" | ":" | "echo" | "printf" | "pwd" | "date" | "source" | "." | "mkdir" | "exit" | "return" | "break" | "continue" | "shift"
+        | "local" | "declare" | "typeset" | "readonly" | "let" | "read" | "trap" | "shopt" | "setopt" | "ulimit" | "umask" | "alias" | "test" | "[" | "[[" | "((" | "for" | "basename" | "dirname" | "realpath"
+        | "readlink" | "seq" | "expr" | "bc" | "mktemp" | "tput" | "clear" | "disown" | "eval" => nothing(),
         "sleep" => {
-            let seconds: u32 = sub.trim_end_matches('s').parse().ok()?;
-            if seconds < 3 { nothing() } else { runs("Waiting", "Waited", if seconds < 120 { format!("{seconds} s") } else { format!("{} min", seconds / 60) }) }
+            // (Again and again until something is so: nobody knows for how long.)
+            if part.polls {
+                return does("Waiting", "");
+            }
+            let (number, unit) = sub.split_at(sub.trim_end_matches(['s', 'm', 'h']).len());
+            let seconds = number.parse::<f32>().ok()? * match unit { "m" => 60., "h" => 3600., _ => 1. };
+            let seconds = seconds.min(1e6) as u32;
+            if seconds < 3 { nothing() } else { does("Waiting", if seconds < 120 { format!("{seconds} s") } else { format!("{} min", seconds / 60) }) }
         }
-        "cat" | "nl" if body.is_none() => look(form(rest, &["-n", "-b", "-e", "-t", "-v", "-A", "-s"], &[])?),
-        "head" | "tail" => look(form(rest, &["-1", "-q"], &["-n", "-c"])?.into_iter().filter(|word| !word.starts_with('+')).collect()),
-        "wc" => look(form(rest, &["-l", "-c", "-w", "-m"], &[])?),
-        "sed" if sub.starts_with("-i") => {
+        "wait" => does("Waiting", "for it to finish"),
+        "cat" | "nl" | "tac" | "less" | "more" if body.is_none() => look(form(rest, &["-n", "-b", "-e", "-t", "-v", "-A", "-s"], if head == "nl" { &["-b", "-w", "-s", "-v"] } else { &[] })),
+        "head" | "tail" => look(form(rest, &["-1", "-q", "-f", "-F"], &["-n", "-c"]).map(|words| words.into_iter().filter(|word| !word.starts_with('+')).collect())),
+        "wc" => look(form(rest, &["-l", "-c", "-w", "-m"], &[])),
+        "sort" | "uniq" => look(form(rest, &["-u", "-n", "-r", "-c", "-d", "-h", "-f", "-V", "-g"], &["-k", "-t"])),
+        "cut" => look(form(rest, &["-s"], &["-d", "-f", "-c", "-b"])),
+        "strings" => look(form(rest, &["-a"], &["-n"])),
+        "xxd" | "hexdump" | "od" => look(form(rest, &["-C", "-p", "-c"], &["-l", "-s", "-n", "-N"])),
+        "shasum" | "md5" | "md5sum" | "sha256sum" | "cksum" => look(form(rest, &["-q", "-r"], &["-a"])),
+        "jq" | "yq" => look(from(form(rest, &["-r", "-c", "-e", "-s", "-S", "-n", "-M"], &["--arg", "--argjson"]), 1)),
+        "awk" | "gawk" => {
+            let words = form(rest, &[], &["-F", "-v"]);
+            if words.as_ref().is_none_or(|words| words.first().is_some_and(|script| script.contains("system(") || script.contains("print >") || script.contains(">\""))) { small_script() } else { look(from(words, 1)) }
+        }
+        "sed" | "gsed" | "perl" if rest.iter().any(|word| word.starts_with("-i") || word.starts_with("--in-place") || head == "perl" && !word.starts_with("--") && word.starts_with('-') && word.contains('i') && word.contains('p')) => {
             // (macOS gives `-i` an ending, which may be empty.)
-            let rest = if after.first().is_some_and(String::is_empty) { &after[1..] } else { after };
-            let words = form(rest, &["-E", "-r", "-n"], &["-e"])?;
-            let files = if rest.iter().any(|word| word == "-e") { &words[..] } else { words.get(1..)? };
-            does("Editing", "Edited", if files.is_empty() { return None } else { list(files.iter().filter_map(|path| file(path)), files.len()) })
+            let rest: Vec<String> = rest.iter().filter(|word| !word.is_empty() && !word.starts_with("-i") && !word.starts_with("--in-place")).cloned().collect();
+            let given = rest.iter().any(|word| word == "-e") && head != "perl";
+            let words = if head == "perl" { None } else { from(form(&rest, &["-E", "-r", "-n"], &["-e"]), usize::from(!given)) };
+            does("Editing", words.filter(|files| !files.is_empty()).map_or_else(|| "files".into(), |files| list(files.iter().filter_map(|path| file(path)), files.len())))
         }
-        "sed" => {
-            let words = form(rest, &["-n", "-E"], &[])?;
-            look(words.get(1..).filter(|_| names::PRINTS.is_match(words[0]))?.to_vec())
+        "sed" | "gsed" => {
+            // (One that also writes a file does more than read.)
+            if rest.iter().any(|word| names::WRITES.is_match(word)) {
+                return None;
+            }
+            let given = has(&["-e"]);
+            look(from(form(rest, &["-n", "-E", "-r", "-l", "-u"], &["-e", "-f"]), usize::from(!given)))
         }
-        "rg" | "grep" | "egrep" | "fgrep" => Some(Act { answers: true, ..searching(rest)? }),
-        "diff" | "cmp" => Some(Act { answers: true, ..looks("Comparing", "Compared", "files")? }),
-        "ls" | "tree" | "du" | "stat" | "file" => looks("Looking", "Looked", FILES),
-        "find" | "fd" => {
-            let acts = rest.iter().any(|word| ["-delete", "-exec", "-ok", "-fprint", "-fls", "-x", "-X", "--exec"].iter().any(|flag| word.starts_with(flag)));
-            if acts { None } else { looks("Looking", "Looked", FILES) }
+        "rg" | "grep" | "egrep" | "fgrep" | "zgrep" | "ag" | "ack" => searching(rest),
+        "mdfind" | "locate" => looks("Searching", "the files"),
+        "diff" | "cmp" | "comm" | "sdiff" => looks("Comparing", "files"),
+        "ls" | "tree" | "du" | "stat" | "file" | "eza" | "mdls" => looks("Looking", FILES),
+        "find" | "fd" => if has(&["-delete"]) { does("Deleting", "files") } else { looks("Looking", FILES) },
+        "df" | "uname" | "sw_vers" | "which" | "whereis" | "type" | "whoami" | "hostname" | "id" | "env" | "printenv" | "sysctl" | "system_profiler" | "nproc" | "free" | "vm_stat" | "locale" | "xcode-select" | "xcrun"
+            if !(head == "xcrun" && sub == "simctl") => computer(),
+        "xcrun" | "simctl" => does("Using", "the simulator"),
+        "command" => computer(),
+        "ps" | "uptime" | "pgrep" | "lsof" | "top" | "htop" | "netstat" | "ss" | "jobs" => processes(),
+        "launchctl" | "systemctl" if matches!(sub, "list" | "print" | "status" | "is-active") => processes(),
+        "kill" if sub == "-0" => processes(),
+        "kill" | "pkill" | "killall" => does("Stopping", "a process"),
+        "touch" => about("Writing", &form(rest, &[], &["-t", "-r"]).unwrap_or_default()),
+        "tee" => about("Writing", &form(rest, &["-a"], &[]).unwrap_or_default()),
+        "dd" => does("Copying", "files"),
+        "chmod" | "chown" | "xattr" => does("Setting", "permissions"),
+        "ln" => does("Linking", "files"),
+        "tar" | "bsdtar" => {
+            let flags = sub.trim_start_matches('-');
+            if sub.starts_with("--") { None } else if flags.contains('t') && !flags.contains(['x', 'c']) { looks("Looking", "into an archive") } else if flags.contains('x') { does("Unpacking", "files") } else { does("Packing", "files") }
         }
-        "df" | "uname" | "sw_vers" | "which" | "whoami" | "hostname" => looks("Checking", "Checked", "this computer"),
-        "command" if sub == "-v" => looks("Checking", "Checked", "this computer"),
-        "ps" | "uptime" => looks("Checking", "Checked", "what’s running"),
-        "pgrep" | "lsof" => Some(Act { answers: true, ..looks("Checking", "Checked", "what’s running")? }),
+        "unzip" if has(&["-l", "-t", "-p", "-Z"]) => looks("Looking", "into an archive"),
+        "unzip" | "gunzip" | "unxz" | "unzstd" => does("Unpacking", "files"),
+        "zip" | "gzip" | "xz" | "zstd" => does("Packing", "files"),
+        "sips" | "identify" | "magick" | "convert" => {
+            if head == "identify" || head == "sips" && has(&["-g", "--getProperty"]) && !has(&["-s", "-z", "-Z", "-c", "-r"]) { looks("Looking at", "an image") } else { does("Converting", "an image") }
+        }
+        "ffprobe" => looks("Looking at", "a recording"),
+        "ffmpeg" => does("Converting", "a recording"),
+        "screencapture" => does("Taking", "a screenshot"),
+        "sqlite3" | "psql" | "mysql" => {
+            let writes = |text: &str| text.split(|c: char| !c.is_alphabetic()).any(|word| ["insert", "update", "delete", "create", "drop", "alter", "replace"].iter().any(|each| word.eq_ignore_ascii_case(each)));
+            if rest.iter().any(|word| writes(word)) || body.is_some_and(writes) { does("Changing", "a database") } else { looks("Reading", "a database") }
+        }
+        "otool" | "nm" | "lipo" | "dwarfdump" | "size" | "ldd" => looks("Looking at", "a program"),
+        "codesign" if has(&["-s", "--sign"]) => does("Signing", "a program"),
+        "codesign" | "spctl" => looks("Looking at", "a program"),
+        "plutil" if has(&["-replace", "-insert", "-remove", "-convert"]) => does("Editing", "files"),
+        "plutil" => looks("Reading", "files"),
+        "defaults" if matches!(sub, "read" | "domains" | "find") => computer(),
+        "open" if has(&["-a", "-b"]) => does("Opening", "an app"),
+        "open" => match rest.iter().find(|word| word.contains("://")) {
+            Some(address) => does("Opening", host(address).unwrap_or_else(|| "a page".into())),
+            None => about("Opening", &form(rest, &["-g", "-n", "-R", "-W", "-F"], &[]).unwrap_or_default()),
+        },
+        "ping" | "dig" | "nslookup" | "host" | "nc" | "traceroute" => looks("Checking", "the network"),
+        "docker" | "podman" => match sub {
+            "ps" | "images" | "logs" | "inspect" | "info" | "stats" => looks("Looking at", "the containers"),
+            "build" => does("Building", "a container"),
+            "run" | "exec" | "compose" | "start" => does("Running", "a container"),
+            _ => None,
+        },
+        "kubectl" if matches!(sub, "get" | "logs" | "describe") => looks("Checking", "the cluster"),
         "git" => git(rest),
         "gh" => match (sub, after.first().map_or("", String::as_str)) {
             _ if only_says(rest) => None,
-            ("pr", "create") => does("Opening", "Opened", "a pull request"),
-            ("pr" | "issue" | "run" | "release", "view" | "list" | "status" | "checks" | "diff") => looks("Checking", "Checked", "GitHub"),
+            ("pr", "create") => does("Opening", "a pull request"),
+            ("run" | "pr", "watch") => does("Waiting", "for GitHub"),
+            ("search", _) => looks("Searching", "GitHub"),
+            ("repo", "clone") => does("Downloading", "a project"),
+            ("release" | "run", "download") => does("Downloading", "files"),
+            ("api", _) if !has(&["-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"]) => looks("Checking", "GitHub"),
+            ("pr" | "issue" | "run" | "release" | "repo" | "workflow" | "auth" | "label", "view" | "list" | "status" | "checks" | "diff") => looks("Checking", "GitHub"),
+            ("api" | "pr" | "issue" | "run" | "release" | "repo" | "workflow" | "label", _) => does("Changing", "something on GitHub"),
             _ => None,
         },
         "curl" => {
-            let words = form(
+            let address: Vec<&String> = rest.iter().filter(|word| ["http://", "https://", "localhost", "127.0.0.1"].iter().any(|start| word.starts_with(start))).collect();
+            // (Its address may stand without `https://`, but then which word it is depends on its options.)
+            let known = form(
                 rest,
-                &["-s", "-S", "-L", "-f", "-k", "-i", "-I", "-v", "-#", "--silent", "--show-error", "--location", "--fail", "--head", "--compressed"],
+                &["-s", "-S", "-L", "-f", "-k", "-i", "-I", "-v", "-#", "-N", "-O", "-J", "--silent", "--show-error", "--location", "--fail", "--head", "--compressed", "--insecure", "--include"],
                 &["-H", "-o", "-w", "-m", "-A", "--header", "--output", "--write-out", "--max-time", "--connect-timeout", "--retry"],
-            )?;
-            let [address] = words.as_slice() else { return None };
-            // (Kept in a file, it's a download.)
-            if rest.windows(2).any(|pair| (pair[0] == "--output" || pair[0].starts_with('-') && !pair[0].starts_with("--") && pair[0].ends_with('o')) && pair[1] != "/dev/null") {
-                return None;
+            );
+            let address = match (address.as_slice(), known.as_deref()) {
+                ([one], _) => host(one),
+                ([], Some([one])) => host(one),
+                _ => None,
+            };
+            let short = |letter: char, word: &str| word.starts_with('-') && !word.starts_with("--") && word.ends_with(letter);
+            let kept = rest.windows(2).any(|pair| (pair[0] == "--output" || short('o', &pair[0])) && pair[1] != "/dev/null" && pair[1] != "-") || has(&["-O", "--remote-name"]) || rest.iter().any(|word| short('O', word));
+            if kept {
+                return does("Downloading", "a file");
             }
-            runs("Checking", "Checked", host(address).unwrap_or_else(|| "a web address".into()))
+            let sends = has(&["-d", "-X", "-F", "-T", "--request", "--json", "--form", "--upload-file"]) || rest.iter().any(|word| word.starts_with("--data") || word.starts_with("-X"));
+            does(if sends { "Calling" } else { "Checking" }, address.unwrap_or_else(|| "a web address".into()))
         }
-        "ssh" => runs("Working", "Worked", "on another computer"),
-        "rm" => about("Deleting", "Deleted", &form(rest, &["-r", "-R", "-f", "-v"], &[])?),
-        "cp" | "mv" => {
-            let words = form(rest, &["-r", "-R", "-a", "-p", "-f", "-v"], &[])?;
-            let (_, from) = words.split_last()?;
-            if head == "cp" { about("Copying", "Copied", from) } else { about("Moving", "Moved", from) }
+        "wget" => does("Downloading", "a file"),
+        "ssh" => does("Working", "on another computer"),
+        "rm" | "rmdir" | "trash" | "unlink" => about("Deleting", &form(rest, &["-r", "-R", "-f", "-v", "-d"], &[]).unwrap_or_default()),
+        "cp" | "mv" | "ditto" => {
+            let words = form(rest, &["-r", "-R", "-a", "-p", "-f", "-v", "-n", "-c", "-X"], &[]).unwrap_or_default();
+            let from = words.split_last().map_or(&[][..], |(_, from)| from);
+            about(if head == "mv" { "Moving" } else { "Copying" }, from)
         }
+        "rsync" | "scp" => does("Copying", "files"),
         _ if is_shell(head) => match (sub, after) {
             ("-n", [_]) => checks(),
             ("", _) if body.is_some() => small_script(),
-            ("-c" | "-lc", _) => small_script(),
-            _ if !sub.starts_with('-') && !sub.is_empty() => script(sub, after),
-            _ => None,
+            ("-s", _) if body.is_some() => small_script(),
+            ("-c" | "-lc" | "-ic" | "-lic", _) => nothing(),
+            _ => {
+                let at = rest.iter().position(|word| !word.starts_with('-'))?;
+                script(&rest[at], &rest[at + 1..])
+            }
         },
-        "python" | "python3" | "node" | "bun" | "deno" | "ruby" | "perl" | "tsx" | "ts-node" | "osascript" if let Some(act) = language(head, sub, after, body) => Some(act),
+        "python" | "python3" | "node" | "bun" | "deno" | "ruby" | "perl" | "php" | "lua" | "tsx" | "ts-node" | "osascript" | "swift" if let Some(act) = language(head, rest, body) => Some(act),
+        _ if head.starts_with("python3.") => language("python3", rest, body),
         _ if only_says(rest) => None,
         "npm" | "pnpm" | "yarn" | "bun" => packages(head, rest),
         "cargo" => {
             let rest = if sub.starts_with('+') { after } else { rest };
             match rest.first()?.as_str() {
+                // (It's only made ready to run.)
+                "test" | "t" | "nextest" | "bench" if has(&["--no-run"]) => builds(),
                 "test" | "t" | "nextest" => tests(),
-                "build" | "b" => builds(),
+                "bench" => does("Running", "the benchmarks"),
+                "build" | "b" | "doc" | "rustc" => builds(),
                 "check" | "c" | "clippy" => checks(),
                 "fmt" if rest.iter().any(|word| word == "--check") => checks(),
-                "fmt" => tidies(),
-                "run" | "r" => runs("Running", "Ran", "the project"),
+                "fmt" | "fix" => tidies(),
+                "run" | "r" => does("Running", "the project"),
                 "add" | "install" => installs(&rest[1..], &["--dev", "--locked"], &["--features", "-F", "--version", "--path", "--git", "-p"]),
-                "tree" | "metadata" => looks("Looking", "Looked", "at the packages"),
+                "update" | "fetch" | "vendor" => does("Installing", "packages"),
+                "tree" | "metadata" | "search" | "info" | "pkgid" => looks("Looking", "at the packages"),
+                "clean" => does("Deleting", "files"),
                 _ => None,
             }
         }
-        "pip" | "pip3" | "brew" | "gem" if sub == "install" => installs(after, &["-U", "-q", "--upgrade", "--quiet", "--cask"], &["-r", "-e", "-i", "--index-url"]),
+        "rustc" | "swiftc" | "clang" | "clang++" | "gcc" | "g++" | "cc" | "javac" | "tauri" => does("Building", "a program"),
+        "pip" | "pip3" | "brew" | "gem" | "apt" | "apt-get" if sub == "install" => installs(after, &["-U", "-q", "-y", "--upgrade", "--quiet", "--cask"], &["-r", "-e", "-i", "--index-url"]),
+        "pip" | "pip3" | "brew" | "gem" if matches!(sub, "list" | "show" | "info" | "freeze" | "search" | "outdated" | "--prefix") => looks("Looking", "at the packages"),
         "uv" if sub == "sync" => installs(&[], &[], &[]),
         "uv" if sub == "add" => installs(after, &["--dev"], &[]),
-        "pytest" | "jest" | "vitest" | "rspec" | "phpunit" => tests(),
-        "playwright" | "go" | "swift" | "gradle" | "mvn" if sub == "test" => tests(),
-        "go" | "swift" | "gradle" | "vite" | "next" if sub == "build" => builds(),
+        "uv" if sub == "pip" && after.first().is_some_and(|word| word == "install") => installs(&after[1..], &["-U", "-q", "--upgrade"], &["-r", "-e"]),
+        "rustup" if matches!(sub, "show" | "which") => computer(),
+        "rustup" => does("Installing", "packages"),
+        "pytest" | "jest" | "vitest" | "rspec" | "phpunit" | "mocha" | "ctest" => tests(),
+        "playwright" if sub == "install" => does("Installing", "packages"),
+        "playwright" | "go" | "swift" | "gradle" | "mvn" | "dotnet" if sub == "test" => tests(),
+        "go" | "swift" | "gradle" | "vite" | "next" | "dotnet" | "webpack" | "esbuild" if sub == "build" || matches!(head, "webpack" | "esbuild") => builds(),
+        "vite" | "next" if matches!(sub, "" | "dev" | "start" | "preview" | "serve") => server(),
         "go" if sub == "vet" => checks(),
-        "make" => match form(rest, &["-s", "-B", "-k", "-j"], &["-C", "-f"])?.as_slice() {
-            [] | ["all" | "build"] => builds(),
-            ["test" | "tests"] => tests(),
-            ["lint" | "check"] => checks(),
-            _ => None,
+        "go" if sub == "run" => does("Running", "the project"),
+        "swift" if sub == "package" => looks("Looking", "at the packages"),
+        "cmake" | "ninja" | "xcodegen" => builds(),
+        "make" => match form(rest, &["-s", "-B", "-k", "-j"], &["-C", "-f", "-j"]).as_deref() {
+            Some([] | ["all" | "build"]) => builds(),
+            Some(["test" | "tests"]) => tests(),
+            Some(["lint" | "check"]) => checks(),
+            _ => does("Running", "make"),
         },
-        "xcodebuild" => match form(rest, &["-quiet"], &["-scheme", "-project", "-workspace", "-destination", "-configuration", "-derivedDataPath", "-sdk"])?.as_slice() {
-            ["test"] => tests(),
-            [] | ["build"] => builds(),
-            _ => None,
-        },
-        "tsc" | "eslint" | "shellcheck" | "mypy" | "swiftlint" | "oxlint" => checks(),
+        "xcodebuild" if has(&["test", "test-without-building"]) => tests(),
+        "xcodebuild" if rest.iter().any(|word| matches!(word.as_str(), "-list" | "-version" | "-showsdks" | "-showBuildSettings" | "-showdestinations")) => looks("Looking at", "the project"),
+        "xcodebuild" => builds(),
+        "tsc" | "eslint" | "shellcheck" | "mypy" | "pyright" | "swiftlint" | "oxlint" | "flake8" | "pylint" | "yamllint" | "actionlint" => checks(),
         "ruff" | "biome" if matches!(sub, "check" | "lint") => checks(),
+        "ruff" | "biome" if sub == "format" => tidies(),
         "prettier" | "black" | "rustfmt" | "swiftformat" | "gofmt" => {
-            if rest.iter().any(|word| matches!(word.as_str(), "--check" | "-c" | "-l" | "--lint" | "-d")) {
-                checks()
-            } else if matches!(head, "black" | "rustfmt" | "swiftformat") || rest.iter().any(|word| matches!(word.as_str(), "--write" | "-w")) {
-                tidies()
-            } else {
-                None
-            }
+            if rest.iter().any(|word| matches!(word.as_str(), "--check" | "-c" | "-l" | "--lint" | "-d")) { checks() } else { tidies() }
         }
         _ => None,
     }
@@ -663,17 +916,17 @@ fn one(command: &Simple) -> Option<Act> {
 
 fn searching(rest: &[String]) -> Option<Act> {
     if rest.iter().any(|word| word == "--files") {
-        return looks("Looking", "Looked", FILES);
+        return looks("Looking", FILES);
     }
     // (Never what for, nor any word of it: which is the one searched for depends on its options.)
     let away = rest.iter().any(|word| word.starts_with(['/', '~']));
-    looks("Searching", "Searched", if away { "the files" } else { "the code" })
+    looks("Searching", if away { "the files" } else { "the code" })
 }
 
 fn installs(rest: &[String], bare: &[&str], valued: &[&str]) -> Option<Act> {
     let named = form(rest, bare, valued).unwrap_or_default();
     let names: Vec<String> = named.iter().filter(|name| names::package(name)).map(|name| (*name).to_owned()).collect();
-    does("Installing", "Installed", if names.is_empty() || names.len() < named.len() { "packages".into() } else { list(names, named.len()) })
+    does("Installing", if names.is_empty() || names.len() < named.len() { "packages".into() } else { list(names, named.len()) })
 }
 
 /// Running a script by its path.
@@ -685,26 +938,50 @@ fn script(path: &str, rest: &[String]) -> Option<Act> {
             [one] if one == "build" => builds(),
             _ => None,
         },
-        _ => runs("Running", "Ran", script_file(path)?),
+        _ => does("Running", script_file(path)?),
     }
 }
 
 /// A language's own command: its tests, a script given in the command, or a file it runs.
-fn language(head: &str, sub: &str, after: &[String], body: Option<&str>) -> Option<Act> {
-    match (head, sub) {
-        (_, "" | "-") => body.and_then(|_| small_script()),
-        ("python" | "python3", "-c") | ("node" | "bun" | "ruby" | "perl" | "osascript", "-e") | ("node", "-p" | "--eval") => small_script(),
-        ("python" | "python3", "-m") => match after.first()?.as_str() {
-            _ if only_says(after) => None,
-            "pytest" | "unittest" => tests(),
-            "http.server" => server(),
-            "pip" if after.get(1).is_some_and(|word| word == "install") => installs(&after[2..], &["-U", "-q", "--upgrade", "--quiet"], &["-r", "-e", "-i"]),
-            _ => None,
-        },
-        ("node", "--test") | ("bun" | "deno", "test") if !only_says(after) => tests(),
-        ("node", "--check") => checks(),
-        ("deno" | "bun", "run") => script(after.first()?, &after[1..]),
-        _ => script(sub, after),
+fn language(head: &str, mut rest: &[String], body: Option<&str>) -> Option<Act> {
+    loop {
+        let sub = rest.first().map_or("", String::as_str);
+        let after = rest.get(1..).unwrap_or_default();
+        return match (head, sub) {
+            ("swift", _) => script_file(sub).and_then(|name| does("Running", name)),
+            (_, "" | "-") => body.and_then(|_| small_script()),
+            ("python" | "python3", "-c") | ("node" | "bun" | "ruby" | "perl" | "osascript" | "lua" | "tsx", "-e") | ("node" | "bun", "-p" | "--eval" | "--print" | "-pe") | ("php", "-r") => small_script(),
+            ("perl", _) if sub.starts_with('-') && sub.ends_with('e') => small_script(),
+            ("python" | "python3", "-m") => match after.first()?.as_str() {
+                _ if only_says(after) => None,
+                "pytest" | "unittest" => tests(),
+                "http.server" => server(),
+                "json.tool" => look(from(form(after, &["--no-ensure-ascii"], &["--indent"]), 1)),
+                "py_compile" | "compileall" | "mypy" | "ruff" | "flake8" | "pylint" => checks(),
+                "black" => tidies(),
+                "venv" => does("Setting up", "Python"),
+                "pip" if after.get(1).is_some_and(|word| word == "install") => installs(&after[2..], &["-U", "-q", "--upgrade", "--quiet"], &["-r", "-e", "-i"]),
+                _ => None,
+            },
+            ("node", "--test") | ("bun" | "deno", "test") if !only_says(after) => tests(),
+            ("node" | "ruby" | "php", "--check" | "-c" | "-l") => checks(),
+            ("deno" | "bun", "run") => script_file(after.first()?).and_then(|_| script(&after[0], &after[1..])),
+            ("deno", "check" | "lint") => checks(),
+            // (Its own options, before the file.)
+            ("python" | "python3", "-u" | "-B" | "-I" | "-s" | "-E" | "-q" | "-O" | "-S") | ("tsx", "watch") => {
+                rest = after;
+                continue;
+            }
+            ("python" | "python3", "-W" | "-X") | ("node" | "tsx", "--import" | "-r" | "--require" | "--loader" | "--env-file") => {
+                rest = after.get(1..).unwrap_or_default();
+                continue;
+            }
+            ("node" | "tsx" | "deno" | "bun", _) if sub.starts_with("--") && !only_says(&rest[..1]) => {
+                rest = after;
+                continue;
+            }
+            _ => script(sub, after),
+        };
     }
 }
 
@@ -713,8 +990,10 @@ fn packages(head: &str, rest: &[String]) -> Option<Act> {
     let mut rest = rest;
     while let Some(first) = rest.first().filter(|word| word.starts_with('-')) {
         let skip = match first.as_str() {
-            "--prefix" | "-C" | "--dir" | "--filter" | "-F" | "--cwd" => 2,
-            "-s" | "--silent" | "-r" | "-w" => 1,
+            "--prefix" | "-C" | "--dir" | "--filter" | "-F" | "--cwd" | "--workspace" => 2,
+            "-w" => 1 + usize::from(head == "npm"),
+            "-s" | "--silent" | "-r" | "--recursive" => 1,
+            _ if first.contains('=') => 1,
             _ => return None,
         };
         rest = rest.get(skip..)?;
@@ -727,6 +1006,9 @@ fn packages(head: &str, rest: &[String]) -> Option<Act> {
         }
         "run" => rest.get(1)?.as_str(),
         "test" | "t" => "test",
+        "ls" | "list" | "outdated" | "view" | "info" | "audit" | "why" | "explain" | "root" | "prefix" | "config" | "pm" => return looks("Looking", "at the packages"),
+        "uninstall" | "remove" | "rm" => return does("Removing", "packages"),
+        "update" | "up" => return does("Installing", "packages"),
         _ if head != "npm" => sub,
         _ => return None,
     };
@@ -737,7 +1019,7 @@ fn packages(head: &str, rest: &[String]) -> Option<Act> {
         "lint" | "check" | "typecheck" | "type-check" | "tsc" => checks(),
         "format" | "fmt" => tidies(),
         "dev" | "start" | "serve" | "preview" => server(),
-        _ if sub == "run" => runs("Running", "Ran", if names::word(named) { format!("the script {named}") } else { "a script".into() }),
+        _ if sub == "run" => does("Running", if names::word(named) { format!("the script {named}") } else { "a script".into() }),
         _ => None,
     }
 }
@@ -746,42 +1028,67 @@ fn git(mut rest: &[String]) -> Option<Act> {
     while let Some(first) = rest.first().filter(|word| word.starts_with('-')) {
         let skip = match first.as_str() {
             "-C" | "-c" => 2,
-            "--no-pager" | "--no-optional-locks" => 1,
+            "--no-pager" | "--no-optional-locks" | "-P" | "--literal-pathspecs" => 1,
+            _ if first.starts_with("--git-dir=") || first.starts_with("--work-tree=") => 1,
             _ => return None,
         };
         rest = rest.get(skip..)?;
     }
     let (sub, rest) = rest.split_first()?;
-    if only_says(rest) || rest.iter().any(|word| word.starts_with("--output")) {
+    let has = |of: &[&str]| rest.iter().any(|word| of.contains(&word.as_str()));
+    let first = rest.first().map_or("", String::as_str);
+    let at = |what: &str| looks("Looking at", what);
+    match sub.as_str() {
+        "push" if has(&["--delete", "-d"]) || rest.iter().any(|word| word.starts_with(':')) => return does("Deleting", "a branch"),
+        "merge" | "rebase" | "cherry-pick" | "am" | "revert" if has(&["--abort", "--quit"]) => return does("Undoing", "a merge"),
+        "tag" if first.is_empty() || has(&["-l", "--list", "--points-at", "--contains", "--sort"]) => return at("the versions"),
+        "commit" | "add" | "push" | "apply" if has(&["--dry-run", "--check", "--stat", "--numstat"]) => return at("the changes"),
+        "config" if has(&["-l", "--list", "--get", "--get-all", "--get-regexp"]) || rest.iter().filter(|word| !word.starts_with('-')).count() < 2 => return at("the repository"),
+        _ => {}
+    }
+    if only_says(rest) || rest.iter().any(|word| word.starts_with("--output=")) {
         return None;
     }
-    let at = |what: &str| looks("Looking at", "Looked at", what);
     match sub.as_str() {
-        "status" | "diff" => at("the changes"),
+        "status" | "diff" | "diff-tree" | "diff-index" | "diff-files" | "range-diff" | "cherry" => at("the changes"),
         "show" if rest.iter().any(|word| word.contains(':')) => at("an earlier version"),
         "show" => at("the changes"),
-        "log" | "blame" | "shortlog" => at("the history"),
-        "rev-parse" | "ls-files" | "ls-tree" | "merge-base" | "describe" | "rev-list" | "cat-file" => at("the repository"),
-        "branch" if form(rest, &["-a", "-r", "-v", "--all", "--show-current"], &[])?.is_empty() => at("the branches"),
-        "remote" if rest.iter().all(|word| word == "-v") => at("the repository"),
-        "worktree" | "stash" if rest.first().is_some_and(|word| word == "list") => at("the repository"),
-        "grep" => Some(Act { answers: true, ..searching(rest)? }),
-        "add" => form(rest, &["-A", "-u", "-f", "-v", "--all"], &[]).and_then(|_| does("Staging", "Staged", "the changes")),
-        "commit" => {
-            let bare = ["-a", "-q", "-s", "-v", "--all", "--quiet", "--no-verify", "--amend", "--no-edit", "--signoff"];
-            form(rest, &bare, &["-m", "-F", "--message", "--file", "--author", "--date"]).and_then(|_| does("Committing", "Committed", "the changes"))
+        "log" | "blame" | "shortlog" | "reflog" | "whatchanged" => at("the history"),
+        "bisect" => looks("Searching", "the history"),
+        "rev-parse" | "ls-files" | "ls-tree" | "ls-remote" | "merge-base" | "describe" | "rev-list" | "cat-file" | "show-ref" | "for-each-ref" | "symbolic-ref" | "name-rev" | "check-ignore" | "check-attr" | "hash-object"
+        | "count-objects" | "var" | "fsck" | "merge-tree" | "verify-commit" => at("the repository"),
+        "branch" => {
+            let bare = ["-a", "-r", "-v", "-l", "--all", "--show-current", "--list", "--merged", "--no-merged"];
+            let lists = first.is_empty() || has(&["--contains", "--list", "--merged", "--no-merged", "--points-at"]) || form(rest, &bare, &["--format", "--sort"]).is_some_and(|words| words.is_empty());
+            if lists { at("the branches") } else { does("Changing", "the branches") }
         }
-        "push" => {
-            let words = form(rest, &["-u", "-q", "-f", "--set-upstream", "--quiet", "--force", "--force-with-lease", "--no-verify", "--follow-tags"], &[])?;
-            if words.iter().any(|word| word.starts_with(':')) { None } else { does("Pushing", "Pushed", "the changes") }
-        }
-        "pull" | "fetch" => {
-            form(rest, &["-q", "-p", "-a", "--all", "--prune", "--tags", "--quiet", "--rebase", "--ff-only", "--no-rebase"], &["--depth"]).and_then(|_| does("Getting", "Got", "the latest changes"))
-        }
-        "merge" => form(rest, &["-q", "--no-ff", "--ff-only", "--no-edit"], &["-m"]).and_then(|_| does("Merging", "Merged", "changes")),
-        "clone" => form(rest, &["-q", "--recursive", "--single-branch"], &["--depth", "-b", "--branch"]).and_then(|_| does("Downloading", "Downloaded", "a project")),
-        "switch" => form(rest, &["-q"], &["-c"]).and_then(|_| does("Switching", "Switched", "branches")),
-        "checkout" if rest.len() == 2 && rest[0] == "-b" => does("Switching", "Switched", "branches"),
+        "remote" if rest.iter().all(|word| word == "-v") || matches!(first, "get-url" | "show") => at("the repository"),
+        "remote" | "config" | "update-ref" | "update-index" => does("Changing", "the repository"),
+        "worktree" | "stash" if first == "list" || first == "show" => at("the repository"),
+        "worktree" => does(if first == "add" { "Making" } else { "Removing" }, "a working copy"),
+        "stash" => does(if matches!(first, "pop" | "apply") { "Bringing back" } else { "Setting aside" }, "the changes"),
+        "grep" => searching(rest),
+        "add" => does("Staging", "the changes"),
+        "commit" => does("Committing", "the changes"),
+        "push" => does("Pushing", "the changes"),
+        "pull" | "fetch" => does("Getting", "the latest changes"),
+        "submodule" => does("Getting", "the latest changes"),
+        "merge" | "cherry-pick" => does("Merging", "changes"),
+        "rebase" => does("Rebasing", "the changes"),
+        "revert" => does("Undoing", "a change"),
+        "reset" => does("Undoing", "changes"),
+        "apply" | "am" => does("Applying", "a patch"),
+        "tag" => does("Tagging", "a version"),
+        "clone" => does("Downloading", "a project"),
+        "init" => does("Setting up", "a repository"),
+        "restore" => does("Restoring", "files"),
+        // (`git checkout -- a.rs`, or a file's own name.)
+        "checkout" if has(&["--", "--theirs", "--ours"]) || script_file(first).is_some() => does("Restoring", "files"),
+        "checkout" | "switch" => does("Switching", "branches"),
+        "rm" | "clean" => does("Deleting", "files"),
+        "mv" => does("Moving", "files"),
+        "gc" | "prune" | "repack" => does("Tidying", "the repository"),
+        "archive" | "bundle" => does("Packing", "files"),
         _ => None,
     }
 }

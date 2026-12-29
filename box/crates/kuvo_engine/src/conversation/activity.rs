@@ -1,6 +1,6 @@
-//! What a running turn is doing right now, for the one line under its conversation: what its last
-//! step does or did ("Running the tests", "Ran the tests"), how long that has been, and how many
-//! steps the turn has taken. Only from what its agent said it began and ended, never guessed from
+//! What a running turn is doing right now, for the one line under its conversation: what its step does
+//! ("Running the tests"), what kind of work that is, how long it has been, and how many steps the
+//! turn has taken. Only from what its agent said it began and ended, never guessed from
 //! how long something takes. The words of a step are [`live_words`](super::live_words)'s.
 //!
 //! What a turn does changes far faster than anyone reads, so when the line may change is decided
@@ -23,8 +23,9 @@ use serde_json::{Value, json};
 use tokio::{sync::{broadcast, watch}, time::Instant};
 
 use crate::{AgentAsk, AgentSessionSource, NotHeard};
-use evidence::Evidence;
-use pace::{Line, Pace};
+use evidence::{Asks, Evidence};
+use pace::{Line, Look, Pace};
+use super::live_words::{Kind, Work};
 
 /// The event a change of the line is told as: `sessionID`, and `activity` as [`Said`] is written
 /// (`null`: what it's doing isn't known, as when events were missed).
@@ -51,23 +52,24 @@ impl Said {
     /// (`elapsed`, not a time of day: two computers' clocks differ. `order` only tells which of
     /// two is the newer, as when a conversation is read while its events come.)
     fn json(&self, now: Instant) -> Value {
-        let Line { step, verb, object, running, phase, look, note, timed, nods, .. } = &self.line;
+        let Line { step, verb, object, running, phase, look, kind, timed, nods, .. } = &self.line;
         let mut line = json!({ "step": step, "running": running, "look": look.word(), "nods": nods });
-        for (key, words) in [("verb", Some(verb)), ("object", Some(object)), ("note", note.as_ref())] {
+        // (What a face does beside where it looks, only where the look doesn't say it.)
+        let kind = kind.word().filter(|_| *look == Look::Work || *kind == Kind::Ok);
+        for (key, words) in [("verb", Some(verb.as_str())), ("object", Some(object)), ("kind", kind)] {
             if let Some(words) = words.filter(|words| !words.is_empty()) {
                 line[key] = json!(words);
             }
         }
         let elapsed = timed.as_ref().map(|timed| {
             let elapsed = now.saturating_duration_since(timed.since).as_millis() as u64;
-            line["timed"] = json!(timed.words);
+            line["timed"] = json!("{}");
             line["from"] = json!(timed.from.as_millis() as u64);
             line["elapsed"] = json!(elapsed);
             elapsed
         });
         let mut said = json!({ "phase": phase, "mark": self.mark(), "title": self.title(), "order": self.order, "line": line });
-        // (An app from before the line says it as how long this has gone on.)
-        if let Some(elapsed) = elapsed.filter(|_| *phase != "did") {
+        if let Some(elapsed) = elapsed {
             said["elapsed"] = json!(elapsed);
         }
         if let Some(steps) = self.steps {
@@ -82,23 +84,20 @@ impl Said {
     /// COMPAT(2027-06-23): The line as one sentence and one of six marks, for apps from before
     /// `line`. Goes when all supported peers, clients and rollback releases use the replacement.
     fn title(&self) -> String {
-        let Line { verb, object, phase, note, .. } = &self.line;
+        let Line { verb, object, phase, .. } = &self.line;
         if *phase == "quiet" {
-            return format!("No word from {} {}", self.agent.unwrap_or("the agent"), note.as_deref().unwrap_or_default().trim_start_matches("no word "));
+            return format!("No word from {} {object}", self.agent.unwrap_or("the agent"));
         }
-        let words = format!("{verb} {object}");
-        let words = words.trim();
-        note.as_ref().map_or_else(|| words.to_owned(), |note| format!("{words} · {note}"))
+        format!("{verb} {object}").trim().to_owned()
     }
 
     fn mark(&self) -> &'static str {
-        let Line { verb, running, phase, .. } = &self.line;
-        match *phase {
-            "you" => "you",
-            "quiet" => "none",
-            _ if !running => "think",
-            _ if verb.starts_with("Reading") || verb.starts_with("Look") || verb.starts_with("Searching") => "look",
-            _ if verb.starts_with("Waiting") => "other",
+        match (self.line.look, self.line.kind) {
+            (Look::You, _) => "you",
+            (Look::Shut, _) => "none",
+            (Look::Start | Look::Think, _) => "think",
+            (_, Kind::Reading | Kind::Searching | Kind::Web) => "look",
+            (_, Kind::Waiting) => "other",
             _ => "make",
         }
     }
@@ -148,7 +147,7 @@ impl Turn {
 
     /// When something may be to tell with nothing new heard.
     fn next(&self, now: Instant) -> Option<Instant> {
-        [self.pace.due(&self.evidence, now), self.evidence.due(now)].into_iter().flatten().min()
+        [self.pace.due(&self.evidence), self.evidence.due(now)].into_iter().flatten().min()
     }
 }
 
@@ -226,9 +225,13 @@ impl Turns {
     }
 }
 
-/// Whether `session`'s turn stands still for a question or an approval.
-fn stands_still(asks: &[crate::AgentWaiting], session: &str) -> bool {
-    asks.iter().any(|ask| ask.session == session && ask.ask != AgentAsk::PostedQuestion)
+/// What `session`'s turn stands still for: the last of what it asks.
+fn stands_still(asks: &[crate::AgentWaiting], session: &str) -> Option<Asks> {
+    asks.iter().rev().filter(|ask| ask.session == session).find_map(|ask| match ask.ask {
+        AgentAsk::PostedQuestion => None,
+        AgentAsk::Permission { .. } => Some(Asks::Ok),
+        AgentAsk::Question => Some(Asks::Answer),
+    })
 }
 
 /// The line of every running turn here, and its changes as they're told.
@@ -270,13 +273,10 @@ impl Activities {
 impl Said {
     /// As a group reads it: the kind of work alone.
     fn public(&self) -> GroupActivity {
-        let (verb, object) = self.line.group;
-        let mut line = Line {
-            step: "group".into(), verb: verb.into(), object: object.into(), ..self.line.clone()
-        };
-        if let Some(time) = &mut line.timed {
-            time.from = pace::LONG;
-        }
+        let Work(verb, object) = self.line.group;
+        // (Of silence, how long it has been is nobody's secret.)
+        let object = if self.line.look == Look::Shut { self.line.object.clone() } else { object.into() };
+        let line = Line { step: "group".into(), verb: verb.into(), object, ..self.line.clone() };
         let public = Said { prompt: None, line, steps: None, agent: None, unasked: false, why: None, order: self.order };
         GroupActivity::Answers(public.json(Instant::now()))
     }
@@ -286,12 +286,16 @@ impl GroupActivity {
     /// What's known of a turn without its steps: that it stands still for the person's answer, or
     /// only that it goes on.
     pub fn known(asks: bool) -> Self {
+        Self::stands(asks.then_some(Asks::Answer))
+    }
+
+    fn stands(asks: Option<Asks>) -> Self {
         let now = Instant::now();
         let mut evidence = Evidence::new(false, now);
         evidence.asks(asks, now);
         let mut line = Pace::default().line(&evidence, now);
-        if !asks {
-            line = Line { group: ("Working", ""), look: pace::Look::Work, timed: None, ..line };
+        if asks.is_none() {
+            line = Line { group: Work::default(), look: Look::Work, kind: Kind::Working, timed: None, ..line };
         }
         Said { prompt: None, line, steps: None, agent: None, unasked: false, why: None, order: 0 }.public()
     }
@@ -428,9 +432,9 @@ async fn held(turns: &mut Turns, session: &str, source: &std::sync::Weak<dyn Age
     };
     let some = |key: &str| left.as_ref().is_some_and(|left| left[key].as_array().is_some_and(|rows| !rows.is_empty()));
     let what = if some("subagents") {
-        Some("a subagent")
+        Some(Work("Waiting", "for a subagent"))
     } else {
-        some("commands").then_some("a command")
+        some("commands").then_some(Work("Waiting", "for a command"))
     };
     turn.evidence.held(what, Instant::now());
 }
@@ -455,8 +459,8 @@ impl crate::Engine {
         if rows[..asked].iter().any(|row| row["type"] == "idle") {
             return GroupActivity::Busy;
         }
-        let asks = source.waiting().is_some_and(|asks| stands_still(&asks.borrow(), session));
-        GroupActivity::known(asks)
+        let asks = source.waiting().and_then(|asks| stands_still(&asks.borrow(), session));
+        GroupActivity::stands(asks)
     }
 
     /// What `session`'s running turn is doing, as its line says it now (`activity`).

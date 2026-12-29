@@ -1,18 +1,15 @@
 //! What a step is, in the words of the one line under a conversation while its agent works:
-//! "Running the tests", then "Ran the tests". From the tool and its input alone, for every agent; an
-//! agent's own description of its command is a bonus. No model is asked, and nothing is added to
-//! what agents are told.
+//! "Running the tests". From the tool and its input alone, for every agent; an agent's own
+//! description of its command is a bonus. No model is asked, and nothing is added to what agents are
+//! told.
 //!
-//! The line never claims more than Kuvo knows:
-//!
+//! - Always what's being done, never what came of it: the line says nothing of a step that's over.
 //! - What a command does is said only where its program, its form and the place of the name in it
 //!   are known ([`shell`]'s list), and an agent's description only where it's plain words. Anything
 //!   else is "Running a command". A value after an option is never said, a path only by its file, and
 //!   of a search only where it looks: never what for.
-//! - Words for something done come only from a step that ended well ([`End`]). One still running in
-//!   the background was started, and one that failed keeps the words it had under way.
-//! - Of several commands in one, only what holds for the whole is said; of a failure among them, only
-//!   that a command failed.
+//! - Of several commands in one, only what holds for the whole is said.
+//! - Two or three words, never cut: what's longer is said by the kind of work.
 
 mod described;
 mod names;
@@ -25,170 +22,87 @@ use serde_json::Value;
 
 use super::tool_words;
 use names::{file, host, list, only_words, plain, searched};
-use crate::mask::{sensitive, sensitive_description};
+use crate::mask::{sensitive, sensitive_command, sensitive_description};
 
-/// How a step ended, as far as that's known.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum End {
-    /// It did what it's for.
-    Did,
-    /// It ended, and what came of it isn't known: another command's end stands for it. Whether
-    /// that hides nothing anyone would miss: it only looked.
-    Ended(bool),
-    /// It ended, and not even what of it ran is known.
-    Unsure,
-    /// It goes on in the background.
-    Left,
-    Failed,
-    /// It never ran, or was stopped: "not allowed", "stopped".
-    Not(&'static str),
+/// The longest words of an agent's own. (Of some 14,600 real ones 61 % fit.)
+const LONGEST: usize = 48;
+/// The longest line: such words with their verb as it's being done, or a longest name with one.
+const WHOLE: usize = 52;
+
+/// What kind of work a step is: what a bot's face does while it's at it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) enum Kind {
+    Thinking,
+    Reading,
+    Searching,
+    /// It searches the web.
+    Web,
+    /// It writes or runs something, or uses a tool nobody knows.
+    #[default]
+    Working,
+    /// The agent does nothing itself until something else is done.
+    Waiting,
+    /// The model didn't answer.
+    Again,
+    /// Not work: what it needs of you is a yes.
+    Ok,
 }
 
-impl End {
-    /// Whether the step ended well: what a nod says.
-    pub(super) fn well(self) -> bool {
-        matches!(self, Self::Did | Self::Ended(true))
+impl Kind {
+    /// As a line says it; none for the one every app draws unless it's told another.
+    pub(super) fn word(self) -> Option<&'static str> {
+        match self {
+            Self::Thinking => Some("thinking"),
+            Self::Reading => Some("reading"),
+            Self::Searching => Some("searching"),
+            Self::Web => Some("web"),
+            Self::Working => None,
+            Self::Waiting => Some("waiting"),
+            Self::Again => Some("again"),
+            Self::Ok => Some("ok"),
+        }
     }
 
-    pub(super) fn note(self) -> Option<&'static str> {
-        match self {
-            Self::Failed => Some("failed"),
-            Self::Not(why) => Some(why),
-            _ => None,
+    /// Of what's said to be done.
+    fn of(verb: &str, object: &str) -> Self {
+        let first = verb.split(' ').next().unwrap_or_default();
+        let at = |word: &str| verb.ends_with(word) || verb == first && object.split(' ').next() == Some(word);
+        match first {
+            "Reading" | "Viewing" | "Reviewing" | "Browsing" | "Comparing" => Self::Reading,
+            "Looking" if at("at") || at("over") => Self::Reading,
+            "Searching" if object.starts_with("the web") => Self::Web,
+            "Looking" | "Searching" | "Finding" | "Listing" | "Scanning" => Self::Searching,
+            "Waiting" => Self::Waiting,
+            "Thinking" | "Summarising" => Self::Thinking,
+            _ => Self::Working,
         }
     }
 }
 
-/// What a command's exit code says of it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Exits {
-    zero: End,
-    /// Exit code 1, where that's an answer and no failure.
-    one: Option<End>,
-    /// Whether it's one command alone: what failed is what its words name.
-    alone: bool,
-}
-
-impl Exits {
-    /// Of a command that wasn't understood.
-    fn unread() -> Self {
-        Self { zero: End::Ended(false), one: None, alone: false }
-    }
-}
-
-/// A step's words: what it's doing, or did, and to what.
+/// A step's words: what it's doing, and to what.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Words {
-    pub(super) work: Option<Work>,
-    /// "Running", "Looking for".
-    pub(super) doing: String,
-    /// Said only of what ended well.
-    pub(super) did: String,
+    /// "Running", "Looking at".
+    pub(super) verb: String,
     pub(super) object: String,
-    /// Its verb and object where it ended and nobody knows how that went: none where that can't be
-    /// said of it.
-    ended: Option<(String, String)>,
-    /// The files it reads or changes, for counting several such steps as one. Never shown.
-    files: Vec<String>,
-    /// What several of these are called: "files", "images".
-    many: Option<&'static str>,
-    /// A command's.
-    exits: Option<Exits>,
-    /// It gives a subagent its work: whether that was done as the call ended is known only then.
-    pub(super) subagent: bool,
+    pub(super) kind: Kind,
+    /// The fixed words of its kind: all a group chat hears, and what several quick ones are.
+    pub(super) work: Work,
 }
 
 impl Words {
-    pub(super) fn new(doing: impl Into<String>, did: impl Into<String>, object: impl Into<String>) -> Self {
-        Self { doing: doing.into(), did: did.into(), object: object.into(), ..Self::default() }
+    pub(super) fn new(verb: impl Into<String>, object: impl Into<String>) -> Self {
+        let (verb, object) = (verb.into(), object.into());
+        Self { kind: Kind::of(&verb, &object), verb, object, work: Work::default() }
     }
 
     /// A command nothing more is known of.
     fn command() -> Self {
-        Self { ended: Some(("Ran".into(), "a command".into())), ..Self::new("Running", "Ran", "a command") }
+        Self::new("Running", "a command")
     }
 
-    fn of(mut self, files: Vec<String>) -> Self {
-        if matches!(self.doing.as_str(), "Reading" | "Editing" | "Writing") {
-            self.many = Some("files");
-        }
-        self.files = files;
-        self
-    }
-
-    /// Its verb and what follows it, under way or as it ended.
-    pub(super) fn parts(&self, end: Option<End>) -> (&str, &str) {
-        match end {
-            Some(End::Did | End::Left) => (&self.did, &self.object),
-            Some(End::Ended(_)) if let Some((verb, object)) = &self.ended => (verb, object),
-            Some(End::Ended(_) | End::Unsure) => ("Ran", "a command"),
-            None | Some(End::Failed | End::Not(_)) => (&self.doing, &self.object),
-        }
-    }
-
-    /// How a step with these words ended, as its call's end says (`state`: its `error` and
-    /// `metadata`), and its words as they're true then.
-    pub(super) fn ends(&mut self, failed: bool, state: &Value) -> End {
-        if failed && let Some(why) = tool_words::refusal_or_stop(&state["error"]) {
-            return End::Not(why);
-        }
-        let told = || {
-            let said = state["error"].as_str().or_else(|| state["error"]["message"].as_str())?.trim_start().to_ascii_lowercase();
-            said.strip_prefix("exit code ")?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
-        };
-        let exit = ["exit", "exitCode"].iter().find_map(|key| state["metadata"][*key].as_i64()).or_else(|| told().filter(|_| failed));
-        let failed = failed || exit.is_some_and(|exit| exit != 0);
-        let left = state["metadata"]["status"] == "running";
-        let Some(exits) = self.exits else {
-            return match (failed, left) {
-                (true, _) => End::Failed,
-                (_, true) => {
-                    self.starts();
-                    End::Left
-                }
-                _ if self.starts_only() => End::Left,
-                _ => End::Did,
-            };
-        };
-        match exit {
-            _ if !failed && left => {
-                self.starts();
-                End::Left
-            }
-            _ if !failed => exits.zero,
-            Some(1) if let Some(end) = exits.one => end,
-            _ => {
-                if !exits.alone {
-                    *self = Self { work: self.work, ..Self::command() };
-                }
-                End::Failed
-            }
-        }
-    }
-
-    /// Its words, once it's known to go on in the background.
-    pub(super) fn starts(&mut self) {
-        if self.subagent {
-            self.did = self.did.replace("A subagent finished", "Started a subagent");
-        } else if self.exits.is_some() {
-            *self = Self { work: self.work, exits: self.exits, ..Self::new("Starting", "Started", "a command in the background") };
-        }
-    }
-
-    /// Whether its call only starts something, which goes on after it.
-    fn starts_only(&self) -> bool {
-        self.did.starts_with("Started a subagent")
-    }
-
-    /// Several steps of one kind as one: "Read 4 files".
-    pub(super) fn together(steps: &[&Words]) -> Option<Words> {
-        let last = *steps.last()?;
-        let many = last.many?;
-        let mut files: Vec<String> = steps.iter().filter(|step| step.many == last.many && step.doing == last.doing).flat_map(|step| step.files.clone()).collect();
-        files.sort_unstable();
-        files.dedup();
-        let object = format!("{} {many}", files.len());
-        (files.len() > 1).then(|| Words { ended: last.ended.as_ref().map(|(verb, _)| (verb.clone(), object.clone())), object, files, ..last.clone() })
+    fn long(&self) -> bool {
+        self.verb.chars().count() + 1 + self.object.chars().count() > WHOLE
     }
 }
 
@@ -197,28 +111,40 @@ pub(super) fn waits_for_you(name: &str, input: &Value) -> bool {
     matches!(bare_tool(name, input).as_str(), "browser_ask_code" | "browser_ask_user")
 }
 
-/// Whether a tool's call stays open for as long as its turn runs, and each time it's told is all
-/// there is to it: an agent's plan.
+/// Whether a tool is the agent's plan: thinking, which nothing is said of. (Some agents' call of it
+/// stays open for as long as the turn runs.)
 pub(super) fn is_plan(name: &str, input: &Value) -> bool {
-    matches!(bare_tool(name, input).as_str(), "todowrite" | "update_plan")
+    matches!(bare_tool(name, input).as_str(), "todowrite" | "todoread" | "update_plan" | "think")
 }
 
 /// Only these fixed words can describe a tool in a group. Its name and input stay private.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Work(pub &'static str, pub &'static str, pub &'static str);
+pub(super) struct Work(pub &'static str, pub &'static str);
+
+impl Default for Work {
+    /// Of what nothing is known.
+    fn default() -> Self {
+        Self("Working", "")
+    }
+}
 
 impl Work {
     fn of(tool: &str) -> Self {
         match tool {
-            "read" | "read_file" | "view_image" | "open_image" => Self("Reading", "Read", "files"),
-            "grep" | "grep_files" | "file_search" | "codesearch" | "glob" | "list" | "ls" | "list_dir"
-            | "websearch" | "web_search" | "search_query" => Self("Searching", "Searched", ""),
-            "shell" | "bash" | "exec_command" | "shell_command" | "powershell" | "execute" | "exec" | "repl" | "vault_run" => Self("Running", "Ran", "a command"),
-            "edit" | "multiedit" | "patch" | "apply_patch" | "write" => Self("Editing", "Edited", "files"),
-            "webfetch" => Self("Browsing", "Browsed", ""),
-            _ if tool.starts_with("browser_") => Self("Browsing", "Browsed", ""),
-            _ => Self("Using", "Used", "a tool"),
+            "read" | "read_file" | "view_image" | "open_image" => Self("Reading", "files"),
+            "grep" | "grep_files" | "file_search" | "codesearch" | "glob" | "list" | "ls" | "list_dir" => Self("Searching", "the files"),
+            "websearch" | "web_search" | "search_query" => Self("Searching", "the web"),
+            "shell" | "bash" | "exec_command" | "shell_command" | "powershell" | "execute" | "exec" | "repl" | "vault_run" => Self("Running", "a command"),
+            "edit" | "multiedit" | "patch" | "apply_patch" | "write" => Self("Editing", "files"),
+            "webfetch" => Self("Reading", "a web page"),
+            _ if tool.starts_with("browser_") => Self("Using", "the browser"),
+            "task" | "subagent" | "agent" | "wait" | "wait_agent" => Self("Waiting", "for a subagent"),
+            _ => Self::default(),
         }
+    }
+
+    pub(super) fn words(self) -> Words {
+        Words { work: self, ..Words::new(self.0, self.1) }
     }
 }
 
@@ -231,102 +157,116 @@ pub(super) fn words(name: &str, input: &Value) -> Words {
     let work = Work::of(tool);
     let mut words = detail(name, input, tool);
     let field = |key: &&str| input[*key].as_str();
-    if ["description", "title"].iter().filter_map(field).any(sensitive_description)
+    if words.long()
+        || ["description", "title"].iter().filter_map(field).any(sensitive_description)
         || ["filePath", "file_path", "path", "notebook_path", "url"].iter().filter_map(field).any(sensitive)
         || sensitive(name) || sensitive(&words.object)
     {
-        words = if matches!(tool, "task" | "subagent" | "agent" | "spawn_agent") {
-            subagent(input, None)
-        } else {
-            Words { exits: words.exits, ..Words::new(work.0, work.1, work.2) }
-        };
+        words = Words { kind: words.kind, ..work.words() };
     }
-    words.work = Some(work);
+    words.work = work;
     words
+}
+
+/// What a service's or the browser's tool does, by the words of its name ("get_issue").
+fn does(tool: &str) -> Kind {
+    let tool = tool.rsplit("__").next().unwrap_or(tool);
+    let spaced: String = tool.chars().flat_map(|c| [c.is_uppercase().then_some(' '), Some(c)]).flatten().collect::<String>().to_lowercase();
+    let mut words = spaced.split(|c: char| !c.is_alphanumeric());
+    let one = |of: &[&str], word: &str| of.contains(&word);
+    if words.clone().any(|word| one(&["search", "find", "query", "lookup"], word)) {
+        Kind::Searching
+    } else if words.any(|word| one(&["get", "list", "read", "fetch", "view", "show", "navigate", "snapshot", "screenshot", "scroll", "back", "tabs", "tab"], word)) {
+        Kind::Reading
+    } else {
+        Kind::Working
+    }
 }
 
 fn detail(name: &str, input: &Value, tool: &str) -> Words {
     if let Some(service) = tool_words::service(name, input) {
-        return if plain(&service) { Words::new("Using", "Used", service) } else { Words::new("Using", "Used", "a tool") };
+        return Words { kind: does(name), ..if plain(&service) { Words::new("Using", service) } else { Work::default().words() } };
     }
     let text = |keys: &[&str]| keys.iter().find_map(|key| input[*key].as_str()).map(str::trim).filter(|text| !text.is_empty());
     let path = text(&["filePath", "file_path", "path", "notebook_path"]);
     let named = |fallback: &str| path.and_then(file).unwrap_or_else(|| fallback.to_owned());
-    let paths = || path.map(str::to_owned).into_iter().collect::<Vec<_>>();
-    let quoted = |keys: &[&str]| text(keys).filter(|text| text.chars().count() <= 48 && only_words(text)).map(|text| format!("“{text}”"));
-    let new = |doing: &str, did: &str, object: &str| Words::new(doing, did, object);
+    let quoted = |keys: &[&str]| text(keys).filter(|text| text.chars().count() <= LONGEST && only_words(text)).map(|text| format!("“{text}”"));
+    let new = |verb: &str, object: &str| Words::new(verb, object);
     match tool {
         "shell" | "bash" | "exec_command" | "shell_command" | "powershell" => {
             let command = command(&input["command"]).or_else(|| command(&input["cmd"])).unwrap_or_default();
-            let mut words = match text(&["description"]).and_then(described::words) {
-                _ if sensitive(&command) => Words { exits: Some(shell::exits(&command)), ..Words::command() },
-                Some(own) => Words { exits: Some(shell::exits(&command)), ..own },
-                None => shell::words(&command),
-            };
-            if input["background"] == true || input["run_in_background"] == true || words.exits.is_some_and(|exits| exits.zero == End::Left) {
-                words.exits = Some(Exits { zero: End::Left, one: None, alone: true });
-                words.starts();
+            match text(&["description"]).and_then(described::words) {
+                _ if sensitive_command(&command) => Words::command(),
+                Some(own) => own,
+                None => {
+                    let words = shell::words(&command).unwrap_or_else(Words::command);
+                    let away = input["background"] == true || input["run_in_background"] == true;
+                    if away && words.verb == "Running" { Words { verb: "Starting".into(), ..words } } else { words }
+                }
             }
-            words
         }
         "read" | "read_file" | "view_image" | "open_image" if tool != "read" && tool != "read_file" || path.is_some_and(is_image) => {
-            Words { many: Some("images"), ..Words::new("Looking at", "Looked at", named("an image")).of(paths()) }
+            Words::new("Looking at", named("an image"))
         }
-        "read" | "read_file" => Words::new("Reading", "Read", named("a file")).of(paths()),
+        "read" | "read_file" => Words::new("Reading", named("a file")),
         "edit" | "multiedit" | "patch" | "apply_patch" => {
             let files = edited(input);
             if files.is_empty() {
-                return Words::new("Editing", "Edited", named("a file")).of(paths());
+                return Words::new("Editing", named("a file"));
             }
             let object = list(files.iter().filter_map(|path| file(path)), files.len());
-            Words::new("Editing", "Edited", object).of(files)
+            Words::new("Editing", object)
         }
-        "write" => Words::new("Writing", "Wrote", named("a file")).of(paths()),
+        "write" => Words::new("Writing", named("a file")),
         "grep" | "grep_files" | "file_search" => {
-            Words::new("Searching", "Searched", searched(path, text(&["glob", "include"])))
+            Words::new("Searching", searched(path, text(&["glob", "include"])))
         }
-        "codesearch" => new("Searching", "Searched", "for code"),
-        "glob" | "list" | "ls" | "list_dir" => new("Looking", "Looked", "through the files"),
-        "webfetch" => Words::new("Reading", "Read", text(&["url"]).and_then(host).unwrap_or_else(|| "a web page".into())),
-        "websearch" | "web_search" | "search_query" => new("Searching", "Searched", "the web"),
-        "task" | "subagent" | "agent" | "spawn_agent" => subagent(input, text(&["description"])),
+        "codesearch" => new("Searching", "for code"),
+        "glob" | "list" | "ls" | "list_dir" => new("Searching", "the files"),
+        "webfetch" => Words::new("Reading", text(&["url"]).and_then(host).unwrap_or_else(|| "a web page".into())),
+        "websearch" | "web_search" | "search_query" => new("Searching", "the web"),
+        "task" | "subagent" | "agent" | "spawn_agent" => subagent(input),
         "skill" | "skill_read" => match text(&["name", "skill"]).filter(|name| plain(name)) {
-            Some(name) => Words::new("Reading", "Read", format!("the skill {name}")),
-            None => new("Reading", "Read", "a skill"),
+            Some(name) => Words::new("Reading", format!("the skill {name}")),
+            None => new("Reading", "a skill"),
         },
-        "execute" | "exec" | "repl" => new("Running", "Ran", "a small script"),
-        "question" => new("Asking", "Asked", "a question"),
-        "todowrite" | "todoread" | "update_plan" => new("Updating", "Updated", "its plan"),
-        "plan_enter" => new("Starting", "Started", "to plan"),
-        "plan_exit" => new("Finishing", "Finished", "its plan"),
-        "lsp" | "lints" => new("Checking", "Checked", "the code"),
-        "batch" => new("Using", "Used", "several tools at once"),
+        "execute" | "exec" | "repl" => new("Running", "a small script"),
+        "question" => new("Asking", "a question"),
+        "todowrite" | "todoread" | "update_plan" => new("Updating", "its plan"),
+        "plan_enter" => new("Starting", "to plan"),
+        "plan_exit" => new("Finishing", "its plan"),
+        "lsp" | "lints" => new("Checking", "the code"),
+        "batch" => new("Using", "several tools at once"),
         "send_message" => {
             let to = text(&["to"]).map(|to| to.trim_start_matches(['@', '&'])).filter(|to| plain(to) && !to.starts_with("ses_"));
-            Words::new("Writing", "Wrote", format!("to {}", to.unwrap_or("a session")))
+            Words::new("Writing", format!("to {}", to.unwrap_or("a session")))
         }
         "read_conversation" => {
             let of = text(&["of"]).map(|of| of.trim_start_matches(['@', '&'])).filter(|of| plain(of) && !of.starts_with("ses_"));
-            Words::new("Reading", "Read", of.map_or_else(|| "another conversation".into(), |of| format!("{of}’s conversation")))
+            Words::new("Reading", of.map_or_else(|| "another conversation".into(), |of| format!("{of}’s conversation")))
         }
-        "queue_show" | "queue_read" => Words::new("Reading", "Read", item(&input["item"]).unwrap_or_else(|| "a Work Queue item".into())),
+        "queue_show" | "queue_read" => Words::new("Reading", item(&input["item"]).unwrap_or_else(|| "a Work Queue item".into())),
         "queue_update" => {
-            Words::new("Updating", "Updated", item(&input["item"]).map_or_else(|| "a Work Queue item".into(), |item| format!("Work Queue item {item}")))
+            Words::new("Updating", item(&input["item"]).map_or_else(|| "a Work Queue item".into(), |item| format!("Work Queue item {item}")))
         }
-        "queue_list" => new("Looking", "Looked", "through the Work Queue"),
-        "queue_add" => new("Adding", "Added", "an item to the Work Queue"),
-        "browser_navigate" => Words::new("Opening", "Opened", text(&["url"]).and_then(host).unwrap_or_else(|| "a page".into())),
-        "list_sessions" => new("Looking", "Looked", "at its sessions"),
-        "start_session" => Words::new("Starting", "Started", quoted(&["title"]).unwrap_or_else(|| "a session".into())),
-        "schedule_wake_up" => new("Setting", "Set", "a reminder"),
-        "group_pass" | "group_chat_pass" => new("Passing", "Passed", "the turn"),
-        "group_hand_out" => new("Handing out", "Handed out", "the work"),
-        "group_chat_say" => new("Writing", "Wrote", "to the group chat"),
-        "group_chat_read" => new("Reading", "Read", "the group chat"),
-        _ if tool.starts_with("group_chat_") => new("Working", "Worked", "in the group chat"),
+        "queue_list" => new("Looking", "through the Work Queue"),
+        "queue_add" => new("Adding", "an item to the Work Queue"),
+        "browser_navigate" => Words { kind: Kind::Reading, ..Words::new("Opening", text(&["url"]).and_then(host).unwrap_or_else(|| "a page".into())) },
+        "list_sessions" => new("Looking", "at its sessions"),
+        "start_session" => Words::new("Starting", quoted(&["title"]).unwrap_or_else(|| "a session".into())),
+        "schedule_wake_up" => new("Setting", "a reminder"),
+        "group_pass" | "group_chat_pass" => new("Passing", "the turn"),
+        "group_hand_out" => new("Handing out", "the work"),
+        "group_chat_say" => new("Writing", "to the group chat"),
+        "group_chat_read" => new("Reading", "the group chat"),
+        _ if tool.starts_with("group_chat_") => new("Working", "in the group chat"),
+        _ if tool.starts_with("browser_") => {
+            let words = tool_words::known(name, tool).map_or_else(|| Work::of(tool).words(), |(did, doing)| split(doing, did));
+            Words { kind: does(tool), ..words }
+        }
         _ => match tool_words::known(name, tool) {
             Some((did, doing)) => split(doing, did),
-            None => new("Using", "Used", "a tool"),
+            None => Work::default().words(),
         },
     }
 }
@@ -336,7 +276,7 @@ fn split(doing: &str, did: &str) -> Words {
     let (now, then): (Vec<&str>, Vec<&str>) = (doing.split(' ').collect(), did.split(' ').collect());
     let shared = now.iter().rev().zip(then.iter().rev()).take_while(|(a, b)| a == b).count().min(now.len() - 1).min(then.len() - 1);
     let verb = |words: &[&str]| words[..words.len() - shared].join(" ");
-    Words::new(verb(&now), verb(&then), now[now.len() - shared..].join(" "))
+    Words::new(verb(&now), now[now.len() - shared..].join(" "))
 }
 
 /// A command as its text: some agents give its words in a list, their shell first.
@@ -366,15 +306,9 @@ fn edited(input: &Value) -> Vec<String> {
     files
 }
 
-fn subagent(input: &Value, task: Option<&str>) -> Words {
-    let task = task.map(|task| task.lines().next().unwrap_or_default().trim_end_matches(['.', ':', '…'])).filter(|task| task.chars().count() <= 80 && only_words(task));
+fn subagent(input: &Value) -> Words {
     let away = input["background"] == true || input["run_in_background"] == true;
-    let (doing, did) = if away { ("Starting a subagent", "Started a subagent") } else { ("Waiting for a subagent", "A subagent finished") };
-    let words = match task {
-        Some(task) => Words::new(format!("{doing}:"), format!("{did}:"), task),
-        None => Words::new(doing, did, ""),
-    };
-    Words { subagent: !away, ..words }
+    if away { Words::new("Starting", "a subagent") } else { Words::new("Waiting", "for a subagent") }
 }
 
 fn item(given: &Value) -> Option<String> {
