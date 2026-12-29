@@ -48,6 +48,14 @@ const TRACKED: usize = 1000;
 /// How long the socket stays after the last write when that included a signal.
 const LINGER: Duration = Duration::from_secs(1);
 
+/// On a holder that needs two frames, a recovery record precedes a
+/// request, but a receipt can only follow the input it confirms.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NoteOrder {
+    Before,
+    After,
+}
+
 /// Which agent protocol the lines are in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Dialect {
@@ -192,13 +200,6 @@ impl Link {
                     tokio::select! {
                         () = more.notified() => {}
                         write = writes.recv() => match write {
-                            // COMPAT(2027-03-11): Holders through beta 106 ignore meta on
-                            // a line. Keep their two writes until those holders have exited.
-                            Some(Write::Noted(line, meta)) if !input.noted_input => {
-                                let mut sent = lock(sent);
-                                sent.queue(Write::Note(meta));
-                                sent.queue(Write::Line(line));
-                            }
                             Some(write) => lock(sent).queue(write),
                             // Let go of: the agent is the next resident's. (Everything written
                             // went first.) Once nothing reads what it says either, the socket goes.
@@ -225,8 +226,30 @@ impl Link {
                     // From here on the next resident takes it up, never this one again.
                     lock(sent).over = true;
                 }
+                // COMPAT(2027-03-11): Through beta 106 a holder ignores meta on
+                // a line. Choose here, even for writes received during resume.
+                // Keep the pair intact until this socket accepts its first frame.
+                let (next, split) = match next {
+                    Write::Noted(line, meta, order) if !input.noted_input => {
+                        let line = Write::Line(line);
+                        let note = Write::Note(meta);
+                        let (first, last) = match order {
+                            NoteOrder::Before => (note, line),
+                            NoteOrder::After => (line, note),
+                        };
+                        (first.clone(), Some((first, last)))
+                    }
+                    other => (other, None),
+                };
                 match send(input, &source, next).await {
-                    Ok(()) => lock(sent).wrote(),
+                    Ok(()) => {
+                        let mut sent = lock(sent);
+                        if let Some((first, last)) = split {
+                            sent.waiting[0].1 = last;
+                            sent.waiting.push_front((source, first));
+                        }
+                        sent.wrote();
+                    }
                     // The holder got no whole line of it, so it still waits. What the holder
                     // said before it closed is read to its end.
                     Err(_) => broken = true,
@@ -302,8 +325,8 @@ impl Writer {
         self.send(Write::Line(line.into())).await
     }
 
-    pub async fn write_noted(&mut self, line: String, meta: Metadata) -> io::Result<()> {
-        self.send(Write::Noted(line, meta)).await
+    pub async fn write_noted(&mut self, line: String, meta: Metadata, order: NoteOrder) -> io::Result<()> {
+        self.send(Write::Noted(line, meta, order)).await
     }
 
     pub async fn acknowledge(&mut self, sequence: u64) -> io::Result<()> {
@@ -337,7 +360,7 @@ impl Writer {
 
 async fn send(input: &mut ControllerInput, source: &Source, write: Write) -> io::Result<()> {
     match write {
-        Write::Noted(line, meta) => input.write_noted(line, meta).await,
+        Write::Noted(line, meta, _) => input.write_noted(line, meta).await,
         Write::Line(line) | Write::Answer(line, _) => match source {
             Source::Answer {
                 digest: Some(digest),
@@ -651,7 +674,7 @@ impl Sent {
         // The note and request share a position. A new value in the holder's
         // record proves the whole frame arrived, even before the agent replies.
         let write = match write {
-            Write::Noted(line, meta) => {
+            Write::Noted(line, meta, _) => {
                 self.entries.push_back((at, Entry::Note(digests(&meta))));
                 self.noted.extend(meta);
                 Write::Line(line)
@@ -659,7 +682,7 @@ impl Sent {
             write => write,
         };
         match write {
-            Write::Noted(line, _) | Write::Line(line) | Write::Answer(line, _) => match self.dialect.kind(&line) {
+            Write::Noted(line, _, _) | Write::Line(line) | Write::Answer(line, _) => match self.dialect.kind(&line) {
                 Kind::Answer(id, _) => {
                     if let Source::Answer { asked, digest } = source {
                         self.replies.push(Reply {

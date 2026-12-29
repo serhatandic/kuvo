@@ -430,6 +430,8 @@ struct Conversation {
     /// Its saved changes couldn't be read yet. Keep the handover until
     /// recovery succeeds, before touching its line.
     recovering: Option<Box<Update>>,
+    /// A deferred child still belongs to the replay that claimed it at startup.
+    replay_with_parent: bool,
     waiting_files: Vec<Command>,
     editing: bool,
     checking: bool,
