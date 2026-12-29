@@ -44,13 +44,6 @@ impl Machine {
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
         assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "something else is beside it");
     }
-
-    /// Until the other computer is heard from again.
-    async fn hears(&self) {
-        while timeout(Duration::from_millis(100), self.ready()).await.is_err() {
-            pass(20).await;
-        }
-    }
 }
 
 /// A chat on Studio with Builder there and, on Atlas, Neon and the bot VPS Manager. The leader has
@@ -127,7 +120,7 @@ async fn a_file_comes_once_and_whole_to_a_computer_that_was_off_and_through_a_cu
             .filter(|sent| matches!(sent.mail.body, MailKind::Grant { .. })).collect();
         assert_eq!(given.len(), 1);
         // It's back, and gone again with part of the file there.
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         let folder = b.home.path().join("attachments").join(NEON);
         let part = || {
             let folder = std::fs::read_dir(&folder).ok()?.flatten().next()?.path();
@@ -149,7 +142,7 @@ async fn a_file_comes_once_and_whole_to_a_computer_that_was_off_and_through_a_cu
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(b.messages.try_recv().is_err());
         assert_eq!(part(), Some(before), "what came is kept");
-        link.send_replace(true);
+        b.comes_back(&link, &a).await;
         let row = loop {
             match timeout(Duration::from_millis(500), b.messages.recv()).await {
                 Ok(row) => break row.unwrap().1,
@@ -251,8 +244,7 @@ async fn a_file_on_a_computer_that_is_off_comes_when_its_member_reads_again() {
         let said = attached(&row);
         assert!(said[0].starts_with("Booking.pdf can’t be opened: Atlas is off or offline."), "{said:?}");
         assert_eq!(notices(&a.saved(&r)), ["Builder couldn’t open Booking.pdf: Atlas is off or offline."]);
-        link.send_replace(true);
-        a.hears().await;
+        b.comes_back(&link, &a).await;
         let read = a.call(BUILD, "group_chat_read", json!({"group_chat":r})).await;
         let ToolOutcome::Read { page } = read.outcome else { panic!() };
         let said: Vec<_> = page.messages.into_iter().flat_map(|m| m.attachments).collect();
