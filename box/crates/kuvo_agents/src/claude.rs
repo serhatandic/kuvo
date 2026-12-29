@@ -538,11 +538,7 @@ impl Agent for Claude {
         metadata: &serde_json::Value,
         _: &crate::session::VendorState,
     ) -> Option<(std::path::PathBuf, bool)> {
-        Some(crate::native_carry::claude_memory(
-            &self.program.config_home(directory)?,
-            directory,
-            metadata,
-        ))
+        crate::native_carry::claude_memory(&self.program.config_home(directory)?, directory, metadata)
     }
 
     fn can_generate(&self) -> bool {

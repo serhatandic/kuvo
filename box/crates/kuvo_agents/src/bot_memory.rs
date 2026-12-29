@@ -362,15 +362,6 @@ pub fn claude_homes(home: &Path) -> Vec<PathBuf> {
     homes.into_iter().collect()
 }
 
-/// Claude Code's name for a folder's projects entry.
-fn project_slug(directory: &Path) -> String {
-    directory
-        .to_string_lossy()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
-}
-
 /// The lines of a list of memories that name them (not its headings or blank lines).
 fn entries(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
@@ -543,12 +534,13 @@ pub fn bring_over(
     } else {
         None
     };
-    let slug = project_slug(&folder.join("workspace"));
-    let mut sources: Vec<&PathBuf> = claude.iter().collect();
-    sources.sort();
-    sources.dedup();
-    for claude in sources {
-        let project = claude.join("projects").join(&slug);
+    let workspace = crate::native_carry::ClaudeProject::bot(&folder);
+    let sources: BTreeSet<_> = claude
+        .iter()
+        .filter(|home| plain_folder(&home.join("projects")))
+        .flat_map(|home| workspace.folders(home))
+        .collect();
+    for project in sources {
         let source = project.join("memory");
         if !plain_folder(&project) || !plain_folder(&source) {
             continue;

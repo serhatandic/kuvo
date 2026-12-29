@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When you open a project through a folder link, Kuvo finds Claude Code’s conversation titles, transcripts and project memory in the same place as Claude Code.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
 - Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.

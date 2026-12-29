@@ -801,6 +801,7 @@ fn read(
             match inventory {
                 Inventory::Unstarted => continue,
                 Inventory::Missing => lane.why = Some(Why::Missing),
+                Inventory::NotPlain(_) => return Err(invalid("Its conversation isn't in plain files.")),
                 Inventory::Handover => {
                     if lane.why.is_none() {
                         lane.why = Some(Why::NotCarried)
@@ -1580,10 +1581,12 @@ fn in_use(store: &SessionStore, roster: &Roster) -> io::Result<Vec<PathBuf>> {
             };
             if let Some(entry) =
                 Provider::of_model(&provider).and_then(|provider| roster.find(&provider))
-                && let Inventory::Files(native) =
-                    entry.agent.conversation_files(&directory, metadata, state)
             {
-                paths.extend(native.items.into_iter().map(|item| item.path));
+                match entry.agent.conversation_files(&directory, metadata, state) {
+                    Inventory::Files(native) => paths.extend(native.items.into_iter().map(|item| item.path)),
+                    Inventory::NotPlain(reserved) => paths.extend(reserved),
+                    _ => {}
+                }
             }
         }
     }

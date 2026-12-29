@@ -29,6 +29,8 @@ pub enum Inventory {
     /// A known native ID whose files aren't here to carry.
     Missing,
     Files(Files),
+    /// Stop this move and keep its local files protected from replacement.
+    NotPlain(Vec<PathBuf>),
     /// The adapter can't yet carry its native format.
     Handover,
 }
@@ -37,12 +39,86 @@ fn native_id(id: &str) -> bool {
     id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
 }
 
-fn project_slug(directory: &Path) -> String {
+pub(crate) fn project_slug(directory: &Path) -> String {
     directory
         .to_string_lossy()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
+}
+
+// Claude Code names its project after the working directory Node sees.
+// Older transcripts and memories can still be under the path used to open it.
+pub(crate) struct ClaudeProject {
+    native: String,
+    earlier: Option<String>,
+}
+
+impl ClaudeProject {
+    fn new(directory: &Path) -> Self {
+        Self::resolve(directory, Path::to_path_buf)
+    }
+
+    // Bot memory belongs to this bot. Resolve its home, never a link from
+    // its workspace into somebody else's project.
+    pub(crate) fn bot(folder: &Path) -> Self {
+        Self::resolve(folder, |bot| bot.join("workspace"))
+    }
+
+    fn resolve(root: &Path, project: impl Fn(&Path) -> PathBuf) -> Self {
+        let original = project_slug(&project(root));
+        if let Ok(real) = root.canonicalize() {
+            let native = project_slug(&project(&kuvo_os::files::node_real_path(real)));
+            if native != original {
+                return Self {
+                    native,
+                    earlier: Some(original),
+                };
+            }
+        }
+        Self {
+            native: original,
+            earlier: None,
+        }
+    }
+
+    pub(crate) fn folders(&self, config: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+        let projects = config.join("projects");
+        std::iter::once(&self.native)
+            .chain(self.earlier.iter())
+            .map(move |name| projects.join(name))
+    }
+
+    // The user's working directory may be a link. Never follow one inside
+    // the agent's store, including the parent of an otherwise plain file.
+    fn folder(&self, config: &Path, entry: &str) -> Option<PathBuf> {
+        present(&config.join("projects"), fs::Metadata::is_dir)?;
+        for folder in self.folders(config) {
+            if present(&folder, fs::Metadata::is_dir)?
+                && present(
+                    &folder.join(entry),
+                    if entry == "memory" {
+                        fs::Metadata::is_dir
+                    } else {
+                        fs::Metadata::is_file
+                    },
+                )?
+            {
+                return Some(folder);
+            }
+        }
+        Some(config.join("projects").join(&self.native))
+    }
+}
+
+// A missing entry can be created on arrival. A link or a failed lookup
+// must stop the move, even if another spelling would appear to work.
+fn present(path: &Path, accepts: fn(&fs::Metadata) -> bool) -> Option<bool> {
+    match path.symlink_metadata() {
+        Ok(meta) => accepts(&meta).then_some(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 fn plain_file(path: &Path) -> bool {
@@ -93,10 +169,17 @@ pub(crate) fn claude_files(
         return Inventory::Missing;
     }
     let projects = config.join("projects");
-    let expected = projects.join(project_slug(directory));
+    let project = ClaudeProject::new(directory);
     let transcript = format!("{id}.jsonl");
+    let Some(expected) = project.folder(config, &transcript) else {
+        let reserved = project
+            .folders(config)
+            .flat_map(|folder| [folder.join(&transcript), folder.join(id)])
+            .collect();
+        return Inventory::NotPlain(reserved);
+    };
     let folder = if plain_folder(&expected) && plain_file(&expected.join(&transcript)) {
-        Some(expected.clone())
+        Some(expected)
     } else {
         children(&projects)
             .into_iter()
@@ -110,7 +193,10 @@ pub(crate) fn claude_files(
         name: transcript,
     }];
     let beside = folder.join(id);
-    if beside.symlink_metadata().is_ok() {
+    let Some(has_beside) = present(&beside, fs::Metadata::is_dir) else {
+        return Inventory::NotPlain(items.into_iter().map(|item| item.path).collect());
+    };
+    if has_beside {
         items.push(Item {
             path: beside,
             name: id.into(),
@@ -120,7 +206,14 @@ pub(crate) fn claude_files(
     let memory = if own.as_ref().is_some_and(|memory| memory.exists()) {
         None
     } else {
-        let memory = expected.join("memory");
+        let memory_project = match own.as_deref().and_then(Path::parent) {
+            Some(bot) => ClaudeProject::bot(bot),
+            None => project,
+        };
+        let Some(folder) = memory_project.folder(config, "memory") else {
+            return Inventory::NotPlain(items.into_iter().map(|item| item.path).collect());
+        };
+        let memory = folder.join("memory");
         memory.symlink_metadata().is_ok().then_some(memory)
     };
     Inventory::Files(Files {
@@ -132,25 +225,29 @@ pub(crate) fn claude_files(
 
 pub(crate) fn claude_place(config: &Path, directory: &Path, name: &str) -> Option<PathBuf> {
     let id = name.strip_suffix(".jsonl").unwrap_or(name);
-    native_id(id).then(|| {
-        config
-            .join("projects")
-            .join(project_slug(directory))
-            .join(name)
-    })
+    if !native_id(id) {
+        return None;
+    }
+    // The directory beside a transcript travels with that same transcript.
+    let project = ClaudeProject::new(directory);
+    let path = project.folder(config, &format!("{id}.jsonl"))?.join(name);
+    if name == id {
+        present(&path, fs::Metadata::is_dir)?;
+    }
+    Some(path)
 }
 
-pub(crate) fn claude_memory(config: &Path, directory: &Path, metadata: &Value) -> (PathBuf, bool) {
-    match bot_memory(directory, metadata) {
-        Some(memory) => (memory, false),
-        None => (
-            config
-                .join("projects")
-                .join(project_slug(directory))
-                .join("memory"),
-            true,
-        ),
+pub(crate) fn claude_memory(
+    config: &Path,
+    directory: &Path,
+    metadata: &Value,
+) -> Option<(PathBuf, bool)> {
+    if let Some(memory) = bot_memory(directory, metadata) {
+        present(&memory, fs::Metadata::is_dir)?;
+        return Some((memory, false));
     }
+    let project = ClaudeProject::new(directory);
+    Some((project.folder(config, "memory")?.join("memory"), true))
 }
 
 pub(crate) fn codex_files(home: &Path, state: &Map<String, Value>) -> Inventory {
@@ -365,6 +462,92 @@ mod tests {
         assert_eq!(rollout_of(home.path(), &ids[2]), Some(other));
         assert_eq!(rollout_of(home.path(), &ids[3]), Some(archived));
         assert_eq!(rollout_of(home.path(), &make("eee555")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_project_never_follows_links_inside_the_agents_store() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let real = root.join("real");
+        let alias = root.join("alias");
+        let other = root.join("other");
+        fs::create_dir(&real).unwrap();
+        symlink(&real, &alias).unwrap();
+        let id = "0198a3c2-1111-4abc-8def-000000000001";
+        let name = format!("{id}.jsonl");
+        let state = json!({"claudeSession":id,"claudeStarted":true});
+        fs::create_dir_all(other.join("memory")).unwrap();
+        fs::write(other.join("memory/note"), "other").unwrap();
+        let projects = root.join("projects");
+        let earlier = projects.join(project_slug(&alias));
+        let native = projects.join(project_slug(&real));
+        fs::create_dir_all(&earlier).unwrap();
+        fs::write(earlier.join(&name), "{}").unwrap();
+        symlink(&other, &native).unwrap();
+        let files = || claude_files(&root, &alias, &Value::Null, state.as_object().unwrap());
+        let Inventory::NotPlain(reserved) = files() else {
+            panic!("the project in the account store was a link")
+        };
+        assert!(reserved.contains(&earlier.join(&name)));
+        assert_eq!(claude_place(&root, &alias, &name), None);
+        assert_eq!(claude_memory(&root, &alias, &Value::Null), None);
+
+        fs::remove_file(&native).unwrap();
+        fs::create_dir(&native).unwrap();
+        fs::write(native.join(&name), "{}").unwrap();
+        symlink(&other, native.join(id)).unwrap();
+        assert_eq!(claude_place(&root, &alias, id), None);
+        assert!(matches!(files(), Inventory::NotPlain(_)));
+        fs::remove_file(native.join(id)).unwrap();
+        symlink(other.join("memory"), native.join("memory")).unwrap();
+        assert!(matches!(files(), Inventory::NotPlain(_)));
+        assert_eq!(claude_memory(&root, &alias, &Value::Null), None);
+        assert_eq!(
+            fs::read_to_string(other.join("memory/note")).unwrap(),
+            "other"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_project_keeps_the_transcript_its_directory_and_memory_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let config = root.join("claude");
+        let project = root.join("real");
+        let alias = root.join("link");
+        fs::create_dir(&project).unwrap();
+        std::os::unix::fs::symlink(&project, &alias).unwrap();
+        let id = "0198a3c2-1111-4abc-8def-000000000001";
+        let transcript = format!("{id}.jsonl");
+        let state = json!({"claudeSession":id,"claudeStarted":true});
+        let native = config.join("projects").join(project_slug(&project));
+        let earlier = config.join("projects").join(project_slug(&alias));
+        // A new arrival belongs where the CLI will look for it.
+        assert_eq!(
+            claude_place(&config, &alias, &transcript),
+            Some(native.join(&transcript))
+        );
+        for folder in [&earlier, &native] {
+            fs::create_dir_all(folder.join("memory")).unwrap();
+            fs::create_dir(folder.join(id)).unwrap();
+            fs::write(folder.join(&transcript), "{}").unwrap();
+            let Inventory::Files(files) =
+                claude_files(&config, &alias, &Value::Null, state.as_object().unwrap())
+            else {
+                panic!("the linked project lost its transcript")
+            };
+            assert_eq!(files.items[0].path, folder.join(&transcript));
+            assert_eq!(files.items[1].path, folder.join(id));
+            assert_eq!(claude_place(&config, &alias, id), Some(folder.join(id)));
+            assert_eq!(files.memory, Some(folder.join("memory")));
+            assert_eq!(
+                claude_memory(&config, &alias, &Value::Null),
+                Some((folder.join("memory"), true))
+            );
+        }
     }
 
     #[test]
