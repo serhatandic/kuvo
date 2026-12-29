@@ -41,6 +41,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
     get wakeRequests() { return wakeRequests; },
     // Jump past the ten-second broker coalescing window without changing the lease clock.
     nextWakeWindow() { waking.clear(); },
+    get taken() { return [...held.values()].filter(row => !row.payload).length; },
     get holds() { return holds; },
     set acceptWakes(value) { acceptWakes = value; },
     /** What's left for removed computers, by setup and computer: `{ sign, operation, note, done, completed }`. */
