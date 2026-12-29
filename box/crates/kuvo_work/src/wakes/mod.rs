@@ -23,7 +23,7 @@ pub(crate) use watch_policy::By;
 
 use kuvo_os::{timer_fires::{self, Timer}, watch::{FileSet, WatchHub}};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -201,8 +201,13 @@ impl Wakes {
         kuvo_agents::login_path::for_agent(&mut env);
         let started = Instant::now();
         let mut changes = self.changes();
-        let mut pace = Pace::new(started);
-        let mut watching: Option<JoinHandle<()>> = None;
+        let mut ordinary = Pace::new(started);
+        let mut scheduled = Pace::new(started);
+        let mut watching = None;
+        let mut bot_watches = None;
+        // Keep polling the original question across file changes and
+        // ordinary wake-ups. No firing lock is held while a peer answers.
+        let mut checking: Option<futures_util::future::BoxFuture<'_, Option<HashSet<String>>>> = None;
         let mut files = FileSet::new(WatchHub::default());
         let places = self.places();
         files.set_targets(["previous", "keeper-rollback"].map(|mark| places.run.join(mark)).into(), vec![(places.bots.clone(), false)]);
@@ -218,16 +223,19 @@ impl Wakes {
             let wakes = self.clone();
             let upcoming = tokio::task::spawn_blocking(move || wakes.upcoming()).await;
             let now = fire::now();
+            let mut check_bots = false;
             let delay = match upcoming {
-                Ok(Ok((due, watches, whole))) => {
+                Ok(Ok((sessions, jobs, whole))) => {
                     said.clear();
                     all_in = whole;
-                    let next = match *self.inner.taken.borrow() {
-                        Taken::Yes => pace.delay(due, now, watches),
-                        // (Watches wait on, and so do those that wait for the person.)
-                        _ => pace.delay(due, now, false).map(|delay| delay.max(TRIAL.saturating_sub(started.elapsed()))),
+                    let next = |pace: &Pace, due: Due| match *self.inner.taken.borrow() {
+                        Taken::Yes => pace.delay(due.at, now, due.watches),
+                        _ => pace.delay(due.at, now, false).map(|delay| delay.max(TRIAL.saturating_sub(started.elapsed()))),
                     };
-                    next.into_iter().chain((!whole).then_some(ROUND)).min()
+                    let regular = next(&ordinary, sessions);
+                    let bot = if checking.is_none() { next(&scheduled, jobs) } else { None };
+                    check_bots = bot.is_some_and(|at| regular.is_none_or(|other| at < other));
+                    regular.into_iter().chain(bot).chain((!whole).then_some(ROUND)).min()
                 }
                 Ok(Err(error)) => {
                     let error = error.to_string();
@@ -243,44 +251,73 @@ impl Wakes {
                 _ = stopping.changed() => break,
                 _ = changes.changed() => {},
                 _ = files.changed() => {},
-                Ok(()) = resumes.changed() => first = true,
+                Ok(()) = resumes.changed() => {
+                    first = true;
+                    checking = None;
+                }
+                answer = async { match &mut checking {
+                    Some(check) => check.await,
+                    None => std::future::pending().await,
+                }} => {
+                    checking = None;
+                    let now = fire::now();
+                    scheduled.ran(Instant::now(), now);
+                    if let Some(held) = answer && self.inner.taken.borrow().goes(started.elapsed()) {
+                        first = false;
+                        if !self.round(now, &env, &mut bot_watches, Some(held)).await {
+                            scheduled.held_up(Instant::now());
+                        }
+                    } else {
+                        scheduled.held_up(Instant::now());
+                    }
+                }
                 () = async { match delay { Some(delay) => timer_fires::sleep(Timer::WakesDue, delay).await, None => std::future::pending().await } } => {
-                    // (On trial they wait, also where some are only tried to be read again.)
                     if !said.is_empty() || !self.inner.taken.borrow().goes(started.elapsed()) {
                         continue;
                     }
                     if !all_in {
-                        // (What can be read by now goes in this round.)
                         let wakes = self.clone();
                         let _ = tokio::task::spawn_blocking(move || wakes.take_carried()).await;
                     }
-                    let now = fire::now();
-                    pace.ran(Instant::now(), now);
-                    if self.round(now, &env, &mut watching, &bots, first).await {
-                        first = false;
+                    if check_bots {
+                        checking = Some(Box::pin(bots.scheduled_deletes(first)));
                     } else {
-                        pace.held_up(Instant::now());
+                        let now = fire::now();
+                        ordinary.ran(Instant::now(), now);
+                        if !self.round(now, &env, &mut watching, None).await {
+                            ordinary.held_up(Instant::now());
+                        }
                     }
                 }
             }
-            if *stopping.borrow() {
-                break;
-            }
+            if *stopping.borrow() { break; }
         }
-        if let Some(watching) = watching {
-            watching.abort();
-        }
+        for task in [watching, bot_watches].into_iter().flatten() { task.abort(); }
     }
 
-    /// When the next one is due (s), whether there are watches, and whether all was taken in.
-    fn upcoming(&self) -> Result<(Option<i64>, bool, bool), sqlite::Error> {
+    /// A bot waiting for a remote edit must not hide the next ordinary
+    /// conversation's deadline. Read both from the same local snapshot.
+    fn upcoming(&self) -> Result<(Due, Due, bool), sqlite::Error> {
         let taken = *self.inner.taken.borrow();
         if !matches!(taken, Taken::Yes) {
             self.inner.taken.send_replace(taken.go_on(&self.places().home)?);
         }
         let whole = self.take_carried()?;
         let places = self.places();
-        Ok((places.next_due()?, places.waiting()?.1 > 0, whole))
+        let active = places.active()?;
+        let bot_sessions = places.bot_sessions();
+        places.database.read(|tables| {
+            let (mut ordinary, mut bots) = (Due::default(), Due::default());
+            for (place, session) in active {
+                let due = if place.session.is_none() || bot_sessions.contains_key(&session) { &mut bots } else { &mut ordinary };
+                if let Some(at) = tables.next_due(&place.id)? {
+                    let at = at.max(place.retry.map_or(0, |retry| retry.0));
+                    due.at = Some(due.at.map_or(at, |old| old.min(at)));
+                }
+                due.watches |= tables.count(&place.id)?.1 > 0;
+            }
+            Ok((ordinary, bots, whole))
+        })
     }
 
     /// False where something couldn't be read or saved (`fire::Round::wakes`).
@@ -289,33 +326,30 @@ impl Wakes {
         now: i64,
         env: &kuvo_os::platform::Environment,
         watching: &mut Option<JoinHandle<()>>,
-        bots: &crate::bots::Bots,
-        first: bool,
+        checked: Option<HashSet<String>>,
     ) -> bool {
         let Some(engine) = self.inner.engine.agents_wake_engine() else {
             return true;
         };
         let places = self.places();
-        let mut held = BTreeSet::new();
-        if (first && kuvo_os::rental::wake_stamp().is_some())
-            || folder::names(&places.bots).iter().any(|id| crate::bots::here::bot_id(id))
-        {
-            let Some(deletes) = bots.scheduled_deletes(first).await else { return false };
-            for id in deletes {
-                let session = folder::text(&places.bots.join(&id).join("session"));
-                held.extend([session.trim().to_owned(), id]);
-            }
-        }
-        let whole = fire::Round { places, turn: &self.inner.turn, reach: &engine, now, held: held.clone() }.wakes().await;
+        let jobs = if checked.is_some() { fire::Jobs::Bots } else { fire::Jobs::Conversations };
+        let held: BTreeSet<_> = checked.unwrap_or_default().into_iter().collect();
+        let whole = fire::Round { places, turn: &self.inner.turn, reach: &engine, now, jobs, held: held.clone() }.wakes().await;
         if !matches!(*self.inner.taken.borrow(), Taken::Yes) || watching.as_ref().is_some_and(|task| !task.is_finished()) {
             return whole;
         }
         let (wakes, env) = (self.clone(), env.clone());
         *watching = Some(tokio::spawn(async move {
-            fire::Round { places: wakes.places(), turn: &wakes.inner.turn, reach: &engine, now, held }.watches(&env).await;
+            fire::Round { places: wakes.places(), turn: &wakes.inner.turn, reach: &engine, now, jobs, held }.watches(&env).await;
         }));
         whole
     }
+}
+
+#[derive(Default)]
+struct Due {
+    at: Option<i64>,
+    watches: bool,
 }
 
 /// When the resident's next round is due: at the soonest wake-up's time (one overdue goes at

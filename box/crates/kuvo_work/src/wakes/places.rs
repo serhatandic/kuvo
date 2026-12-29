@@ -1,7 +1,7 @@
 //! Whose wake-ups and watches a home keeps (`wakes/wakes.db`), and which of them may go now.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -48,6 +48,19 @@ impl Places {
             Some(session) => Some(session.clone()),
             None => Some(text(&self.bots.join(&place.id).join("session")).trim().to_owned()).filter(|session| !session.is_empty()),
         }
+    }
+
+    /// Some conversations still have their own wake-ups from before
+    /// they belonged to a bot. Both places wait for the same edit check.
+    pub(super) fn bot_sessions(&self) -> BTreeMap<String, String> {
+        names(&self.bots).into_iter()
+            .filter(|id| crate::bots::here::bot_id(id))
+            .filter_map(|id| {
+                let session = text(&self.bots.join(&id).join("session"));
+                let session = session.trim();
+                (!session.is_empty()).then(|| (session.to_owned(), id))
+            })
+            .collect()
     }
 
     /// The conversations that live on another computer for now.

@@ -182,16 +182,6 @@ fn bot_recipients_changed(before: &View, after: &View) -> bool {
     kuvo_peers::remote_work::routing_changed(before, after) || listed(before) != listed(after)
 }
 
-/// A late answer on a guest leaves the round due. Ordinary computers can
-/// work offline. Peers too old to answer send the edit itself on reconnect.
-async fn checked_before_firing(
-    guest: bool,
-    budget: Duration,
-    check: impl std::future::Future<Output = ()>,
-) -> bool {
-    tokio::time::timeout(budget, check).await.is_ok() || !guest
-}
-
 fn sooner(next: &mut Option<Instant>, delay: Duration) {
     let at = Instant::now() + delay;
     *next = Some(next.map_or(at, |old| old.min(at)));
@@ -1018,52 +1008,57 @@ impl Bots {
         } else {
             Duration::from_secs(1)
         };
-        let check = async {
-            let mut reader = self.inner.peers.clone();
-            if !reader.view().relay_connected {
+        let mut reader = self.inner.peers.clone();
+        if !reader.view().relay_connected {
+            let joined = tokio::time::timeout(budget, async {
                 tokio::select! {
                     () = connected(&mut events) => {},
                     () = async { while !reader.view().relay_connected && reader.changed().await.is_ok() {} } => {},
                 }
-            }
-            let mut ask = true;
-            while !waiting.is_empty() {
-                if std::mem::take(&mut ask) {
-                    for key in waiting.keys() {
-                        self.mail(&encode(key), json!({"askBotDeletes": request})).await;
-                    }
-                }
-                let Ok(event) = events.recv().await else { break };
-                match event.as_ref() {
-                    RelayEvent::Unreachable(address) | RelayEvent::Gone { address, .. } => {
-                        waiting.retain(|_, peer| peer != address);
-                    }
-                    // (A computer that wakes ends its old connection first, and the question with it.)
-                    RelayEvent::Disconnected(_) => {
-                        connected(&mut events).await;
-                        ask = true;
-                    }
-                    RelayEvent::Mail { key, envelope, .. } if waiting.contains_key(key) => {
-                        let Some(answer) = envelope.0.get("botDeletes") else { continue };
-                        if answer["request"] != request { continue; }
-                        let Some(ids) = answer["ids"].as_array() else { continue };
-                        blocked.extend(ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned));
-                        waiting.remove(key);
-                    }
-                    _ => {}
+            }).await;
+            if joined.is_err() { return (!guest).then_some(blocked); }
+        }
+        let mut ask = true;
+        let mut deadline = Instant::now() + budget;
+        let mut tried = false;
+        while !waiting.is_empty() {
+            if std::mem::take(&mut ask) {
+                for key in waiting.keys() {
+                    self.mail(&encode(key), json!({"askBotDeletes": request})).await;
                 }
             }
-        };
-        // A timeout isn't proof of an empty outbox. If a connected sender
-        // still owes this guest an answer, leave the jobs due for the next
-        // round. An absent sender or an older peer doesn't block them.
-        let checked = checked_before_firing(guest, budget, check).await;
-        let view = self.inner.peers.view();
-        if !checked && (!view.relay_connected ||
-            waiting.keys().any(|key| view.roster.member(key).is_some() && !view.away(key)
-                && !view.lacks(key, BOT_DELETE_CHECK)))
-        {
-            return None;
+            let event = match tokio::time::timeout_at(deadline, events.recv()).await {
+                Ok(Ok(event)) => event,
+                Ok(Err(_)) => return None,
+                Err(_) => {
+                    if !guest { break; }
+                    let current = reader.view();
+                    if !current.relay_connected { return None; }
+                    waiting.retain(|key, _| current.roster.member(key).is_some()
+                        && !current.away(key) && !current.lacks(key, BOT_DELETE_CHECK));
+                    // A connected sender may still be reading its edits.
+                    // Keep its original request id and subscription alive.
+                    // A genuinely lost check is repeated only after a minute.
+                    ask = tried;
+                    tried = true;
+                    deadline = Instant::now() + Duration::from_secs(60);
+                    continue;
+                }
+            };
+            match event.as_ref() {
+                RelayEvent::Unreachable(address) | RelayEvent::Gone { address, .. } => {
+                    waiting.retain(|_, peer| peer != address);
+                }
+                RelayEvent::Disconnected(_) => return None,
+                RelayEvent::Mail { key, envelope, .. } if waiting.contains_key(key) => {
+                    let Some(answer) = envelope.0.get("botDeletes") else { continue };
+                    if answer["request"] != request { continue; }
+                    let Some(ids) = answer["ids"].as_array() else { continue };
+                    blocked.extend(ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned));
+                    waiting.remove(key);
+                }
+                _ => {}
+            }
         }
         Some(blocked)
     }
@@ -1802,16 +1797,6 @@ mod tests {
 
     use super::{edits_lock, link_of};
     use crate::bots::setup::Setup;
-
-    #[tokio::test(start_paused = true)]
-    async fn a_late_delete_check_cannot_release_an_overdue_guest_job() {
-        use std::time::Duration;
-        let budget = Duration::from_secs(3);
-        let reply = || tokio::time::sleep(Duration::from_secs(4));
-        assert!(!super::checked_before_firing(true, budget, reply()).await);
-        assert!(super::checked_before_firing(false, budget, reply()).await);
-        assert!(super::checked_before_firing(true, budget, async {}).await);
-    }
 
     /// A setup holding this computer's secret, as a Mac's does from your Keychain.
     struct Holding([u8; 32]);
