@@ -2461,8 +2461,9 @@ What a client must know that the routes don't say.
 - **Worktrees.** Kuvo puts away worktrees it made: by itself after 14 days without a session or a
   change to a file (after a day, longest unused first, while the disk is almost full), when the
   last session in one is archived, or when Storage is asked to. What only that folder has is kept
-  first: commits, staged and unstaged changes and new files in the project's repository under
-  `refs/kuvo/worktrees/`, and what Git ignores in `box/put-away/`, but not installed packages and
+  first. Kuvo keeps new files, changes and otherwise unreferenced commits in a private pack
+  under `box/put-away-git/`. Only existing base commits are pinned in the project under
+  `refs/kuvo/bases/`. Ignored files go in `box/put-away/`, except installed packages and
   build output. It's then listed as `restorable`. One that's in use, or holds something that can't
   be kept, stays, and the Storage page says why. It comes back by itself, for every session in it,
   as soon as something needs its files: a message, a terminal, Changes, Undo, opening a file.

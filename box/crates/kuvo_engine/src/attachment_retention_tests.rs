@@ -284,3 +284,68 @@ fn a_file_is_found_however_its_path_is_written() {
     }
     assert_eq!(names.into_iter().collect::<Vec<_>>(), ["ses_encoded", "ses_nested", "ses_one", "ses_plain", "ses_two", "ses_windows"]);
 }
+
+resident_test!(saved_files_named_only_by_bot_memory_stay_until_the_memory_goes, {
+    let here = Here::new();
+    let home = here.home.path();
+    let sources = [
+        "bots/bot_a/MEMORY.md", "bots/bot_b/memory/notes/first.md",
+        "trash/20261228-123456-2/bot_c/memory/old.md", "trash/20261228-123456-2/bot_d/MEMORY.md",
+        "trash/notes/note_a/old.md",
+    ];
+    let kept = ["ses_first", "ses_second", "ses_third", "ses_fourth", "ses_fifth"].map(|id| here.files(id));
+    for (path, file) in sources.iter().zip(&kept) {
+        let before = attachment_changes::revision();
+        kuvo_store::files::write_secret(&home.join(path), file.to_string_lossy().as_bytes()).unwrap();
+        assert!(attachment_changes::if_unchanged(before, || ()).is_none());
+    }
+    let orphan = here.files("ses_orphan");
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(kept.each_ref().map(|path| path.exists()), [true; 5]);
+    assert!(!orphan.exists());
+    for path in sources { std::fs::remove_file(home.join(path)).unwrap(); }
+    let large = home.join("bots/bot_a/MEMORY.md");
+    let mut bytes = vec![b' '; 64 * 1024 + 17 * 60 * 1024 - 3];
+    bytes.extend_from_slice(b"attachments/ses_first/copy/notes.txt");
+    std::fs::write(&large, bytes).unwrap();
+    let memory = home.join("bots/bot_b/memory");
+    std::fs::write(memory.join("picture.png"), vec![0u8; 1024 * 1024 + 1]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = home.join("outside");
+        std::fs::write(&outside, "attachments/ses_second/copy/notes.txt").unwrap();
+        symlink(outside, memory.join("link.md")).unwrap();
+    }
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(kept.each_ref().map(|path| path.exists()), [true, false, false, false, false]);
+    std::fs::remove_file(large).unwrap();
+    here.engine().reconcile_attachments().await.unwrap();
+    assert!(kept.iter().all(|path| !path.exists()));
+});
+
+#[cfg(unix)]
+resident_test!(saved_files_named_only_in_notes_with_native_file_names_are_kept, {
+    let here = Here::new();
+    let memory = here.home.path().join("bots/bot_a/memory");
+    let trash = here.home.path().join("trash/20261228-123456-2/bot_b/memory");
+    #[cfg(target_os = "linux")]
+    use std::os::unix::ffi::OsStrExt;
+    let notes = [
+        (memory.join("2026-12-28 10:30.md"), here.files("ses_clock")),
+        (trash.join("10:30").join("notes.md"), here.files("ses_trash")),
+        #[cfg(target_os = "linux")]
+        (memory.join(std::ffi::OsStr::from_bytes(b"topic-\xff.md")), here.files("ses_raw")),
+    ];
+    for (note, file) in &notes {
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(note, file.to_string_lossy().as_bytes()).unwrap();
+    }
+    let orphan = here.files("ses_orphan");
+    here.engine().reconcile_attachments().await.unwrap();
+    assert!(notes.iter().all(|(_, file)| file.exists()));
+    assert!(!orphan.exists());
+    for (note, _) in &notes { std::fs::remove_file(note).unwrap(); }
+    here.engine().reconcile_attachments().await.unwrap();
+    assert!(notes.iter().all(|(_, file)| !file.exists()));
+});

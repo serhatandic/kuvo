@@ -42,6 +42,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `workspace/` | by others | — | The person's own |
 | `backups/` | by others | — | An earlier version's: it's taken in, or removed once an update from it is over |
 | `**/.kuvo-write-*` | by others | — | Its file is in place, or the next start |
+| `agents/native-removals/retiring/` | by others | — | The detached session folder is removed, retried after a stop |
+| `agents/native-removals/*.json` | one each | 256 KB | Until deletion succeeds, a session claims the thread, the session returns, the account is removed or 30 days pass |
 | `agents/accounts.json` | whole | 256 KB | Kuvo's folder: there's one |
 | `agents/removed.json` | whole | 64 KB | Kuvo's folder: there's one |
 | `agents/{limits,limits-peers,limits-resets}.json` | whole | 512 KB | Its account or computer is removed |
@@ -147,7 +149,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/worktrees.json` | whole | 2 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `box/placements.json` | whole | 512 KB | The project's copy is removed |
 | `box/placements/` | by others | — | The placement is over |
-| `box/put-away/` | by others | — | The worktree is brought back, or 30 days after its conversation is gone |
+| `box/put-away/` | by others | — | A week after the worktree returns or its last conversation goes, or on agreed deletion |
+| `box/put-away-git/` | by others | — | One private pack and v1 saved.json per worktree, removed when its saved copy expires or the move is undone |
 | `box/kept-files/` | by others | — | The person takes them |
 | `box/packs/` | by others | — | A day |
 | `box/subagents-v1.json` | whole | 2 MB | They're removed in Settings |

@@ -381,7 +381,7 @@ fn added_by_a_session(project: &Map<String, Value>, temp: &Path) -> bool {
 
 /// Whether a folder is gone for good: not there, on a drive that is (a folder on one not plugged
 /// in, or on a drive letter that isn't there, may be back).
-fn is_gone(folder: &Path) -> bool {
+pub(super) fn is_gone(folder: &Path) -> bool {
     let missing = std::fs::symlink_metadata(folder)
         .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
     let mounts = [("/Volumes", 1), ("/mnt", 1), ("/media", 2), ("/run/media", 2)];

@@ -1,7 +1,7 @@
 //! Putting a worktree away and bringing it back: its folder goes, what someone made in it stays.
 //!
-//! What Git can hold (committed, staged or not, untracked) is kept as a commit under
-//! `refs/kuvo/worktrees/` in its own repository. What Git doesn't hold as it was (what it ignores,
+//! What Git can hold (committed, staged or not, untracked) is kept in Kuvo’s private
+//! object store for the project. What Git doesn't hold as it was (what it ignores,
 //! empty folders, a file it stores otherwise than it's written) goes to `box/put-away/<id>` in
 //! Kuvo's own folder. Only installed packages, what shows itself to be a build's output and a few files
 //! that make themselves again (`.DS_Store`) are left out, where Git ignores them.
@@ -9,12 +9,14 @@
 
 mod back;
 mod keep;
+mod objects;
+pub(super) use objects::Store;
 mod survey;
 
-pub(super) use back::{Back, Came, drop_aside, lacks, make, place, remove, unregister};
+pub(super) use back::{Back, Came, finish_move, free, interrupted, lacks, make, place, remove, unregister};
 pub(super) use keep::{FILES, folder, forget, keep, unnamed};
 pub(crate) use survey::{State, Survey};
-pub(super) use survey::{Gitdirs, as_is, beside, gitdir_of, kept_beside, registered, seen_as_is, state, survey, unchanged};
+pub(super) use survey::{Gitdirs, allocated, as_is, beside, gitdir_of, kept_beside, registered, seen_as_is, state, survey, unchanged};
 
 use super::safe::{self, Intent};
 use std::{path::Path, time::Duration};
@@ -44,7 +46,7 @@ impl Stays {
         }
     }
     pub(super) fn no_room() -> Self {
-        Self::for_now("There isn’t enough free space to keep its changes first.")
+        Self::until_changed("There isn’t enough free space to keep its changes first.")
     }
 }
 
@@ -74,6 +76,10 @@ impl Git {
         } else {
             Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
         }
+    }
+
+    pub(crate) async fn saved(self, project: &Path, args: &[&str], objects: &str) -> Result<Vec<u8>, String> {
+        self.run(project, args, Intent::Own, &[("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects)]).await
     }
 
     /// Without the repository's own filters and hooks.

@@ -81,6 +81,8 @@ pub const KEPT: &[Kept] = &[
     theirs("**/.kuvo-write-*", DRAFT),
 
     // Accounts and coding agents.
+    theirs("agents/native-removals/retiring/", "The detached session folder is removed, retried after a stop"),
+    each("agents/native-removals/*.json", 256, "Until deletion succeeds, a session claims the thread, the session returns, the account is removed or 30 days pass"),
     whole("agents/accounts.json", 256, ONE),
     whole("agents/removed.json", 64, ONE),
     whole("agents/{limits,limits-peers,limits-resets}.json", 512, "Its account or computer is removed"),
@@ -208,7 +210,8 @@ pub const KEPT: &[Kept] = &[
     whole("box/worktrees.json", 2 * MB, OLD),
     whole("box/placements.json", 512, "The project's copy is removed"),
     theirs("box/placements/", "The placement is over"),
-    theirs("box/put-away/", "The worktree is brought back, or 30 days after its conversation is gone"),
+    theirs("box/put-away/", "A week after the worktree returns or its last conversation goes, or on agreed deletion"),
+    theirs("box/put-away-git/", "One private pack and v1 saved.json per worktree, removed when its saved copy expires or the move is undone"),
     theirs("box/kept-files/", "The person takes them"),
     theirs("box/packs/", "A day"),
     whole("box/subagents-v1.json", 2 * MB, "They're removed in Settings"),

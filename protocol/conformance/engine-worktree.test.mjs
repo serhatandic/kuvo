@@ -297,6 +297,8 @@ test("deleting a session whose worktree is put away names only what's nowhere el
     mixed: [kept(head, `${changed}^{tree}`, same), "The changes kept to restore its worktree are deleted too, with files that aren’t in Git: “.env”."],
     staged: [kept(head, same, `${changed}^{tree}`), "The changes kept to restore its worktree are deleted too."],
     loose: [kept(loose, same, same), "Commits of its worktree that are on no branch are deleted too."],
+    undone: [{ head, snapshot: commit(same, head, commit(same, head), commit(same, loose)) },
+      "Commits of its worktree that are on no branch are deleted too."],
     both: [kept(loose, `${changed}^{tree}`, same), "The changes kept to restore its worktree are deleted too, with commits that are on no branch."],
   };
   const restorable = Object.entries(cases).map(([name, [saved]]) => {

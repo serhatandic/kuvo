@@ -253,6 +253,19 @@ pub(super) async fn run_at(
     limit: Duration,
     low: bool,
 ) -> Result<std::process::Output, String> {
+    run_with_files(folder, args, intent, env, limit, low, None).await
+}
+
+/// Stream an object list or pack on disk instead of holding a repository in memory.
+pub(super) async fn run_with_files(
+    folder: &Path,
+    args: &[&str],
+    intent: Intent,
+    env: &[(&str, &str)],
+    limit: Duration,
+    low: bool,
+    files: Option<(Stdio, Stdio)>,
+) -> Result<std::process::Output, String> {
     #[cfg(test)]
     STARTED.with(|started| started.set(started.get() + 1));
     let at = folder.to_owned();
@@ -304,6 +317,14 @@ pub(super) async fn run_at(
         command.env("GIT_OPTIONAL_LOCKS", "0");
     }
     command.envs(env.iter().copied());
+    if let Some((input, output)) = files {
+        let child = command.stdin(input).stdout(output).stderr(Stdio::piped())
+            .spawn().map_err(|error| error.to_string())?;
+        return tokio::time::timeout(limit, child.wait_with_output())
+            .await
+            .map_err(|_| "git took too long".to_owned())?
+            .map_err(|error| error.to_string());
+    }
     if intent == Intent::Own {
         tokio::time::timeout(limit, command.output())
             .await
