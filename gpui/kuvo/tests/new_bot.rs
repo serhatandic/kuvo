@@ -122,7 +122,16 @@ fn return_makes_a_bot_that_names_itself_opens_its_chat_and_starts_it(cx: &mut Te
 
     let sent = asked(&stand_in);
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["job"], json!({ "details": WORDS }), "the first message is kept as its job");
+    assert!(sent[0].get("job").is_none(), "the first message must stay in the chat");
+    assert_eq!(sent[0]["firstWords"], "Every Monday at 9");
+    // Only the name travels with creation, even for a long opening message.
+    let bytes = |body: &Value| serde_json::to_vec(body).unwrap().len();
+    let mut base = sent[0].clone();
+    base.as_object_mut().unwrap().remove("firstWords");
+    assert_eq!(bytes(&sent[0]) - bytes(&base), 33);
+    let plain = bytes(&base);
+    base["job"] = json!({ "details": WORDS });
+    assert_eq!(bytes(&base) - plain, 80);
     assert_eq!(sent[0]["look"], json_of(&face), "the face shown is the one it has");
     for left_out in ["name", "startJob", "template", "personality", "project"] {
         assert!(sent[0].get(left_out).is_none(), "{left_out}: {}", sent[0]);
@@ -358,7 +367,9 @@ fn an_older_computer_makes_it_too(cx: &mut TestAppContext) {
         new_bot(&workspace, cx);
         cx.simulate_input(WORDS);
         press(cx, "enter");
-        assert_eq!(asked(&stand_in).pop().unwrap()["name"], "Every Monday at 9");
+        let sent = asked(&stand_in).pop().unwrap();
+        assert!(sent.get("job").is_none());
+        assert_eq!(sent["name"], "Every Monday at 9");
         let session = session_of(&stand_in, "Every Monday at 9").unwrap();
         assert_eq!(told(&stand_in, &session), [json!(WORDS)]);
         assert!(open_bot(&workspace, cx).is_some());

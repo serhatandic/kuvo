@@ -20,6 +20,11 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When you ask a bot to move, you can take the sessions it started on that computer too. Kuvo names any that have to stay and moves the bot last.
 - Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.
 - You can move a bot or session and remove a project while its sandbox is on standby. You can cancel a question or mark conversations read without waking it. Insights includes the last usage the sandbox sent before sleeping.
+- New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
+
+- Your computers check for changes to sandbox plans without asking each other for the whole list every few seconds.
+- Paid sandboxes stay listed through a temporary outage after restarting. Opening Plans checks current prices and which upgrades are available.
+- Signing in on another computer keeps your sandboxes listed even if the old computer replies late. An interrupted plan check retries on the next request.
 - After an update, Kuvo keeps track of prompts and Claude Code task results sent to an older running agent, and keeps a subagent’s reply when its conversation takes longer to reopen.
 
 - Development builds stay disconnected from Kuvo’s public services unless you name the services to use.

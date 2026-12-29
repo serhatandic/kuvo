@@ -512,7 +512,7 @@ mod tests {
         assert!(told.contains("in the user's time zone, Asia/Tokyo"));
         assert!(told.contains("You have a web browser: one on this machine"));
         assert!(!told.contains('⟦'), "{told}");
-        assert!(told.contains("You don't have a job yet"));
+        assert!(told.contains("You can help the user without a standing job"));
     }
 
     /// As the header of each message to it says (`LetterText::from_agent`).
@@ -543,9 +543,9 @@ mod tests {
         let told = kit.instructions_for("Ada", "/bots/bot_a", None, None, None);
         let file = kit.memory_for("Ada");
         for (told_as, filed_as) in [
-            ("what you'd get wrong without it", "What Ada would get wrong without it"),
+            ("Keep facts", "Facts"),
             ("know-how that's hard to find again", "know-how that's hard to find again"),
-            ("what the user prefers and why", "what the user prefers and why"),
+            ("go in your job alone, never in memory", "Duties and rules go in Ada's job"),
         ] {
             assert!(told.contains(told_as) && file.contains(filed_as), "{told_as}: {told}\n{file}");
         }
@@ -589,7 +589,7 @@ mod tests {
         assert!(told.contains("Your personality: Straight Shooter."));
         assert!(told.contains(": Watches the build"));
         assert!(told.contains("Your job:\nWatches the build"));
-        assert!(!told.contains("You don't have a job yet"));
+        assert!(!told.contains("You can help the user without a standing job"));
         assert!(!told.contains('⟦'), "{told}");
     }
 

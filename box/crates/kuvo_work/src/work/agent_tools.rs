@@ -248,7 +248,9 @@ impl Work {
                         json!({ "message": message }),
                     ));
                 }
-                let whole = matches!(name, "schedule_wake_up" | "watch_for_change" | "cancel_wake_up" | "user_at_computer")
+                let rewrites_job = matches!(name, "set_job" | "bot_change")
+                    && ["job", "details", "passage"].iter().any(|key| given["arguments"][*key].is_string());
+                let whole = rewrites_job || matches!(name, "schedule_wake_up" | "watch_for_change" | "cancel_wake_up" | "user_at_computer")
                     || given["arguments"]["user_request"].is_string() && accepts_user_request(name)
                     || name == "start_session" && given["arguments"]["worktree"] == true;
                 let headers = call.request.headers;
@@ -323,7 +325,7 @@ impl Work {
                         }
                     };
                     let active = match (name, session) {
-                        (_, Some(session)) if args.get("user_request").is_some_and(Value::is_string) => {
+                        (_, Some(session)) if rewrites_job || args.get("user_request").is_some_and(Value::is_string) => {
                             let active = work.list.engine().active_tool_soon(session, name, &Value::Object(args.clone()), &cancel).await;
                             // No line to carry Undo, or the step belongs to a child.
                             if !active.as_ref().is_some_and(|step| step.call.is_some() && step.session == session && step.root == session) {
@@ -336,13 +338,14 @@ impl Work {
                         _ => None,
                     };
                     let mut answer = match work
-                        .agent_tool(
+                        .agent_tool_at(
                             name,
                             &args,
                             session,
                             operation.as_ref(),
                             given["inView"].as_bool(),
                             &cancel,
+                            active.as_ref(),
                         )
                         .await
                     {
@@ -523,6 +526,19 @@ impl Work {
         in_view: Option<bool>,
         cancel: &CancellationToken,
     ) -> Result<Said, String> {
+        self.agent_tool_at(name, args, session, operation, in_view, cancel, None).await
+    }
+
+    async fn agent_tool_at(
+        &self,
+        name: &str,
+        args: &Map<String, Value>,
+        session: Option<&str>,
+        operation: Option<&receipts::Operation>,
+        in_view: Option<bool>,
+        cancel: &CancellationToken,
+        active: Option<&kuvo_engine::ActiveTool>,
+    ) -> Result<Said, String> {
         if kuvo_store::own_tools::GROUP_CHAT_TOOLS.contains(&name) {
             return Ok(self.group_chat_tool(name, args, session, cancel).await);
         }
@@ -609,6 +625,10 @@ impl Work {
             _ => None,
         };
         let requested = request.is_some();
+        // No automatic replacement without the bot's own step to carry Undo.
+        let own_step = active.is_some_and(|step| step.call.is_some()
+            && Some(step.session.as_str()) == session && step.root == step.session)
+            && caller.as_ref().is_some_and(|c| Some(c.session.as_str()) == session);
         Ok(match name {
             "settings_read" => self.settings_read_tool(caller.as_ref(), args).await,
             "settings_change" => self.settings_change_tool(caller.as_ref(), args, requested).await,
@@ -697,7 +717,7 @@ impl Work {
                     }
                 }
             },
-            "set_job" => self.set_job_tool(args, session, caller.as_ref(), request.as_deref()).await,
+            "set_job" => self.set_job_tool(args, session, caller.as_ref(), request.as_deref(), own_step).await,
             "skill_read" => self.skill_read_tool(args).await,
             "skill_propose" => self.skill_propose_tool(caller.as_ref(), args, requested).await,
             "skill_add" | "skill_change" | "service_add" | "service_change" => self.marketplace_tool(name, caller.as_ref(), args, resources, requested).await,
@@ -717,7 +737,7 @@ impl Work {
             "service_read" => self.service_read_tool().await,
             "bot_read" => self.bot_read_tool(caller.as_ref(), args).await,
             "bot_propose" => self.bot_propose_tool(caller.as_ref(), args, request.as_deref()).await,
-            "bot_change" => self.bot_change_tool(caller.as_ref(), args, request.as_deref()).await,
+            "bot_change" => self.bot_change_tool(caller.as_ref(), args, request.as_deref(), own_step.then_some(name)).await,
             "bot_delete" => self.bot_delete_tool(caller.as_ref(), args).await,
             "list_agents" => self.list_agents_tool(&finder, caller.as_ref(), args).await,
             "send_message" => {

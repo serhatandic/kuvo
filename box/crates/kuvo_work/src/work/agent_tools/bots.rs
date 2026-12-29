@@ -707,8 +707,7 @@ impl Work {
         }
     }
 
-    pub(super) async fn bot_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>, request: Option<&str>) -> Said {
-        let requested = request.is_some();
+    pub(super) async fn bot_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>, request: Option<&str>, own_step: Option<&str>) -> Said {
         let Some((proposals, _)) = &self.proposing else { return refused(NOT_HERE) };
         let Some(caller) = own(caller) else { return refused("Only a conversation on this computer can change a bot here.") };
         let may_change = self.list.engine().can_change_job(&caller.session).await;
@@ -716,6 +715,17 @@ impl Work {
             Ok(found) => found,
             Err(why) => return refused(why),
         };
+        let settling = if request.is_none() && may_change && found.there.is_none()
+            && caller.bot.as_ref().is_some_and(|bot| bot.id == found.id)
+            && (args.contains_key("job") || args.contains_key("passage"))
+            && let Some(tool) = own_step
+        {
+            match kuvo_services::direct::starting_job(self.list.engine(), &self.home, self.settings.is_mac(),
+                &caller.session, &caller.data, tool).await {
+                Ok(yes) => yes,
+                Err(why) => return refused(why),
+            }
+        } else { false };
         if let (Some(peer), Some(message), Some(job)) = (&found.there, request, args.get("job"))
             && may_change && self.takes_requests(peer)
             && !["passage", "add", "name", "personality", "model", "effort", "paused"].iter().any(|field| args.contains_key(*field))
@@ -752,7 +762,7 @@ impl Work {
         let done = match change {
             Ok(done) => done,
             Err(Failed { why, .. }) => {
-                if requested && found.there.is_none()
+                if (request.is_some() || settling) && found.there.is_none()
                     && let Some((mut step, saved)) = proposals.saved_change(&caller.session, KIND, &json!(kuvo_wire::json::digest(&Value::Object(args.clone()))))
                     && saved["bot"] == found.id
                     && self.list.still_for_agent(&found.id, "job", &saved["now"]["job"]) == Some(true)
@@ -827,7 +837,8 @@ impl Work {
             if steps.is_empty() { return refused(said); }
             stopped.push_str(&format!(" {said}"));
         }
-        let replace = done["asks"].is_object() && requested && may_change && found.there.is_none()
+        let replace = done["asks"].is_object() && may_change && found.there.is_none()
+            && (request.is_some() || settling && !job_text(&done["asks"]["now"]).trim().is_empty())
             && !proposals.open_with(&caller.session, KIND).iter().any(|old| old.key == format!("job:{}", found.id));
         if replace {
             match self.replace_requested(caller, &found, &done["asks"], args).await {

@@ -16,9 +16,9 @@ bots/<id>/
   workspace/       where it works (or its project's folder)
 ```
 
-What belongs in it: what the bot would get wrong without it (lessons, know-how that's hard to find
-again, how things are set up, what the user prefers and why). What doesn't: its job (`job.json`),
-passwords or keys (the Vault), and what's in the Work Queue, the code or the conversation already.
+Memory holds facts and know-how, including how things are set up. Responsibilities, schedules
+and the person's rules go in the job alone. Passwords and keys belong in the Vault. Leave out
+what the Work Queue, code or conversation already says.
 The words a bot is told about it are `instructions` and `memoryWords` in
 `box/resources/shared/bot-words.json`.
 
