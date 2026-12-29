@@ -44,6 +44,8 @@ pub enum Keep {
     No,
     Yes,
     Quietly,
+    /// An unbound answer can only go to a live session during discovery.
+    Search,
 }
 
 /// How a call went, as the caller's side tells it.
@@ -247,8 +249,8 @@ impl Work {
                 peer.key,
                 caller.session.clone(),
                 request,
-                keep != Keep::No,
-                keep == Keep::Quietly,
+                matches!(keep, Keep::Yes | Keep::Quietly),
+                matches!(keep, Keep::Search | Keep::Quietly),
             )
             .await;
         match outcome {
@@ -404,7 +406,7 @@ impl Work {
         }
         let asked = peers
             .iter()
-            .map(|peer| self.call_peer(peer, tool, args.clone(), caller, if unbound { Keep::No } else { Keep::Quietly }, None));
+            .map(|peer| self.call_peer(peer, tool, args.clone(), caller, if unbound { Keep::Search } else { Keep::Quietly }, None));
         let outcomes = futures_util::future::join_all(asked).await;
         let mut away = Vec::new();
         let mut offline_any = false;
