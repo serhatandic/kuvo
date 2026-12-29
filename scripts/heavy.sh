@@ -1000,7 +1000,6 @@ look_at_memory() {
     seconds=$((at - swap_at))
     [ "$seconds" -gt 0 ] || seconds=1
     baseline_at=$swap_at baseline_pages=$swap_pages
-    swapped_pages=$((pages - swap_pages))
     swap_rate=$(((pages - swap_pages) * page_size / 1000000 / seconds))
     swap_pages=$pages
     swap_at=$at
@@ -1198,7 +1197,9 @@ else
         if [ "$kind" = box ] || [ "$kind" = rust-box ]; then
             # The original memory check can be minutes old after a wait in line.
             if [ -n "$swap_pages" ] && [ "$ticket" != new ]; then look_at_memory; fi
-            if [ "$swap_rate" -gt "$SWAP_MB" ] || { [ "$kind" = rust-box ] && [ "${swapped_pages:-0}" -gt 0 ]; }; then echo "$swap_at" > "$QUEUE/swapping"; fi
+            # Reading a few old pages back (7-70 per six seconds on the Mini)
+            # is normal. Use the same swap rate threshold for both lanes.
+            if [ "$swap_rate" -gt "$SWAP_MB" ]; then echo "$swap_at" > "$QUEUE/swapping"; fi
         fi
         # Told not to wait, it waits at most a moment for the guard (lockf exits 75).
         looked=0

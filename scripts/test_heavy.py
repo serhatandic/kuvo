@@ -321,23 +321,23 @@ esac
             finally:
                 owner.let_go()
 
-    def test_recent_compile_samples_avoid_sleep_but_never_ignore_new_swap(self):
+    def test_recent_compile_samples_allow_light_page_ins_but_reject_heavy_swap(self):
         self.rust_machine()
         self.readings.write_text("12 75 1 5")
         root = Path(self.locks)
         queue = Path(self.queue("rust-box"))
         for name, body in (("cargo", 'shift; exec "$@"'),
-                           ("vm_stat", 'echo "Swapouts: 42."'),
+                           ("vm_stat", 'echo "Swapins: 20000."'),
                            ("sleep", 'if [ "$1" = 3 ]; then touch "$KUVO_HEAVY_DIR/paused"; fi; exec /bin/sleep "$@"')):
             tool = root / name
             tool.write_text("#!/bin/sh\n" + body + "\n")
             tool.chmod(0o755)
         owner = Held([HEAVY, "rust-box", "cargo", "check"], dict(self.env, CARGO_TARGET_DIR="one"))
         try:
-            for pages, expected in ((42, 0), (41, WAITS)):
+            for pages, expected in ((20000, 0), (19930, 0), (0, WAITS)):
                 (queue / "sample").write_text(f"{int(time.time()) - 1} {pages}\n")
                 code, _ = self.run_heavy("rust-box", "cargo", "check", "true",
-                                         CARGO_TARGET_DIR="two", KUVO_HEAVY_MEMORY="1")
+                                         CARGO_TARGET_DIR="two", KUVO_HEAVY_MEMORY="1", KUVO_HEAVY_MEMORY_WAIT_FOR="0")
                 self.assertEqual(code, expected)
                 self.assertFalse((root / "paused").exists())
         finally:
