@@ -29,6 +29,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - On a new computer’s page, the agents you use on your other computers show by themselves as soon as it hears of them.
 - When a coding agent corrects its usage log, an old copy from another computer can no longer bring a removed call back on the original computer.
 
+- Bots with nothing to do use less of the processor and battery: they stand still while Kuvo is behind another window or they’re scrolled out of sight. They blink and look around as before when you can see them.
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
 - Export an ended sandbox to any of your own computers while the computer holding your Kuvo Account is online.
 - An ended sandbox keeps its name and plan card while Kuvo saves its files.
