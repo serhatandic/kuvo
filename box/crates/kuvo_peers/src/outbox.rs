@@ -15,7 +15,8 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 const DAY: u64 = 86_400_000;
-const LETTER_MEMORY: u64 = 2 * DAY;
+// A receipt can still resolve a late replay after the sending window closes.
+const RECEIPT_MEMORY: u64 = 2 * DAY;
 pub(crate) const NOTE_MEMORY: u64 = 30 * DAY;
 const RETRY_EVERY: u64 = 60_000;
 /// A letter that can't be read this long after it was written isn't one still being written.
@@ -23,7 +24,7 @@ const WRITTEN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 /// How long a delivered letter's mark (`.done`) is kept. It keeps the same letter from being queued
 /// again, which nothing does past the 30 days a note is tried for.
 const DONE_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 24 * 60 * 60);
-const EXPIRED: &str = "It couldn't get there in two days of trying.";
+const EXPIRED: &str = "It couldn't get there within 24 hours.";
 
 #[derive(Serialize, Deserialize)]
 struct Failure {
@@ -122,6 +123,12 @@ pub struct Letter {
     /// Older writers and later consumers (calls and peer mail) keep fields here.
     #[serde(flatten)]
     pub other: Map<String, Value>,
+}
+
+impl Letter {
+    fn work(&self) -> bool {
+        self.read.is_none() && self.note.is_none() && self.answers.is_none()
+    }
 }
 
 /// Plain signed letter fields after the peer mail envelope has authenticated its sender.
@@ -256,7 +263,14 @@ impl Outbox {
         {
             return Ok(false);
         }
-        write(&self.pending(id), letter)?;
+        if letter.work() {
+            let order = kuvo_store::send_order::begin(&self.run).map_err(|source| storage(&self.run, source))?;
+            let mut saved = letter.clone();
+            saved.other.insert("queueNumber".into(), json!(order.number));
+            write(&self.pending(id), &saved)?;
+        } else {
+            write(&self.pending(id), letter)?;
+        }
         Ok(true)
     }
 
@@ -343,12 +357,14 @@ impl Outbox {
             if expired(&letter, now) {
                 self.fail(&id, letter, Some(EXPIRED.to_owned()), false)?;
             } else if online {
-                let work = letter.read.is_none() && letter.note.is_none() && letter.answers.is_none();
-                let newest = work.then_some(letter.at.unwrap_or_default());
+                let newest = letter.work().then(|| letter.other.get("queueNumber")
+                    .and_then(Value::as_u64).unwrap_or_default());
                 due.push(Pending { id, letter, newest });
             }
         }
-        due.sort_by(|a, b| (a.letter.at, a.id.as_str()).cmp(&(b.letter.at, b.id.as_str())));
+        // Older versions have only a timestamp. They precede numbered work.
+        due.sort_by(|a, b| (a.newest.unwrap_or(0), a.letter.at, a.id.as_str())
+            .cmp(&(b.newest.unwrap_or(0), b.letter.at, b.id.as_str())));
         // An earlier letter stays at the front even while waiting for a
         // retry. Reads, answers and notices have their own lifetimes.
         let mut heads = HashMap::new();
@@ -780,11 +796,13 @@ fn expired(letter: &Letter, now: u64) -> bool {
     if news_in(letter).is_some_and(|news| news.iter().all(|line| session_news::too_old(line.ended, now))) {
         return true;
     }
-    now.saturating_sub(letter.at.unwrap_or(now)) > memory(letter.note.is_some())
+    let at = letter.at.unwrap_or(now);
+    if letter.work() { return now.abs_diff(at) > DAY; }
+    now.saturating_sub(at) > memory(letter.note.is_some())
 }
 
 fn memory(note: bool) -> u64 {
-    if note { NOTE_MEMORY } else { LETTER_MEMORY }
+    if note { NOTE_MEMORY } else { RECEIPT_MEMORY }
 }
 
 /// Peer mail capability: a letter longer than one mail comes whole, in `letterPart`s.
@@ -1170,7 +1188,7 @@ mod tests {
         assert_eq!(ids(&mut out, now + 5), [other.clone()]);
         let waiting = out.fronts(now + 5, true).unwrap();
         assert_eq!(waiting[0].id, first);
-        assert_eq!(waiting[0].newest, Some(now + 1));
+        assert_eq!(waiting[0].newest, Some(2));
         drop(out);
         let mut out = Outbox::open(home.path()).unwrap();
         assert_eq!(ids(&mut out, now + 6), [first, other.clone()]);

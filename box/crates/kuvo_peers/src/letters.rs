@@ -505,7 +505,7 @@ impl Letters {
             }
         }
         for (key, newest) in demanded {
-            self.ownership.start_for_letter(key, newest.min(now) as i64);
+            self.ownership.start_for_letter(key, newest);
         }
         Ok(())
     }
@@ -791,17 +791,20 @@ impl Letters {
         if note.is_none() {
             envelope.letter.note = None;
         }
+        // A delayed replay can be outside the delivery window even though
+        // its first copy was accepted in time.
+        let id = &envelope.id;
+        if let Some(receipt) = answers::receipt(&self.reader.run, id, &key)? {
+            self.receipts()?.accepted(id, note.is_some(), now).map_err(io::Error::other)?;
+            return Ok(Some(receipt));
+        }
+        if self.receipts()?.seen(id, now).map_err(io::Error::other)? {
+            return Ok(Some(delivered(envelope.id)));
+        }
         if let Some(receipt) = envelope.refusal(now) {
             return Ok(Some(receipt));
         }
         let IncomingLetter { id, letter } = envelope;
-        if let Some(receipt) = answers::receipt(&self.reader.run, &id, &key)? {
-            self.receipts()?.accepted(&id, note.is_some(), now).map_err(io::Error::other)?;
-            return Ok(Some(receipt));
-        }
-        if self.receipts()?.seen(&id, now).map_err(io::Error::other)? {
-            return Ok(Some(delivered(id)));
-        }
         if let Some(answered) = &letter.answers
             && letter.read.as_ref().is_some_and(|read| read.get("askTurn") == Some(&Value::Bool(true)))
         {

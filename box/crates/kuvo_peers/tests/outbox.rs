@@ -493,3 +493,43 @@ fn past_what_parts_carry_a_letter_is_cut_and_the_cut_said() {
     // (This computer's own conversations get it whole.)
     assert_eq!(outgoing.letter().unwrap().letter.text, text);
 }
+
+#[test]
+fn letters_in_one_millisecond_keep_publication_order_across_restart() {
+    let run = tempfile::tempdir().unwrap();
+    let first = id("ltr_zzfirst");
+    let second = id("ltr_aalater");
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    outbox.enqueue(&first, &letter(NOW, "First")).unwrap();
+    outbox.enqueue(&second, &letter(NOW, "Second")).unwrap();
+    drop(outbox);
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    let heads = outbox.due(NOW + 1, true).unwrap();
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0].id, first);
+    outbox.attempt(&first, &DESTINATION, NOW + 1).unwrap().unwrap();
+    outbox.settle(&DESTINATION, &receipt(&first), NOW + 1).unwrap();
+    assert_eq!(outbox.due(NOW + 2, true).unwrap()[0].id, second);
+}
+
+#[test]
+fn a_day_old_letter_leaves_one_notice_instead_of_demand() {
+    use kuvo_peers::outbox::FailureContext;
+    let run = tempfile::tempdir().unwrap();
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    let mut sent = letter(NOW, "Where are you?");
+    sent.from = Some("ses_sender".into());
+    outbox.enqueue(&id("ltr_expiring"), &sent).unwrap();
+    let last = NOW + 86_400_000;
+    assert_eq!(outbox.due(last, true).unwrap().len(), 1);
+    assert!(outbox.due(last + 1, true).unwrap().is_empty());
+    for now in [last + 1, last + 2] {
+        outbox.finish_failures(&[7; 32], now, |_, _| FailureContext {
+            conversation: "Chat".into(), computer: "Guest".into(), tool_waiting: false,
+        }).unwrap();
+    }
+    let pending = outbox.due(last + 2, true).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].letter.to, "ses_sender");
+    assert!(pending[0].letter.text.contains("24 hours"), "{}", pending[0].letter.text);
+}

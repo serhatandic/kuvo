@@ -363,6 +363,8 @@ pub const KEPT: &[Kept] = &[
     whole("run/notices/failures.json", 256, "500 lines"),
     each("run/notices/{bell-state,pushed}.json", 256, "A day"),
     each("run/notices/.*", 4, LOCK),
+    each("run/outbox/order", 1, "One counter for the life of this computer"),
+    each("run/outbox/order.lock", 1, LOCK),
     each("run/outbox/sending/*", 64 * MB, DELIVERED),
     each("run/outbox/**", 64 * MB, DELIVERED),
     each("run/owned-data/mutations/*.json", 256, "A year"),

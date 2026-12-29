@@ -1002,7 +1002,16 @@ another computer, including beta 105 and 106.
 ## Starts for queued work
 
 One `wake-delay-v1` copy in each sleeping computer’s `run/peers/<key>/copies.db`
-records the backoff step (at most seven), local request time and earliest next
-try in milliseconds. New work or later contact starts the sequence over.
+records the backoff step (at most seven), the highest queue number covered,
+last contact, local request time and earliest next try in milliseconds. A new
+publication or later contact starts the sequence over. An older record covers
+unnumbered work. A clock rollback moves the delay to the new clock once.
 Older releases ignore this copy. Removing the computer removes it. It contains
 no work and cannot request a start on its own.
+
+The unsigned decimal counter in `run/outbox/order` assigns one publication
+number to a remote draft or outgoing message. The kernel lock on
+`run/outbox/order.lock` spans publication. Gaps are safe. The optional
+`queueNumber` lives only in the draft or letter on this computer. Earlier
+readers ignore it. Older letters without numbers keep their timestamp order
+ahead of new letters. Neither a retry nor an edit assigns a new number.

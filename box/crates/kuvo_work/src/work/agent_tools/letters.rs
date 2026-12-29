@@ -525,18 +525,25 @@ impl Work {
         let folder = self.home.join("run/outbox/sending");
         kuvo_store::files::private_folder(&folder).map_err(LetterSaveError::Before)?;
         let mut letter = letter;
+        let path = folder.join(format!("{id}.json"));
+        let _publication = if letter.get("delivery").is_some() {
+            // A replay has its original position even if the clock changed.
+            let published = || -> std::io::Result<bool> {
+                Ok(path.try_exists()? || path.with_extension("done").try_exists()?
+                    || path.with_extension("failed").try_exists()?)
+            };
+            if published().map_err(LetterSaveError::Before)? { return Ok(id); }
+            let order = kuvo_store::send_order::begin(&self.home.join("run")).map_err(LetterSaveError::Before)?;
+            if published().map_err(LetterSaveError::Before)? { return Ok(id); }
+            letter["queueNumber"] = json!(order.number);
+            Some(order)
+        } else { None };
         letter["at"] = json!(kuvo_store::now_ms());
         let bytes = serde_json::to_vec(&letter).map_err(|error| LetterSaveError::Before(error.into()))?;
         // Recovery reuses the saved operation ID. A resident may already
         // have stamped the letter with its destination or settled it.
-        let path = folder.join(format!("{id}.json"));
         if letter.get("delivery").is_none() {
             kuvo_store::files::write_atomic(&path, &bytes).map_err(LetterSaveError::Uncertain)?;
-            return Ok(id);
-        }
-        if path.with_extension("done").try_exists().map_err(LetterSaveError::Before)?
-            || path.with_extension("failed").try_exists().map_err(LetterSaveError::Before)?
-        {
             return Ok(id);
         }
         match kuvo_store::files::write_new(&path, &bytes) {
