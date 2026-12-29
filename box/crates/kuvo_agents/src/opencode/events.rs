@@ -208,11 +208,7 @@ impl Projection {
                 }
                 Some("synthetic") => ended = None,
                 Some("idle") => {
-                    ended = Some(match row["outcome"].as_str() {
-                        Some("interrupted") => Ended::Interrupted,
-                        Some("failed") => Ended::Failed(error(&row["error"], "engine")),
-                        _ => Ended::Succeeded,
-                    });
+                    ended = Ended::read(row);
                 }
                 _ => {}
             }
@@ -369,12 +365,12 @@ impl Projection {
 }
 
 impl Ended {
-    /// From `session.execution.*`, where it's one.
-    pub fn of(kind: Kind, data: &Value) -> Option<Self> {
-        Some(match kind {
-            Kind::Succeeded => Self::Succeeded,
-            Kind::Interrupted => Self::Interrupted,
-            Kind::Failed => Self::Failed(error(&data["error"], "engine")),
+    /// Only a saved answer or idle row establishes a native result.
+    pub fn read(row: &Value) -> Option<Self> {
+        Some(match row["outcome"].as_str()? {
+            "failed" => Self::Failed(error(&row["error"], "engine")),
+            "interrupted" => Self::Interrupted,
+            "succeeded" => Self::Succeeded,
             _ => return None,
         })
     }
@@ -652,7 +648,7 @@ mod tests {
     #[test]
     fn provider_limits_reach_the_turn_even_when_the_status_alone_suggests_billing() {
         let failed = |error: Value| {
-            let ended = Ended::of(Kind::Failed, &json!({"error": error})).unwrap();
+            let ended = Ended::read(&json!({"outcome":"failed","error": error})).unwrap();
             let Outcome::Failed(error) = ended.outcome(None) else { panic!() };
             error.reason()
         };
@@ -691,7 +687,7 @@ mod tests {
         );
         assert_eq!(names(&turn.end(&Ended::Interrupted)), ["shell failed"]);
         let Outcome::Failed(error) =
-            Ended::of(Kind::of("session.execution.interrupted"), &json!({}))
+            Ended::read(&json!({"outcome":"interrupted"}))
                 .unwrap()
                 .outcome(turn.limit.take())
         else {
@@ -702,7 +698,7 @@ mod tests {
             Some(LimitScope::Model)
         );
         assert!(matches!(
-            Ended::of(Kind::of("session.execution.interrupted"), &json!({}))
+            Ended::read(&json!({"outcome":"interrupted"}))
                 .unwrap()
                 .outcome(None),
             Outcome::Interrupted

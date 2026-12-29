@@ -315,6 +315,12 @@ The optional holder field `cancelling` keeps discarded prompt IDs until their
 answers arrive or the process ends. A single null covers older prompts without
 an ID. Earlier residents ignore the field.
 
+`run/agents/opencode/turn-v1-<session>.journal` starts with one turn note, followed by
+newline-delimited JSON changes for each new message ID, child call or change of server.
+An incomplete final line is ignored. The journal lasts until the turn ends. Older residents
+read and write `turns.json` at handover. Its turns are taken into journals on the next start.
+If both versions carried the same native turn, the journal also takes any missing message IDs.
+
 When another writer holds a subagent's database, `agents/sessions/<id>/child-end-v1.json`
 keeps just the unsaved transcript rows through the idle row. The idle ID makes replay safe
 after a second crash. Once the rows are saved the file goes. A damaged file is moved to

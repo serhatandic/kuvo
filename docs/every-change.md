@@ -6,6 +6,8 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- A busy OpenCode subagent can work as long as it needs. An earlier reply finishing can no longer hide a later failure.
+- Kuvo checks that OpenCode has finished the latest message. If it can’t tell after three minutes, it says so and lets you send another message.
 - After a restart, a subagent can no longer stall a different conversation or send it a reply while its own conversation is being cancelled.
 - You can archive or delete a conversation even if Kuvo can’t recover a message edit after a restart.
 - If Kuvo can’t reopen a conversation after a restart, it tells you after three minutes. You can still archive or delete it.

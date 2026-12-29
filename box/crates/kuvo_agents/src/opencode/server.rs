@@ -800,14 +800,21 @@ impl Server {
     /// starting it.
     pub async fn running(&self) -> Option<Record> {
         let mut state = self.0.state.lock().await;
-        self.0.adopt(&mut state).await;
+        self.0.adopt(&mut state).await.ok()?;
         state.running.as_ref().map(|running| running.record.clone())
+    }
+
+    /// A fresh process can read the same messages, but cannot be running the old turn.
+    pub(super) async fn adopted(&self) -> io::Result<bool> {
+        let mut state = self.0.state.lock().await;
+        self.0.adopt(&mut state).await?;
+        Ok(state.running.as_ref().is_some_and(|running| matches!(running.process, Process::Adopted(_))))
     }
 
     /// Used while running, never started for it (the picker's live read).
     pub async fn use_running(&self) -> Option<Use> {
         let mut state = self.0.state.lock().await;
-        self.0.adopt(&mut state).await;
+        self.0.adopt(&mut state).await.ok()?;
         let record = state.running.as_ref()?.record.clone();
         state.users += 1;
         state.epoch += 1;
@@ -851,7 +858,7 @@ impl Server {
             state = self.0.state.lock() => state,
             () = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
         };
-        self.0.adopt(&mut state).await;
+        self.0.adopt(&mut state).await?;
         // Don't admit another turn to the private database after cutover
         // begins. Existing turns, asks and receipt recovery still use the
         // adopted server; wait outside the start gate until those settle.
@@ -870,7 +877,7 @@ impl Server {
                     self.0.state.lock().await
                 } => state,
             };
-            self.0.adopt(&mut state).await;
+            self.0.adopt(&mut state).await?;
         }
         if let (Some(agents), Some(running)) = (&wanted, &state.running)
             && (starts_again(&running.record.agents, agents, state.users)
@@ -966,7 +973,7 @@ impl Server {
         Fut: std::future::Future<Output = io::Result<T>>,
     {
         let mut state = self.0.state.lock().await;
-        self.0.adopt(&mut state).await;
+        self.0.adopt(&mut state).await?;
         if let Some(record) = state.running.as_ref().map(|running| running.record.clone()) {
             if record.version.split('.').count() != 3 || record.version.split('.').any(|part| part.parse::<u64>().is_err()) {
                 return Err(io::Error::other("The running OpenCode version cannot be read."));
@@ -1052,38 +1059,37 @@ impl Inner {
 
     /// The one a box before this one started, taken up where it still runs; its record gone where
     /// it doesn't.
-    async fn adopt(self: &Arc<Self>, state: &mut State) {
+    async fn adopt(self: &Arc<Self>, state: &mut State) -> io::Result<()> {
         if let Some(running) = &state.running {
             if !running.process.confirmed_dead() {
-                return;
+                return Ok(());
             }
             self.forget_exited(state);
         }
         if self.native_sign_ins.is_some() {
-            return;
+            return Ok(());
         }
+        // Only absence or a confirmed stale process permits a replacement.
+        // A failed read also leaves its per-conversation journals intact.
         let bytes = match fs::read(self.record_file()) {
             Ok(bytes) => bytes,
-            Err(error) => {
-                if error.kind() == io::ErrorKind::NotFound {
-                    super::told::forget(&self.folder);
-                }
-                return;
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                super::told::forget(&self.folder);
+                return Ok(());
             }
+            Err(error) => return Err(error),
         };
-        let Ok(record) = serde_json::from_slice::<Record>(&bytes) else {
-            let _ = fs::remove_file(self.record_file());
-            return;
-        };
+        let record: Record = serde_json::from_slice(&bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let legacy = record.native_executable.is_none();
         let name = if cfg!(windows) { "opencode.exe" } else { "opencode" };
         let expected = if let Some(path) = record.native_executable.as_ref() {
             let root = crate::program_updates::store::program_root(&self.root, "opencode");
-            if !path.starts_with(&root) { return; }
+            if !path.starts_with(&root) { return Err(io::ErrorKind::InvalidData.into()); }
             path.clone()
         } else {
             if !record.version.split('.').all(|part| part.parse::<u64>().is_ok()) {
-                return;
+                return Err(io::ErrorKind::InvalidData.into());
             }
             self.root.join("engine").join(&record.version).join(name)
         };
@@ -1123,8 +1129,9 @@ impl Inner {
                 let _ = fs::remove_file(self.record_file());
                 super::told::forget(&self.folder);
             }
-            _ => {}
+            _ => return Err(io::Error::new(io::ErrorKind::WouldBlock, "Could not verify the saved OpenCode process.")),
         }
+        Ok(())
     }
 
     fn has_private_install(&self) -> bool {
