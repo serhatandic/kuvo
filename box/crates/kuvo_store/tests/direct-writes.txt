@@ -47,7 +47,7 @@ kuvo_installed_app/src/removal.rs 1
 kuvo_installed_app/src/versions.rs 7
 kuvo_keeper/src/app/prepare.rs 9
 kuvo_keeper/src/bin/kuvo-app-stand-in.rs 1
-kuvo_keeper/src/lease.rs 4
+kuvo_keeper/src/lease.rs 9
 kuvo_keeper/src/own.rs 2
 kuvo_keeper/src/rescue.rs 3
 kuvo_keeper/src/shell_kept.rs 2
