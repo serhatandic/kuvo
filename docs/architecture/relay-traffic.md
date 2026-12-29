@@ -55,6 +55,11 @@ a plan while viewing Computers on all three computers after the quiet hour took
 The holder made two list reads. Waiting for deletion after export follows the
 ordinary five-minute session check.
 
+A lost reply to an explicit account session read costs at most one repeat.
+The test measured 243 bytes for the second request and 270 for its reply
+and caps the pair at 750 bytes. Both attempts use one holder lookup in total.
+An answered request, including a service refusal, adds no repeat.
+
 Quiet intervals last 66 seconds on both builds. The new debug session clock runs
 55 times faster, covering an hour. The original debug installer tried a full
 sweep every five seconds. These counts cover the observed intervals only.

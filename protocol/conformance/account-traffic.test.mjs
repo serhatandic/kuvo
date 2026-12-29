@@ -9,10 +9,12 @@ import { accountStandIn } from "./account-stand-in.mjs";
 import { boxBinary, readJSON, relayAddress, until } from "./adapter.mjs";
 import { bench, previousDebugBox } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
+import { readSetup } from "./setup-store.mjs";
 
 const desktop = { "x-kuvo-from": "mac" };
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN;
 const polling = process.env.KUVO_TEST_POLLING_ACCOUNT_BOX;
+const address = box => relayAddress(Buffer.from(readJSON(path.join(box.box.home, "run/link.json")).secret, "base64url"));
 
 async function setup(t, { pollingMember, extraMember = false, handover = false, speed = 55 } = {}) {
   const frames = [];
@@ -40,7 +42,7 @@ async function setup(t, { pollingMember, extraMember = false, handover = false, 
       const run = box.start();
       createInterface({ input: run.child.stderr }).on("line", line => {
         const match = line.match(/^relay-frame (account\w+|planHint) (\d+)/);
-        if (match) frames.push({ kind: match[1], bytes: Number(match[2]) });
+        if (match) frames.push({ name, kind: match[1], bytes: Number(match[2]) });
       });
       return run;
     };
@@ -78,7 +80,7 @@ async function setup(t, { pollingMember, extraMember = false, handover = false, 
   const all = [main, member, third];
   if (extraMember) all.push(await open("Office", main));
   const mark = () => { service.requests.length = frames.length = 0; };
-  const sent = kind => frames.filter(row => row.kind === kind).length;
+  const sent = (kind, name) => frames.filter(row => row.kind === kind && (!name || row.name === name)).length;
   const count = label => {
     const calls = route => service.requests.filter(request => request.route === route).length;
     const summary = {
@@ -111,8 +113,112 @@ async function setup(t, { pollingMember, extraMember = false, handover = false, 
       && sent("accountAnswer") >= all.length + 1, "initial prices");
     return "sub-" + id;
   };
-  return { service, main, member, third, all, mark, sent, count, buy, leases, relay };
+  return { service, main, member, third, all, mark, sent, count, buy, leases, relay, frames };
 }
+
+test("a sign-in announcement crossing the session read does not disqualify its sender", async t => {
+  const { main, member, relay, mark, sent } = await setup(t, {speed:1});
+  const dir = path.join(member.box.home, "run/account");
+  const saved = path.join(dir, readdirSync(dir).find(name => name.endsWith(".rentals.json")));
+  await main.call("DELETE", "sessions/session-1", undefined, 204);
+  await until(() => readJSON(saved).signed_in === false, "the member received the sign-out");
+
+  // Let the member ask while the holder's first signed-in announcement is
+  // still in transit. Deliver the announcement before delivering that request.
+  const hints = [], requests = [];
+  const announce = relay.intercept(address(main), address(member), packet => hints.push(packet) > 0);
+  const { challengeId } = await main.call("POST", "signin/start", { email:"test@example.invalid" }, 202);
+  await main.call("POST", "signin/verify", { challengeId, code:"ABCD1234" });
+  await until(() => readJSON(saved).signed_in === false && hints.length, "held the announcement");
+  mark();
+  const ask = relay.intercept(address(member), address(main), packet => requests.push(packet) > 0);
+  const pending = member.ask("GET", "kuvo/account/me", undefined, desktop);
+  await until(() => sent("accountCall", "Laptop") && requests.length, "the member asked for its session");
+  ask();
+  announce();
+  for (const packet of hints) relay.replay(packet);
+  await until(() => readJSON(saved).signed_in, "received the same holder's new digest and rows");
+  for (const packet of requests) relay.replay(packet);
+  const response = await pending;
+  assert.equal(response.status, 200, response.text);
+  assert.equal(response.json.sessionId, "session-1");
+});
+
+test("the recovered holder can become main during a session read", async t => {
+  const { main, member, third, relay, mark, sent } = await setup(t, { handover:true, speed:1 });
+  const { challengeId } = await member.call("POST","signin/start",{email:"test@example.invalid"},202);
+  const { sessionId } = await member.call("POST","signin/verify",{challengeId,code:"ABCD1234"});
+  const { epoch } = (await main.ask("GET","kuvo/setup")).json;
+  await until(() => readSetup(path.join(member.box.home,"run/link.json")).leadership?.[epoch], "member may take over");
+  assert.equal((await third.call("GET","me")).sessionId, sessionId);
+  // Only the request from Desk to Laptop is held. Main can complete the
+  // handover to Laptop while Desk waits for the same holder's answer.
+  mark();
+  const mail = [];
+  const resume = relay.intercept(address(third), address(member), packet => mail.push(packet) > 0);
+  const reading = third.ask("GET","kuvo/account/me",undefined,desktop);
+  await until(() => sent("accountCall","Desk") && mail.length, "held the session read");
+  const moved = await main.ask("POST","kuvo/setup/handover",{primary:member.key,epoch},desktop,30000);
+  assert.equal(moved.status,202,moved.text);
+  await until(async () => (await third.ask("GET","kuvo/setup")).json.primary?.key === member.key, "reader knows new main");
+  resume();
+  for (const packet of mail) relay.replay(packet);
+  const response = await reading;
+  assert.equal(response.json.sessionId,sessionId,response.text);
+});
+
+test("a missed account reply gets one repeat and a connected holder never offers recovery", async t => {
+  const { main, member, relay, mark, count, sent, frames, service } = await setup(t, {speed:1});
+  const read = () => member.ask("GET", "kuvo/account/me", undefined, desktop);
+  mark();
+  let lost = 0;
+  const resume = relay.intercept(address(main), address(member), () => ++lost > 0);
+  const pending = read();
+  await until(() => lost && sent("accountAnswer", "Main"), "the first answer was lost");
+  resume();
+  const response = await pending;
+  assert.equal(response.status, 200, response.text);
+  assert.equal(response.json.sessionId, "session-1");
+  await until(() => sent("accountAnswer", "Main") === 2 && sent("accountCall", "Laptop") === 2, "both exchanges were counted");
+  const repeat = ["accountCall", "accountAnswer"].map(kind => frames.filter(frame => frame.kind === kind)[1].bytes);
+  t.diagnostic("repeat bytes " + repeat.join(" + "));
+  assert.ok(repeat[0] + repeat[1] < 750);
+  const retry = count("one lost answer");
+  assert.equal(retry.asks, 2);
+  assert.equal(retry.hints, 1);
+  assert.ok(retry.bytes < 1500);
+
+  mark();
+  const release = relay.pause(address(main), address(member));
+  const missed = await read();
+  release();
+  assert.equal(missed.status, 503);
+  assert.equal(missed.json.reason, "account_unavailable", missed.text);
+  assert.equal(missed.json.action, undefined);
+  assert.equal(count("two lost answers").asks, 2);
+
+  // A real refusal from the connected computer is already an answer.
+  mark();
+  service.omit("email", true);
+  const refused = await read();
+  assert.equal(refused.status, 503);
+  assert.equal(refused.json.reason, "account_unavailable", refused.text);
+  assert.equal(service.requests.filter(r => r.route === "GET /v1/me").length, 1);
+});
+
+test("reconnecting to the relay cannot turn a saved absence into a sign-in offer", async t => {
+  const { main, member, relay } = await setup(t, {speed:1});
+  const restore = relay.disconnect(address(main));
+  const away = path.join(member.box.home, "run/peer-reach.json");
+  await until(() => existsSync(away) && readJSON(away)[main.key], "the relay reported the holder away");
+  const resume = relay.pause(address(main), address(member));
+  restore();
+  await until(() => relay.has(address(main)), "holder reconnected");
+  const pending = await member.ask("GET", "kuvo/account/me", undefined, desktop);
+  resume();
+  assert.notEqual(pending.json.reason, "holder_away", pending.text);
+  assert.equal(pending.json.action, undefined);
+});
 
 test("a sleeping sandbox and three quiet computers ask nothing about plans for an hour", { timeout: 140000 }, async t => {
   const { service, member, all, mark, count, buy } = await setup(t);
@@ -431,7 +537,6 @@ test("retired holders cannot answer from old sessions or deliver late plans", {t
   };
   await signIn(main);
   await until(async () => (await third.sandbox())?.state === "ready", "fresh session reached the reader");
-  const address = box => relayAddress(Buffer.from(readJSON(path.join(box.box.home, "run/link.json")).secret, "base64url"));
   const held = [];
   mark();
   const release = relay.intercept(address(main), address(third), packet => held.push(packet) > 0);
@@ -450,7 +555,6 @@ test("a late signed-out answer cannot erase the replacement holder's rows", asyn
   const { challengeId } = await member.call("POST", "signin/start", {email:"test@example.invalid"}, 202);
   // Desk asks the original holder. Deliver that request only after recovery
   // has retired its credential and Desk has received the new holder's rows.
-  const address = box => relayAddress(Buffer.from(readJSON(path.join(box.box.home, "run/link.json")).secret, "base64url"));
   const held = [];
   mark();
   const release = relay.intercept(address(third), address(main), packet => held.push(packet) > 0);

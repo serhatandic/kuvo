@@ -224,8 +224,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal((await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "WRONG123" }, 400)).attemptsLeft, 2);
   await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "ABCD1234" });
   assert.equal((await call(ask, "GET", "me")).account.email, "test@example.invalid");
-  // (Asked through A, which a busy computer may miss once.)
-  await until(async () => (await other("GET", "kuvo/account/me", undefined, { "x-kuvo-from": "mac" })).json?.account?.email === "test@example.invalid", "B doesn't show the account A holds.", 20000, 200);
+  assert.equal((await call(other, "GET", "me")).account.email, "test@example.invalid");
   // Account sign-in survives a resident restart; the setup member has no separate service session.
   await resident.stop();
   ask = a.connect(await a.start().ready());
@@ -538,11 +537,12 @@ describe("account holder recovery", () => {
   useService({}, false, false);
   const app = { "x-kuvo-from": "mac" };
   const config = () => ({ KUVO_TEST_ACCOUNT_URL: serviceBase() });
-  const sessions = computer => {
+  const sessionFiles = computer => {
     const dir = path.join(computer.home, "run", "account");
     return fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => /^[\w-]{43}\.json$/.test(name))
-      .map(name => JSON.parse(fs.readFileSync(path.join(dir, name)))) : [];
+      .map(name => path.join(dir, name)) : [];
   };
+  const session = computer => JSON.parse(fs.readFileSync(sessionFiles(computer)[0]));
 
   for (const takeover of [false, true]) test(`an away holder follows its replacement on return (takeover: ${takeover})`, { timeout: 90000 }, async t => {
     const { computer, leases } = await bench(t, { handover: true });
@@ -571,7 +571,7 @@ describe("account holder recovery", () => {
     const me = client => client("GET", "kuvo/account/me", undefined, app);
     const original = await signIn(mac);
     assert.equal((await me(laptop)).json.sessionId, original.sessionId);
-    const [old] = sessions(a);
+    const old = session(a);
     await first.stop();
     if (takeover) {
       const key = (await laptop("GET", "kuvo/setup")).json.you.key;
@@ -591,9 +591,9 @@ describe("account holder recovery", () => {
       fs.writeFileSync(marker, "{}");
       assert.equal((await laptop("POST", "kuvo/account/signin/verify", body, app)).status, 503);
       fs.unlinkSync(marker);
-      assert.deepEqual(sessions(b), []);
+      assert.deepEqual(sessionFiles(b), []);
       assert.equal((await laptop("POST", "kuvo/account/signin/verify", { ...body, code: "00000000" }, app)).status, 400);
-      assert.deepEqual(sessions(b), []);
+      assert.deepEqual(sessionFiles(b), []);
       assert.equal((await serviceCall("GET", "/v1/me", { token: old.token })).json.sessionId, old.sessionId);
     });
     assert.equal(replacement.account.id, original.account.id);
@@ -601,9 +601,11 @@ describe("account holder recovery", () => {
     assert.equal((await serviceCall("POST", "/v1/licence/checkout", { token: old.token, body: { billing: "monthly" } })).status, 401);
     assert.equal((await laptop("GET", "kuvo/account/licence", undefined, app)).status, 200);
     const back = a.connect(await a.start().ready());
-    await until(async () => await ready(back) && sessions(a).length === 0, "returned holder discarded the retired session");
-    assert.equal((await me(back)).json.sessionId, replacement.sessionId);
-    assert.equal(sessions(b)[0].sessionId, replacement.sessionId);
+    // The resident can unlink the retired session between listing it and opening it.
+    await until(async () => await ready(back) && sessionFiles(a).length === 0, "returned holder discarded the retired session");
+    const current = await me(back);
+    assert.equal(current.json.sessionId, replacement.sessionId, current.text);
+    assert.equal(session(b).sessionId, replacement.sessionId);
   });
 });
 
