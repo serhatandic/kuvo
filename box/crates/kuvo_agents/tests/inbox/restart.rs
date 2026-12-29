@@ -429,7 +429,8 @@ async fn a_damaged_edit_does_not_block_delete_or_archive_after_recovery_expires(
     let archive = case.create("ses_broken_archive");
     let journal = |id: &str| case.root.join("agents/sessions").join(id).join("edit-resend-v1.json");
     let keep = journal(&archive);
-    for id in [&delete, &archive] { std::fs::write(journal(id), b"{").unwrap(); }
+    let idle = case.create("ses_broken_idle");
+    for id in [&delete, &archive, &idle] { std::fs::write(journal(id), b"{").unwrap(); }
     case.restart().await;
     assert!(case.runs.active_turns().await.unwrap().is_empty());
     tokio::time::pause();
@@ -445,4 +446,7 @@ async fn a_damaged_edit_does_not_block_delete_or_archive_after_recovery_expires(
     assert!(matches!(deleted, Ok(true)) && matches!(archived, Ok(Some(_))),
         "delete={deleted:?}, archive={archived:?}");
     assert_eq!(std::fs::read(keep).unwrap(), b"{");
+    let gone = case.runs.delete_idle(idle.clone(), Some(1), Default::default(), Default::default(),
+        Box::new(|_| {})).await.unwrap().unwrap();
+    assert!(gone.contains(&idle));
 }

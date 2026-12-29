@@ -116,7 +116,7 @@ enum Command {
     },
     Retire {
         session: String,
-        reply: Reply<Option<Live>>,
+        reply: Reply<(Option<Live>, bool)>,
     },
     /// `Retire`, for `session` and its side chats `sides` together, only if nothing of theirs
     /// goes on or waits, `sides` are all it has, and each was last changed when it says
@@ -127,7 +127,7 @@ enum Command {
         sides: BTreeMap<String, Option<u64>>,
         held: BTreeSet<String>,
         decided: Decided,
-        reply: Reply<bool>,
+        reply: Reply<Option<BTreeSet<String>>>,
     },
     Release {
         session: String,
@@ -1795,13 +1795,11 @@ impl SessionRuns {
                 reply,
             })
             .await?;
-        if !retired {
-            return Ok(None);
-        }
+        let Some(failed) = retired else { return Ok(None) };
         let mut gone = BTreeSet::new();
         // (Its side chats first: stopped partway, it's still there to delete again.)
         for side in sides.into_keys() {
-            match Box::pin(self.take_out(side.clone(), true, None)).await {
+            match Box::pin(self.take_out(side.clone(), true, None, failed.contains(&side))).await {
                 Ok(true) => {
                     gone.insert(side);
                 }
@@ -1809,7 +1807,7 @@ impl SessionRuns {
                 Err(error) => eprintln!("Kuvo could not delete side chat {side} with its conversation: {error}"),
             }
         }
-        if Box::pin(self.take_out(session.clone(), true, None)).await? {
+        if Box::pin(self.take_out(session.clone(), true, None, failed.contains(&session))).await? {
             gone.insert(session);
         }
         Ok(Some(gone))
@@ -1828,17 +1826,17 @@ impl SessionRuns {
             };
             let _ = tokio::time::timeout(self.stop_grace, stopped).await;
         }
-        let live = self
+        let (live, recovering) = self
             .call(|reply| Command::Retire {
                 session: session.clone(),
                 reply,
             })
             .await?;
-        self.take_out(session, native, live).await
+        self.take_out(session, native, live, recovering).await
     }
 
     /// A retired conversation's turn stopped, and it and its subagents' conversations removed.
-    async fn take_out(&self, session: String, native: bool, live: Option<Live>) -> io::Result<bool> {
+    async fn take_out(&self, session: String, native: bool, live: Option<Live>, recovering: bool) -> io::Result<bool> {
         let deleted = async {
             if let Some(live) = live {
                 // One that doesn't stop is given up on: what it says after
@@ -1874,7 +1872,7 @@ impl SessionRuns {
                 }
             }
             if native {
-                self.store.delete_with_native(&session,
+                self.store.delete_retired(&session, recovering,
                     crate::opencode::delete_native(&self.store, &self.agents, &session)).await
             } else {
                 self.store.retire_moved(&session).await
@@ -2335,9 +2333,9 @@ impl Service {
         updated: Option<u64>,
         sides: &BTreeMap<String, Option<u64>>,
         held: &BTreeSet<String>,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Option<BTreeSet<String>>> {
         if state.closing {
-            return Ok(false);
+            return Ok(None);
         }
         let headers = self.store.headers().await?;
         let beside = headers
@@ -2346,25 +2344,27 @@ impl Service {
             .map(|header| header.id())
             .collect::<BTreeSet<_>>();
         if beside != sides.keys().map(String::as_str).collect::<BTreeSet<_>>() {
-            return Ok(false);
+            return Ok(None);
         }
         let all = || std::iter::once((session, updated)).chain(sides.iter().map(|(id, updated)| (id.as_str(), *updated)));
         for (id, updated) in all() {
             // (Each read by itself: as it's on disk now.)
             let Some(header) = self.store.read(id).await? else {
-                return Ok(false);
+                return Ok(None);
             };
             let now = header.shared_fields().get("time").and_then(|time| time["updated"].as_u64());
             if now != updated || held.contains(id) || self.at_work(state, id).await? {
-                return Ok(false);
+                return Ok(None);
             }
         }
+        let mut failed = BTreeSet::new();
         for (id, _) in all() {
+            if state.conversation(id).recovery_failed { failed.insert(id.to_owned()); }
             state.disarm_idle(id);
             self.asks.forget_allowances(id);
             state.conversation(id).retired = true;
         }
-        Ok(true)
+        Ok(Some(failed))
     }
 
     /// Whether anything of `session` goes on, or waits to: its turn (one starting, or an earlier
@@ -2386,8 +2386,9 @@ impl Service {
             })
             || !self.store.background().children_of(session).is_empty()
             || self.asks.pending().borrow().keys().any(|key| key.session == session)
-            || self.store.open_turn(session).await?.is_some()
-            || self.store.line(session).await?.is_some_and(|line| !line.is_empty()))
+            || (!conversation.is_some_and(|c| c.recovery_failed)
+                && (self.store.open_turn(session).await?.is_some()
+                    || self.store.line(session).await?.is_some_and(|line| !line.is_empty()))))
     }
 
     /// Why nothing may rewrite `session` or its place now, where a message in it waits for the
@@ -2661,17 +2662,19 @@ impl Service {
                         .push(Command::Retire { session, reply });
                     return;
                 }
+                let c = state.conversation(&session);
+                let recovering = c.recovery_wait.is_some() || c.recovery_failed;
                 self.release_recovery(state, &session);
                 state.disarm_idle(&session);
                 self.asks.forget_allowances(&session);
                 let conversation = state.conversation(&session);
                 conversation.retired = true;
                 conversation.waiting = None;
-                let _ = reply.send(Ok(conversation.doing.live().cloned()));
+                let _ = reply.send(Ok((conversation.doing.live().cloned(), recovering)));
             }
             Command::RetireIdle { session, updated, sides, held, decided, reply } => {
                 let retired = self.retire_idle(state, &session, updated, &sides, &held).await;
-                decided(matches!(retired, Ok(true)));
+                decided(matches!(retired, Ok(Some(_))));
                 let _ = reply.send(retired);
             }
             Command::Release { session } => {

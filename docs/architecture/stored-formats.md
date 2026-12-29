@@ -311,6 +311,9 @@ A list's number is the relay's term of its main (`relayTerm` in the leadership; 
 An ACP holder's turn can list its native child session IDs in `state.children`.
 The list ends with the turn. Earlier holders ignore it. When the list is missing,
 the resident can read those IDs from the open turn's subagent tool calls.
+The optional holder field `cancelling` keeps discarded prompt IDs until their
+answers arrive or the process ends. A single null covers older prompts without
+an ID. Earlier residents ignore the field.
 
 When another writer holds a subagent's database, `agents/sessions/<id>/child-end-v1.json`
 keeps just the unsaved transcript rows through the idle row. The idle ID makes replay safe

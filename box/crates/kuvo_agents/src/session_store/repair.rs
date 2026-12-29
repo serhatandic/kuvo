@@ -186,13 +186,6 @@ impl SessionStore {
         self.tail(id, Find::Start(Some(turn.to_owned()))).await.map(Tail::open)
     }
 
-    /// During startup two versions may have left different turns for the
-    /// same conversation. Consult the transcript before migrating either.
-    pub(crate) fn still_open(&self, id: &str, turn: &str) -> io::Result<bool> {
-        let folder = self.folder(id).ok_or(ErrorKind::InvalidInput)?;
-        Ok(matches!(tail(&folder, Find::Start(Some(turn.to_owned())))?, Tail::Open(_)))
-    }
-
     async fn tail(&self, id: &str, find: Find) -> io::Result<Tail> {
         let Some(folder) = self.folder(id) else { return Ok(Tail::Empty) };
         let id = id.to_owned();

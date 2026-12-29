@@ -561,7 +561,10 @@ impl Service {
                         return Ok(None);
                     }
                     let saved = self.store.update(&session, patch).await?;
-                    if recovering && saved.is_some() { self.release_recovery(state, &session); }
+                    if recovering && saved.is_some() {
+                        self.release_recovery(state, &session);
+                        state.conversation(&session).recovery_failed = true;
+                    }
                     Ok(saved)
                 }.await;
                 let _ = reply.send(answer);

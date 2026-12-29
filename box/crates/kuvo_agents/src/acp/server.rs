@@ -85,6 +85,10 @@ pub(super) struct Process {
     /// Its holder's record of turns under way by ACP session, and of each session open in it.
     turns: Plain<Map<String, Value>>,
     notes: Mutex<()>,
+    routes_dirty: AtomicBool,
+    // session/cancel is one-way. Only the prompt's answer proves the
+    // cancelled parent can no longer start another child.
+    cancelling: Plain<Vec<Value>>,
     sessions: Plain<Map<String, Value>>,
     /// Sessions being opened in it: updates for one not yet known wait for it.
     opening: Plain<Staging>,
@@ -159,23 +163,47 @@ impl Process {
         note
     }
 
-    async fn save_children(&self, native: &str) {
-        let _notes = self.notes.lock().await;
-        let Some(note) = self.turn_note(native) else { return };
-        let turns = change(&self.turns, native, Some(self.with_children(native, note)));
-        self.rpc.note(Metadata::from_iter([("turns".into(), Value::Object(turns))])).await;
+    // Dispatch must keep draining RPC even while another prompt owns notes
+    // and waits for its ID. Coalesce route changes behind that same writer.
+    fn save_routes(self: &Arc<Self>) {
+        if self.routes_dirty.swap(true, Ordering::AcqRel) { return; }
+        let process = self.clone();
+        tokio::spawn(async move {
+            let _writer = process.notes.lock().await;
+            process.routes_dirty.store(false, Ordering::Release);
+            let turns = {
+                let mut turns = lock(&process.turns);
+                for (native, note) in turns.iter_mut() {
+                    *note = process.with_children(native, note.take());
+                }
+                turns.clone()
+            };
+            process.record(turns).await;
+        });
+    }
+
+    async fn record(&self, turns: Map<String, Value>) {
+        let pending = lock(&self.cancelling).clone();
+        self.rpc.note(Metadata::from_iter([
+            ("turns".into(), Value::Object(turns)),
+            ("cancelling".into(), Value::Array(pending)),
+        ])).await;
+    }
+
+    fn cancelled(self: &Arc<Self>, id: &Value) -> bool {
+        let mut pending = lock(&self.cancelling);
+        let Some(at) = pending.iter().position(|request| request == id && !id.is_null()) else { return false };
+        pending.swap_remove(at);
+        drop(pending);
+        self.save_routes();
+        true
     }
 
     /// Keeps `session`'s turn (none: it ended) in its holder's record, for a resident taking it up.
     pub async fn note_turn(&self, session: &str, note: Option<Value>) {
         let _notes = self.notes.lock().await;
         let turns = change(&self.turns, session, note.map(|n| self.with_children(session, n)));
-        self.rpc
-            .note(Metadata::from_iter([(
-                "turns".into(),
-                Value::Object(turns),
-            )]))
-            .await;
+        self.record(turns).await;
     }
 
     /// The holder must know which answer ends the turn from the first
@@ -711,6 +739,8 @@ impl Shared {
                 }
             })
         };
+        let cancelling = controller.welcome.meta.get("cancelling")
+            .and_then(Value::as_array).cloned().unwrap_or_default();
         let holder_id = controller.holder_id.clone();
         let (rpc, mut incoming, start) = Rpc::before_reading(
             controller,
@@ -746,6 +776,8 @@ impl Shared {
             stopping,
             turns: Plain::new(turns),
             notes: Mutex::new(()),
+            routes_dirty: AtomicBool::new(false),
+            cancelling: Plain::new(cancelling),
             sessions: Plain::new(sessions),
             opening: Plain::default(),
             children: Plain::new(children),
@@ -803,6 +835,13 @@ impl Shared {
             lock(&process.children).insert(native.into(), None);
             process.close_children(native);
             let dropped = self.mail.take(process.id, session);
+            if let Some(note) = process.turn_note(native)
+                && !dropped.iter().any(|e| matches!(e, Event::Answer { id, .. } if id == &note["request"])) {
+                let request = note["request"].clone();
+                // An older record with no ID stays ambiguous for this process.
+                let mut pending = lock(&process.cancelling);
+                if !pending.contains(&request) { pending.push(request); }
+            }
             self.close_unclaimed(process);
             dropped
         };
@@ -848,7 +887,7 @@ impl Shared {
         let routes = self.routes();
         let Some(native) = native else {
             let turns = lock(&process.turns);
-            if self.mail.pending(process.id) && turns.len() != 1 { return (Some(event), None); }
+            if !lock(&process.cancelling).is_empty() || self.mail.pending(process.id) && turns.len() != 1 { return (Some(event), None); }
             let only = (turns.len() == 1).then(|| turns.keys().next().unwrap().clone());
             drop(turns);
             return (self.send(process, &routes, only.as_deref(), event), None);
@@ -891,7 +930,7 @@ impl Shared {
             let mut parents: std::collections::HashSet<_> = lock(&process.turns).keys().cloned().collect();
             parents.extend(routes.values().filter(here).filter(|r| r.busy.load(Ordering::Acquire))
                 .filter_map(|r| r.native.clone()));
-            if parents.len() == 1 { parents.into_iter().next() } else { None }
+            if parents.len() == 1 && lock(&process.cancelling).is_empty() { parents.into_iter().next() } else { None }
         } else { None };
         let Some(parent) = selected else {
             if self.mail.pending(process.id) && waiting.events.len() < STAGED {
@@ -921,7 +960,7 @@ impl Shared {
                 let update = SessionUpdate::read(&params);
                 let event = Event::Update { process: process.id, update, sequence };
                 let (_, parent) = self.route_event(process, native, &params, event);
-                if let Some(parent) = parent { process.save_children(&parent).await; }
+                if parent.is_some() { process.save_routes(); }
             }
             Incoming::Notification { .. } => {}
             Incoming::Request {
@@ -932,13 +971,13 @@ impl Shared {
             } => {
                 let event = Event::Request { process: process.clone(), id, method, params: params.clone(), sequence };
                 let (missed, parent) = self.route_event(process, native, &params, event);
-                if let Some(parent) = parent { process.save_children(&parent).await; }
-                if let Some(event) = missed { Self::decline(event).await; }
+                if parent.is_some() { process.save_routes(); }
+                if let Some(event) = missed { tokio::spawn(Self::decline(event)); }
             }
             Incoming::Answer { id, answer, .. } => {
-                for route in self
-                    .routes()
-                    .values()
+                let routes = self.routes();
+                if process.cancelled(&Value::from(id)) { return; }
+                for route in routes.values()
                     .filter(|route| route.process == Some(process.id))
                 {
                     let _ = route.events.send(Event::Answer {
@@ -949,8 +988,9 @@ impl Shared {
                 }
             }
             Incoming::Stray { id, answer } => {
-                if native.is_some() {
-                    self.send(process, &self.routes(), native, Event::Answer { process: process.id, id, answer });
+                let routes = self.routes();
+                if !process.cancelled(&id) && native.is_some() {
+                    self.send(process, &routes, native, Event::Answer { process: process.id, id, answer });
                 }
             }
             Incoming::Exited { code, signal } => {
@@ -1236,6 +1276,10 @@ async fn acp_recovery_orders() {
         if order == [Ask, Answer, Child, Finish, Exit, Attach] {
             assert!(matches!(a.try_recv(), Ok(Event::Update { update, .. }) if update.session.as_deref()==Some("identified")));
             assert!(matches!(a.try_recv(), Ok(Event::Request { id, .. }) if id==12));
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while process.routes_dirty.load(Ordering::Acquire) { tokio::task::yield_now().await; }
+            }).await.expect("the child route was never saved");
+            let _saved = process.notes.lock().await;
             let saved = process.turn_note("a").unwrap();
             assert!(saved["state"]["children"].as_array().unwrap().contains(&json!("identified")));
         }
@@ -1334,6 +1378,13 @@ async fn child_during_prompt(discard: bool) {
     agent.say(r#"{"id":17,"method":"session/request_permission","params":{"sessionId":"b"}}"#).await;
     assert!(matches!(tokio::time::timeout(Duration::from_secs(3), b.recv()).await,
         Ok(Some(Event::Request { id, .. })) if id == 17), "an unacknowledged cancellation sent A's child to B");
+    if discard {
+        agent.say(r#"{"id":19,"result":{"stopReason":"cancelled"}}"#).await;
+        child["params"]["sessionId"] = json!("new-child");
+        agent.say(&child.to_string()).await;
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(3), b.recv()).await,
+            Ok(Some(Event::Update { update, .. })) if update.session.as_deref() == Some("new-child")));
+    }
     agent.finish().await;
 }
 
