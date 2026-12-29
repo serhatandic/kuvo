@@ -724,14 +724,15 @@ for (const take of [false, true]) test(`the app moves a bot ${take ? "with" : "w
 
 for (const old of ["source", "destination"]) test(`an older ${old} refuses before an agent moves a project`, { timeout: 90000 }, async t => {
   const id = "ses_older";
-  const pair = await computers(t, { seed({ studio, lab }) {
-    lab.env.KUVO_TEST_NO_TOOL_MOVES = "1";
+  const pair = await computers(t, { labBinary: beta106 && boxBinary(beta106), seed({ studio, lab }) {
+    if (!beta106) lab.env.KUVO_TEST_NO_TOOL_MOVES = "1";
     movable(old === "source" ? lab : studio, id, "project");
   } });
   let reply;
   await until(async () => {
     reply = await pair.tool("move_session", { session: id, computer: old === "source" ? "Studio" : "Lab" });
-    return reply.isError && /Lab needs a newer version of Kuvo/.test(reply.text);
+    assert.equal(reply.isError, true, reply.text);
+    return /Lab needs a newer version of Kuvo/.test(reply.text);
   }, () => JSON.stringify(reply) + pair.logs(), 30000);
   assert.deepEqual(await pair.cards("ses_full"), []);
   for (const box of [pair.studio, pair.lab]) assert.equal(moveAt(box, row => row.thing === id), undefined);
@@ -866,6 +867,51 @@ test("a bot saved after packing stays intact across a break before acknowledgeme
   await until(() => !moveAt(lab, row => row.id === move.id) && !kept(lab, id), logs, 30000);
   assert.ok(kept(studio, id));
   assert.equal(fs.readFileSync(page, "utf8"), "Book the flight.");
+});
+
+for (const kind of ["chat", "bot"]) test(`ordinary ${kind} moves to an older computer and back without moves.tools`, { timeout: 180000 }, async t => {
+  const id = "ses_mixed";
+  const labBinary = beta106 && boxBinary(beta106);
+  const pair = await computers(t, { labBinary, seed({ studio, lab }) {
+    if (!labBinary) lab.env.KUVO_TEST_NO_TOOL_MOVES = "1";
+    movable(studio, id, kind);
+  } });
+  const { studio, lab, member, logs } = pair;
+  assert.ok(!announcedAgents(studio.home)[member.key].features.includes("moves.tools"));
+  for (const [computer, source, destination] of [["Lab", studio, lab], ["Studio", lab, studio]]) {
+    const args = { session: id, computer };
+    const unsupported = await pair.tool("move_session", { ...args, then: "Carry on" });
+    assert.ok(unsupported.isError && /Lab needs a newer version/.test(unsupported.text), unsupported.text);
+    const offer = await pair.tool("move_session", args, "ses_asks");
+    assert.equal(offer.isError, false, offer.text);
+    const yes = await pair.answer("ses_asks", await pair.card("ses_asks"), "once");
+    assert.equal(yes.status, 200, yes.text);
+    await until(() => !kept(source, id) && kept(destination, id), logs, 60000);
+  }
+  assert.equal(studio.agents.inputs().filter(text => text.includes("Carry on")).length, 0);
+});
+
+test("an older computer gives the actual refusal for a bot tied to a project", { timeout: 90000 }, async t => {
+  const id = "ses_tied";
+  const pair = await computers(t, { labBinary: beta106 && boxBinary(beta106), seed({ lab }) {
+    if (!beta106) lab.env.KUVO_TEST_NO_TOOL_MOVES = "1";
+    const folder = path.dirname(movable(lab, id, "bot"));
+    const project = path.join(lab.env.HOME, "site");
+    fs.mkdirSync(project);
+    const file = path.join(folder, "bot.json");
+    write(file, JSON.stringify({ ...readJSON(file), project }));
+    write(path.join(folder, "directory"), project);
+    const header = path.join(lab.home, "agents/sessions", id, "session.json");
+    write(header, JSON.stringify({ ...readJSON(header), location: { directory: project } }));
+  } });
+  let reply;
+  await until(async () => {
+    reply = await pair.tool("move_session", { session: id, computer: "Studio" });
+    assert.equal(reply.isError, true, reply.text);
+    return /Only a bot|newer version/.test(reply.text);
+  }, () => JSON.stringify(reply) + pair.logs(), 30000);
+  assert.match(reply.text, /Only a bot with a folder of its own can move/);
+  assert.deepEqual(await pair.cards("ses_full"), []);
 });
 
 test("made-up move quotes and a web page cannot supply a person's request", { timeout: 150000 }, async t => {

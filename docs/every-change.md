@@ -11,7 +11,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A move requested in chat keeps waiting messages behind the current job, even if the computer restarts while copying project files.
 - If you save a file in a bot’s folder while it’s being copied, Kuvo checks the folder before switching computers. Later edits to the original are kept in the trash when the bot moves back.
 - Previewing a chat or bot move leaves its sandbox asleep.
-
+- You can still move chats and bots between computers while an older version of Kuvo updates.
 - You can choose whether to take a bot’s sessions along before its sandbox wakes. During the move, Kuvo shows which session is moving, for example “Website header”, 2 of 3.
 - When you ask a bot to move, you can take the sessions it started on that computer too. Kuvo names any that have to stay and moves the bot last.
 - Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.

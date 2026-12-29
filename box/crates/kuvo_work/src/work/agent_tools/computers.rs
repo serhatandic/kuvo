@@ -11,7 +11,7 @@ use std::{sync::Arc, time::Duration};
 use http::{Method, StatusCode};
 use http_body_util::BodyExt as _;
 use kuvo_store::bot_turns::ON_A_CARD;
-use kuvo_peers::{calls::COMPUTERS_FEATURE, directory::{AgentKind, Member}, lists::Kind as SessionKind, moves::{NEXT_BYTES, TOOL_MOVES, TURN_RUNS}};
+use kuvo_peers::{calls::COMPUTERS_FEATURE, directory::{AgentKind, Member}, lists::Kind as SessionKind, moves::{NEXT_BYTES, PROJECTS, TOOL_MOVES, TURN_RUNS}};
 use kuvo_protocol::display_words::age;
 use kuvo_server::{Caller as Requester, DispatchRequest, Dispatcher, LocalOrigin, Refusal, Transport, WeakDispatcher};
 use kuvo_services::proposals::{Answer, Asker, Change, Done, Draft, Later, ProposalKind, Row, Style, Then, View};
@@ -299,7 +299,7 @@ impl Work {
                     Some(bot) => bot.described.get("name").and_then(Value::as_str).map(str::to_owned),
                     None => self.list.engine().work_engine().session_data(session).await.ok().and_then(|data| data["title"].as_str().map(str::to_owned)),
                 };
-                if place.as_ref().is_some_and(|place| place["ok"] == true)
+                if places["project"].is_object() && place.as_ref().is_some_and(|place| place["ok"] == true)
                     && let Some(peer) = self.peers.view().roster.members.iter().find(|peer| encode(&peer.key) == to)
                     && !self.peers.view().advertises(&peer.key, TOOL_MOVES)
                 {
@@ -367,7 +367,7 @@ impl Work {
                 .filter(|p| p["ok"] != true || p["confirm"].is_object()).ok_or_else(unknown)?;
             return Ok(json!({"bot":bot.is_some(), "title":title, "from":name, "place":place}));
         }
-        if args.get("do").is_some_and(|action| action != "stands") && !view.advertises(&peer.key, TOOL_MOVES) {
+        if args.contains_key("agent") && !view.advertises(&peer.key, TOOL_MOVES) {
             return Err(format!("{name} needs a newer version of Kuvo. It updates by itself."));
         }
         let caller = caller.ok_or("Only a conversation on this computer can reach another.")?;
@@ -432,11 +432,37 @@ impl Work {
         if key == from.as_ref().map_or(own, |from| encode(&from.key)) {
             return said(format!("It's on {to_name} already."));
         }
+        // A plain chat or bot can still use the original card and receipt.
+        // Never send an older source an option it would silently ignore.
+        let older = from.iter().chain(to.iter()).find(|peer| !view.advertises(&peer.key, TOOL_MOVES));
+        let take = args.get("take_sessions").and_then(Value::as_bool).unwrap_or_default();
+        let project = from.as_ref().is_some_and(|peer| {
+            view.peer_sessions(&peer.key).is_some_and(|rows| rows.iter().any(|row|
+                row.id == session && row.facts.kind == SessionKind::Project))
+        });
+        if let Some(peer) = older.filter(|_| then.is_some() || take || project) {
+            return refused(format!("{} needs a newer version of Kuvo. It updates by itself.", name_of(peer)));
+        }
         let asked = json!({ "do": "place", "session": session, "to": key });
         let mut place = match self.move_do(from.as_ref(), Some(caller), None, asked).await {
             Ok(place) => place,
-            Err(why) => return refused(format!("It can't be moved: {why}")),
+            Err(why) => {
+                // A 105 source gave the same refusal for a project outside
+                // the saved list and a conversation it no longer had.
+                if why == "It isn’t on this computer any more."
+                    && let Some(peer) = from.as_ref().filter(|p| !view.advertises(&p.key, PROJECTS))
+                {
+                    let name = name_of(peer);
+                    return refused(format!("Kuvo couldn’t confirm this conversation on {name}. If it works in a project, {name} needs a newer version of Kuvo. It updates by itself."));
+                }
+                return refused(format!("It can't be moved: {why}"));
+            }
         };
+        // A 106 source forwards only the place, with a project-specific
+        // verb, without the project object. Keep a bot's own refusal intact.
+        if let Some(peer) = older.filter(|_| place["project"].is_object() || place["place"]["confirm"]["label"] == "Take Along") {
+            return refused(format!("{} needs a newer version of Kuvo. It updates by itself.", name_of(peer)));
+        }
         if place["place"]["ok"] != true {
             let why = place["place"]["why"].as_str().map_or_else(|| format!("{to_name} isn't one of the computers it can go to."), str::to_owned);
             return refused(format!("It can't be moved to {to_name}: {why}"));
@@ -447,14 +473,13 @@ impl Work {
         }
         let title = place["title"].take().as_str().unwrap_or("New session").to_owned();
         let own_move = here && session == caller.session;
-        let take = args.get("take_sessions").and_then(Value::as_bool).unwrap_or_default();
         let companions = &place["place"]["companions"];
         if take && !companions["revision"].is_string() {
             return refused("Kuvo couldn’t confirm which sessions this bot can take. Check its sessions and try again.");
         }
         let summary = if take { companions_words(companions) } else { String::new() };
         // The verified request authorizes a move, never a choice of private files.
-        let requested = request.filter(|_| !place["project"]["env"].is_object() && !(take && companions["settings"].is_array()));
+        let requested = request.filter(|_| older.is_none() && !place["project"]["env"].is_object() && !(take && companions["settings"].is_array()));
         let direct = requested.is_some();
         let mut bytes = [0; 12];
         if let Some(message) = requested {
@@ -466,7 +491,7 @@ impl Work {
         } else if getrandom::fill(&mut bytes).is_err() {
             return refused(STARTING);
         }
-        let ticket = format!("mov_{}", hex::encode(bytes));
+        let ticket = older.is_none().then(|| format!("mov_{}", hex::encode(bytes)));
         let mut payload = json!({
             "session": session, "title": title, "own": own_move, "to": key, "toName": to_name,
             "ticket": ticket, "direct": direct, "project": place["project"], "bot": place["bot"],
@@ -836,11 +861,12 @@ impl ProposalKind for Moves {
                     // and the peer announcements are ready after a restart.
                     let view = work.peers.view();
                     let started = payload["starting"].as_i64().unwrap_or_else(|| work.peers.now());
+                    let feature = if payload["ticket"].is_string() { TOOL_MOVES } else { "moves" };
                     let ready = view.relay_connected && work.list.engine().agent_move().is_some()
                         && (!payload["project"].is_object() || work.list.engine().project_places().is_some())
                         && [&payload["from"], &payload["to"]].into_iter().filter_map(Value::as_str).all(|id| {
                             view.roster.here.as_ref().is_some_and(|key| encode(key) == id)
-                                || view.roster.members.iter().any(|peer| encode(&peer.key) == id && view.advertises(&peer.key, TOOL_MOVES))
+                                || view.roster.members.iter().any(|peer| encode(&peer.key) == id && view.advertises(&peer.key, feature))
                         });
                     if !ready && work.peers.now().saturating_sub(started) < 60_000 {
                         payload["starting"] = started.into();
