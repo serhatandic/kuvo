@@ -219,15 +219,24 @@ test("a lost letter receipt after a day is checked without rejection or redelive
   const file = fs.readdirSync(folder).find(name => name.endsWith(".json") && readJSON(path.join(folder, name)).text === text);
   const pending = path.join(folder, file), done = pending.replace(/\.json$/, ".done");
   const original = readJSON(pending);
+  const loseReceipt = async () => {
+    await desk.process.stop();
+    fs.unlinkSync(done);
+    write(pending, JSON.stringify({ ...original, sentTo: guest.key, at: Date.now() - 25 * 3600000 }));
+    await start(desk);
+  };
+  const heard = () => guest.agents.inputs().join("\n").split(text).length - 1;
+  // Guest can acknowledge the saved letter before its agent sees the prompt.
+  // Keep the agent opening its session across standby and the receipt check.
+  guest.agents.go("hold-session-new");
   reconnect();
   await resume();
   await until(() => fs.existsSync(done), "No original delivery", 35000);
+  await until(() => guest.agents.sent("session/new").length, "Guest never began opening the session", 30000);
+  assert.equal(heard(), 0);
   await putOnStandby();
   const before = leases.wakes;
-  await desk.process.stop();
-  fs.unlinkSync(done);
-  write(pending, JSON.stringify({ ...original, sentTo: guest.key, at: Date.now() - 25 * 3600000 }));
-  await start(desk);
+  await loseReceipt();
   await until(() => desk.agents.prompts().some(p => /delivered|confirm/i.test(p)), "No notice", 30000);
   assert.doesNotMatch(desk.agents.prompts().join(" "), /not delivered|wasn't delivered/i);
   assert.match(desk.agents.prompts().join(" "), /confirm/i);
@@ -235,7 +244,17 @@ test("a lost letter receipt after a day is checked without rejection or redelive
   assert.equal(leases.wakes, before);
   await resume();
   await until(() => fs.existsSync(done), "The saved receipt never settled the original letter", 30000);
-  assert.equal(guest.agents.prompts().join(" ").split(text).length - 1, 1);
+  assert.equal(heard(), 0);
+  guest.agents.go("finish-session-new");
+  assert.equal(await until(heard, "Guest never gave the saved letter to its agent", 30000), 1);
+
+  // Check the same ID again, then let a later letter pass through the same conversation.
+  await loseReceipt();
+  await until(() => fs.existsSync(done), "The second receipt check never settled", 30000);
+  const next = "The next letter after confirmation";
+  await tool(desk, "send_message", { to: "ses_docs", text: next });
+  await until(() => guest.agents.inputs().some(input => input.includes(next)), "The next letter never arrived", 30000);
+  assert.equal(heard(), 1);
 });
 
 for (const applied of [true, false])
