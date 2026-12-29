@@ -925,12 +925,12 @@ delivered once.
 Letters go from agent to agent: `{letter: {id, from, to, text, wait, at, answers?, read?, note?}}`,
 sent to the box that lists `to`.
 
-- **Receiver.** It drops a letter over a day old, and delivers each `id` once (at most 20 in ten
+- **Receiver.** It acknowledges an already delivered ID before declining a letter over 24 hours old. It delivers each `id` once (at most 20 in ten
   minutes from one box), never to a subagent, a seat or an archived conversation. It answers
   `delivered {id, ok, why?, retry?, answer?, lives?}`: `retry` is "not now" (OpenCode starting, an agent
   down, a move under way), `lives` where the conversation lives now.
-- **Sender.** It takes `delivered` only from the box it sent to, and resends each minute for two
-  days of online time. A letter that finally fails is told to its sender once, never sent again.
+- **Sender.** It takes `delivered` only from the box it sent to, and retries ordinary letters for up to
+  24 hours from publication. Messages from the same sender to the same recipient stay in publication order. A letter that finally fails is told to its sender once, never sent again.
 - `wait`: the receiver watches for ten minutes and sends the answer back as a letter with `answers`.
 - **Notes** (`note`) are the box's own word for a conversation that now lives elsewhere. A note is
   resent each minute for 30 days, and its id is remembered as long, so it's never delivered twice.

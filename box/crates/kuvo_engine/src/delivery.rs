@@ -151,6 +151,8 @@ struct Saved {
     receipt: Receipt,
     #[serde(default)]
     at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queue_number: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     draft: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1088,8 +1090,8 @@ impl Lanes {
                         let mut newest = BTreeMap::new();
                         for (saved, op) in waiting {
                             if op.owner != "here" && let Some(peer) = decode_exact(&op.owner) {
-                                let at = newest.entry(peer).or_insert(0);
-                                *at = saved.at.max(*at);
+                                let number = newest.entry(peer).or_insert(0);
+                                *number = saved.queue_number.unwrap_or_default().max(*number);
                             }
                             each.entry(op.record).or_default().push(op.operation);
                         }
@@ -1415,13 +1417,14 @@ impl Delivery {
             submitter: submitter.clone(),
             delivery_mode: None,
         };
-        let saved = Saved {
+        let mut saved = Saved {
             format_version: 1,
             record: session.to_owned(),
             setup,
             digest,
             receipt,
             at,
+            queue_number: None,
             draft: delivery || scoped,
             delivery,
             scoped,
@@ -1437,9 +1440,15 @@ impl Delivery {
             revision: 0,
             tried: false,
         };
-        disk::durable(file(&self.store, "outbox", &key), saved.clone())
-            .await
-            .map_err(store_error)?;
+        let run = engine.home.join("run");
+        let path = file(&self.store, "outbox", &key);
+        let saved = tokio::task::spawn_blocking(move || {
+            let publication = (saved.receipt.owner != "here")
+                .then(|| kuvo_store::send_order::begin(&run)).transpose()?;
+            saved.queue_number = publication.as_ref().map(|entry| entry.number);
+            disk::write(&path, &saved)?;
+            Ok::<_, io::Error>(saved)
+        }).await.map_err(|error| store_error(error.into()))?.map_err(store_error)?;
         self.changed();
         Ok(saved)
     }

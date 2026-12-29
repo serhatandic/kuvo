@@ -39,8 +39,8 @@ async fn held_send_survives_temporary_ownership_conflict() {
     #[derive(Default)]
     struct Held(Mutex<Option<(ComputerKey, Request)>>, std::sync::atomic::AtomicUsize);
     impl Custody for Held {
-        fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> {
-            Box::pin(async { CustodyStatus::Refused })
+        fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request, _: bool) -> CustodyFuture<'a, (CustodyStatus, kuvo_peers::ownership::HoldWake)> {
+            Box::pin(async { (CustodyStatus::Refused, kuvo_peers::ownership::HoldWake::Unavailable) })
         }
         fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, kuvo_peers::ownership::Error>> {
             self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

@@ -126,27 +126,12 @@ impl Book {
     }
 }
 
-impl Handle {
-    pub(super) fn may_hold(&self, peer: ComputerKey, request: &Request) -> bool {
-        if self.answering(&peer) {
-            return true;
-        }
-        // One retry if we lost the answer. After that, even a neighbouring
-        // message's successful hold must not reopen the five-second retry.
-        let lost = self
-            .held
-            .sent
-            .lock()
-            .unwrap()
-            .get(&key(peer, request))
-            .filter(|row| !row.confirmed)
-            .map(|row| row.retried);
-        match lost {
-            Some(false) => return true,
-            None if self.recent_wake(&peer).is_some() => return true,
-            _ => {}
-        }
-        self.reader.reserve_wake(peer, self.newest_send(&peer))
+impl Book {
+    /// Only recover the HTTP receipt once. This probe explicitly forbids
+    /// a start, even if the lost request never reached the relay.
+    pub(super) fn recover(&self, peer: ComputerKey, request: &Request) -> bool {
+        self.sent.lock().unwrap().get(&key(peer, request))
+            .is_some_and(|row| !row.confirmed && !row.retried)
     }
 }
 
@@ -304,13 +289,13 @@ mod tests {
 
     struct Holds(Mutex<Vec<String>>);
     impl Custody for Holds {
-        fn hold<'a>(&'a self, _: ComputerKey, r: &'a Request) -> CustodyFuture<'a, CustodyStatus> {
+        fn hold<'a>(&'a self, _: ComputerKey, r: &'a Request, _: bool) -> CustodyFuture<'a, (CustodyStatus, crate::ownership::HoldWake)> {
             self.0.lock().unwrap().push(r.operation.clone());
             Box::pin(async move {
                 if r.operation == encode(&[3; 32]) {
-                    CustodyStatus::Unknown
+                    (CustodyStatus::Unknown, HoldWake::Unavailable)
                 } else {
-                    CustodyStatus::Held(Instant::now() + LIFETIME)
+                    (CustodyStatus::Held(Instant::now() + LIFETIME), HoldWake::Accepted)
                 }
             })
         }

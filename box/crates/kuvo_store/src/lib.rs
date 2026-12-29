@@ -27,6 +27,7 @@ pub mod diff;
 pub mod fence;
 pub mod file_kinds;
 pub mod files;
+pub mod send_order;
 pub mod folders;
 pub mod peer_copies;
 pub mod plan_refusal;

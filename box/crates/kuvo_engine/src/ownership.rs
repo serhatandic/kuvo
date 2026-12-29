@@ -204,7 +204,7 @@ pub trait SessionOwnership: Send + Sync {
     fn delivery_pending(&self, _pending: bool) {}
     /// An ordinary owner known to be away. The relay reports its return.
     fn delivery_away(&self, _target: ComputerKey) -> bool { false }
-    /// Local save time of the newest draft per computer, including drafts
+    /// Local publication number of the newest draft per computer, including drafts
     /// waiting behind an earlier message in the same conversation.
     fn delivery_waiting(&self, _newest: BTreeMap<ComputerKey, u64>) {}
     fn members(&self) -> Vec<SessionOwner> {
