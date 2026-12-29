@@ -7,6 +7,13 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A message you send just after a turn fails can start the next turn without waiting for you to resume the queue.
+- Kuvo passes a prompt and its turn number to the agent process together, so a crash between them can’t leave a turn marked as working.
+- Kuvo checks whether the agent read a message sent as a turn ended. An unconfirmed answer to a question offers only the option to send it again.
+- If Kuvo can’t read a queued conversation’s agent record at startup, it tries again on its own.
+- Kuvo saves a subagent’s final reply even when its conversation is busy. A damaged copy no longer blocks later turns.
+- Redo keeps track of your files if Kuvo stops before a conversation finishes moving to a project, even if you go back to the previous version.
+
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
