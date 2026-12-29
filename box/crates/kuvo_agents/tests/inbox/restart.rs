@@ -421,3 +421,28 @@ async fn an_old_codex_start_without_a_request_or_handoff_is_still_bounded() {
     assert_eq!(case.idles(&session).await[0]["outcome"], "failed");
     assert_eq!(case.runs().len(), 2);
 }
+
+#[tokio::test]
+async fn a_damaged_edit_does_not_block_delete_or_archive_after_recovery_expires() {
+    let mut case = Case::new().await;
+    let delete = case.create("ses_broken_delete");
+    let archive = case.create("ses_broken_archive");
+    let journal = |id: &str| case.root.join("agents/sessions").join(id).join("edit-resend-v1.json");
+    let keep = journal(&archive);
+    for id in [&delete, &archive] { std::fs::write(journal(id), b"{").unwrap(); }
+    case.restart().await;
+    assert!(case.runs.active_turns().await.unwrap().is_empty());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(200)).await;
+    tokio::time::resume();
+    let deleted = case.runs.delete(delete).await;
+    let patch = kuvo_agents::session_store::SessionPatch {
+        metadata: Some(json!({"kuvo.archived":true}).as_object().unwrap().clone()),
+        ..Default::default()
+    };
+    let archived = case.runs.archive_idle(archive.clone(), 1, [archive].into_iter().collect(),
+        Default::default(), patch, Arc::new(|| false)).await;
+    assert!(matches!(deleted, Ok(true)) && matches!(archived, Ok(Some(_))),
+        "delete={deleted:?}, archive={archived:?}");
+    assert_eq!(std::fs::read(keep).unwrap(), b"{");
+}

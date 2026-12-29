@@ -1288,3 +1288,63 @@ async fn completed_tools_share_the_replay_budget() {
     assert!(events.next().is_none());
     agent.finish().await;
 }
+
+#[cfg(all(test, unix))]
+async fn child_during_prompt(discard: bool) {
+    use crate::hold::{Replay, stand_in::Wire};
+    let scratch = tempfile::tempdir().unwrap();
+    let home = Home::new(scratch.path().join("home")).unwrap();
+    let flavour = super::antigravity::Antigravity::new(home.clone(), "agy".into(), None, "unused".into(), None);
+    let shared = Shared::new(Arc::new(flavour), home, "unused".into(), "agy".into());
+    let (wire, agent) = Wire::start().await;
+    let controller = wire.holders.adopt(&agent.record(), Replay::Idle).await.unwrap();
+    let turns = json!({"a":{"session":"a","request":19,"from":0,"state":{}},
+        "b":{"session":"b","request":20,"from":0,"state":{}}});
+    let process = shared.serve(controller, "key".into(), None, None, None, 100,
+        turns.as_object().unwrap().clone(), Map::new());
+    let attach = |native: &str| {
+        let (events, read) = mpsc::unbounded_channel();
+        shared.routes().insert(native.into(), Route {
+            native: Some(native.into()), process: Some(process.id), events, busy: Arc::new(AtomicBool::new(true)),
+        });
+        shared.listen(process.id, native);
+        read
+    };
+    let mut b = attach("b");
+    let mut child = json!({"method":"session/update","params":{"sessionId":"child",
+        "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"only for A"}}}});
+    if discard {
+        shared.let_go("a").await.unwrap();
+        agent.say(&child.to_string()).await;
+    } else {
+        let mut a = attach("a");
+        child["params"]["parentSessionId"] = json!("a");
+        // B is between taking the note writer and being assigned its number.
+        let writer = process.notes.lock().await;
+        agent.say(&child.to_string()).await;
+        assert!(matches!(a.recv().await, Some(Event::Update { .. })));
+        let line = r#"{"method":"session/update","params":{"sessionId":"b","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"B"}}}}"#;
+        for _ in 0..80 { agent.say(line).await; }
+        tokio::time::timeout(Duration::from_secs(3), async {
+            for _ in 0..80 { assert!(matches!(b.recv().await, Some(Event::Update { .. }))); }
+            process.rpc.send_noted("session/prompt", None, None).await.unwrap()
+        }).await.expect("a child blocked dispatch while the writer needed RPC");
+        drop(writer);
+    }
+    agent.say(r#"{"id":17,"method":"session/request_permission","params":{"sessionId":"b"}}"#).await;
+    assert!(matches!(tokio::time::timeout(Duration::from_secs(3), b.recv()).await,
+        Ok(Some(Event::Request { id, .. })) if id == 17), "an unacknowledged cancellation sent A's child to B");
+    agent.finish().await;
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn dispatch_does_not_wait_for_the_prompt_writer() {
+    child_during_prompt(false).await;
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn a_cancelled_parent_can_still_have_an_unseen_child() {
+    child_during_prompt(true).await;
+}
