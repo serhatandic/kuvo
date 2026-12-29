@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- Help points to Settings › Vault for saved sign-ins and names the Sign Out and Remove… menus in Marketplace.
 - After seven days, Kuvo clears a retired project copy once it can verify the work made it home. Copies in use or with files left behind stay safe.
 - Going back while waiting to join your computers withdraws the request and ends the other computer’s approval prompt.
 - When you uncover Kuvo after several minutes, an open Marketplace service checks again instead of staying on Checking.
