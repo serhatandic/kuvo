@@ -1580,6 +1580,48 @@ mod stale_tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn attachments_back_off_together_and_stop_after_three_requests() {
+        use crate::{directory::{ComputerKey, Member, Roster}, session::ComputerKind, setup_lists::ResidentPeers};
+        use crate::ownership::{Action, Custody, CustodyFuture, CustodyStatus, Handle, Request, SetupState, Submitter};
+        use std::{sync::{Arc, atomic::{AtomicUsize, Ordering}}, time::Duration};
+        struct Refuse(AtomicUsize);
+        impl Custody for Refuse {
+            fn wake(&self, _: ComputerKey) -> CustodyFuture<'_, bool> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { false })
+            }
+            fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> { unreachable!() }
+            fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, crate::ownership::Error>> { unreachable!() }
+            fn ack<'a>(&'a self, _: ComputerKey, _: &'a str) -> CustodyFuture<'a, ()> { unreachable!() }
+        }
+        let home = tempfile::tempdir().unwrap();
+        let key = [7; 32];
+        let member = Member { id: None, key, address: None, name: "Lab".into(), kind: ComputerKind::Machine };
+        let roster = Roster { here: Some([1; 32]), name: "Here".into(), main: Some([1; 32]), members: vec![member] };
+        let now = 1_796_547_600_000;
+        let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(move || now)).await.unwrap();
+        let devices = Devices::load(home.path(), "Here".into(), ComputerKind::Machine).await.unwrap().devices;
+        let relay = Arc::new(Refuse(AtomicUsize::new(0)));
+        let handle = Handle::new(peers.reader(), None, devices, || SetupState {
+            id: Some(format!("set_{}", encode(&[1; 16]))), grants_current: true, ..Default::default()
+        }).with_custody(Some(relay.clone()), false, move |_, peer| peer == &key);
+        let attachment = |n, at| Request {
+            setup: format!("set_{}", encode(&[1; 16])), session: "ses_rented".into(),
+            operation: encode(&[n; 32]), submitter: Submitter::Computer,
+            action: Action::Deliver { message: json!({"savedAt":at,"draft":{"message":{"files":[{"kept":{"id":"file"}}]}}}) },
+        };
+        for (after, count) in [(0,1), (59,1), (1,2), (119,2), (1,3), (600,3)] {
+            tokio::time::advance(Duration::from_secs(after)).await;
+            for n in [1,2,1,2] {
+                assert_eq!(handle.hold_if_rental(key, &attachment(n, now)).await, CustodyStatus::Refused);
+            }
+            assert_eq!(relay.0.load(Ordering::SeqCst), count);
+        }
+        handle.hold_if_rental(key, &attachment(3, now + 780_000)).await;
+        assert_eq!(relay.0.load(Ordering::SeqCst), 4, "a later send can try again");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_refused_or_timed_out_start_waits_for_a_new_attempt() {
         use crate::{directory::{ComputerKey, Member, Roster}, session::ComputerKind, setup_lists::ResidentPeers};
         use crate::ownership::{Custody, CustodyFuture, CustodyStatus, Handle, Request, SetupState, WakeStatus};

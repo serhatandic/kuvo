@@ -105,8 +105,24 @@ pub(crate) struct Wake {
     began: tokio::time::Instant,
     at: i64,
     last_heard: Option<i64>,
+    // Shared by all attachment deliveries to this guest, including different
+    // sessions. The delivery journal, not a new timer, drives the next try.
+    attachments: AttachmentBatch,
     // Shared from before the broker request starts, including while it is in flight.
     accepted: tokio::sync::watch::Receiver<Option<bool>>,
+}
+
+#[derive(Clone, Copy)]
+enum Demand {
+    Join,
+    Direct,
+    Attachment { saved_at: u64 },
+}
+
+#[derive(Clone, Copy, Default)]
+struct AttachmentBatch {
+    attempts: u8,
+    through: u64,
 }
 
 impl Wake {
@@ -523,8 +539,13 @@ impl Handle {
             return CustodyStatus::Refused;
         }
         // (Its files are brought from here: it's woken for them, and takes the message itself.)
-        if request.names_files() {
-            self.wake_rental(peer, false).await;
+        if let Some(saved_at) = request.attachment_time() {
+            if self.sleeping_rental(&peer)
+                && let Some(wake) = self.attempt(peer, Demand::Attachment { saved_at })
+                && !wake.refused()
+            {
+                let _ = wake.accepted().await;
+            }
             return CustodyStatus::Refused;
         }
         match self.custody.as_ref() {
@@ -596,27 +617,43 @@ impl Handle {
         wakes.retain(|key, _| view.roster.member(key).is_some());
         if wakes.get(&peer).is_some_and(|wake| !wake.answered(last_heard) && !wake.refused()) { return; }
         wakes.insert(peer, Wake {
-            began: tokio::time::Instant::now(), at: self.reader.now(), last_heard, accepted,
+            began: tokio::time::Instant::now(), at: self.reader.now(), last_heard, accepted, attachments: Default::default(),
         });
     }
 
     /// Reserve the attempt *before* I/O. Every client of this resident observes the same
     /// outcome. Closing a dialog cannot cancel another caller's wake. The relay and broker
     /// coalesce simultaneous demand by setup and recipient from different computers.
-    fn attempt(&self, peer: ComputerKey, retry: bool) -> Option<Wake> {
+    fn attempt(&self, peer: ComputerKey, demand: Demand) -> Option<Wake> {
         let custody = self.custody.clone()?;
         let view = self.reader.view();
         let mut wakes = self.reader.wakes.lock().unwrap();
         wakes.retain(|key, _| view.roster.member(key).is_some());
         let last_heard = view.confirmed_announcement(&encode(&peer)).and_then(|said| said.received_at);
-        if let Some(previous) = wakes.get(&peer) {
-            let finished = previous.answered(last_heard);
-            if !finished && !(retry && previous.refused()) {
+        let mut attachments = AttachmentBatch::default();
+        if let Some(previous) = wakes.get(&peer).filter(|wake| !wake.answered(last_heard)) {
+            if !previous.refused() || matches!(demand, Demand::Join) {
                 return Some(previous.clone());
             }
+            attachments = previous.attachments;
+            if let Demand::Attachment { saved_at } = demand {
+                // One initial request and two retries for the whole batch.
+                // Only a genuinely new send can start another batch after that.
+                let delay = Duration::from_secs(if attachments.attempts <= 1 { 60 } else { 120 });
+                if previous.began.elapsed() < delay { return None; }
+                if attachments.attempts >= 3 {
+                    if saved_at <= attachments.through { return None; }
+                    attachments = AttachmentBatch::default();
+                }
+            }
+        }
+        let at = self.reader.now();
+        if let Demand::Attachment { saved_at } = demand {
+            attachments.attempts += 1;
+            attachments.through = attachments.through.max(saved_at).max(at.max(0) as u64);
         }
         let (answer, accepted) = tokio::sync::watch::channel(None);
-        let wake = Wake { began: tokio::time::Instant::now(), at: self.reader.now(), last_heard, accepted };
+        let wake = Wake { began: tokio::time::Instant::now(), at, last_heard, accepted, attachments };
         wakes.insert(peer, wake.clone());
         tokio::spawn(async move {
             let _ = answer.send(Some(custody.wake(peer).await));
@@ -627,7 +664,7 @@ impl Handle {
     /// The original Connect route answers as soon as the broker accepts.
     pub(crate) async fn wake_rental(&self, peer: ComputerKey, retry: bool) -> bool {
         if !self.sleeping_rental(&peer) { return false; }
-        let Some(wake) = self.attempt(peer, retry) else { return false };
+        let Some(wake) = self.attempt(peer, if retry { Demand::Direct } else { Demand::Join }) else { return false };
         !wake.refused() && wake.accepted().await
     }
 
@@ -700,7 +737,7 @@ impl Handle {
         let view = reader.view();
         let failed = || WakeFailed(view.roster.member(&peer).map_or_else(|| "the sandbox".into(), |m| m.name.clone()));
         if !self.active_rental(&peer) { return Err(failed()); }
-        let wake = join.or_else(|| self.attempt(peer, retry)).ok_or_else(failed)?;
+        let wake = join.or_else(|| self.attempt(peer, if retry { Demand::Direct } else { Demand::Join })).ok_or_else(failed)?;
         let until = wake.began + WakeStatus::WORK_WAITS;
         let since = wake.at;
         let setup = self.setup_id();
@@ -1337,11 +1374,11 @@ fn resolved_replacements(view: &View, setup: &SetupState) -> BTreeMap<ComputerKe
 
 impl Request {
     /// Whether its message has files that this computer keeps for the other to bring.
-    fn names_files(&self) -> bool {
-        matches!(&self.action, Action::Deliver { message } if message
-            .pointer("/draft/message/files")
-            .and_then(Value::as_array)
-            .is_some_and(|files| files.iter().any(|file| file["kept"].is_object())))
+    fn attachment_time(&self) -> Option<u64> {
+        let Action::Deliver { message } = &self.action else { return None };
+        message.pointer("/draft/message/files")?.as_array()?.iter()
+            .any(|file| file["kept"].is_object())
+            .then(|| message["savedAt"].as_u64().unwrap_or_default())
     }
 
     pub fn validate(&self) -> Result<(), Error> {

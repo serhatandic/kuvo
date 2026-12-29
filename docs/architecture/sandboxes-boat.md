@@ -75,6 +75,7 @@ account service coordinate different computers' demand for the same rental.
 | Attachments and project transfer already in progress | Sync | Waits for presence. Continued transfers use existing progress |
 | Session messages and submissions | Action | Wakes through encrypted custody. Retain the operation until owner acknowledgement. Files travel with their sender |
 | Delivery outcomes, owner snapshots and background retry | Look or sync | Never start a fresh wake. Retain the existing receipt or operation |
+| Send a message with files the guest must collect | Action | Wakes once for the batch. After refusal the delivery journal can try again after 60 seconds and then 120 seconds. After three attempts only a new send or explicit retry can start it |
 | Send a new agent letter | Action | Wakes before posting. The existing letter outbox waits on further attempts |
 | Agent conversation reads, letter notices, read receipts and replies | Look or sync | Never. A pending letter waits for delivery |
 | Start or resume an agent session | Action | Wakes the chosen owner. Searching for an unknown owner never wakes every computer |
