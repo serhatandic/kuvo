@@ -1301,6 +1301,9 @@ fn run_cold<T>(f: impl std::future::Future<Output = T>) -> T {
     run_cold_within(LIMIT, f)
 }
 fn run_cold_within<T>(limit: Duration, f: impl std::future::Future<Output = T>) -> T {
+    // Booting both test computers can put over 100 KiB in this future.
+    // Move it once before the runtime and timeout each wrap it by value.
+    let f = Box::pin(f);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
