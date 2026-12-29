@@ -64,8 +64,6 @@ pub(super) struct Page {
     pub replies: HashMap<String, Entity<Composer>>,
     /// The comments whose reply box is open (Reply was clicked), by their key.
     pub replying: Vec<String>,
-    /// Comments being sent, by their box ("comment", or a reply's key).
-    pub sending: Vec<String>,
     /// Reads again of an item whose computer answers but whose read didn't bring the rest.
     pub rereads: u8,
     /// When it was last read for its ages, and the moment it's next read for them (ms).
@@ -83,6 +81,24 @@ pub(super) enum FileRefresh {
     Current,
     Reading,
     Failed(String),
+}
+
+/// A comment or a reply whose Send was pressed, until it's there.
+pub(super) struct Sending {
+    item: String,
+    /// Its box: "comment", or the key of the comment it answers.
+    key: String,
+    composer: Entity<Composer>,
+    remote: bool,
+    stage: Stage,
+}
+
+enum Stage {
+    /// A file is still being added to it: it goes when that's there.
+    Files { _ready: gpui::Subscription },
+    Going,
+    /// It didn't go, and its item isn't shown: said once it is, with what was written.
+    Failed(Option<String>),
 }
 
 /// Whether a comment's box has words or files in it.
@@ -200,7 +216,11 @@ impl ItemWords {
                 {
                     // Its page may be gone by the time a paste finishes.
                     words.keep_on_disk(&at_files, Spot::Body, cx);
-                    this.send_waiting(&at_files, cx);
+                    match composer.update(cx, |composer, _| composer.take_item_files_failed()) {
+                        // (It stays open as written, never saved without what was pasted.)
+                        Some(why) => this.description_stays(&at_files, format!("{why} The description wasn’t saved. Add the picture again, or save it without."), cx),
+                        None => this.send_waiting(&at_files, cx),
+                    }
                 }
                 cx.notify();
             }),
@@ -402,13 +422,26 @@ impl QueueView {
         if new {
             // (The last item's next read for its ages isn't this one's.)
             self.tasks.remove("ages");
-            self.page = Page { walk: std::mem::take(&mut self.page.walk), filled: Some(id.clone()), comment: self.page.comment.take(), ..Page::default() };
+            // (A comment on its way keeps its own box, for its item.)
+            let comment = self.page.comment.take().filter(|composer| !self.comments.iter().any(|each| each.composer == *composer));
+            self.page = Page { walk: std::mem::take(&mut self.page.walk), filled: Some(id.clone()), comment, ..Page::default() };
             if let Some(comment) = &self.page.comment {
                 comment.update(cx, |composer, cx| {
                     composer.clear_attachments(cx);
                     composer.field().update(cx, |field, cx| field.set_text("", cx));
                 });
             }
+            // This item's own that haven't gone are in their boxes again, with why.
+            for each in self.comments.iter().filter(|each| each.item == id) {
+                if each.key == "comment" {
+                    self.page.comment = Some(each.composer.clone());
+                } else {
+                    self.page.replies.insert(each.key.clone(), each.composer.clone());
+                    self.page.replying.push(each.key.clone());
+                }
+                if let Stage::Failed(Some(why)) = &each.stage { self.problem = Some(why.clone()); }
+            }
+            self.comments.retain(|each| each.item != id || !matches!(each.stage, Stage::Failed(_)));
             // (Another item's fields go once nothing in them is the person's.)
             self.pages.retain(|each, words| *each == id || words.holds());
             // Words of its own that couldn't be saved: why, said over its page again.
@@ -611,6 +644,15 @@ impl QueueView {
         self.send_words(id, spot, base, remote, cx);
     }
 
+    /// Item `id`'s description isn't saved, and why: it stays open to put right.
+    fn description_stays(&mut self, id: &str, why: String, cx: &mut Context<Self>) {
+        let Some(words) = self.pages.get_mut(id) else { return };
+        words.spots[Spot::Body.at()].held = Some(Held::Failed(why.clone()));
+        words.editing_body = true;
+        if self.shown == Shown::Item(id.to_owned()) { self.problem = Some(why); }
+        self.send_waiting(id, cx);
+    }
+
     /// Sends what item `id`'s field says to its box, over the item as it was at `base`; what the
     /// box answers comes back to that item and field, wherever the window is by then.
     fn send_words(&mut self, id: String, spot: Spot, base: Option<f64>, remote: bool, cx: &mut Context<Self>) {
@@ -771,47 +813,116 @@ impl QueueView {
         }
     }
 
-    /// Sends a comment, or a reply to one (`key` names the comment it answers).
+    /// Sends a comment, or a reply to one (`key` names the comment it answers), as its box has it
+    /// once the files being added to it are there.
     pub(super) fn send_comment(&mut self, reply: Option<String>, cx: &mut Context<Self>) {
         let Some(whole) = self.whole().cloned() else { return };
-        let key = reply.clone().unwrap_or_else(|| "comment".into());
         let composer = match &reply {
             Some(key) => self.page.replies.get(key).cloned(),
             None => self.page.comment.clone(),
         };
         let Some(composer) = composer else { return };
-        if self.page.sending.contains(&key) { return; }
-        let files = composer.read(cx).item_attachments().map(|(at, path)| (at, path.clone())).collect();
-        let (text, paths) = attachments::for_save(composer.read(cx).field().read(cx).text().trim(), files);
-        if text.is_empty() { return; }
-        let answers = reply.as_ref().and_then(|key| key.parse::<f64>().ok());
-        let mut change = ItemChange { comment: Some((text, answers)), ..ItemChange::default() };
-        let pasted = crate::pasted::folder(cx);
+        let (item, key) = (whole.item.id.clone(), reply.unwrap_or_else(|| "comment".into()));
+        if self.comment_going(&item, &key) { return; }
         let remote = whole.item.computer.is_some() || whole.told;
-        let id = whole.item.id.clone();
-        self.page.sending.push(key.clone());
+        let stage = if composer.read(cx).waiting_for_item_files() {
+            let (item, key) = (item.clone(), key.clone());
+            Stage::Files { _ready: cx.observe(&composer, move |this, composer, cx| {
+                if !composer.read(cx).waiting_for_item_files() { this.comment_files_ready(&item, &key, cx); }
+            }) }
+        } else {
+            Stage::Going
+        };
+        let goes = matches!(stage, Stage::Going);
+        self.comments.push(Sending { item: item.clone(), key: key.clone(), composer, remote, stage });
+        if goes { self.post_comment(&item, &key, cx); }
+        cx.notify();
+    }
+
+    fn comment_at(&self, item: &str, key: &str) -> Option<usize> {
+        self.comments.iter().position(|each| each.item == item && each.key == key)
+    }
+
+    /// Whether what's in a comment's box (`key`) is on its way, or waits for its files.
+    fn comment_going(&self, item: &str, key: &str) -> bool {
+        self.comment_at(item, key).is_some()
+    }
+
+    /// The files a comment waited for are there, and it goes; or one couldn't be added, and it
+    /// stays as written, saying so.
+    fn comment_files_ready(&mut self, item: &str, key: &str, cx: &mut Context<Self>) {
+        let Some(at) = self.comment_at(item, key).filter(|at| matches!(self.comments[*at].stage, Stage::Files { .. })) else { return };
+        let composer = self.comments[at].composer.clone();
+        let Some(why) = composer.update(cx, |composer, _| composer.take_item_files_failed()) else {
+            self.comments[at].stage = Stage::Going;
+            return self.post_comment(item, key, cx);
+        };
+        let what = if key == "comment" { "comment" } else { "reply" };
+        self.comment_stays(at, None, cx);
+        composer.update(cx, |composer, cx| composer.say_unsent(format!("{why} Your {what} wasn’t sent. Add the picture again, or send your {what} without it."), cx));
+    }
+
+    /// One that didn't go stays in its box; where its item isn't shown, until it is.
+    fn comment_stays(&mut self, at: usize, why: Option<String>, cx: &mut Context<Self>) {
+        if self.page.filled.as_ref() == Some(&self.comments[at].item) {
+            self.comments.remove(at);
+            if why.is_some() { self.problem = why; }
+        } else {
+            self.comments[at].stage = Stage::Failed(why);
+        }
+        cx.notify();
+    }
+
+    fn post_comment(&mut self, item: &str, key: &str, cx: &mut Context<Self>) {
+        let Some(at) = self.comment_at(item, key) else { return };
+        let (composer, remote) = (self.comments[at].composer.clone(), self.comments[at].remote);
+        let written = composer.read(cx).field().read(cx).text().to_owned();
+        let files: Vec<_> = composer.read(cx).item_attachments().map(|(at, path)| (at, path.clone())).collect();
+        let keys: Vec<_> = files.iter().map(|(key, _)| *key).collect();
+        let (text, paths) = attachments::for_save(written.trim(), files);
+        if text.is_empty() {
+            self.comments.remove(at);
+            return;
+        }
+        let mut change = ItemChange { comment: Some((text, key.parse::<f64>().ok())), ..ItemChange::default() };
+        let pasted = crate::pasted::folder(cx);
+        let (id, item, key) = (item.to_owned(), item.to_owned(), key.to_owned());
         self.run(
-            format!("comment-{key}"),
+            format!("comment-{item}-{key}"),
             move |client| {
                 change.files = kuvo_box::parts::carried(&paths, client.here() && !remote, &|path| path.starts_with(&pasted)).map_err(kuvo_box::Error::BadAnswer)?;
                 client.change_work_item(&id, &change)
             },
             move |this, answer, cx| {
-                this.page.sending.retain(|each| each != &key);
+                let Some(at) = this.comment_at(&item, &key) else { return };
                 match answer {
-                    Ok(item) => {
-                        this.page.replying.retain(|each| each != &key);
-                        composer.update(cx, |composer, cx| {
-                            composer.clear_attachments(cx);
-                            composer.field().update(cx, |field, cx| field.set_text("", cx));
-                        });
-                        this.took(item, cx);
+                    Ok(changed) => {
+                        this.comments.remove(at);
+                        composer.update(cx, |composer, cx| composer.item_sent(&written, &keys, cx));
+                        if this.page.filled.as_ref() == Some(&item) && !holds(&composer, cx) {
+                            this.page.replying.retain(|each| each != &key);
+                        }
+                        this.took(changed, cx);
                     }
-                    Err(error) => this.problem = Some(said(&error)),
+                    Err(error) => this.comment_stays(at, Some(said(&error)), cx),
                 }
             },
             cx,
         );
+    }
+
+    /// The comment box of the item shown, and its Send pressed (the shots).
+    pub fn comment_for_shot(&self) -> Option<Entity<Composer>> {
+        self.page.comment.clone()
+    }
+    pub fn send_comment_for_shot(&mut self, cx: &mut Context<Self>) {
+        self.send_comment(None, cx);
+    }
+
+    /// The item's comment as written, and what's said under it (for tests).
+    pub fn comment_words(&self, cx: &gpui::App) -> Option<(String, Option<String>)> {
+        let composer = self.page.comment.as_ref()?.read(cx);
+        Some((composer.field().read(cx).text().to_owned(), composer.note().map(|note| note.text.to_string())))
     }
 
     /// Opens the box a comment (`key`) is answered in, with the keyboard in it.
@@ -1531,7 +1642,7 @@ impl QueueView {
     fn composer_card(&mut self, key: &str, composer: Entity<Composer>, reply: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let sending_key = reply.clone().unwrap_or_else(|| "comment".into());
-        let sending = self.page.sending.contains(&sending_key);
+        let sending = self.page.filled.as_ref().is_some_and(|item| self.comment_going(item, &sending_key));
         let attaching = composer.read(cx).item_attaching();
         let files = composer.update(cx, |composer, cx| composer.attachments(cx));
         let (pick, send) = (composer.clone(), reply.clone());

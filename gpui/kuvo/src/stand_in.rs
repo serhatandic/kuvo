@@ -1019,6 +1019,11 @@ impl StandIn {
         self.state().queue.broken = broken;
     }
 
+    /// Its saved Work Queue is gone, and how that stands (`None`: it's there).
+    pub fn queue_missing(&self, missing: Option<crate::stand_in::queue::Missing>) {
+        self.state().queue.missing = missing;
+    }
+
     /// Whether it has just started, its Work Queue and what waits on you not readable yet (503,
     /// as the box says them until its saved items are open).
     pub fn starting(&self, starting: bool) {

@@ -160,15 +160,20 @@ fn register_routes(
         async move {
             let confirm = call.body.confirm;
             let eligible = blocking(move || {
-                let _turn = items::lock_queue(&store)?;
+                let logged = |error: &Error| eprintln!("Work Queue: it couldn't start empty: {error}");
+                let _turn = items::lock_queue(&store).inspect_err(logged)?;
                 let alone = roster.borrow().as_ref().is_some_and(|roster| {
                     roster.here.is_some() && roster.main == roster.here && roster.members.is_empty()
                 });
                 if !alone || !store.saved.missing() {
                     return Ok(false);
                 }
-                store.saved.start_empty(confirm)
-            }).await?;
+                store.saved.start_empty(confirm).inspect_err(logged)
+            }).await.map_err(|refusal| {
+                // (Said to the person who pressed Start Empty: what went wrong is for the log.)
+                if refusal.status() != StatusCode::INTERNAL_SERVER_ERROR { return refusal; }
+                Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "The Work Queue couldn’t be started. Nothing changed. Try again in a moment.")
+            })?;
             if !eligible {
                 return Err(Refusal::new(StatusCode::CONFLICT, "You can start empty only if the Work Queue is missing on your only computer."));
             }

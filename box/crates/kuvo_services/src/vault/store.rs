@@ -20,6 +20,7 @@ mod copies;
 use copies::Fence;
 #[path = "store_rows.rs"]
 mod rows;
+pub(in crate::vault) use rows::Unavailable;
 
 pub struct Vault {
     home: PathBuf,

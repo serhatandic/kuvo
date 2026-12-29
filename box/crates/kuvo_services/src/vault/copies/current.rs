@@ -4,6 +4,8 @@ use super::batches::{self, Kept};
 use super::list::Around;
 use super::rows;
 use super::*;
+use crate::vault::store::Unavailable;
+use kuvo_protocol::settings_pages::damaged::{Others, Rebuild};
 use kuvo_setup::{VaultCatalogChanges, VaultSetup};
 
 /// How long the main waits for a large change to be on its way before it signs it.
@@ -89,8 +91,8 @@ impl Fleet {
         }).map_err(|_| ())
     }
 
-    pub(in crate::vault) async fn rebuild(&self, resident: &Arc<Resident>, confirm: bool) -> Result<usize> {
-        let _serial = self.serial.lock().await;
+    /// The setup's signed list as a rebuild needs it: whole, and here.
+    fn whole_list(&self) -> Result<(Current, Arc<Catalogue>)> {
         let setup = self.current().filter(Current::has_list)
             .ok_or_else(|| Error::refused(409, "There’s no setup list to rebuild from."))?;
         let catalogue = setup.catalogue()?;
@@ -101,6 +103,50 @@ impl Fleet {
             }
             Ok(((), false))
         })?;
+        Ok((setup, catalogue))
+    }
+
+    /// What can be done here about the Vault's damaged records. None: they aren't damaged.
+    pub(in crate::vault) async fn rebuilding(&self, resident: &Arc<Resident>) -> Option<Rebuild> {
+        match blocking(resident, |vault| Ok(vault.records_damaged())).await {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(_) => return Some(Rebuild::Unchecked),
+        }
+        if kuvo_store::kuvo_updates::on_trial(&self.home) {
+            return Some(Rebuild::Updating);
+        }
+        let others = || {
+            let (view, now) = (self.peers.view(), self.peers.now());
+            let members = &view.roster.members;
+            Others {
+                names: members.iter().map(|peer| peer.name.clone()).collect(),
+                on: view.relay_connected && members.iter().any(|peer| !view.standing(peer.key, now).away()),
+            }
+        };
+        if !self.current().is_some_and(|setup| setup.has_list()) {
+            return Some(Rebuild::Never);
+        }
+        if let Err(error) = self.whole_list() {
+            let others = others();
+            return Some(match error.status {
+                503 if others.names.is_empty() => Rebuild::Never,
+                503 => Rebuild::Waits(others),
+                _ => Rebuild::Unchecked,
+            });
+        }
+        Some(match self.rebuild(resident, false).await {
+            Ok(unavailable) => Rebuild::Here { gone: unavailable.all - unavailable.shared, back: unavailable.shared, others: others() },
+            Err(error) => {
+                eprintln!("Kuvo could not check whether the Vault can be rebuilt: {error}");
+                Rebuild::Unchecked
+            }
+        })
+    }
+
+    pub(in crate::vault) async fn rebuild(&self, resident: &Arc<Resident>, confirm: bool) -> Result<Unavailable> {
+        let _serial = self.serial.lock().await;
+        let (setup, catalogue) = self.whole_list()?;
         let here = self.here()?;
         let alone = setup.main_here && self.peers.view().roster.members.is_empty();
         let unavailable = blocking(resident, move |vault| {
