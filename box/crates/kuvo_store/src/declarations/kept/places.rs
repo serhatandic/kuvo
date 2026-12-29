@@ -35,7 +35,7 @@ const INSIGHTS: &[Table] = &[
     table("cursor_use", "32 days"),
     table("engine_*", "366 days, a single call 40 days"),
     table("event", "366 days"),
-    table("insight_*", "366 days, a single call 40 days"),
+    table("insight_*", "366 days, including totals, per-key amounts and deletion marks"),
     table("native_*", "366 days, a single call 40 days"),
     table("usage_priced", "366 days"),
     table("state", "Its session is gone"),

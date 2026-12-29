@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a coding agent corrects its usage log, an old copy from another computer can no longer bring a removed call back on the original computer.
+
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
 - An ended sandbox keeps its name and plan card while Kuvo saves its files.
 - Subscription emails say how to get your files back after a sandbox plan ends.
