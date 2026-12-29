@@ -368,6 +368,12 @@ The conversation sends the input once, to the owner alone. The owner resolves th
 and keeps the previous job. A lost answer can be looked up by id. There is no periodic
 traffic. These figures exclude retries and ordinary bot activity and list updates.
 
+`kuvo_peers::calls::tests::bot_look_mail_cost` changes only Scout’s material with 5,000 bots
+and 10,000 earlier messages. The request is 307 JSON bytes, the answer with both looks
+for Undo is 601 and the acknowledgements are 96 and 98, or 1,102 bytes in all. A sleeping
+sandbox gets no wake request. The scoped edit delivered when it returns is 400 JSON bytes,
+including the look the owner must still have. Counts exclude list updates and retries.
+
 ## A question for the agent that started a session
 
 An ask here costs no relay mail when the starter is here. With a starter elsewhere,

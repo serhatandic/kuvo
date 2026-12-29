@@ -69,6 +69,32 @@ pub struct Looks {
 }
 
 impl Looks {
+    fn choices(&self) -> [(&'static str, &[String]); 4] {
+        [("color", &self.colors), ("shape", &self.shapes), ("face", &self.faces), ("material", &self.materials)]
+    }
+
+    pub(super) fn options(&self) -> String {
+        self.choices().into_iter().map(|(part, words)| format!("{part}: {}", words.join(", "))).collect::<Vec<_>>().join("\n")
+    }
+
+    /// An agent names only the parts to replace. A stored material can be
+    /// newer than the picker, but a newly chosen one must be on its list.
+    pub(super) fn apply(&self, look: &mut Value, given: &Value) -> Result<(), (u16, String)> {
+        let Some(parts) = given.as_object().filter(|parts| !parts.is_empty()) else {
+            return Err((400, format!("Choose at least one part of the look.\n{}", self.options())));
+        };
+        for (part, value) in parts {
+            let Some((_, choices)) = self.choices().into_iter().find(|(key, _)| *key == part.as_str()) else {
+                return Err((400, format!("Choose from these parts of the look.\n{}", self.options())));
+            };
+            let Some(word) = value.as_str().and_then(|word| choices.iter().find(|item| item.eq_ignore_ascii_case(word.trim()))) else {
+                return Err((400, format!("Choose a {part} from {}.", choices.join(", "))));
+            };
+            look[part] = json!(word);
+        }
+        Ok(())
+    }
+
     /// Whether `look` is one a bot can have.
     pub fn fits(&self, look: Option<&Value>) -> bool {
         let Some(look) = look.filter(|look| !is_falsy(look)) else {
@@ -561,7 +587,7 @@ mod tests {
         let told = kit(true, false).instructions_for("Ada", "/bots/bot_a", None, None, None);
         assert!(told.contains("You run on this Mac."), "{told}");
         assert!(told.contains("on this Mac's clock"));
-        assert!(told.contains("Bot Settings"));
+        assert!(told.contains("When the user asks to change your name, look, personality or model, use bot_change."));
         assert!(told.contains("Kuvo's browser on this computer, with its own sign-ins"));
         let told = kit(true, true).instructions_for("Ada", "/bots/bot_a", None, None, None);
         assert!(told.contains("in the user's time zone, Asia/Tokyo"));

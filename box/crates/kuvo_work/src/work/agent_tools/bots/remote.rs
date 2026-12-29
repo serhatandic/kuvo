@@ -213,7 +213,7 @@ impl Work {
 pub(super) fn member(peer: &Member, name: &str, given: &Map<String, Value>) -> Value {
     let id = crate::bots::new_id();
     let mut input = json!({"id":id,"name":name});
-    for field in ["job", "project", "model", "effort", "personality", "wake_ups"] {
+    for field in ["job", "project", "model", "effort", "personality", "look", "wake_ups"] {
         if let Some(value) = given.get(field) {
             let key = if field == "wake_ups" { "wakes" } else { field };
             input[key] = value.clone();

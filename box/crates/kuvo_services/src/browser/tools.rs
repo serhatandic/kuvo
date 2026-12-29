@@ -75,6 +75,23 @@ impl Definitions {
             serde_json::from_str(include_str!("../../../../resources/browser/config.json"))
                 .map_err(io::Error::other)?;
         definitions.tools.push(super::help::definition());
+        // The picker and tool schema share the same vocabulary.
+        let kit: Value = serde_json::from_str(include_str!("../../../../resources/shared/bot-words.json"))
+            .map_err(io::Error::other)?;
+        let mut look = json!({"type":"object", "properties":{}});
+        for part in ["color", "shape", "face", "material"] {
+            look["properties"][part] = json!({"type":"string", "enum":kit["looks"][format!("{part}s")]});
+        }
+        for tool in &mut definitions.tools {
+            let team = tool["name"] == "bot_propose";
+            if team || tool["name"] == "bot_change" {
+                let fields = &mut tool["inputSchema"]["properties"];
+                fields["look"] = look.clone();
+                if team {
+                    fields["bots"]["items"]["properties"]["look"] = look.clone();
+                }
+            }
+        }
         Ok(definitions)
     }
 }
@@ -890,6 +907,18 @@ impl NativeTools for ToolServer {
 #[cfg(test)]
 mod wording_tests {
     use super::*;
+
+    #[test]
+    fn bot_looks_use_the_picker_choices() {
+        let tools = Definitions::current().unwrap().tools;
+        let fields = |name: &str| &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"]["properties"];
+        let look = &fields("bot_change")["look"];
+        assert_eq!(look, &fields("bot_propose")["look"]);
+        assert_eq!(look, &fields("bot_propose")["bots"]["items"]["properties"]["look"]);
+        for part in ["color", "shape", "face", "material"] {
+            assert!(!look["properties"][part]["enum"].as_array().unwrap().is_empty());
+        }
+    }
 
     #[test]
     fn asking_tools_offer_a_short_optional_reason() {

@@ -463,6 +463,17 @@ impl Bots {
             changed.insert("name".into(), json!(name));
         }
         if given.contains_key("look") {
+            if as_of.is_some() && let Some(base) = given["look"].get("agentBase") {
+                if !self.inner.approvals.other_computers_allowed() {
+                    return no(422, "This computer doesn’t take work from other computers.");
+                }
+                let current = super::by_agents::full_look(here.listed_look());
+                let mut target = given["look"].clone();
+                target.as_object_mut().unwrap().remove("agentBase");
+                if current != target && !base.as_array().is_some_and(|choices| choices.contains(&current)) {
+                    return no(422, "The bot’s look changed while this computer was away. Check Bot Settings.");
+                }
+            }
             if !kit.looks.fits(given.get("look")) {
                 return no(400, "That isn’t a look a bot can have.");
             }

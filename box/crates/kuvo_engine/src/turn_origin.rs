@@ -159,7 +159,9 @@ impl Engine {
     /// members say is never that. No when the turn can't be read.
     pub async fn can_change_job(&self, session: &str) -> bool {
         self.turn_prompts(session).await.is_some_and(|prompts| {
-            prompts.iter().any(|row| from_user(row) || users_answer(row))
+            // The composed first task is visible in the chat but isn't a
+            // fresh request to edit this bot or another one.
+            prompts.iter().any(|row| from_user(row) && row["metadata"]["kuvo"]["jobStart"] != true || users_answer(row))
         })
     }
 

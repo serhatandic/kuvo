@@ -1091,6 +1091,10 @@ With `bots.material`, a bot's `look` may have a `material`, one of `looks.materi
 word a client doesn't know: draw it flat and leave it as it is. A changed `look` that names no `material`
 keeps the bot's; `flat` takes it away. A change to a bot on a computer without `bots.material` that names
 another waits until that computer is updated.
+With `bots.agent-look`, the owner accepts partial looks through `bot_change` and `bot_propose`.
+A look alone can wait in a held edit. Its `look.agentBase` names the look the owner checks
+before applying it. Send that edit only to a computer with `bots.agent-look`. A mixed request
+or a new bot with a requested look needs a capable owner before anything changes.
 With `work=short` the page carries only the work it shows, and the older sessions are read a page at
 a time.
 

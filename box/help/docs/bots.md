@@ -14,6 +14,8 @@ Your first message goes to the chat. You can ask for a single task and leave the
 
 A bot without a name gives itself one. Its face is random: click **Shuffle** for another, or click the face to pick a color and a shape. The model and, when you have more than one, the computer are under the message field.
 
+To change a bot’s face, open **Bot Settings** in its chat, click its face (**Change avatar**), pick a color, shape or material and click **Save**. You can also ask any bot or session to change it and use **Undo** in the chat.
+
 For a ready-made bot, pick one under the message field when there are any. You can change its words before you press Return.
 
 If the bot couldn't be made, what you wrote stays there. Press Return to try again.
