@@ -330,34 +330,39 @@ fn invalid_tree() -> io::Error {
     )
 }
 
-#[test]
-fn only_a_preview_can_skip_a_child_renamed_during_the_scan() -> io::Result<()> {
-    use io::ErrorKind::{FileTooLarge, NotFound, PermissionDenied};
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let folder = tempfile::tempdir()?;
-    let pending = folder.path().join(".bot.lock.pending");
-    fs::create_dir(&pending)?;
-    let entry = fs::read_dir(folder.path())?.next().unwrap()?;
-    fs::rename(&pending, folder.path().join(".bot.lock"))?;
+    #[test]
+    fn only_a_preview_can_skip_a_child_renamed_during_the_scan() -> io::Result<()> {
+        use io::ErrorKind::{FileTooLarge, NotFound, PermissionDenied};
 
-    let inspect = || fs::symlink_metadata(entry.path());
-    assert!(Pass::Preview.child(inspect())?.is_none());
-    assert!(Pass::Preview.child(fs::read_dir(&pending))?.is_none());
-    assert_eq!(
-        Pass::Measure(100).child(inspect()).unwrap_err().kind(),
-        NotFound
-    );
-    assert_eq!(first_odd(&pending).unwrap_err().kind(), NotFound);
-    assert_eq!(
-        Pass::Preview
-            .child::<()>(Err(PermissionDenied.into()))
-            .unwrap_err()
-            .kind(),
-        PermissionDenied
-    );
+        let folder = tempfile::tempdir()?;
+        let pending = folder.path().join(".bot.lock.pending");
+        fs::create_dir(&pending)?;
+        let entry = fs::read_dir(folder.path())?.next().unwrap()?;
+        fs::rename(&pending, folder.path().join(".bot.lock"))?;
 
-    fs::write(folder.path().join("notes.md"), b"kept")?;
-    assert_eq!(measure(folder.path(), 4)?, 4);
-    assert_eq!(measure(folder.path(), 3).unwrap_err().kind(), FileTooLarge);
-    Ok(())
+        let inspect = || fs::symlink_metadata(entry.path());
+        assert!(Pass::Preview.child(inspect())?.is_none());
+        assert!(Pass::Preview.child(fs::read_dir(&pending))?.is_none());
+        assert_eq!(
+            Pass::Measure(100).child(inspect()).unwrap_err().kind(),
+            NotFound
+        );
+        assert_eq!(first_odd(&pending).unwrap_err().kind(), NotFound);
+        assert_eq!(
+            Pass::Preview
+                .child::<()>(Err(PermissionDenied.into()))
+                .unwrap_err()
+                .kind(),
+            PermissionDenied
+        );
+
+        fs::write(folder.path().join("notes.md"), b"kept")?;
+        assert_eq!(measure(folder.path(), 4)?, 4);
+        assert_eq!(measure(folder.path(), 3).unwrap_err().kind(), FileTooLarge);
+        Ok(())
+    }
 }
