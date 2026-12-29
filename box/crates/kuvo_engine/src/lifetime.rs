@@ -188,8 +188,8 @@ impl Engine {
         })
     }
 
-    pub(crate) async fn turn(&self, session: &str) -> crate::turns::Turn {
-        self.turns.acquire(session).await
+    pub(crate) fn turn(&self, session: &str) -> impl Future<Output = crate::turns::Turn> + use<> {
+        self.turns.acquire(session)
     }
 
     /// How long ago this box started, in ms.

@@ -38,10 +38,13 @@ const ARRIVING_FOR: u64 = 120_000;
 /// way. The client asks once and shows what this says: it never asks again on a timer of its own
 /// (docs/architecture/message-delivery.md).
 const HANDOFF_WAIT: Duration = Duration::from_secs(20);
+/// Stop should still reach a running turn when the agent isn't answering a send.
+const STOP_WAIT: Duration = Duration::from_secs(10);
 
 pub(crate) mod actions;
 pub use actions::sending_offer;
 pub(crate) mod edit;
+mod handoff;
 pub(crate) mod limit;
 mod owner;
 pub(crate) mod sign_in;
@@ -484,6 +487,31 @@ impl Queue {
             Some(turn) => stop.turns.iter().any(|stopped| stopped == turn),
             None => stop.turns.is_empty() && !stop.over,
         })
+    }
+
+    /// A late acceptance is still the send this Stop covered. Neither its
+    /// reply nor its inbox notification is a new instruction to resume.
+    fn stopped_send(&self, id: &str) -> bool {
+        self.stopped_by.as_ref().is_some_and(|stop| !stop.over && stop.turns.iter().any(|turn| turn == id))
+    }
+
+    /// A person's steer releases the queue as Resume does. A stop or a limit
+    /// can reach us before the event for the very message that it stopped.
+    fn reopen(&mut self, id: &str, at: u64) {
+        if self.hold.account() || matches!(&self.hold.wait, Wait::Limit(stop) if self.hold.pause.is_some() || stop.cap.is_some()) {
+            return;
+        }
+        let limited = self.hold.limit().and_then(|stop| stop.stopped_at);
+        if self.stopped_send(id) || self.stopped.max(limited).is_some_and(|stopped| stopped > at) {
+            return;
+        }
+        if self.is_paused() || self.hold.limit().is_some() {
+            self.release_from(at);
+        } else if let Some(stop) = &mut self.stopped_by {
+            // A lead leaves an empty queue open. The new message still
+            // supersedes its Stop, including any send awaiting an answer.
+            stop.over = true;
+        }
     }
 
     pub(crate) fn letter_wait_reason(&self, home: &Path) -> String {
@@ -1281,7 +1309,8 @@ async fn holding(
     }
     if stopping {
         if !given.is_empty() {
-            let (named, turns) = (given.clone(), stopped_turns(lease.target(), session, &given, turn.as_deref()).await);
+            let named = given.clone();
+            let turns = given.iter().chain(&turn).cloned().collect::<Vec<_>>();
             engine
                 .queues
                 .put(session, move |queue| {
@@ -1295,17 +1324,13 @@ async fn holding(
             // A direct Stop. For someone's work stop_work already saved the pause.
             engine.pause_for_user(session, false).await?;
         }
+        return stop_admitted(engine, lease.target(), session, given, turn, Hold::UserStop).await;
     }
-    // A reset can already be handing a message to the agent. Interrupt only once
-    // it has settled, however long it takes. A deadline cannot revoke that send.
     let _turn = engine.turn(session).await;
-    if stopping {
-        return hold_admitted(engine, lease.target(), session, given, turn, Hold::UserStop).await;
-    }
     if let Some((caller, cancel)) = caller {
         crate::consent::current(caller, cancel)?;
     }
-    hold_admitted(engine, lease.target(), session, given, None, Hold::Queue).await
+    hold_admitted(engine, lease.target(), session, given, None, Hold::Queue, false).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1318,15 +1343,23 @@ pub(crate) enum Hold {
     LeadStop,
 }
 
-pub(crate) async fn hold_on(
+async fn stop_admitted(
     engine: &Engine,
     target: Target<'_>,
     session: &str,
     given: Vec<String>,
+    turn: Option<String>,
     how: Hold,
 ) -> Result<Value, Refusal> {
-    let _admitted = crate::session_move::admit(engine, session, None).await?;
-    hold_admitted(engine, target, session, given, None, how).await
+    // Keep our place even after the deadline. If the send comes back as we
+    // interrupt, a Resume behind us must still have the last word.
+    let mut place = std::pin::pin!(engine.turn(session));
+    let until = tokio::time::Instant::now() + STOP_WAIT;
+    if how == Hold::LeadStop {
+        engine.queues.put(session, |queue| queue.stop(Hold::LeadStop, &[])).await.map_err(save_failed)?;
+    }
+    let permit = tokio::time::timeout_at(until, &mut place).await;
+    hold_admitted(engine, target, session, given, turn, how, permit.is_err()).await
 }
 
 /// The turns a stop now is for: `turn`, where it says one, else the one under way, or any that what
@@ -1351,28 +1384,50 @@ async fn hold_admitted(
     given: Vec<String>,
     turn: Option<String>,
     how: Hold,
+    overdue: bool,
 ) -> Result<Value, Refusal> {
     let mut turns = match how {
         Hold::Queue => Vec::new(),
+        _ if overdue => given.iter().chain(&turn).cloned().collect(),
         _ => stopped_turns(target, session, &given, turn.as_deref()).await,
     };
-    // (Whether it was the person's already: a stop doesn't end that.)
-    let mut theirs = false;
+    // A person's pause stays theirs. A message still being handed over
+    // also means we can't decide the queue is empty yet.
+    let mut keep_pause = false;
     if how != Hold::Queue || !given.is_empty() {
-        let (named, stopped) = (given.clone(), turns.clone());
-        (_, theirs) = engine
+        let named = given.clone();
+        let pending = overdue.then(|| (engine.queues.handing.clone(), session.to_owned()));
+        (_, (keep_pause, turns)) = engine
             .queues
             .change(session, false, move |queue, _| {
                 let theirs = queue.held_for_person();
+                // Mark the send in the same write that names it. Its late
+                // reply can only read this Stop or a newer decision.
+                let sending = pending.is_some_and(|(sends, session)| sends.stop(&session, &mut turns));
                 if how != Hold::Queue {
-                    queue.stop(how, &stopped);
+                    queue.stop(how, &turns);
                 }
                 let expires = disk::now() + ARRIVING_FOR;
                 queue.arriving.extend(named.into_iter().map(|id| (id, expires)));
-                Ok(theirs)
+                Ok((theirs || sending, turns))
             })
             .await
             .map_err(save_failed)?;
+    }
+    if overdue {
+        // Send the interrupt without waiting for any more agent replies.
+        if turn.is_some() {
+            target.interrupt_turns(session, turns.clone()).await.map_err(queue_failed)?;
+        } else {
+            let (current, stopped) = tokio::join!(biased;
+                target.0.current_turn(session),
+                interrupt(engine, target, session, false),
+            );
+            stopped.map_err(queue_failed)?;
+            if let Ok(Some(id)) = current && !turns.contains(&id) {
+                turns.push(id);
+            }
+        }
     }
     let initial = inbox(engine, target, session).await.map_err(queue_failed)?;
     let mut held = Vec::new();
@@ -1406,7 +1461,7 @@ async fn hold_admitted(
         .put(session, move |queue| {
             // (With nothing waiting, the next message starts it again.)
             let by = queue.hold.owner().unwrap_or(HeldBy::Person);
-            if matches!(how, Hold::UserStopAtRest | Hold::LeadStop) && !theirs && queue.waits_for_you.is_none() {
+            if matches!(how, Hold::UserStopAtRest | Hold::LeadStop) && !keep_pause && queue.waits_for_you.is_none() {
                 queue.hold.pause = None;
             }
             queue.keep_held(held, &remaining, by);
@@ -1430,6 +1485,7 @@ async fn hold_admitted(
             engine.withdraw_mac_request(session).await;
         }
         match turn {
+            _ if overdue => Ok(()),
             Some(_) => target.interrupt_turns(session, turns.clone()).await,
             None => {
                 // (The line may have begun another before it was held: that's the one that ends, and
@@ -1541,13 +1597,15 @@ async fn advance_batch(
     // answers, and that end holds it again, #5749.)
     let sending = disk::now();
     if current.contains(id) {
-        if !hand_on(engine, target, session, id, how).await? {
+        if !hand_on(engine, target, session, id, how, &current).await? {
             return Ok(false);
         }
         if how != Advance::AfterTurn {
             engine
                 .queues
-                .put(session, move |queue| queue.release_from(sending))
+                .put(session, move |queue| {
+                    if queue.stopped_by == current.stopped_by { queue.release_from(sending); }
+                })
                 .await
                 .map_err(save_failed)?;
         }
@@ -1570,8 +1628,8 @@ async fn advance_batch(
     if item.edit_hold || item.handed_over {
         return Ok(false);
     }
-    // Stop saves its pause even while we are reading the agent's line.
-    if how == Advance::AfterTurn && engine.queues.get(session).await.map_err(save_failed)?.is_paused() {
+    let _sending = handoff::begin(engine, session, id);
+    if dispatch_queue(engine, session, how, &current).await?.is_none() {
         return Ok(false);
     }
     // Releasing routine news lets the agent's timer or next prompt take it.
@@ -1596,7 +1654,7 @@ async fn finish_advance(engine: &Engine, session: &str, id: &str, sending: u64, 
             queue.came_held.retain(|held| *held != id);
             // (Steered into a turn that goes on, the rest stays held. One a Stop is still ending
             // counts as running too, but what's steered then begins the next: the rest follows.)
-            if release {
+            if release && !queue.stopped_send(&id) {
                 queue.release_from(sending);
             }
         })
@@ -1605,9 +1663,19 @@ async fn finish_advance(engine: &Engine, session: &str, id: &str, sending: u64, 
     Ok(())
 }
 
+/// Send Now can override an existing pause. A Stop saved while the agent
+/// was looking up the message or model supersedes even Send Now.
+async fn dispatch_queue(engine: &Engine, session: &str, how: Advance, before: &Queue) -> Result<Option<Queue>, Refusal> {
+    let current = engine.queues.get(session).await.map_err(save_failed)?;
+    if current.stopped_by != before.stopped_by || (how == Advance::AfterTurn && current.is_paused()) {
+        return Ok(None);
+    }
+    Ok(Some(current))
+}
+
 /// Hands a message the queue keeps to its conversation. Its agent's line takes its row over with
 /// the change that puts it there: stopped at any point, it waits in one of the two.
-async fn hand_on(engine: &Engine, target: Target<'_>, session: &str, id: &str, how: Advance) -> Result<bool, Refusal> {
+async fn hand_on(engine: &Engine, target: Target<'_>, session: &str, id: &str, how: Advance, before: &Queue) -> Result<bool, Refusal> {
     if saved_removal(engine, session, id)
         .await
         .map_err(save_failed)?
@@ -1615,20 +1683,20 @@ async fn hand_on(engine: &Engine, target: Target<'_>, session: &str, id: &str, h
     {
         return Ok(false);
     }
-    // A subagent's message can already be in its conversation. Read the hold
-    // after that lookup so a Stop during it keeps an unsent message in place.
+    // A subagent's message can already be in its conversation. Check the
+    // pause after both the lookup and the agent's model selection.
     if !reached(engine, target, session, id).await.map_err(queue_failed)? {
-        let current = engine.queues.get(session).await.map_err(save_failed)?;
-        if how == Advance::AfterTurn && current.is_paused() {
+        let _sending = target.prepare(engine, session, id).await.map_err(queue_failed)?;
+        let Some(current) = dispatch_queue(engine, session, how, before).await? else {
             return Ok(false);
-        }
+        };
         let Some(row) = current.waiting.iter().find(|row| row.id == id) else {
             return Ok(false);
         };
         let prompt = Prompt { delivery: Delivery::Steer, send_now: row.send_now, ..Prompt::clone(&row.prompt) };
         #[cfg(debug_assertions)]
         kuvo_store::test_stop::at("queue-marked");
-        target.prompt(engine, session, &prompt).await.map_err(queue_failed)?;
+        target.prompt(session, &prompt).await.map_err(queue_failed)?;
         #[cfg(debug_assertions)]
         kuvo_store::test_stop::at("queue-in-line");
         if !reached(engine, target, session, id).await.map_err(queue_failed)? {
@@ -2460,9 +2528,11 @@ where
             // An expired offer leaves the message where it is. In particular
             // it never gives permission to interrupt a newer turn.
             let sending = disk::now();
+            let offer_send = handoff::begin(&engine, &session, &id);
             if !engine.holds(&session)
                 && !engine.queues.get(&session).await.map_err(save_failed)?.hold.account()
                 && !saved_removal(&engine, &session, &id).await.map_err(save_failed)?.is_some_and(|r| !r.complete)
+                && !offer_send.held()
                 && lease.target().0.stop_and_send(&session, &id, offer).await.map_err(save_failed)?
             {
                 finish_advance(&engine, &session, &id, sending, true).await?;
@@ -3003,10 +3073,10 @@ impl Engine {
             self.pause_for_user(session, false).await?;
             return holding(self, session, items, turn, true, None).await;
         }
+        let _admitted = crate::session_move::admit(self, session, None).await?;
         let lease = command_target(self, session).await?;
-        let _turn = self.turn(session).await;
         let how = if by == StoppedBy::Lead { Hold::LeadStop } else { Hold::UserStopAtRest };
-        hold_on(self, lease.target(), session, items, how).await
+        stop_admitted(self, lease.target(), session, items, None, how).await
     }
 
     /// Pause a line the agents found too old to restart unattended. Save
@@ -3042,8 +3112,15 @@ impl Engine {
         }).await.map_err(save_failed)?;
         // Stop All checks whether the bot has a turn to interrupt next. A reset
         // already releasing its queue must finish before that check.
-        if if_limited && matches!(saved.hold.wait, Wait::Limit(stop) if stop.releasing) {
-            drop(self.turn(session).await);
+        if if_limited && matches!(saved.hold.wait, Wait::Limit(stop) if stop.releasing)
+            && tokio::time::timeout(STOP_WAIT, self.turn(session)).await.is_err()
+        {
+            let (sends, id) = (self.queues.handing.clone(), session.to_owned());
+            self.queues.put(session, move |queue| {
+                if let Some(stop) = &mut queue.stopped_by && !stop.over {
+                    sends.stop(&id, &mut stop.turns);
+                }
+            }).await.map_err(save_failed)?;
         }
         Ok(())
     }
@@ -3198,7 +3275,9 @@ impl QueueEvents {
                 (Some(provider), Some(model)) => QueueEvent::Model { provider: provider.to_owned(), model: model.to_owned() },
                 _ => return,
             },
-            "session.inbox.enqueued" if own_steer(&data["item"]) => QueueEvent::Reopen,
+            "session.inbox.enqueued" if own_steer(&data["item"]) => {
+                QueueEvent::Reopen(data["item"]["id"].as_str().unwrap_or_default().to_owned())
+            }
             "session.idle" if self.stops.contains_key(session) => return,
             "session.execution.succeeded" | "session.idle" | "session.inbox.enqueued" => {
                 QueueEvent::Drain
@@ -3219,7 +3298,7 @@ impl QueueEvents {
             _ => return,
         };
         let delay = match &operation {
-            QueueEvent::Started | QueueEvent::Reopen | QueueEvent::Failed(_) => Duration::ZERO,
+            QueueEvent::Started | QueueEvent::Reopen(_) | QueueEvent::Failed(_) => Duration::ZERO,
             QueueEvent::Interrupted { .. } | QueueEvent::Drain => {
                 Duration::from_millis(1500)
             }
@@ -3340,7 +3419,7 @@ enum QueueEvent {
     Prune,
     Discard,
     Started,
-    Reopen,
+    Reopen(String),
 }
 
 async fn react(engine: &Engine, session: &str, operation: QueueEvent, at: u64) -> io::Result<()> {
@@ -3380,25 +3459,8 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
             .await?;
         return Ok(());
     }
-    if matches!(operation, QueueEvent::Reopen) {
-        engine
-            .queues
-            .put(session, move |state| {
-                if state.hold.account() || matches!(&state.hold.wait, Wait::Limit(stop) if state.hold.pause.is_some() || stop.cap.is_some()) {
-                    return;
-                }
-                // (What stopped it after the message, the end of the very turn it started perhaps,
-                // can be kept first, and holds.)
-                let limited = state.hold.limit().and_then(|stop| stop.stopped_at);
-                if state.stopped.max(limited).is_some_and(|stopped| stopped > at) {
-                    return;
-                }
-                // (As Resume leaves it, whoever held it: nothing of that hold counts any more.)
-                if state.is_paused() || state.hold.limit().is_some() {
-                    state.release_from(at);
-                }
-            })
-            .await?;
+    if let QueueEvent::Reopen(id) = operation {
+        engine.queues.put(session, move |state| state.reopen(&id, at)).await?;
         return Ok(());
     }
     let Some(place) = Place::passive(engine, session).await else {
@@ -3499,7 +3561,7 @@ async fn react_locked(engine: &Engine, session: &str, operation: QueueEvent, at:
         .await
         .map_err(io::Error::other)?;
     match &operation {
-        QueueEvent::Discard | QueueEvent::Started | QueueEvent::Reopen | QueueEvent::Model { .. } => {
+        QueueEvent::Discard | QueueEvent::Started | QueueEvent::Reopen(_) | QueueEvent::Model { .. } => {
             unreachable!("handled locally")
         }
         QueueEvent::Prune => {

@@ -295,11 +295,18 @@ async fn a_message_sent_while_paused_goes_ahead_of_session_news() {
     assert_eq!(queue.order(&inbox), ["msg_newsInLine", "msg_fromUser", "msg_another", "msg_newsOnBox"]);
 }
 
-/// Hold one lookup or delivery until the test allows the reset to finish.
+/// Hold one lookup or delivery until the test releases it.
 #[derive(Default)]
 struct Handoff(std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>);
 
 impl Handoff {
+    fn block(&self) -> (tokio::sync::oneshot::Receiver<()>, tokio::sync::oneshot::Sender<()>) {
+        let (here, arrived) = tokio::sync::oneshot::channel();
+        let (go, wait) = tokio::sync::oneshot::channel();
+        *self.0.lock().unwrap() = Some((here, wait));
+        (arrived, go)
+    }
+
     async fn wait(&self) {
         let next = self.0.lock().unwrap().take();
         if let Some((here, go)) = next {
@@ -314,6 +321,9 @@ impl Handoff {
 struct Ran {
     found: tokio::sync::Notify,
     reading_turn: tokio::sync::Notify,
+    interrupted: std::sync::Mutex<Vec<String>>,
+    checking_turn: Handoff,
+    preparing: Handoff,
     confirming: Handoff,
     sending: Handoff,
     busy: bool,
@@ -341,6 +351,7 @@ impl AgentSessionSource for Ran {
     fn current_turn<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<String>> {
         Box::pin(async move {
             self.reading_turn.notify_waiters();
+            self.checking_turn.wait().await;
             let mut turns = self.turns.lock().unwrap();
             let now = if turns.len() > 1 { turns.remove(0) } else { turns.first().copied().unwrap_or("msg_work") };
             Ok(self.busy.then(|| now.into()))
@@ -365,6 +376,10 @@ impl AgentSessionSource for Ran {
                 *self.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed", "time": { "created": crate::disk::now() } })];
                 tokio::time::sleep(Duration::from_millis(3)).await;
             }
+            if self.busy {
+                let turn = self.turns.lock().unwrap().last().copied().unwrap_or("msg_work");
+                self.interrupted.lock().unwrap().push(turn.to_owned());
+            }
             self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
             Ok(self.busy)
         })
@@ -376,6 +391,7 @@ impl AgentSessionSource for Ran {
 
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
         Box::pin(async move {
+            self.preparing.wait().await;
             self.found.notify_waiters();
             Ok(Some(json!({ "id": id, "model": { "providerID": "stand-in", "id": "one" } }).as_object().unwrap().clone()))
         })
@@ -542,7 +558,7 @@ async fn a_conversation_that_ran_again_after_its_limit_is_never_held_by_that_old
     let agents = Arc::new(Ran::default());
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
     let at = crate::disk::now();
-    react(&engine, SESSION, QueueEvent::Reopen, at + 5).await.unwrap();
+    react(&engine, SESSION, QueueEvent::Reopen("msg_new".into()), at + 5).await.unwrap();
     *agents.rows.lock().unwrap() = ran.as_array().unwrap().clone();
     let stop = super::limit::classify(&limit(at), at).unwrap();
     react(&engine, SESSION, QueueEvent::Failed(Some(stop)), at).await.unwrap();
@@ -596,10 +612,10 @@ async fn a_message_never_lets_go_what_stopped_the_turn_it_started() {
         } else {
             assert!(engine.stop_work(SESSION, crate::StoppedBy::User, Vec::new(), None).await.is_ok());
         }
-        react(&engine, SESSION, QueueEvent::Reopen, sent).await.unwrap();
+        react(&engine, SESSION, QueueEvent::Reopen("msg_new".into()), sent).await.unwrap();
         let queue = engine.queues.get(SESSION).await.unwrap();
         assert!(queue.is_paused() && queue.has_limit_stop() == (way == "limit"), "{way}: let go by the message it stopped");
-        react(&engine, SESSION, QueueEvent::Reopen, crate::disk::now() + 1).await.unwrap();
+        react(&engine, SESSION, QueueEvent::Reopen("msg_new".into()), crate::disk::now() + 1).await.unwrap();
         let queue = engine.queues.get(SESSION).await.unwrap();
         assert!(!queue.is_paused() && !queue.has_limit_stop(), "{way}: a message after it lets it go");
     }
@@ -673,7 +689,8 @@ async fn a_stop_cannot_overtake_a_usage_reset_handing_on_a_message() {
     use super::{QueueEvent, react};
 
     for stop_all in [false, true] {
-        for sending in [false, true] {
+        for step in ["confirm", "prepare", "send"] {
+            let sending = step == "send";
             let home = tempfile::tempdir().unwrap();
             let agents = Arc::new(Ran::default());
             *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed" })];
@@ -686,13 +703,18 @@ async fn a_stop_cannot_overtake_a_usage_reset_handing_on_a_message() {
             assert!(engine.queues.keep(SESSION, &prompt, None, None, None, true).await.unwrap());
             react(&engine, SESSION, QueueEvent::Failed(limit), at).await.unwrap();
 
-            let (here, arrived) = tokio::sync::oneshot::channel();
-            let (go, wait) = tokio::sync::oneshot::channel();
             let gate = if sending { &agents.sending } else { &agents.confirming };
-            *gate.0.lock().unwrap() = Some((here, wait));
+            let (arrived, go) = gate.block();
             let releasing = engine.clone();
             let reset = tokio::spawn(async move { super::limit::release(&releasing, SESSION).await.unwrap() });
             arrived.await.unwrap();
+            let go = if step == "prepare" {
+                // The next session read chooses a model, after the confirmation.
+                let (preparing, ready) = agents.preparing.block();
+                go.send(()).unwrap();
+                preparing.await.unwrap();
+                ready
+            } else { go };
             let mut stop = std::pin::pin!(async {
                 if stop_all {
                     assert!(engine.pause_for_user(SESSION, true).await.is_ok());
@@ -729,13 +751,128 @@ async fn a_stop_cannot_overtake_a_usage_reset_handing_on_a_message() {
                 stop.await;
             }
             let sent = agents.sent.lock().unwrap().clone();
-            assert!(!stopped || sent.is_empty(), "sent after Stop (Stop All {stop_all}, already sending {sending})");
+            // The send already received by the agent can still be acknowledged late.
+            // The blocked confirmation, in contrast, mustn't become a send.
+            if sending && stopped {
+                assert!(engine.queues.get(SESSION).await.unwrap().stopped_send("msg_waits"));
+            }
             if !sending {
-                assert!(sent.is_empty(), "the reset had yet to hand Next over");
+                assert!(sent.is_empty(), "the reset had yet to hand Next over ({step})");
                 let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/resume"), json!({})).await;
                 assert_eq!(status, StatusCode::OK, "{answer}");
             }
             assert_eq!(*agents.sent.lock().unwrap(), ["msg_waits"]);
+        }
+    }
+}
+
+async fn person_sends(engine: &Engine, id: &str, delivery: &str) {
+    let list = crate::LocalSessions::start(engine.clone());
+    let draft = json!({"id":id,"words":"Keep going","delivery":delivery});
+    let app = Caller::Local(Transport::Http { origin: LocalOrigin::App, internal: false });
+    assert!(crate::send::send_draft(engine, &list, SESSION, draft.as_object().unwrap().clone(), &app).await.is_ok());
+}
+
+// A send that has reached the agent can still take arbitrarily long to answer. Stop must reach
+// the running turn meanwhile, and only the turn begun by that send is still subject to it.
+#[tokio::test]
+async fn stop_reaches_a_running_turn_even_when_its_agent_has_not_answered_a_send() {
+    for by in [crate::StoppedBy::User, crate::StoppedBy::Lead] {
+        for after in ["preparing", "new draft", "held", "resume", "message", "steer", "different turn"] {
+            let home = tempfile::tempdir().unwrap();
+            let agents = Arc::new(Ran { busy: true, ..Default::default() });
+            let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+            let prompt = super::Prompt { id: "msg_late".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
+            // Exercise both an already waiting row and a direct send with
+            // nothing else queued (the lead leaves that queue open).
+            let direct = matches!(after, "steer" | "new draft");
+            if !direct {
+                assert!(engine.queues.keep(SESSION, &prompt, None, None, None, true).await.unwrap());
+            }
+            let preparing = matches!(after, "preparing" | "new draft");
+            let (arrived, go) = if preparing { agents.preparing.block() } else { agents.sending.block() };
+            let (sender, target) = (engine.clone(), agents.clone());
+            let sending = tokio::spawn(async move {
+                if after == "steer" {
+                    return person_sends(&sender, "msg_late", "now").await;
+                }
+                let _turn = sender.turn(SESSION).await;
+                if after == "new draft" {
+                    let mut draft = super::Prompt { delivery: super::Delivery::Steer, ..prompt };
+                    draft.mark_person(true);
+                    let posted = crate::send::post(&sender, super::Target(target.as_ref()), SESSION, &draft, Default::default()).await;
+                    assert!(matches!(posted, Ok(crate::WakeDelivered::Held)));
+                    return;
+                }
+                let answer = super::advance(&sender, super::Target(target.as_ref()), SESSION, "msg_late", super::Advance::Now).await;
+                assert!(answer.is_ok());
+            });
+            arrived.await.unwrap();
+            tokio::time::pause();
+            assert!(tokio::time::timeout(Duration::from_secs(180), engine.turn(SESSION)).await.is_err());
+            tokio::time::resume();
+            let (checking, answer) = agents.checking_turn.block();
+            let mut stop = std::pin::pin!(engine.stop_work(SESSION, by, vec![], None));
+            let found = agents.found.notified();
+            tokio::select! {
+                biased;
+                _ = &mut stop => panic!("Stop answered before finding its session"),
+                () = found => {}
+            }
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(10)).await;
+            tokio::time::resume();
+            tokio::select! {
+                biased;
+                _ = &mut stop => panic!("Stop finished before learning the turn"),
+                _ = checking => {},
+                // Fail fast if the ten seconds we advanced left Stop waiting for the blocked send.
+                _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("{by:?} still waiting for the send after ten seconds"),
+            }
+            assert_eq!(*agents.interrupted.lock().unwrap(), ["msg_work"], "{by:?} waited for another reply before interrupting");
+            answer.send(()).unwrap();
+            assert!(stop.await.is_ok());
+            if preparing {
+                go.send(()).unwrap();
+                sending.await.unwrap();
+                assert!(agents.sent.lock().unwrap().is_empty(), "the model lookup was still pending at Stop");
+                let queue = engine.queues.get(SESSION).await.unwrap();
+                assert!(queue.contains("msg_late") && queue.is_paused());
+                continue;
+            }
+            let mut resumed = std::pin::pin!(async {
+                if after == "steer" {
+                    // Its agent takes this one into the same turn, and its inbox
+                    // notification hasn't reached the queue yet.
+                    person_sends(&engine, "msg_new", "steer").await;
+                } else if after == "message" {
+                    super::react(&engine, SESSION, super::QueueEvent::Reopen("msg_new".into()), crate::disk::now() + 1).await.unwrap();
+                } else {
+                    let _turn = engine.turn(SESSION).await;
+                    assert!(super::resume_on(&engine, super::Target(agents.as_ref()), SESSION, true).await.is_ok());
+                }
+            });
+            let released = matches!(after, "resume" | "message" | "steer");
+            if released {
+                assert!(futures_util::poll!(&mut resumed).is_pending());
+            }
+            *agents.turns.lock().unwrap() = vec![if after == "different turn" { "msg_other" } else { "msg_late" }];
+            go.send(()).unwrap();
+            sending.await.unwrap();
+            if released {
+                resumed.await;
+            }
+            // An inbox event from the old send isn't a new instruction to go on.
+            super::react(&engine, SESSION, super::QueueEvent::Reopen("msg_late".into()), crate::disk::now() + 2).await.unwrap();
+            assert_eq!(engine.queues.get(SESSION).await.unwrap().is_paused(), !released, "{by:?} {after}");
+            let interrupted = agents.interrupted.lock().unwrap().clone();
+            if after == "held" {
+                assert_eq!(interrupted, ["msg_work", "msg_late"], "{by:?} after late acceptance");
+            } else {
+                assert_eq!(interrupted, ["msg_work"], "{by:?} {after}");
+            }
+            let expected = if after == "steer" { vec!["msg_late", "msg_new"] } else { vec!["msg_late"] };
+            assert_eq!(*agents.sent.lock().unwrap(), expected);
         }
     }
 }
@@ -874,7 +1011,7 @@ async fn starting_again_after_a_stop_leaves_nothing_of_it_whichever_way_its_done
         assert!(engine.queues.get(SESSION).await.unwrap().is_paused(), "{way}");
 
         if way == "a message" {
-            react(&engine, SESSION, QueueEvent::Reopen, crate::disk::now()).await.unwrap();
+            react(&engine, SESSION, QueueEvent::Reopen("msg_new".into()), crate::disk::now()).await.unwrap();
         } else {
             let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/{way}"), json!({})).await;
             assert_eq!(status, StatusCode::OK, "{answer} ({way})");

@@ -55,13 +55,13 @@ impl Turns {
         Self(send)
     }
 
-    pub(crate) async fn acquire(&self, session: &str) -> Turn {
+    /// Take a place in the FIFO now, even when another task will await it.
+    pub(crate) fn acquire(&self, session: &str) -> impl Future<Output = Turn> + use<> {
         let (give, take) = oneshot::channel();
         self.0
             .send(Command::Acquire(session.to_owned(), give))
             .expect("the engine's turn coordinator lives with its callers");
-        take.await
-            .expect("the engine's turn coordinator gives each turn")
+        async move { take.await.expect("the engine's turn coordinator gives each turn") }
     }
 }
 
