@@ -555,6 +555,51 @@ fn settings_account_never_says_you_pay_nothing_before_it_knows(cx: &mut TestAppC
     assert!(shown(cx, "account-licence"));
 }
 
+/// What one account pays for is never shown under another's email: while the new account's can't be
+/// read, that's said, with Try Again. Also where nobody was signed in here in between.
+#[gpui::test]
+fn another_accounts_plans_never_show_under_the_new_email(cx: &mut TestAppContext) {
+    const ALEX: Option<(&str, &str)> = Some(("acc_2", "alex@example.com"));
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let sam = || Cloud::signed_in(three(), Licence::Own);
+    stand_in.cloud(sam());
+    let (workspace, _, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+    cx.run_until_parked();
+    let read = |cx: &mut VisualTestContext, cloud| {
+        stand_in.cloud(cloud);
+        workspace.update_in(cx, |workspace, _, cx| workspace.account().clone().update(cx, |account, cx| account.refresh(cx)));
+        cx.run_until_parked();
+    };
+    let holds = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| {
+        let account = workspace.account().read(cx);
+        (account.email().map(str::to_owned), account.sandboxes().len(), account.licence.is_some())
+    });
+    // The sidebar's offer to someone with nothing rented.
+    let offered = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| {
+        kuvo::plans::promo::foot_offered(workspace.account().read(cx), &kuvo::areas::Reading::Ready(Vec::new()), false)
+    });
+    let sams = (Some("sam@example.com".to_owned()), 2, true);
+    let unread = (Some("alex@example.com".to_owned()), 0, false);
+    for between in [None, Some(Cloud { holder_away: true, ..Cloud::signed_out() })] {
+        read(cx, sam());
+        assert_eq!(holds(cx), sams);
+        assert!(shown(cx, "account-licence"));
+        if let Some(between) = between {
+            read(cx, between);
+        }
+        read(cx, Cloud { who: ALEX, refuse_billing: true, ..Cloud::signed_in(Vec::new(), Licence::None) });
+        assert_eq!(holds(cx), unread);
+        assert!(shown(cx, "account-paid-unread-retry"));
+        assert!(!shown(cx, "account-licence") && !shown(cx, "account-pays-nothing"));
+        assert!(!offered(cx), "Alex may have a sandbox already");
+        stand_in.cloud(Cloud { who: ALEX, ..Cloud::signed_in(Vec::new(), Licence::None) });
+        click(cx, "account-paid-unread-retry");
+        assert!(shown(cx, "account-pays-nothing") && !shown(cx, "account-paid-unread-retry"));
+        assert!(offered(cx));
+    }
+}
+
 /// A licence bought on its own is cancelled after asking, and then says until when it's active;
 /// Sign Out asks too, and signs the setup out.
 #[gpui::test]

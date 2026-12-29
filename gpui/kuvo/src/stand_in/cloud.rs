@@ -90,6 +90,8 @@ impl Sandbox {
 #[derive(Clone, Debug, Default)]
 pub struct Cloud {
     pub signed_in: bool,
+    /// Who it's signed in as, by id and email (none: Sam, the sample account).
+    pub who: Option<(&'static str, &'static str)>,
     pub refuse_me: bool,
     pub holder_away: bool,
     /// The licence's last payment didn't go through.
@@ -221,6 +223,11 @@ impl Cloud {
 
     pub fn signed_out() -> Cloud {
         Cloud { checkout: "pending", ..Cloud::default() }
+    }
+
+    fn me(&self) -> Value {
+        let (id, email) = self.who.unwrap_or(("acc_1", "sam@example.com"));
+        json!({ "account": { "id": id, "email": email }, "sessionId": "as_1" })
     }
 
     fn availability(&self) -> Value {
@@ -399,7 +406,7 @@ impl Cloud {
                 "action": {"route":"kuvo/account/signin/start","label":"Sign In"}
             })), false),
             ("GET", "me") if self.refuse_me => ((503, json!({ "reason": "account_unavailable", "message": "Your account couldn’t be read." })), false),
-            ("GET", "me") if self.signed_in => ((200, json!({ "account": { "id": "acc_1", "email": "sam@example.com" }, "sessionId": "as_1" })), false),
+            ("GET", "me") if self.signed_in => ((200, self.me()), false),
             ("GET", "me") => ((200, json!({ "account": null, "sessionId": null })), false),
             ("POST", "signin/start") => {
                 let email = body["email"].as_str().unwrap_or_default().to_owned();
@@ -417,7 +424,7 @@ impl Cloud {
             }
             ("POST", "signin/verify") if body["code"] == json!("ABCD1234") => {
                 self.signed_in = true;
-                ((200, json!({ "account": { "id": "acc_1", "email": "sam@example.com" }, "sessionId": "as_1" })), false)
+                ((200, self.me()), false)
             }
             ("POST", "signin/verify") => ((400, json!({ "reason": "wrong_code", "message": "That code isn’t right. Check it and try again.", "attemptsLeft": 4 })), false),
             ("GET", "sessions") if self.signed_in => ((200, json!({ "sessions": [{ "id": "as_1", "label": "Studio", "createdAt": "2026-12-01T09:00:00.000Z", "lastUsedAt": "2026-12-03T09:00:00.000Z", "current": true }] })), false),

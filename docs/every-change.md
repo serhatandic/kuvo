@@ -29,6 +29,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
 - Export an ended sandbox to any of your own computers while the computer holding your Kuvo Account is online.
+- After you switch to another Kuvo Account, the plans of the one before never show under the new email. If the new account’s plans can’t be read, Kuvo says so, with Try Again.
 - An ended sandbox keeps its name and plan card while Kuvo saves its files.
 - Subscription emails say how to get your files back after a sandbox plan ends.
 - If you turn off a skill and then delete it, you can undo both changes in reverse order.
