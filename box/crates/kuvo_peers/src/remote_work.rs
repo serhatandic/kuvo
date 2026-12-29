@@ -104,13 +104,6 @@ impl WorkHandle {
         self
     }
 
-    pub async fn before_letter(&self, key: ComputerKey) -> Result<(), crate::ownership::WakeFailed> {
-        if let Some(rentals) = &self.rentals {
-            rentals.before_work(key, &[]).await?;
-        }
-        Ok(())
-    }
-
     /// The caller supplies its locally resolved lead and rules. Use `keep` for mutations whose
     /// answer can go to the lead's queue when the calling tool has gone away.
     pub async fn call(

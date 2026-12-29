@@ -523,12 +523,27 @@ impl Work {
     /// even if the final flush returned an error.
     fn leave_letter_as(&self, id: String, letter: Value) -> Result<String, LetterSaveError> {
         let folder = self.home.join("run/outbox/sending");
-        kuvo_store::files::create_private_dirs(&folder).map_err(LetterSaveError::Before)?;
+        kuvo_store::files::private_folder(&folder).map_err(LetterSaveError::Before)?;
         let mut letter = letter;
         letter["at"] = json!(kuvo_store::now_ms());
         let bytes = serde_json::to_vec(&letter).map_err(|error| LetterSaveError::Before(error.into()))?;
-        kuvo_store::files::write_secret(&folder.join(format!("{id}.json")), &bytes)
-            .map_err(LetterSaveError::Uncertain)?;
+        // Recovery reuses the saved operation ID. A resident may already
+        // have stamped the letter with its destination or settled it.
+        let path = folder.join(format!("{id}.json"));
+        if letter.get("delivery").is_none() {
+            kuvo_store::files::write_atomic(&path, &bytes).map_err(LetterSaveError::Uncertain)?;
+            return Ok(id);
+        }
+        if path.with_extension("done").try_exists().map_err(LetterSaveError::Before)?
+            || path.with_extension("failed").try_exists().map_err(LetterSaveError::Before)?
+        {
+            return Ok(id);
+        }
+        match kuvo_store::files::write_new(&path, &bytes) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(LetterSaveError::Uncertain(error)),
+        }
         Ok(id)
     }
 
@@ -886,17 +901,6 @@ impl Work {
                     // (Its ID first, so that one cut short is left again as the same letter.)
                     let kept = got["letter"].as_str().filter(|_| again);
                     let id = kept.map_or_else(letter_id, str::to_owned);
-                    if !again {
-                        if !self.peers.view().relay_connected {
-                            // This explicit message has never asked for a start.
-                            // Only the local outbox sees this flag.
-                            letter["wakeOnConnect"] = json!(true);
-                        } else if let Some(calls) = self.calls.get()
-                            && let Err(error) = calls.before_letter(peer.key).await
-                        {
-                            return not_sent(error.to_string());
-                        }
-                    }
                     if let Some(operation) = operation.filter(|_| kept.is_none())
                         && let Err(error) = operation.keep(json!({ "to": target.session, "letter": id })).await
                     {

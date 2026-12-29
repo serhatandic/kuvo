@@ -96,6 +96,7 @@ pub struct Handle {
     /// A rented computer whose plan ended: it isn't woken (its plan's banner says where it stands).
     rental_ended: Option<Arc<dyn Fn(&str, &ComputerKey) -> bool + Send + Sync>>,
     receive_custody: bool,
+    newest: Arc<Mutex<BTreeMap<ComputerKey, u64>>>,
 }
 
 /// Every reader of this computer's lists shares them (`Reader::wake_status`).
@@ -106,9 +107,6 @@ pub(crate) struct Wake {
     began: tokio::time::Instant,
     at: i64,
     last_heard: Option<i64>,
-    // Shared by all attachment deliveries to this guest, including different
-    // sessions. The delivery journal, not a new timer, drives the next try.
-    attachments: AttachmentBatch,
     // Shared from before the broker request starts, including while it is in flight.
     accepted: tokio::sync::watch::Receiver<Option<bool>>,
 }
@@ -117,13 +115,7 @@ pub(crate) struct Wake {
 enum Demand {
     Join,
     Direct,
-    Attachment { saved_at: u64 },
-}
-
-#[derive(Clone, Copy, Default)]
-struct AttachmentBatch {
-    attempts: u8,
-    through: u64,
+    Queued { newest: i64 },
 }
 
 impl Wake {
@@ -441,6 +433,14 @@ struct ReplyPacket {
 }
 
 impl Handle {
+    pub fn delivery_waiting(&self, newest: BTreeMap<ComputerKey, u64>) {
+        *self.newest.lock().unwrap() = newest;
+    }
+
+    fn newest_send(&self, peer: &ComputerKey) -> i64 {
+        self.newest.lock().unwrap().get(peer).copied().unwrap_or(0) as i64
+    }
+
     pub fn delivery_pending(&self, pending: bool) {
         if let Some(relay) = &self.relay {
             relay.delivery_pending(pending);
@@ -502,6 +502,7 @@ impl Handle {
             rental_peer: None,
             rental_ended: None,
             receive_custody: false,
+            newest: Arc::default(),
         }
     }
 
@@ -539,10 +540,12 @@ impl Handle {
         {
             return CustodyStatus::Refused;
         }
-        // (Its files are brought from here: it's woken for them, and takes the message itself.)
-        if let Some(saved_at) = request.attachment_time() {
+        // Custody is a shortcut for small drafts. The journal can always
+        // hand a larger message or a file directly to the returning owner.
+        if request.needs_direct_delivery() {
+            let newest = self.newest_send(&peer);
             if self.sleeping_rental(&peer)
-                && let Some(wake) = self.attempt(peer, Demand::Attachment { saved_at })
+                && let Some(wake) = self.attempt(peer, Demand::Queued { newest })
                 && !wake.refused()
             {
                 let _ = wake.accepted().await;
@@ -618,7 +621,7 @@ impl Handle {
         wakes.retain(|key, _| view.roster.member(key).is_some());
         if wakes.get(&peer).is_some_and(|wake| !wake.answered(last_heard) && !wake.refused()) { return; }
         wakes.insert(peer, Wake {
-            began: tokio::time::Instant::now(), at: self.reader.now(), last_heard, accepted, attachments: Default::default(),
+            began: tokio::time::Instant::now(), at: self.reader.now(), last_heard, accepted,
         });
     }
 
@@ -631,30 +634,24 @@ impl Handle {
         let mut wakes = self.reader.wakes.lock().unwrap();
         wakes.retain(|key, _| view.roster.member(key).is_some());
         let last_heard = view.confirmed_announcement(&encode(&peer)).and_then(|said| said.received_at);
-        let mut attachments = AttachmentBatch::default();
-        if let Some(previous) = wakes.get(&peer).filter(|wake| !wake.answered(last_heard)) {
-            if !previous.refused() || matches!(demand, Demand::Join) {
-                return Some(previous.clone());
+        if let Some(previous) = wakes.get(&peer).filter(|wake| !wake.answered(last_heard))
+            && (!previous.refused() || matches!(demand, Demand::Join))
+        {
+            return Some(previous.clone());
+        }
+        match demand {
+            Demand::Queued { newest } => {
+                if !self.reader.reserve_wake_locked(peer, Some(newest)) { return None; }
             }
-            attachments = previous.attachments;
-            if let Demand::Attachment { saved_at } = demand {
-                // One initial request and two retries for the whole batch.
-                // Only a genuinely new send can start another batch after that.
-                let delay = Duration::from_secs(if attachments.attempts <= 1 { 60 } else { 120 });
-                if previous.began.elapsed() < delay { return None; }
-                if attachments.attempts >= 3 {
-                    if saved_at <= attachments.through { return None; }
-                    attachments = AttachmentBatch::default();
-                }
+            // A person can always retry. Count this start for the queues
+            // too, even when the person did not add another draft.
+            Demand::Direct | Demand::Join => {
+                self.reader.reserve_wake_locked(peer, None);
             }
         }
         let at = self.reader.now();
-        if let Demand::Attachment { saved_at } = demand {
-            attachments.attempts += 1;
-            attachments.through = attachments.through.max(saved_at).max(at.max(0) as u64);
-        }
         let (answer, accepted) = tokio::sync::watch::channel(None);
-        let wake = Wake { began: tokio::time::Instant::now(), at, last_heard, accepted, attachments };
+        let wake = Wake { began: tokio::time::Instant::now(), at, last_heard, accepted };
         wakes.insert(peer, wake.clone());
         tokio::spawn(async move {
             let _ = answer.send(Some(custody.wake(peer).await));
@@ -664,9 +661,9 @@ impl Handle {
 
     /// The letter driver must stay free to receive mail while a guest
     /// starts. Normal announcements resume delivery with the original id.
-    pub(crate) fn start_for_letter(&self, peer: ComputerKey) {
+    pub(crate) fn start_for_letter(&self, peer: ComputerKey, newest: i64) {
         if self.sleeping_rental(&peer) {
-            let _ = self.attempt(peer, Demand::Direct);
+            let _ = self.attempt(peer, Demand::Queued { newest });
         }
     }
 
@@ -1382,12 +1379,16 @@ fn resolved_replacements(view: &View, setup: &SetupState) -> BTreeMap<ComputerKe
 }
 
 impl Request {
-    /// Whether its message has files that this computer keeps for the other to bring.
-    fn attachment_time(&self) -> Option<u64> {
-        let Action::Deliver { message } = &self.action else { return None };
-        message.pointer("/draft/message/files")?.as_array()?.iter()
-            .any(|file| file["kept"].is_object())
-            .then(|| message["savedAt"].as_u64().unwrap_or_default())
+    fn needs_direct_delivery(&self) -> bool {
+        if let Action::Deliver { message } = &self.action
+            && message.pointer("/draft/message/files").and_then(Value::as_array)
+                .is_some_and(|files| files.iter().any(|file| file["kept"].is_object()))
+        {
+            return true;
+        }
+        // Leave room for the envelope and its seal under custody's 24 KiB
+        // limit. Going directly is also safe for a draft just below it.
+        ordinary(&json!({"custodyRequest":self})).len() > 23 * 1024
     }
 
     pub fn validate(&self) -> Result<(), Error> {

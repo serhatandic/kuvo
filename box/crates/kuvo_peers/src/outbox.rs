@@ -208,6 +208,8 @@ pub enum Settlement {
 pub struct Pending {
     pub id: Id,
     pub letter: Letter,
+    /// The newest send behind this letter, even if it cannot go first.
+    pub(crate) newest: Option<u64>,
 }
 
 pub struct Outbox {
@@ -291,6 +293,18 @@ impl Outbox {
     }
 
     pub fn due(&mut self, now: u64, online: bool) -> Result<Vec<Pending>, Error> {
+        let mut due = self.fronts(now, online)?;
+        due.retain(|each| self.can_try(&each.id, now));
+        Ok(due)
+    }
+
+    pub(crate) fn can_try(&self, id: &Id, now: u64) -> bool {
+        self.tries.get(id.as_str()).is_none_or(|last| now.saturating_sub(*last) >= RETRY_EVERY)
+    }
+
+    /// Keep the newest demand visible even during an older letter's retry
+    /// interval. Only the front letter itself can go on the wire.
+    pub(crate) fn fronts(&mut self, now: u64, online: bool) -> Result<Vec<Pending>, Error> {
         let mut due = Vec::new();
         self.others.clear();
         if self.forgot.is_none_or(|at| at.elapsed().as_millis() >= u128::from(DAY)) {
@@ -328,34 +342,29 @@ impl Outbox {
             };
             if expired(&letter, now) {
                 self.fail(&id, letter, Some(EXPIRED.to_owned()), false)?;
-            } else if online
-                && self
-                    .tries
-                    .get(id.as_str())
-                    .is_none_or(|last| now.saturating_sub(*last) >= RETRY_EVERY)
-            {
-                due.push(Pending { id, letter });
+            } else if online {
+                let work = letter.read.is_none() && letter.note.is_none() && letter.answers.is_none();
+                let newest = work.then_some(letter.at.unwrap_or_default());
+                due.push(Pending { id, letter, newest });
             }
         }
         due.sort_by(|a, b| (a.letter.at, a.id.as_str()).cmp(&(b.letter.at, b.id.as_str())));
-        Ok(due)
-    }
-
-    /// Claim the single start owed to an explicit message posted offline.
-    /// The resident owns the writer lock. Keep the claim beside the letter
-    /// across restarts without rewriting its text or marking it sent.
-    pub(crate) fn claim_wake(&self, pending: &Pending, now: u64) -> Result<bool, Error> {
-        let letter = &pending.letter;
-        if letter.other.get("wakeOnConnect") != Some(&Value::Bool(true))
-            || letter.sent_to.is_some() || letter.read.is_some()
-            || letter.note.is_some() || letter.answers.is_some()
-        {
-            return Ok(false);
+        // An earlier letter stays at the front even while waiting for a
+        // retry. Reads, answers and notices have their own lifetimes.
+        let mut heads = HashMap::new();
+        let mut ready: Vec<Pending> = Vec::new();
+        for each in due {
+            if let Some(at) = each.newest {
+                let pair = (each.letter.from.clone(), each.letter.to.clone());
+                let first = *heads.entry(pair).or_insert(ready.len());
+                if first < ready.len() {
+                    ready[first].newest = ready[first].newest.max(Some(at));
+                    continue;
+                }
+            }
+            ready.push(each);
         }
-        let claimed = self.pending(&pending.id).with_extension("woken");
-        if claimed.try_exists().map_err(|e| storage(&claimed, e))? { return Ok(false); }
-        write(&claimed, &now)?;
-        Ok(true)
+        Ok(ready)
     }
 
     /// Records which peer a receipt may come from before returning the letter to send. The owner
@@ -373,12 +382,7 @@ impl Outbox {
         let Some(mut letter) = self.letter(id)? else {
             return Ok(None);
         };
-        if expired(&letter, now)
-            || self
-                .tries
-                .get(id.as_str())
-                .is_some_and(|last| now.saturating_sub(*last) < RETRY_EVERY)
-        {
+        if expired(&letter, now) || !self.can_try(id, now) {
             return Ok(None);
         }
         // (Said as it first goes: it may be there already when it goes again, under the same id.)
@@ -1146,26 +1150,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_offline_letter_asks_once_even_across_a_restart() {
+    fn a_temporary_refusal_keeps_the_next_letter_in_order() {
         let home = tempfile::tempdir().unwrap();
-        let now = 1_800_000_000_000;
-        let id = Id::try_from(format!("ltr_{}", "a".repeat(22))).unwrap();
-        let mut letter: Letter = serde_json::from_value(json!({
-            "at":now, "to":"ses_docs", "text":"A message", "wakeOnConnect":true
-        })).unwrap();
         let mut out = Outbox::open(home.path()).unwrap();
-        out.enqueue(&id, &letter).unwrap();
-        let pending = out.due(now, true).unwrap().pop().unwrap();
-        assert!(out.claim_wake(&pending, now).unwrap());
+        let now = 1_800_000_000_000;
+        let id = |c: &str| Id::try_from(format!("ltr_{}", c.repeat(22))).unwrap();
+        let (first, second, other) = (id("a"), id("b"), id("c"));
+        for (n, key, sender) in [(0_u64, &first, "lead"), (1, &second, "lead"), (2, &other, "other")] {
+            let letter: Letter = serde_json::from_value(json!({
+                "at":now+n, "to":"ses_docs", "from":sender, "text":"Message"
+            })).unwrap();
+            out.enqueue(key, &letter).unwrap();
+        }
+        let guest = [7; 32];
+        out.attempt(&first, &guest, now + 3).unwrap().unwrap();
+        let mut reply = Delivered { id:first.clone(), ok:false, retry:Some(true), why:None, answer:None, lives:None };
+        out.settle(&guest, &reply, now + 4).unwrap();
+        let ids = |out: &mut Outbox, at| out.due(at, true).unwrap().into_iter().map(|each| each.id).collect::<Vec<_>>();
+        assert_eq!(ids(&mut out, now + 5), [other.clone()]);
+        let waiting = out.fronts(now + 5, true).unwrap();
+        assert_eq!(waiting[0].id, first);
+        assert_eq!(waiting[0].newest, Some(now + 1));
         drop(out);
         let mut out = Outbox::open(home.path()).unwrap();
-        let again = out.due(now, true).unwrap().pop().unwrap();
-        assert!(!out.claim_wake(&again, now).unwrap());
-        let mail = out.attempt(&id, &[7; 32], now).unwrap().unwrap();
-        assert!(!mail.fields.contains_key("wakeOnConnect"));
-        letter.other.clear();
-        let id = Id::try_from(format!("ltr_{}", "b".repeat(22))).unwrap();
-        assert!(!out.claim_wake(&Pending { id, letter }, now).unwrap());
+        assert_eq!(ids(&mut out, now + 6), [first, other.clone()]);
+        reply.ok = true;
+        out.settle(&guest, &reply, now + 7).unwrap();
+        assert_eq!(ids(&mut out, now + 8), [second, other]);
     }
 
     #[test]

@@ -21,12 +21,13 @@ impl Reader {
     /// zero for a retry. Joining a start in progress needs no reservation.
     pub fn reserve_wake(&self, peer: ComputerKey, newest: i64) -> bool {
         let _guard = self.wakes.lock().unwrap();
-        self.reserve_wake_locked(peer, newest)
+        self.reserve_wake_locked(peer, Some(newest))
     }
 
     /// Also called while installing the shared in-flight answer under the
-    /// same lock. A lost answer or a crash costs at most one pause.
-    pub(super) fn reserve_wake_locked(&self, peer: ComputerKey, newest: i64) -> bool {
+    /// same lock. An explicit user attempt (None) starts a new sequence.
+    /// A lost answer or a crash costs at most one pause.
+    pub(super) fn reserve_wake_locked(&self, peer: ComputerKey, newest: Option<i64>) -> bool {
         let heard = self.view().announcement(&encode(&peer)).and_then(|entry| entry.heard);
         let folder = copy_path(&self.run, &peer, "");
         reserve(&folder, self.now(), newest, heard).unwrap_or_else(|error| {
@@ -36,7 +37,7 @@ impl Reader {
     }
 }
 
-fn reserve(folder: &Path, now: i64, newest: i64, heard: Option<i64>) -> io::Result<bool> {
+fn reserve(folder: &Path, now: i64, newest: Option<i64>, heard: Option<i64>) -> io::Result<bool> {
     let mut copies = PeerCopies::open(folder).map_err(io::Error::other)?;
     let last = copies.read(COPY).map_err(io::Error::other)?
         .and_then(|value| serde_json::from_value::<Delay>(value).ok());
@@ -44,7 +45,7 @@ fn reserve(folder: &Path, now: i64, newest: i64, heard: Option<i64>) -> io::Resu
     // request, not the age of the oldest draft. Use the kept directory so
     // coming within reach still resets the delay after a restart.
     let mut attempts = 0;
-    if let Some(last) = last
+    if let (Some(last), Some(newest)) = (last, newest)
         && last.through >= newest && heard.is_none_or(|at| at <= last.through)
         && last.through <= now
     {
@@ -67,6 +68,7 @@ mod tests {
     #[test]
     fn each_guest_keeps_one_delay_until_new_work_or_contact() {
         let run = tempfile::tempdir().unwrap();
+        let reserve = |folder: &Path, now, newest, heard| reserve(folder, now, Some(newest), heard);
         let guest = run.path().join("first");
         let mut now = 1_800_000_000_000;
         // Re-open the database for every request, including a restart

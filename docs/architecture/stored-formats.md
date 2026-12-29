@@ -832,11 +832,10 @@ Before removing the first original, the source records both the completed backup
 
 ## Letters posted without a relay
 
-In `run/outbox/sending/<id>.json`, `wakeOnConnect: true` identifies an
-explicit message that could not request a start when posted. Before the
-first request, the outbox writer records its time in `<id>.woken`. This
-local claim survives restarts and expires with the same rules as `.done`.
-Earlier releases ignore both additions. Neither travels with the letter.
+An ordinary pending letter in `run/outbox/sending/<id>.json` can ask for a
+start, including one saved by a previous version. This uses the existing ID
+and save time. The sender ignores earlier `wakeOnConnect` and `.woken` markers.
+Read requests, replies and notices wait for normal presence.
 
 ## Read marks on standby
 

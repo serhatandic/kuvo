@@ -372,7 +372,7 @@ impl Letters {
                 })
                 .map_err(io::Error::other)?;
         }
-        let pending = outbox.due(now, true).map_err(io::Error::other)?;
+        let pending = outbox.fronts(now, true).map_err(io::Error::other)?;
         let due: HashSet<_> = pending.iter().map(|each| &each.id).collect();
         self.introductions.retain(|id, _| due.contains(id));
         let homes = if pending.iter().any(|each| each.letter.note.is_some()) {
@@ -380,7 +380,7 @@ impl Letters {
         } else {
             Default::default()
         };
-        let mut demanded = HashSet::new();
+        let mut demanded = std::collections::BTreeMap::new();
         for each in pending {
             let Ok(scope) = self.ownership.scope(&each.letter.to, None) else {
                 continue;
@@ -417,24 +417,25 @@ impl Letters {
             let host = (!here)
                 .then(|| view.roster.member(&key).and_then(|peer| peer.host()))
                 .flatten();
-            // Only letters posted without a relay still owe their first
-            // demand. Claim each id before starting the guest, even when
-            // several letters share this round and the broker refuses.
+            // The pending message itself is the demand, including after a
+            // restart or an upgrade. A receipt, read or notice never is.
             if !here && view.on_standby(&key, wall) {
-                if view.relay_connected && host.is_some()
-                    && self.outbox()?.claim_wake(&each, now).map_err(io::Error::other)?
-                    && demanded.insert(key)
-                {
-                    self.ownership.start_for_letter(key);
+                if view.relay_connected && host.is_some() && let Some(at) = each.newest {
+                    let newest = demanded.entry(key).or_insert(0);
+                    *newest = at.max(*newest);
                 }
                 continue;
             }
             if !here
                 && (!view.relay_connected
                     || host.is_none()
+                    || view.wakes_by_itself(&key) && view.confirmed_announcement(&encode(&key)).is_none()
                     || !view.work_admitted(&encode(&key))
                     || !self.reader.work_announced_to(&key))
             {
+                continue;
+            }
+            if !self.outbox()?.can_try(&each.id, now) {
                 continue;
             }
             if !here && !self.introduced(&key, &each).await {
@@ -502,6 +503,9 @@ impl Letters {
                         .map_err(io::Error::other)?;
                 }
             }
+        }
+        for (key, newest) in demanded {
+            self.ownership.start_for_letter(key, newest.min(now) as i64);
         }
         Ok(())
     }
