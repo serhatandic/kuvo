@@ -691,14 +691,18 @@ for (const state of ['asleep','absent','returning','older owner','older sender',
         await main.start();
         bill.tap(main);
       }
-      await untilTime(duration/2);
-      t.diagnostic('custody halfway '+state+' '+JSON.stringify(bill.read()));
+      // A restart must interrupt a live take. At five minutes the first
+      // batch expires and a returning owner may receive everything directly.
+      // Keep the ordinary return at halfway to exercise that race too.
+      const interrupt = restarts && duration === 600_000;
+      await untilTime(interrupt ? duration*3/8 : duration/2);
+      t.diagnostic((interrupt ? 'custody before interruption ' : 'custody halfway ')+state+' '+JSON.stringify(bill.read()));
       if(returns){
         clock.at=Date.now();
         await guest.start();
         bill.tap(guest);
         if(restarts){
-          await until(()=>!lose.take,'the first nonempty take lost its answer',30000,100);
+          await until(()=>!lose.take,()=>`no nonempty take to interrupt: ${JSON.stringify(bill.read())}`,30000,100);
           await guest.stop();
           await guest.start();
           bill.tap(guest);
