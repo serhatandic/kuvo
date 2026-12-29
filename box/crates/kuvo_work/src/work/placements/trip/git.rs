@@ -664,8 +664,8 @@ impl Setup {
 /// change would apply this computer's excludes, clean filters and EOL
 /// conversion to files that have already been selected and hashed.
 pub(super) fn received(
-    folder: &Path, cache: &Path, trees: &Trees, previous: Option<&Trees>,
-    old: &Revisions, current: &mut Revisions,
+    folder: &Path, cache: &Path, trees: &Trees, earlier: &BTreeSet<String>,
+    previous: Option<&Trees>, old: &Revisions, current: &mut Revisions,
 ) -> io::Result<bool> {
     let started = std::time::SystemTime::now();
     if !fs::symlink_metadata(folder)?.is_dir() || !fs::symlink_metadata(folder.join(".git"))?.is_dir() {
@@ -679,6 +679,31 @@ pub(super) fn received(
         return Ok(false);
     }
     let files = git.tree(&trees.work)?;
+    for before in earlier {
+        if before == &trees.work { continue; }
+        check_oid(before)?;
+        let lost = git.run(&["diff-tree", "-r", "-z", "--no-renames", "--diff-filter=D", "--name-only",
+            before, &trees.work, "--"])?;
+        for name in utf8(&lost)?.split_terminator('\0') {
+            if !valid(name) { return Ok(false); }
+            // Replacing a directory with a file or link removes all its
+            // old children. Verify the replacement below, never follow it.
+            if Path::new(name).ancestors().skip(1)
+                .any(|p| p.to_str().is_some_and(|n| files.contains_key(n))) { continue; }
+            if super::super::live::behind_link(folder, name) { return Ok(false); }
+            match fs::symlink_metadata(folder.join(name)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+                Ok(meta) if meta.is_dir() => {
+                    let prefix = format!("{name}/");
+                    if !files.range(prefix.clone()..).next().is_some_and(|(n, _)| n.starts_with(&prefix)) {
+                        return Ok(false);
+                    }
+                }
+                Ok(_) => return Ok(false),
+            }
+        }
+    }
     let prior = previous.filter(|p| !old.is_empty() && p.work != trees.work)
         .map(|p| git.tree(&p.work)).transpose()?;
     let mut paths = String::new();

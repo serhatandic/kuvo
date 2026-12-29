@@ -81,14 +81,14 @@ struct Models {
 #[derive(Clone)]
 struct Switch {
     models: Arc<Mutex<Models>>,
-    step_done: Arc<tokio::sync::Notify>,
+    step_done: watch::Sender<Option<tokio::time::Instant>>,
 }
 
 impl Switch {
     fn new(on: ModelRef) -> Self {
         Self {
             models: Arc::new(Mutex::new(Models { on, wanted: None, summarizing: false, left: false })),
-            step_done: Arc::default(),
+            step_done: watch::channel(None).0,
         }
     }
 
@@ -451,9 +451,11 @@ impl RunningTurn {
         self.superseded.store(next, Ordering::SeqCst);
     }
 
-    /// The next completed step of this turn, never its first words or a steering window.
-    pub(crate) async fn move_step(&self) {
-        self.switch.step_done.notified().await;
+    /// The turn can finish a step while the mover is saving the pause
+    /// or holding wake-ups. Count it, but never a step before this pause.
+    pub(crate) async fn move_step(&self, since: tokio::time::Instant) {
+        let mut steps = self.switch.step_done.subscribe();
+        let _ = steps.wait_for(|at| at.is_some_and(|at| at >= since)).await;
     }
 
     pub(crate) async fn pause(&self, reason: &'static str) -> io::Result<()> {
@@ -1010,7 +1012,7 @@ where
                 let error = result.as_ref().err().map(shared_error);
                 update.finish(result);
                 if let Some(error) = error { return End::Unwritable(error); }
-                if completed { switch.step_done.notify_waiters(); }
+                if completed { switch.step_done.send_replace(Some(tokio::time::Instant::now())); }
                 if step || newly_started { boundary().await; }
                 if settled && !expired && leave.is_none() && !stop.is_cancelled()
                     && may_leave(switch, controls, foreground)

@@ -19,12 +19,14 @@ pub struct OpenTurn {
     pub rows: Vec<Value>,
 }
 
-/// Rows that begin a turn.
+// A notice (including a move answer after a cut) is never a turn
+// boundary. Keep it inside a turn: retry and replay use those markers.
+fn notice(row: &Value) -> bool {
+    row["type"] == "synthetic" && row["metadata"]["kuvo"]["notice"] == true
+}
+
 fn begins_turn(row: &Value) -> bool {
-    matches!(
-        row["type"].as_str(),
-        Some("user" | "synthetic" | "compaction")
-    )
+    matches!(row["type"].as_str(), Some("user" | "synthetic" | "compaction")) && !notice(row)
 }
 
 enum Tail {
@@ -366,18 +368,13 @@ fn tail(folder: &Path, find: Find) -> io::Result<Tail> {
         Some(Tail::Open(OpenTurn { start, rows: std::mem::take(rows) }))
     };
     let mut visit = |row: Value| -> Option<Tail> {
-        // A card answer can be appended after crash repair. Like other
-        // notices it neither opens a turn nor hides the last turn's end.
-        if row["type"] == "synthetic" && row["metadata"]["kuvo"]["notice"] == true {
-            return None;
-        }
         if row["type"] == "idle" {
             return interrupted(&mut after).or(Some(Tail::Idle(row)));
         }
         if matches!(find, Find::End) {
             // A setting can change between turns. Its notice neither starts
             // a turn nor makes an old queue recent again.
-            if matches!(row["type"].as_str(), Some("model-switched" | "agent-switched" | "system")) {
+            if notice(&row) || matches!(row["type"].as_str(), Some("model-switched" | "agent-switched" | "system")) {
                 return None;
             }
             return Some(Tail::Empty);

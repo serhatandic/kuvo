@@ -66,7 +66,7 @@ pub(super) async fn prepare(
         for id in &row.sessions {
             runs.ready_to_move(id).await.map_err(|error| row.session_error(id, error))?;
         }
-        note_turns(reader, agents, row, 120_000)?;
+        let since = note_turns(reader, agents, row, 120_000)?;
         wake_folder::hold_trip(run, row)?;
         if testing("step") {
             let _ = cancel.changed().await;
@@ -84,7 +84,7 @@ pub(super) async fn prepare(
             }
             Ok(())
         };
-        pause(agents, row, reader.now(), &cancel, check).await?;
+        pause(agents, row, since, reader.now(), &cancel, check).await?;
         if testing("cut") {
             let _ = cancel.changed().await;
             return Err(stayed());
@@ -117,7 +117,7 @@ pub(super) async fn prepare(
 
 /// The turn was captured on admission. Drain any writer already admitted
 /// when that happened, then start the pause deadline only at the step.
-fn note_turns(reader: &Reader, agents: &AgentMoves, row: &mut Journal, limit: i64) -> io::Result<()> {
+fn note_turns(reader: &Reader, agents: &AgentMoves, row: &mut Journal, limit: i64) -> io::Result<Instant> {
     let mut turns = intents(row)?;
     let current = agents.carrying.runs().turns();
     let mut changed = false;
@@ -129,17 +129,21 @@ fn note_turns(reader: &Reader, agents: &AgentMoves, row: &mut Journal, limit: i6
             changed = true;
         }
     }
-    if row.extra.contains_key("stepUntil") && !changed { return Ok(()); }
+    // Start observing the live turns before publishing the pause. The
+    // saved deadline still bounds how long a restarted move can wait.
+    let since = Instant::now();
+    if row.extra.contains_key("stepUntil") && !changed { return Ok(since); }
     let limit = if cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_SHORT_MOVE_STEP").is_some() {
         1_000
     } else { limit };
     row.extra.insert("turns".into(), json!(turns));
     row.extra.entry("stepUntil").or_insert_with(|| (reader.now() + limit).into());
-    row.save(reader.run.as_ref())
+    row.save(reader.run.as_ref())?;
+    Ok(since)
 }
 
 async fn pause(
-    agents: &AgentMoves, row: &Journal, now: Millis, cancel: &watch::Receiver<bool>,
+    agents: &AgentMoves, row: &Journal, since: Instant, now: Millis, cancel: &watch::Receiver<bool>,
     check: impl Fn() -> io::Result<()> + Copy,
 ) -> io::Result<()> {
     let runs = agents.carrying.runs();
@@ -148,7 +152,7 @@ async fn pause(
     let turns = intents(row)?;
     // Drain even the losing siblings. Never abandon an in-flight cut.
     let results = futures_util::future::join_all(turns.iter().map(|(id, turn)| {
-        runs.pause_for_move(id, turn, deadline, cancel.clone(), check)
+        runs.pause_for_move(id, turn, since, deadline, cancel.clone(), check)
     })).await;
     check()?;
     for (id, result) in turns.keys().zip(results) {
@@ -169,14 +173,14 @@ pub(super) async fn pause_conversation(
     for id in &row.sessions {
         agents.carrying.runs().ready_to_move(id).await?;
     }
-    note_turns(reader, agents, row, 60_000)?;
+    let since = note_turns(reader, agents, row, 60_000)?;
     let check = || {
         if *cancel.borrow() || reader.view().peer_is_away(&row.peer, reader.now()) {
             return Err(stayed());
         }
         Ok(())
     };
-    pause(agents, row, reader.now(), &cancel, check).await?;
+    pause(agents, row, since, reader.now(), &cancel, check).await?;
     reconcile(agents, row).await?;
     row.extra.insert("pausedForMove".into(), true.into());
     row.save(run)
