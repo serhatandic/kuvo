@@ -67,7 +67,8 @@ for (const remote of [false, true]) test((remote ? "peer " : "") + "rental expor
       return {format: "chunks-v1", entries};
     },
   });
-  const { computer, leases } = await bench(t);
+  // A member with current plans learns the holder went away from the relay.
+  const { computer, leases } = await bench(t, { presenceEvents: remote });
   const a = await computer("A", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
   const resident = a.start();
   let ask = a.connect(await resident.ready());

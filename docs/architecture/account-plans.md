@@ -104,9 +104,12 @@ other computers ask for the current rows when the holder's fingerprint changes.
 
 The holder asks for `Kuvo-Plan-Revision` during its existing session check. It keeps
 the service answer in memory and reads the list when the revision differs or the
-answer is missing. Opening Plans checks immediately. A pending checkout, a rental
-getting ready or saving files, and a pending removal use the five-second check.
-At rest the check runs every five minutes and on reconnection or wake.
+answer is missing. Opening Plans reads the list and prices once each because the
+revision excludes room to upgrade. Computers refreshes prices on demand after ten
+minutes. A pending checkout or a rental getting ready uses the five-second check.
+At rest, including the wait for deletion after export, the check runs every five
+minutes and on reconnection or wake. Before answering a member from memory the
+holder revalidates a session last checked more than a minute ago.
 
 The installer keeps retrying invitations for starting rentals, including a replacement
 waiting for an old invitation to expire. Ready and sleeping rentals need no individual
@@ -119,8 +122,10 @@ The holder advertises only `planHint` to peers supporting `line.plan-hint`.
 Signed out is `-`. Signed in is a fingerprint of the account ID and Computers rows.
 No clock or ownership generation orders the fingerprints. When it differs, a member
 requests the rows through the usual account call and stores the fingerprint from
-that answer with them. Losing a sleep reading on restart also invalidates its
-fingerprint. A computer with no app open still needs the rows to route work and
+that answer with them. A failed lookup leaves the member looking for its holder.
+Replies from a replaced holder are discarded. Losing a sleep reading on restart
+invalidates the fingerprint. A session check alone cannot erase the saved rows.
+A computer with no app open still needs the rows to route work and
 recognize standby. Older holders still receive the existing periodic subscription calls.
 
 A licence included with a sandbox names that subscription by `subscriptionId`; find the sandbox

@@ -42,10 +42,18 @@ individual rentals are read on those twelve quiet checks.
 | --- | ---: | ---: | ---: | ---: |
 | Quiet with one sleeping sandbox | 12 → 0 | 8,420 → 527 | 25 → 0 | 7 → 0 |
 | Quiet with three live and two erased after restart | 14 → 0 | 11,243 → 530 | 22 → 0 | 35 → 0 |
-| Open Plans | 1 → 1 | 702 → 716 | 1 → 0 | 0 → 0 |
+| Open Plans, subscriptions request | 1 → 1 | 702 → 718 | 1 → 1 | 0 → 0 |
 | Buy, including prices | 6 → 6 | 3,884 → 4,289 | 3 → 1 | 1 → 0 |
 | Sleep, three members | 3 → 3 | 2,214 → 2,788 | 6 → 1 | 2 → 0 |
 | Wake, three members | 3 → 3 | 2,218 → 2,796 | 8 → 1 | 4 → 0 |
+
+Opening Plans makes one fresh subscriptions request and one separate price
+request. The subscriptions request goes directly to the list because room for
+upgrades can change without changing the revision. Changing and then cancelling
+a plan while viewing Computers on all three computers after the quiet hour took
+8 peer requests and 6,459 bytes, including two members refreshing expired prices.
+The holder made two list reads. Waiting for deletion after export follows the
+ordinary five-minute session check.
 
 Quiet intervals last 66 seconds on both builds. The new debug session clock runs
 55 times faster, covering an hour. The original debug installer tried a full
