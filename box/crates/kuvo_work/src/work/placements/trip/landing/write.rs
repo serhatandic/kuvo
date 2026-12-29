@@ -178,7 +178,7 @@ impl Landing {
 
     // Undo starts from the result we actually saw. Its target reverses
     // owned edits only, never a concurrent commit, restage or extra file.
-    fn observe(&self, p: &mut Plan, git: &Git<'_>, published: bool) -> io::Result<()> {
+    pub(super) fn observe(&self, p: &mut Plan, git: &Git<'_>, published: bool) -> io::Result<()> {
         let snapshot = capture(&self.folder, &self.cache, &Disk::default())?;
         let actual = self.observed(git, &snapshot, &p.after.work)?;
         let mut reverse = actual.clone();
