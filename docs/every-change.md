@@ -7,6 +7,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A sleeping sandbox shares one start across waiting messages, even after a restart or clock change. Large messages wait for a connection before asking it to wake.
+- Messages to the same conversation keep their order. If one still hasn’t arrived after 24 hours, its sender hears why.
+- A slow check for bot edits no longer holds up scheduled work in other conversations.
+
 - Messages waiting for a sleeping sandbox use less data. Kuvo sends each message once while the relay holds it.
 
 - After a restart you can still answer Delete and Change Job for a bot on a sleeping sandbox. Only accepting the change wakes it.
