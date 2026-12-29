@@ -131,7 +131,7 @@ describe("capacity holds", () => {
     assert.equal((await hold(ben!, "starter")).status, 201);
     assert.deepEqual((await state()).reservation, { state: "ended", room: false });
     assert.equal((await paid(ana!, held.json)).overCapacity, true);
-    assert.deepEqual(await state(), { id: held.json.id, state: "paid" });
+    assert.deepEqual(await state(), { id: held.json.id, state: "paid", askHeard: true });
   });
 
   it("ten sandboxes in one checkout are one reservation, ended or given back together", async () => {

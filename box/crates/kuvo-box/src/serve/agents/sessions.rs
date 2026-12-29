@@ -1140,6 +1140,10 @@ impl AgentSessionSource for Inventory {
         Box::pin(async move { self.runs()?.current_turn(id.to_owned()).await })
     }
 
+    fn starting_job<'a>(&'a self, id: &'a str, message: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { Ok(self.store.starting_job(&self.home, id, message).await) })
+    }
+
     fn asks<'a>(&'a self, id: &'a str) -> AgentCall<'a, (Vec<Value>, Vec<Value>)> {
         Box::pin(async move {
             let runs = self.runs()?;

@@ -4,6 +4,7 @@
 #   APP             another desktop app bundle to put in the image
 #   DMG             where it goes (default build/Kuvo.dmg)
 #   SIGN_IDENTITY   if set to a real identity, the disk image is signed too
+#   DMG_SECONDS     how long macOS has to make it, before it's tried once more (default 300)
 set -eu
 umask 022
 cd "$(dirname "$0")/.."
@@ -23,8 +24,12 @@ if [ ! -x "$VENV/bin/dmgbuild" ]; then
     "$VENV/bin/pip" install --quiet --disable-pip-version-check "dmgbuild==1.6.5"
 fi
 
-rm -f "$DMG"
-"$VENV/bin/dmgbuild" -s scripts/dmg-settings.py -D app="$APP" "Kuvo" "$DMG"
+# (It takes well under a minute. dmgbuild's working copy is .temp…, beside the image.)
+# shellcheck disable=SC2016 # Expand arguments inside the shell that's run in time.
+python3 -I scripts/disk-image-in-time.py "${DMG_SECONDS:-300}" "$DMG" sh -ec '
+    rm -f "$3" "$(dirname "$3")"/.temp*"$(basename "$3")"
+    exec "$1" -s scripts/dmg-settings.py -D app="$2" Kuvo "$3"
+' sh "$VENV/bin/dmgbuild" "$APP" "$DMG"
 python3 scripts/release-modes.py "$DMG"
 
 if [ -n "${SIGN_IDENTITY:-}" ] && [ "$SIGN_IDENTITY" != "-" ]; then

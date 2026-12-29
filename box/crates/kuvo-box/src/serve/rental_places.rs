@@ -31,6 +31,10 @@ pub(super) struct Enrolled {
     /// The key each rental was invited with, by id: which computer it is from the moment it joins.
     #[serde(default)]
     pub keys: std::collections::BTreeMap<String, String>,
+    /// Irreversible erasures by rental id. Keep the invited key, if any, until
+    /// the ordinary setup removal succeeds, even across a restart.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub erased: std::collections::BTreeMap<String, Option<String>>,
     /// The checkouts that may still let computers in.
     #[serde(default)]
     checkouts: Vec<Checkout>,

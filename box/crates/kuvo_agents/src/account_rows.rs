@@ -265,6 +265,8 @@ struct Inner {
     /// Each program's version and the newest, as last known, by program.
     maintained: Plain<HashMap<String, Maintenance>>,
     deferred: Plain<HashMap<String, std::time::Instant>>,
+    /// The programs that didn't say their version, each to be asked again.
+    asked_again: Plain<HashMap<AgentKind, tokio::task::AbortHandle>>,
     /// When the accounts were last read with a program found wanting.
     looked_again: Plain<Option<std::time::Instant>>,
     // Automatic attempts are at most once per observed version per day (including failures).
@@ -343,6 +345,7 @@ impl AccountRows {
             home,
             maintained: Plain::default(),
             deferred: Plain::default(),
+            asked_again: Plain::default(),
             looked_again: Plain::default(),
             automatic_attempts: Plain::default(),
             opencode_staged: Plain::default(),
@@ -653,6 +656,9 @@ impl AccountRows {
             tell(self.feed(), &self.0.agents, entry.account.kind.name());
             return None;
         }
+        if value.installed.is_none() && stamp.is_some() {
+            self.ask_again(entry, &definition);
+        }
         if entry.account.kind == AgentKind::OpenCode
             && value.compatibility.is_none() && value.installed.is_some()
             && *lock(&self.0.opencode_staged) != stamp
@@ -670,6 +676,25 @@ impl AccountRows {
         }
         self.noted(entry, &definition, stamp, value.clone(), allow_automatic_update)?;
         Some(value)
+    }
+
+    /// Asks a program that didn't say its version again, with nobody looking: until it does, no newer
+    /// one of it is offered.
+    fn ask_again(&self, entry: &Entry, definition: &Definition) {
+        let (rows, kind) = (Arc::downgrade(&self.0), entry.account.kind);
+        let pause = self.0.updates.again_in(definition);
+        let asks = tokio::spawn(async move {
+            timer_fires::sleep(Timer::AgentProgramCheck, pause).await;
+            let Some(inner) = rows.upgrade() else { return };
+            let rows = AccountRows(inner);
+            lock(&rows.0.asked_again).remove(&kind);
+            if let Some(entry) = rows.programs().into_iter().find(|entry| entry.account.kind == kind) {
+                rows.read_program(&entry, Newest::Kept, true).await;
+            }
+        });
+        if let Some(before) = lock(&self.0.asked_again).insert(kind, asks.abort_handle()) {
+            before.abort();
+        }
     }
 
     /// An update of `program` ended: what it is now is noted (its accounts run it anew if its

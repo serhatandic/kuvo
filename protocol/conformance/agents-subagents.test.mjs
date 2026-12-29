@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { request, until, write } from "./adapter.mjs";
 import { askFirst, headers, toolCalls, texts, scriptedClaude, streams, toolResult, result, stopFixtureHolders, canUse } from "./claude.mjs";
@@ -484,8 +485,9 @@ test("a Claude Agent's own Agent has separate steps in its own conversation",{ti
     const parentRows=await claude.idles(parent);
     const child=toolCalls(parentRows).find(tool=>tool.name==="subagent")?.state?.metadata?.sessionID;assert.ok(child);
     const childRows=await claude.idles(child);
-    const saved=JSON.parse(fs.readFileSync(path.join(claude.home,"agents/sessions",parent,"agent.json")));
-    const nested=(saved.threads?.["claude-code"]?.state??saved).claudeSubagents?.[inner]?.sessionID;assert.ok(nested,JSON.stringify(childRows));
+    const db=new DatabaseSync(path.join(claude.home,"agents/sessions",parent,"messages-v1.sqlite"),{readOnly:true});
+    let kept;try{kept=db.prepare("SELECT body FROM subagent WHERE child=?").get(inner);}finally{db.close();}
+    const nested=JSON.parse(kept?.body??"{}").sessionID;assert.ok(nested,JSON.stringify(childRows));
     const nestedRows=await claude.idles(nested);
     assert.match(texts(nestedRows).join(""),/Four notes/);
     assert.match(texts(childRows).join(""),/Reader checked them/);

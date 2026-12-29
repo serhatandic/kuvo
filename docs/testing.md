@@ -32,6 +32,23 @@ Use a temporary home and clear inherited Kuvo and agent paths. An agent shell ca
 `KUVO_WAKES` at live data after you change HOME. `scripts/cargo-box.sh test` clears those
 variables. `scripts/heavy.sh` alone doesn’t.
 
+A developer or test program stays disconnected from Kuvo’s public services by default.
+The native programs check the version and commit stamped into the finished release.
+Building with optimizations or writing a version into the home does not enable those services.
+The first check logs the development default once per process.
+
+Use a scratch home and loopback fixtures for tests. Supply `KUVO_TEST_ACCOUNT_URL`,
+`KUVO_TEST_ANALYTICS_URL`, `KUVO_TEST_MARKETPLACE_CATALOG`, `KUVO_TEST_RELAY` or
+`KUVO_TEST_SETUP_PORT` only for the fixtures the test needs. The release feed fixtures
+keep their own signing keys and addresses.
+
+Outside tests, a developer can name individual live addresses in `KUVO_LIVE_SERVICES`,
+separated by commas. The account address `https://api.kuvo.run` grants only account calls.
+Usage requires its own full address ending in `/analytics/v1/batch` and still respects the
+sharing preference, `CI` and `DO_NOT_TRACK`. The signed Marketplace list, setup codes,
+relay and each release download root likewise require their own exact addresses.
+The Cargo test wrapper and scenario launches clear this setting.
+
 Use a controlled clock (`workspace.set_now(NOW, cx)` or an explicit `now`) and wait for events
 or bounded conditions (`cx.run_until_parked()` or `until` with a failure message). Fix a flaky
 test at its cause. Sleeps and reruns hide the failure.
@@ -119,13 +136,19 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/b
   scripts/heavy.sh box node --test protocol/conformance/two-boxes.test.mjs
 ```
 
-For a current installer joining an older main, set `KUVO_LEAD_BIN` to a **debug build of that version** in a scratch folder. Run `joining-approved.test.mjs` to exercise approval through the local setup code service and `work-elsewhere.test.mjs` to exercise remote work. A release such as beta.105 ignores both `KUVO_TEST_SETUP_PORT` and `KUVO_TEST_INVITATIONS` even when the WebSocket relay is local. A pre-paired computer can usually use the signed program.
+For a current installer joining an older main, set `KUVO_LEAD_BIN` to a **debug build of that version** in a scratch folder. Run `joining-approved.test.mjs` to exercise approval through the local setup code service and `work-elsewhere.test.mjs` to exercise remote work. A release such as beta.105 ignores both `KUVO_TEST_SETUP_PORT` and `KUVO_TEST_INVITATIONS` even when the WebSocket relay is local. The scenario adapter rejects a program under test that would contact public account or usage services. Use the same release’s debug build for older peers too. On macOS, historical pre-paired releases can run under the adapter’s loopback-only sandbox, which also covers older residents a keeper starts. Elsewhere these live programs fail the check before launch.
 
 For a scenario that reopens a moved project with a stand-in agent on the previous release, set
 `KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN` to a scratch copy of that release’s debug build for
 the system running the test. Linux needs a Linux build. The scenario names the missing fixture
 when skipped. The shared round takes it from `LEAD_BOX` and reports missing coverage even if
 the rest of the file passes. Keep `KUVO_CONFORMANCE_PREVIOUS_BOX_BIN` for released programs.
+
+For a named beta, use the exact version even when another release is newer. The scenarios with
+scripted agents use `KUVO_CONFORMANCE_BETA105_BOX_BIN` and `KUVO_CONFORMANCE_BETA106_BOX_BIN`
+for those versions' debug builds on the test platform. The older mail and removal cases use
+`KUVO_CONFORMANCE_BETA104_BOX_BIN` for the released executable. An individual test skips with
+the missing variable in its reason. The shared round reports missing coverage as a failure.
 
 Once a computer has started, its setup is in `run/setup.db`, and `run/link.json` has only a small part of it. In `setup-store.mjs`, `readSetup` reads all of it and `seedEarlierSetup` gives a stopped computer another one; in Rust, `kuvo_store::link::read` and `write`. A scenario that writes `run/link.json` itself after the first start is stopped with an error, as the computer wouldn't read it.
 
@@ -141,7 +164,7 @@ The full Linux round schedules each scenario file separately. Usage spans `usage
 
 For a release switch, run the live-turn continuity scenarios for all five coding agents (`protocol/conformance/agents-*.test.mjs`) with the previous released executable (`KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`) and the candidate (`KUVO_BOX_BIN`), both copied to scratch folders: two installs of the same executable can't show backward compatibility of holder records.
 
-Before a release, run `updates.test.mjs`, `updates-switch.test.mjs`, `updates-trial.test.mjs`, `updates-install.test.mjs`, `compat-repair.test.mjs` and `mail-numbers.test.mjs` (`npm ci` in `relay/` first) through `scripts/heavy.sh box node --test --test-concurrency=1` with the released programs copied to scratch folders (never run from where a release is staged). The `mail-numbers` area requires `KUVO_CONFORMANCE_BETA104_BOX_BIN` and the relay packages, and fails without them. The other cases that need a program skip or fail naming the variable they need (`KUVO_CONFORMANCE_BRIDGE`, `…_PREVIOUS_BOX_BIN`, `…_KEEPER_BIN`, `…_OPENCODE`, `…_BUN`). A case about how one release did something names that release's variable, not `…_PREVIOUS_BOX_BIN`: that one moves on with every release. Run them on a quiet Mac.
+Before a release, run `updates.test.mjs`, `updates-switch.test.mjs`, `updates-trial.test.mjs`, `updates-install.test.mjs`, `compat-repair.test.mjs` and `mail-numbers.test.mjs` (`npm ci` in `relay/` first) through `scripts/heavy.sh box node --test --test-concurrency=1` with the released programs copied to scratch folders (never run from where a release is staged). The `mail-numbers` area skips without `KUVO_CONFORMANCE_BETA104_BOX_BIN` and requires the relay packages. The other cases that need a program skip or fail naming the variable they need (`KUVO_CONFORMANCE_BRIDGE`, `…_PREVIOUS_BOX_BIN`, `…_KEEPER_BIN`, `…_OPENCODE`, `…_BUN`). A case about how one release did something names that release's variable, not `…_PREVIOUS_BOX_BIN`: that one moves on with every release. Run them on a quiet Mac.
 
 Also before a release, on the release box: `KUVO_BOX_BIN=<release kuvo-box> scripts/heavy.sh box node scripts/check-idle-box.mjs` (about five minutes). It fails when a box with thousands of old sessions keeps the processor busy or starts Git again and again while there is little to do.
 

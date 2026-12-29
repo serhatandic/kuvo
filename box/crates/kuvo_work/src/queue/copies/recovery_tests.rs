@@ -8,13 +8,28 @@ fn base() -> Row {
 }
 
 #[test]
+fn a_merge_only_marks_fields_whose_last_decision_left_history() {
+    let mut older = base();
+    older.item["events"] = json!([{"at":2,"kind":"edited","by":{"user":true},"fields":["title","assignee"]}]);
+    let mut newer = base();
+    newer.item["events"] = json!([{"at":3,"kind":"handed","by":{"session":"ses_a"}}]);
+    for at in 4..53 {
+        crate::queue::items::append_event(&mut newer.item,
+            json!({"at":at,"kind":"edited","by":{"user":true},"fields":["priority"]}));
+    }
+    let merged = both_ways(&older, &newer);
+    assert_eq!(merged.item["wordsByUser"], 2);
+    assert!(merged.item.get("assigneeByUser").is_none());
+}
+
+#[test]
 fn a_persons_wording_and_handoff_survive_independent_history_trims() {
     let original = base();
     let changed = |computer: &str, field: &str, value: Value| {
         let mut copy = original.clone();
         copy.item[field] = value;
         crate::queue::items::session_links::retire(&mut copy.item,
-            &json!({"at":3,"kind":"edited","by":{"user":true},"fields":[field]}));
+            &json!({"at":3,"kind":"edited","by":{"user":true},"fields":[field]}), &[]);
         reconcile::record(&original.item, &mut copy.item, computer, 5);
         copy
     };
@@ -41,12 +56,12 @@ fn a_persons_later_handoff_survives_an_older_copy_trimming_its_agent_last() {
     reconcile::record(&original.item, &mut home.item, "home", 54);
     assert_eq!(both_ways(&home, &old).item["assigneeByUser"], 4);
     // Both already trimmed it, and the older decision was retired later.
-    crate::queue::items::session_links::retire(&mut old.item, &agent);
+    crate::queue::items::session_links::retire(&mut old.item, &agent, &[]);
     old.item["events"] = json!([]);
     reconcile::record(&original.item, &mut old.item, "away", 88);
     assert_eq!(both_ways(&home, &old).item["assigneeByUser"], 4);
     let previous = old.item.clone();
-    crate::queue::items::session_links::retire(&mut old.item, &json!({"at":7,"kind":"handed","by":{"session":"ses_a"}}));
+    crate::queue::items::session_links::retire(&mut old.item, &json!({"at":7,"kind":"handed","by":{"session":"ses_a"}}), &[]);
     reconcile::record(&previous, &mut old.item, "away", 89);
     assert_eq!(both_ways(&home, &old).item["assigneeByUser"], -7);
 }

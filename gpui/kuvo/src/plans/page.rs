@@ -57,8 +57,10 @@ enum Step {
 pub enum PlansEvent {
     /// A checkout for a sandbox starts: any that runs from here on may be the one it pays for.
     Buying,
-    /// Paid: a sandbox (awaited here till it's among your computers, getting ready) or the licence.
+    /// Paid: a sandbox (awaited here till it's among your computers, getting ready).
     Paid,
+    /// The licence was paid for, and the account was read again since.
+    Licensed,
     /// A sandbox's plan was changed: back to its page.
     Changed,
 }
@@ -103,6 +105,10 @@ pub struct PlansView {
     count: u32,
     /// The ended sandbox being brought back (Resubscribe), instead of a new one.
     resubscribing: Option<String>,
+    /// The checkout just paid, where whoever paid may be asked how they heard about Kuvo.
+    ask: Option<String>,
+    /// The licence was paid for: "Payment received" stays till the account says what's held.
+    settling: bool,
     /// The store's width as last drawn: narrower than three sizes across, they stack.
     width: std::rc::Rc<std::cell::Cell<gpui::Pixels>>,
     /// The address checkout last opened (tests read it; the app opens it in the browser).
@@ -124,6 +130,7 @@ impl PlansView {
     pub fn new(account: Entity<Account>, cx: &mut Context<Self>) -> PlansView {
         let observed = cx.observe(&account, |this, _, cx| {
             this.follow_billing(cx);
+            this.settle(cx);
             cx.notify();
         });
         // (Kuvo quits: a spot nobody waits for any more is given back. Paid all the same, the sandbox comes.)
@@ -151,6 +158,8 @@ impl PlansView {
             counts: Default::default(),
             count: 1,
             resubscribing: None,
+            ask: None,
+            settling: false,
             width: Default::default(),
             opened: None,
             work: None,
@@ -430,7 +439,7 @@ impl PlansView {
     }
 
     fn take_state(&mut self, read: kuvo_box::Result<CheckoutRead>, cx: &mut Context<Self>) {
-        let Step::Paying { state, kept, unheard, feedback, .. } = &mut self.step else { return };
+        let Step::Paying { checkout, state, kept, unheard, feedback } = &mut self.step else { return };
         if *state != CheckoutState::Pending { return; }
         self.next_check = next_check(&read);
         let now = match read {
@@ -450,13 +459,16 @@ impl PlansView {
                 *unheard = true;
                 return cx.notify();
             }
-            Ok(CheckoutRead { state: CheckoutState::Pending, reservation }) => {
+            Ok(CheckoutRead { state: CheckoutState::Pending, reservation, .. }) => {
                 *unheard = false;
                 let was = *kept;
                 *kept = reservation.map(|reservation| Kept::read(reservation, was, cx.background_executor().now()));
                 return cx.notify();
             }
-            Ok(CheckoutRead { state: now, .. }) => now,
+            Ok(CheckoutRead { state: now, ask_heard, .. }) => {
+                self.ask = ask_heard.then(|| checkout.id.clone());
+                now
+            }
         };
         self.poll = None;
         *state = now;
@@ -491,14 +503,32 @@ impl PlansView {
                 }).ok();
             });
             self.step = Step::Arriving { late: false, granted, _wait: wait };
+            self.account.update(cx, |account, cx| account.refresh(cx));
+            cx.emit(PlansEvent::Paid);
         } else {
-            self.step = Step::Choosing;
-            self.choice = None;
-            self.resubscribing = None;
+            self.settling = true;
+            self.account.update(cx, |account, cx| account.refresh(cx));
+            self.settle(cx);
         }
-        self.account.update(cx, |account, cx| account.refresh(cx));
-        cx.emit(PlansEvent::Paid);
         cx.notify();
+    }
+
+    /// The licence was paid for and the account has answered since: Plans as it was.
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        if !self.settling || self.account.read(cx).asking {
+            return;
+        }
+        self.settling = false;
+        self.step = Step::Choosing;
+        self.choice = None;
+        self.resubscribing = None;
+        cx.emit(PlansEvent::Licensed);
+        cx.notify();
+    }
+
+    /// The checkout just paid, to ask about once (none: nothing's asked).
+    pub(crate) fn take_ask(&mut self) -> Option<String> {
+        self.ask.take()
     }
 
     /// The checkout that's still to be paid, if one is under way.
@@ -521,6 +551,7 @@ impl PlansView {
             }
         }
         self.arrived(cx);
+        self.settling = false;
         self.step = Step::Choosing;
         self.poll = None;
         self.ticks = None;

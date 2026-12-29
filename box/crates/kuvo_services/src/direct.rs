@@ -23,17 +23,50 @@ pub async fn request(
     engine: &Engine, home: &Path, mac: bool, session: &str, data: &Value,
     tool: &str, user_request: Option<&str>, page: Option<&str>,
 ) -> Result<Option<String>, String> {
+    verify(engine, home, mac, session, data, tool, Evidence::Quote(user_request), page).await
+}
+
+/// Only for a bot revising its own starting job. This never counts as
+/// user_request for any other action, including a change to another bot.
+pub async fn starting_job(
+    engine: &Engine, home: &Path, mac: bool, session: &str, data: &Value, tool: &str,
+) -> Result<bool, String> {
+    if !matches!(tool, "set_job" | "bot_change") { return Ok(false); }
+    Ok(verify(engine, home, mac, session, data, tool, Evidence::StartingJob, None).await?.is_some())
+}
+
+enum Evidence<'a> {
+    Quote(Option<&'a str>),
+    StartingJob,
+}
+
+async fn verify(
+    engine: &Engine, home: &Path, mac: bool, session: &str, data: &Value,
+    tool: &str, evidence: Evidence<'_>, page: Option<&str>,
+) -> Result<Option<String>, String> {
     if data["id"] != session || data["parentID"].is_string() || data["metadata"]["kuvo"]["engineFor"].is_string() {
         return Ok(None);
     }
     if !allowed(home, data, mac, tool).await? { return Ok(None); }
-    let Some(quote) = user_request.map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };
+    let quote = match evidence {
+        Evidence::Quote(Some(words)) if !words.trim().is_empty() => Some(words.trim()),
+        Evidence::Quote(_) => return Ok(None),
+        Evidence::StartingJob => None,
+    };
     let Some(source) = engine.agent_source() else { return Ok(None) };
     let Ok(Some(turn)) = source.current_turn(session).await else { return Ok(None) };
     // Includes steers that actually joined this turn. A long turn can
     // span several pages. Require the exact live start even after a resume.
     let Some(rows) = engine.turn_prompts_while(session, accepts(tool, page)).await else { return Ok(None) };
-    let Some(id) = quoted(&rows, &turn, quote) else { return Ok(None) };
+    let id = if let Some(quote) = quote {
+        let Some(id) = quoted(&rows, &turn, quote) else { return Ok(None) };
+        id
+    } else {
+        let Some(row) = latest(&rows, &turn) else { return Ok(None) };
+        let Some(id) = row["id"].as_str() else { return Ok(None) };
+        if written(row).is_none() || !source.starting_job(session, id).await.unwrap_or(false) { return Ok(None); }
+        id
+    };
     Ok((source.current_turn(session).await.ok().flatten().as_deref() == Some(&turn)).then(|| id.to_owned()))
 }
 
@@ -78,14 +111,18 @@ fn outside(part: &Value) -> bool {
         | "question" | "request_user_input" | "request_user_input_async" | "askuserquestion")
 }
 
-fn quoted<'a>(rows: &'a [Value], turn: &str, quote: &str) -> Option<&'a str> {
+fn latest<'a>(rows: &'a [Value], turn: &str) -> Option<&'a Value> {
     let start = rows.iter().position(|row| row["id"] == turn && row["type"] == "user")?;
     // A steer updates what the person wants. It can't turn a wake-up,
     // letter or other automatic start into the person's own turn.
     written(&rows[start])?;
     let live = &rows[..=start];
     if live.iter().any(|row| row["type"] == "idle") { return None; }
-    let row = live.iter().find(|row| row["type"] == "user")?;
+    live.iter().find(|row| row["type"] == "user")
+}
+
+fn quoted<'a>(rows: &'a [Value], turn: &str, quote: &str) -> Option<&'a str> {
+    let row = latest(rows, turn)?;
     // Match the whole message. A substring could leave out a “don't”, or
     // match a fragment of a completely different instruction.
     if written(row)? != quote { return None; }
@@ -93,12 +130,7 @@ fn quoted<'a>(rows: &'a [Value], turn: &str, quote: &str) -> Option<&'a str> {
 }
 
 fn written(row: &Value) -> Option<String> {
-    let marks = &row["metadata"]["kuvo"];
-    if !bot_turns::yours(row) || marks["steerPending"] == true || marks["withNext"] == true
-        || marks["jobStart"] == true || marks["goesOn"] == true || !marks["notice"].is_null() || !marks["proposal"].is_null()
-    {
-        return None;
-    }
+    if !bot_turns::job_message(row) { return None; }
     turn_origin::typed(row)
 }
 
@@ -181,6 +213,8 @@ mod tests {
         let assistant = json!({"type":"assistant","text":"Make a bot"});
         let rows = [assistant, row.clone()];
         assert_eq!(quoted(&rows, "msg_1", ask), Some("msg_1"));
+        let note = "Kuvo: You have no job yet.";
+        assert_eq!(quoted(&rows, "msg_1", &format!("{ask}\n\n<system-reminder>\n{note}\n</system-reminder>")), None);
         assert_eq!(quoted(&rows, "msg_1", "Make a bot"), None);
         assert_eq!(quoted(&rows, "msg_1", "a skill"), None);
         assert_eq!(quoted(&rows, "msg_old", ask), None);

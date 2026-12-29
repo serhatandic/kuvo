@@ -47,6 +47,7 @@ import {
   type Answers,
   type ReleaseList,
 } from "./release-lists.ts";
+import { countHeard } from "./heard.ts";
 import { availability, expireHolds, overview, releaseHold, setCapacity } from "./sales.ts";
 import { authenticate, listSessions, revokeSession, WEB_LIFETIME, type Signedin } from "./sessions.ts";
 import { checkIdempotencyKey, normalizeEmail, pruneSignIn, startSignIn, verifySignIn } from "./signin.ts";
@@ -419,6 +420,14 @@ export async function createService(deps: Deps): Promise<Service> {
 
   // How a checkout stands: a sandbox's hold, or a licence's request id. The owner's only.
   route("GET", "/v1/holds/:id", (c) => json(checkoutState(deps, c.signedIn(), c.param("id"))));
+
+  // How they heard about Kuvo, asked once after a first purchase: counted, with no word of whose it is.
+  route("POST", "/v1/holds/:id/heard", async (c) => {
+    const who = c.signedIn();
+    const input = await c.body();
+    countHeard(deps, who, c.param("id"), input.answer, input.words);
+    return noContent();
+  });
 
   route("DELETE", "/v1/holds/:id", async (c) => {
     await releaseHold(deps, c.signedIn(), c.param("id"));

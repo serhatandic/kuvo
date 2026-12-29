@@ -183,6 +183,7 @@ impl Completion {
     }
 
     async fn report(&self) -> Option<bool> {
+        if !crate::relay_allowed(&self.relay) { return None; }
         let stored = decode(&self.done)?;
         let (2, address, frame) = split_relay_send(&stored)? else {
             return None;

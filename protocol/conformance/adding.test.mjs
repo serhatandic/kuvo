@@ -13,6 +13,51 @@ import { macHelper } from "./stand-ins/mac-helper-stand-in.mjs";
 import { openCodeSignIns, refuseSignIns, signedInBefore, withOpenCode, withoutOpenCode } from "./stand-ins/opencode-sign-ins.mjs";
 import { settingsOf } from "./settings-store.mjs";
 
+test("a development resident stays off the public services without stand-ins", async t => {
+  const { computer } = await bench(t);
+  const here = await computer("Lab", undefined, () => ({ KUVO_TEST_INVITATIONS: "0" }));
+  const run = here.start();
+  const ask = here.connect(await run.ready());
+  const app = { "x-kuvo-from": "app" };
+  const plans = await ask("GET", "kuvo/account/availability", undefined, app);
+  assert.equal(plans.status, 503, plans.text);
+  assert.equal(plans.json.reason, "account_unavailable");
+  const usage = await ask("GET", "kuvo/analytics", undefined, app);
+  assert.equal(usage.json.why, "development", usage.text);
+  assert.equal(usage.json.sending, false);
+  const list = await ask("POST", "kuvo/marketplace/refresh", undefined, app);
+  assert.equal(list.json.refreshed, false, list.text);
+  const code = await ask("POST", "kuvo/computers/add/code", { short: true }, app);
+  assert.equal(code.status, 503, code.text);
+  assert.equal(code.json.code, undefined);
+  assert.equal(run.log().split("Development build: disconnected from Kuvo’s live services by default.").length - 1, 1, run.log());
+});
+
+test("the scenario adapter refuses a live account or usage program before starting it", () => {
+  const original = process.env.KUVO_BOX_BIN;
+  try {
+    for (const address of ["https://api.kuvo.run", "/analytics/v1/batch"]) {
+      const file = path.join(scratch(), "resident");
+      // These variable names are present even in releases. Cross a read boundary too.
+      fs.writeFileSync(file, " ".repeat(1024 * 1024 - 3) + address + " KUVO_TEST_ACCOUNT_URL KUVO_TEST_ANALYTICS_URL");
+      process.env.KUVO_BOX_BIN = file;
+      assert.throws(() => boxBinary(), /live services/);
+    }
+    // Optimized programs have the same switches before and after stamping.
+    for (const stamped of [false, true]) {
+      const file = path.join(scratch(), "resident");
+      const stamp = stamped ? "123456789abc0.8.0-beta.106".padEnd(48, "-") : "-".repeat(48);
+      fs.writeFileSync(file, "https://api.kuvo.run KUVO_TEST_SETUP_PORT KUVO_LIVE_SERVICES kuvo-release-stamp-v1:::" + stamp);
+      process.env.KUVO_BOX_BIN = file;
+      if (stamped) assert.throws(() => boxBinary(), /live services/);
+      else assert.equal(boxBinary().file, fs.realpathSync(file));
+    }
+  } finally {
+    if (original === undefined) delete process.env.KUVO_BOX_BIN;
+    else process.env.KUVO_BOX_BIN = original;
+  }
+});
+
 test("a short setup code joins only the computer approved in the app", { timeout: 90000 }, async t => {
   const { createServer } = await import("node:http");
   const { SetupCodes } = await import("../../relay/src/setup-code.ts");

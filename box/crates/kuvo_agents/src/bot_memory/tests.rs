@@ -4,6 +4,7 @@
 //! A power cut is a step not taken (each write is whole or not there).
 
 use super::*;
+use crate::native_carry::project_slug;
 use std::collections::BTreeMap;
 
 const OLD_LIST: &str =
@@ -99,6 +100,42 @@ fn bring(fixture: &Fixture) -> io::Result<bool> {
 
 fn text(path: &Path) -> String {
     fs::read_to_string(path).unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_home_finds_the_bots_saved_memories_but_a_linked_workspace_cannot_import_anothers() {
+    let mut linked = fixture();
+    let alias = linked.home.with_file_name("link");
+    fs::create_dir(linked.home.join("bots/bot_ada/workspace")).unwrap();
+    std::os::unix::fs::symlink(&linked.home, &alias).unwrap();
+    linked.home = alias;
+    assert!(bring(&linked).unwrap());
+    let bot = linked.home.join("bots/bot_ada");
+    assert!(bot.join("memory/deploys.md").is_file());
+    // A prior completed migration cannot be replayed. In particular, a
+    // memory removed since then must stay removed when the bot moves.
+    write(&bot.join(BROUGHT), "2\n");
+    fs::remove_file(bot.join("memory/deploys.md")).unwrap();
+    assert!(!bring_over(&linked.home, "bot_ada", &linked.claude, When::Leaving, &mut || Ok(())).unwrap());
+    assert!(!bot.join("memory/deploys.md").exists());
+
+    let mut other = fixture();
+    let bot = other.home.join("bots/bot_ada");
+    let outside = other.home.join("someone-else");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, bot.join("workspace")).unwrap();
+    let project = other.claude[0].join("projects").join(project_slug(&outside));
+    write(&project.join("memory/private.md"), "not Ada's");
+    let linked_store = other.home.join("linked-store");
+    fs::create_dir(&linked_store).unwrap();
+    std::os::unix::fs::symlink(&outside, linked_store.join("projects")).unwrap();
+    let misplaced = outside.join(project_slug(&bot.join("workspace")));
+    write(&misplaced.join("memory/foreign.md"), "also not Ada's");
+    other.claude.push(linked_store);
+    assert!(bring(&other).unwrap());
+    assert!(!bot.join("memory/private.md").exists());
+    assert!(!bot.join("memory/foreign.md").exists());
 }
 
 #[test]
