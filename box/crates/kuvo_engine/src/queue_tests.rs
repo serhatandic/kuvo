@@ -336,7 +336,8 @@ struct Ran {
     /// Its turn ends at a limit just before a stop reaches it.
     ends_first: bool,
     stopping: std::sync::atomic::AtomicBool,
-    /// The turn under way each time it's asked, the last one from then on.
+    /// The turn under way each time it's asked, including one still starting
+    /// before the running list says it's busy. The last one stays until it ends.
     turns: std::sync::Mutex<Vec<&'static str>>,
     /// The turn that kept it `busy` has ended.
     ended: std::sync::atomic::AtomicBool,
@@ -353,8 +354,11 @@ impl AgentSessionSource for Ran {
             self.reading_turn.notify_waiters();
             self.checking_turn.wait().await;
             let mut turns = self.turns.lock().unwrap();
-            let now = if turns.len() > 1 { turns.remove(0) } else { turns.first().copied().unwrap_or("msg_work") };
-            Ok(self.busy.then(|| now.into()))
+            if self.ended.load(std::sync::atomic::Ordering::SeqCst) {
+                return Ok(None);
+            }
+            let now = if turns.len() > 1 { Some(turns.remove(0)) } else { turns.first().copied() };
+            Ok(now.or(self.busy.then_some("msg_work")).map(str::to_owned))
         })
     }
 
@@ -461,6 +465,31 @@ impl AgentSessionSource for Ran {
     fn recent<'a>(&'a self, _: &'a str, _: u32) -> AgentCall<'a, Vec<Value>> {
         Box::pin(async move { Ok(self.rows.lock().unwrap().clone()) })
     }
+}
+
+#[tokio::test]
+async fn after_sign_in_the_next_message_waits_while_the_first_turn_is_starting() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Ran::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone());
+    for id in ["msg_first", "msg_next"] {
+        keep(&engine, SESSION, id).await;
+    }
+    engine.queues.put(SESSION, |q| q.ordered = true).await.unwrap();
+    super::limit::release(&engine, SESSION).await.unwrap();
+    assert_eq!(*agents.sent.lock().unwrap(), ["msg_first"]);
+
+    // The first message left the agent's line. That change wakes the queue
+    // before the agent finishes preparing the turn and announces it as running.
+    agents.turns.lock().unwrap().push("msg_first");
+    super::limit::release(&engine, SESSION).await.unwrap();
+    assert_eq!(*agents.sent.lock().unwrap(), ["msg_first"]);
+    assert!(engine.queues.get(SESSION).await.unwrap().contains("msg_next"));
+
+    agents.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+    super::limit::release(&engine, SESSION).await.unwrap();
+    assert_eq!(*agents.sent.lock().unwrap(), ["msg_first", "msg_next"]);
 }
 
 #[tokio::test]
