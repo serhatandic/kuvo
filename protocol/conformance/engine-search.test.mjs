@@ -333,7 +333,10 @@ async function rentalSearch(t, { begin = true, holderBinary, guestBinary } = {})
   sandbox.service.ready(key);
   const plan = async (asleep, owner = desk) => {
     sandbox.service.setSleeping(asleep);
-    assert.equal((await owner.ask("GET", "kuvo/account/subscriptions", undefined, headers)).status, 200);
+    // (Right after a restart or a change of main, the account may not have arrived there yet.)
+    let status;
+    await until(async () => (status = (await owner.ask("GET", "kuvo/account/subscriptions", undefined, headers)).status) === 200,
+      () => "The subscriptions answered " + status + ".", 20000, 200);
   };
   await plan(false);
   const file = box => path.join(box.home, "search-index", "sandbox-" + key + ".sqlite");
@@ -407,6 +410,8 @@ test("Search finds a sleeping sandbox without waking it and loses deleted words 
   await copied(desk, 4);
   const raw = () => ["", "-wal"].map(end => file(desk) + end).filter(fs.existsSync).map(name => fs.readFileSync(name, "latin1")).join("");
   assert.ok(raw().includes("searchFixturetwo"));
+  // The log is emptied right after the deletion is saved, so the row can be gone a moment before its words are.
+  const forgotten = word => until(() => !raw().includes(word), word + " is still in the search file.", 10000, 100);
   if (process.platform !== "win32") assert.equal(fs.statSync(file(desk)).mode & 0o077, 0);
   await stop();
   assert.deepEqual(await search(desk), awake);
@@ -417,15 +422,15 @@ test("Search finds a sleeping sandbox without waking it and loses deleted words 
   await plan(false);
   await start(guest);
   await copied(desk, 3);
-  assert.ok(!raw().includes("searchFixturechild"));
+  await forgotten("searchFixturechild");
   await remove("two");
   await copied(desk, 2);
-  assert.ok(!raw().includes("searchFixturetwo"));
+  await forgotten("searchFixturetwo");
   await desk.process.stop();
   await remove("three");
   await start(desk);
   await copied(desk, 1);
-  assert.ok(!raw().includes("searchFixturethree"));
+  await forgotten("searchFixturethree");
   await stop();
   assert.deepEqual(ids((await search(desk)).results), ["ses_one"]);
   await desk.process.stop();
