@@ -1291,15 +1291,17 @@ async fn holding(
                 })
                 .await
                 .map_err(save_failed)?;
+        } else if caller.is_some() {
+            // A direct Stop. For someone's work stop_work already saved the pause.
+            engine.pause_for_user(session, false).await?;
         }
-        // Let in-flight sends finish their handoff before interrupting. A late
-        // named send still sees the durable hold once this deadline passes.
-        let _turn = tokio::time::timeout(std::time::Duration::from_secs(10), engine.turn(session))
-            .await
-            .ok();
+    }
+    // A reset can already be handing a message to the agent. Interrupt only once
+    // it has settled, however long it takes. A deadline cannot revoke that send.
+    let _turn = engine.turn(session).await;
+    if stopping {
         return hold_admitted(engine, lease.target(), session, given, turn, Hold::UserStop).await;
     }
-    let _turn = engine.turn(session).await;
     if let Some((caller, cancel)) = caller {
         crate::consent::current(caller, cancel)?;
     }
@@ -1539,7 +1541,7 @@ async fn advance_batch(
     // answers, and that end holds it again, #5749.)
     let sending = disk::now();
     if current.contains(id) {
-        if !hand_on(engine, target, session, id).await? {
+        if !hand_on(engine, target, session, id, how).await? {
             return Ok(false);
         }
         if how != Advance::AfterTurn {
@@ -1566,6 +1568,10 @@ async fn advance_batch(
         return Ok(false);
     }
     if item.edit_hold || item.handed_over {
+        return Ok(false);
+    }
+    // Stop saves its pause even while we are reading the agent's line.
+    if how == Advance::AfterTurn && engine.queues.get(session).await.map_err(save_failed)?.is_paused() {
         return Ok(false);
     }
     // Releasing routine news lets the agent's timer or next prompt take it.
@@ -1601,7 +1607,7 @@ async fn finish_advance(engine: &Engine, session: &str, id: &str, sending: u64, 
 
 /// Hands a message the queue keeps to its conversation. Its agent's line takes its row over with
 /// the change that puts it there: stopped at any point, it waits in one of the two.
-async fn hand_on(engine: &Engine, target: Target<'_>, session: &str, id: &str) -> Result<bool, Refusal> {
+async fn hand_on(engine: &Engine, target: Target<'_>, session: &str, id: &str, how: Advance) -> Result<bool, Refusal> {
     if saved_removal(engine, session, id)
         .await
         .map_err(save_failed)?
@@ -1609,12 +1615,16 @@ async fn hand_on(engine: &Engine, target: Target<'_>, session: &str, id: &str) -
     {
         return Ok(false);
     }
-    let current = engine.queues.get(session).await.map_err(save_failed)?;
-    let Some(row) = current.waiting.iter().find(|row| row.id == id) else {
-        return Ok(false);
-    };
-    // (A subagent's can be in its conversation with no line between.)
+    // A subagent's message can already be in its conversation. Read the hold
+    // after that lookup so a Stop during it keeps an unsent message in place.
     if !reached(engine, target, session, id).await.map_err(queue_failed)? {
+        let current = engine.queues.get(session).await.map_err(save_failed)?;
+        if how == Advance::AfterTurn && current.is_paused() {
+            return Ok(false);
+        }
+        let Some(row) = current.waiting.iter().find(|row| row.id == id) else {
+            return Ok(false);
+        };
         let prompt = Prompt { delivery: Delivery::Steer, send_now: row.send_now, ..Prompt::clone(&row.prompt) };
         #[cfg(debug_assertions)]
         kuvo_store::test_stop::at("queue-marked");
@@ -3025,12 +3035,17 @@ impl Engine {
         if !sessions::valid_id(session) {
             return Ok(());
         }
-        let put = self.queues.put(session, move |queue| {
+        let saved = self.queues.put(session, move |queue| {
             if !if_limited || queue.hold.limit().is_some() {
                 queue.stop(Hold::UserStop, &[]);
             }
-        });
-        put.await.map(drop).map_err(save_failed)
+        }).await.map_err(save_failed)?;
+        // Stop All checks whether the bot has a turn to interrupt next. A reset
+        // already releasing its queue must finish before that check.
+        if if_limited && matches!(saved.hold.wait, Wait::Limit(stop) if stop.releasing) {
+            drop(self.turn(session).await);
+        }
+        Ok(())
     }
 
     /// What stops a session someone started (Stop on its row), from the box's work.

@@ -295,9 +295,27 @@ async fn a_message_sent_while_paused_goes_ahead_of_session_news() {
     assert_eq!(queue.order(&inbox), ["msg_newsInLine", "msg_fromUser", "msg_another", "msg_newsOnBox"]);
 }
 
+/// Hold one lookup or delivery until the test allows the reset to finish.
+#[derive(Default)]
+struct Handoff(std::sync::Mutex<Option<(tokio::sync::oneshot::Sender<()>, tokio::sync::oneshot::Receiver<()>)>>);
+
+impl Handoff {
+    async fn wait(&self) {
+        let next = self.0.lock().unwrap().take();
+        if let Some((here, go)) = next {
+            here.send(()).unwrap();
+            go.await.unwrap();
+        }
+    }
+}
+
 /// A conversation's agent that takes what's sent, and whose newest rows are as a test sets them.
 #[derive(Default)]
 struct Ran {
+    found: tokio::sync::Notify,
+    reading_turn: tokio::sync::Notify,
+    confirming: Handoff,
+    sending: Handoff,
     busy: bool,
     line_changed: Option<tokio::sync::watch::Sender<u64>>,
     observed: tokio::sync::Notify,
@@ -322,6 +340,7 @@ impl AgentSessionSource for Ran {
 
     fn current_turn<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<String>> {
         Box::pin(async move {
+            self.reading_turn.notify_waiters();
             let mut turns = self.turns.lock().unwrap();
             let now = if turns.len() > 1 { turns.remove(0) } else { turns.first().copied().unwrap_or("msg_work") };
             Ok(self.busy.then(|| now.into()))
@@ -357,6 +376,7 @@ impl AgentSessionSource for Ran {
 
     fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
         Box::pin(async move {
+            self.found.notify_waiters();
             Ok(Some(json!({ "id": id, "model": { "providerID": "stand-in", "id": "one" } }).as_object().unwrap().clone()))
         })
     }
@@ -399,6 +419,7 @@ impl AgentSessionSource for Ran {
 
     fn put_in_line<'a>(&'a self, _: &'a str, prompt: crate::AgentLinePrompt) -> AgentCall<'a, ()> {
         Box::pin(async move {
+            self.sending.wait().await;
             if self.busy && (prompt.queue || self.line_changed.is_some()) {
                 let delivery = if prompt.queue { "queue" } else { "steer" };
                 self.waiting.lock().unwrap().push(json!({"id":prompt.id, "delivery":delivery}));
@@ -410,7 +431,10 @@ impl AgentSessionSource for Ran {
     }
 
     fn has_message<'a>(&'a self, _: &'a str, id: &'a str) -> AgentCall<'a, bool> {
-        Box::pin(async move { Ok(self.sent.lock().unwrap().iter().any(|item| item == id)) })
+        Box::pin(async move {
+            self.confirming.wait().await;
+            Ok(self.sent.lock().unwrap().iter().any(|item| item == id))
+        })
     }
 
     fn recent<'a>(&'a self, _: &'a str, _: u32) -> AgentCall<'a, Vec<Value>> {
@@ -640,6 +664,80 @@ async fn a_session_stopped_at_a_usage_limit_stays_stopped_past_its_reset() {
         assert_eq!(*agents.sent.lock().unwrap(), [if waits { "msg_waits" } else { "msg_letter" }], "{case}");
     }
     assert!(went_on.is_empty(), "went on by itself:\n{}", went_on.join("\n"));
+}
+
+// Stop while the reset is checking whether Next already arrived, or with its send already
+// in progress. Stop All first holds the bot's own limited queue before looking for its turn.
+#[tokio::test]
+async fn a_stop_cannot_overtake_a_usage_reset_handing_on_a_message() {
+    use super::{QueueEvent, react};
+
+    for stop_all in [false, true] {
+        for sending in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let agents = Arc::new(Ran::default());
+            *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed" })];
+            let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+            let at = crate::disk::now() - 3_600_000;
+            let limit = super::limit::classify(&json!({
+                "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider", "resetsAt": at + 1_800_000 }
+            }), at);
+            let prompt = super::Prompt { id: "msg_waits".into(), text: "Next".into(), delivery: super::Delivery::Queue, send_now: false, files: Vec::new(), metadata: None };
+            assert!(engine.queues.keep(SESSION, &prompt, None, None, None, true).await.unwrap());
+            react(&engine, SESSION, QueueEvent::Failed(limit), at).await.unwrap();
+
+            let (here, arrived) = tokio::sync::oneshot::channel();
+            let (go, wait) = tokio::sync::oneshot::channel();
+            let gate = if sending { &agents.sending } else { &agents.confirming };
+            *gate.0.lock().unwrap() = Some((here, wait));
+            let releasing = engine.clone();
+            let reset = tokio::spawn(async move { super::limit::release(&releasing, SESSION).await.unwrap() });
+            arrived.await.unwrap();
+            let mut stop = std::pin::pin!(async {
+                if stop_all {
+                    assert!(engine.pause_for_user(SESSION, true).await.is_ok());
+                } else {
+                    assert!(engine.stop_work(SESSION, crate::StoppedBy::User, vec![], None).await.is_ok());
+                }
+            });
+            // Keep disk I/O on real time. After finding the session Stop waits for the handoff,
+            // then reads the turn to interrupt. Cross the old deadline between those two reads.
+            let mut changed = engine.queues.limit_changes();
+            let found = agents.found.notified();
+            let reading_turn = agents.reading_turn.notified();
+            let stopped = tokio::select! {
+                biased;
+                () = &mut stop => true,
+                _ = changed.changed(), if stop_all => futures_util::poll!(&mut stop).is_ready(),
+                () = found, if !stop_all => {
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(11)).await;
+                    tokio::time::resume();
+                    if futures_util::poll!(&mut stop).is_ready() {
+                        true
+                    } else if futures_util::poll!(std::pin::pin!(reading_turn)).is_ready() {
+                        (&mut stop).await;
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            go.send(()).unwrap();
+            reset.await.unwrap();
+            if !stopped {
+                stop.await;
+            }
+            let sent = agents.sent.lock().unwrap().clone();
+            assert!(!stopped || sent.is_empty(), "sent after Stop (Stop All {stop_all}, already sending {sending})");
+            if !sending {
+                assert!(sent.is_empty(), "the reset had yet to hand Next over");
+                let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/queue/resume"), json!({})).await;
+                assert_eq!(status, StatusCode::OK, "{answer}");
+            }
+            assert_eq!(*agents.sent.lock().unwrap(), ["msg_waits"]);
+        }
+    }
 }
 
 // A turn ends at its limit before a stop reaches it, and the queue hears of that only after the
