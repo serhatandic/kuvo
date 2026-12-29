@@ -172,28 +172,10 @@ impl Drawing {
     #[allow(clippy::too_many_arguments)]
     pub fn new(shape: Shape, color: &str, material: Material, pose: &Pose, side: f32, scale: f32, tone: &BotTone) -> Option<Drawing> {
         let made = material.made()?;
-        Some(Self::of(made, bodies(shape, color, pose, made, side, scale), if material == Material::Matrix { body(shape, color, tone, pose.color) } else { worn(shape, color, tone, pose) }, eye_ink(color, tone), side, scale, tone))
-    }
-
-    /// Only a body with its eyes, `down` and squashed as it nods.
-    #[allow(clippy::too_many_arguments)]
-    pub fn face(shape: Shape, color: &str, material: Material, pose: &Pose, down: f32, (sx, sy): (f32, f32), side: f32, scale: f32, tone: &BotTone) -> Option<Drawing> {
-        let made = material.made()?;
-        let r = radius(side);
-        let one = Body {
-            outline: outline(Form::Body, shape).0,
-            transform: Transform { x: 0., y: down, sx, sy, roll: 0. },
-            eyes: eyes_on(shape, color, pose, side, scale),
-            size: VIEW * r,
-            opacity: 1.,
-            symbol: 0.,
-        };
-        Some(Self::of(made, vec![one], body(shape, color, tone, pose.color), eye_ink(color, tone), side, scale, tone))
-    }
-
-    fn of(made: Made, bodies: Vec<Body>, body: Hsla, ink: Hsla, side: f32, scale: f32, tone: &BotTone) -> Drawing {
         let r = radius(side) * scale;
-        Drawing { made, bodies, body: rgb(body), ink: rgb(ink), r, half: (r * reach(made, side)).ceil() as i32, edge: edge(side, tone), side }
+        let half = (r * (reach(made, side) + 2. * pose.room)).ceil() as i32;
+        let worn = if material == Material::Matrix { body(shape, color, tone, pose.color) } else { worn(shape, color, tone, pose) };
+        Some(Drawing { made, bodies: bodies(shape, color, pose, made, side, scale), body: rgb(worn), ink: rgb(eye_ink(color, tone)), r, half, edge: edge(side, tone), side })
     }
 
     /// What it would look like, as a number: the same for two that differ by less than can be seen,

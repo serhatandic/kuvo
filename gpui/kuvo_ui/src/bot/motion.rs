@@ -14,6 +14,8 @@
 
 use std::f32::consts::{PI, TAU};
 
+pub mod acts;
+
 /// What a bot is doing, as it's drawn: the box's state, or offline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum State {
@@ -219,6 +221,8 @@ pub struct Pose {
     pub spin: f32,
     /// Squash and stretch: under 1 squashes towards the floor.
     pub sy: f32,
+    /// How wide it is: none, as much wider as it is lower.
+    pub sx: Option<f32>,
     /// Blend from the shape's own gaze to the state's gaze.
     pub focused: f32,
     pub gaze_angle: f32,
@@ -230,6 +234,12 @@ pub struct Pose {
     pub squint: f32,
     /// The upper lids slanted: over 0 the outer corners drop (worried), under 0 the inner (intent).
     pub slant: f32,
+    /// How wide and tall each eye is, how far its inner corner is turned down, and how much lower it
+    /// is than the other.
+    pub wide: [f32; 2],
+    pub tall: [f32; 2],
+    pub tilt: [f32; 2],
+    pub down: [f32; 2],
     /// The shape shut eyes make: over 0 a ∪ (asleep), under 0 a ∩ (happy).
     pub curve: f32,
     pub scale: f32,
@@ -252,6 +262,8 @@ pub struct Pose {
     /// How far big gestures reach at this size (1 at 64 points and up): small copies stay in
     /// their place.
     pub reach: f32,
+    /// How far over its slot's edge it may go, in parts of the slot: past that it's drawn smaller.
+    pub room: f32,
 }
 
 impl Pose {
@@ -262,6 +274,7 @@ impl Pose {
             lean: 0.,
             spin: 0.,
             sy: 1.,
+            sx: None,
             focused: 0.,
             gaze_angle: 0.,
             gx: 0.,
@@ -269,6 +282,10 @@ impl Pose {
             open: [1., 1.],
             squint: 0.06,
             slant: 0.,
+            wide: [1.; 2],
+            tall: [1.; 2],
+            tilt: [0.; 2],
+            down: [0.; 2],
             curve: 0.,
             scale: 1.,
             turn: 0.,
@@ -282,7 +299,54 @@ impl Pose {
             still: false,
             burst: 0.,
             reach: 1.,
+            room: 0.,
         }
+    }
+
+    /// This, so much (0 to 1) of the way to `to`.
+    pub fn toward(&self, to: &Pose, k: f32) -> Pose {
+        let mix = |a: f32, b: f32| a + (b - a) * k;
+        let eyes = |a: [f32; 2], b: [f32; 2]| [mix(a[0], b[0]), mix(a[1], b[1])];
+        // (A symbol only one of them shows is that one's.)
+        let shows = if self.glyph_amt > 0.001 { self } else { to };
+        Pose {
+            x: mix(self.x, to.x),
+            y: mix(self.y, to.y),
+            lean: mix(self.lean, to.lean),
+            spin: mix(self.spin, to.spin),
+            sy: mix(self.sy, to.sy),
+            sx: Some(mix(self.width(), to.width())),
+            focused: mix(self.focused, to.focused),
+            gaze_angle: mix(self.gaze_angle, to.gaze_angle),
+            gx: mix(self.gx, to.gx),
+            gy: mix(self.gy, to.gy),
+            open: eyes(self.open, to.open),
+            squint: mix(self.squint, to.squint),
+            slant: mix(self.slant, to.slant),
+            wide: eyes(self.wide, to.wide),
+            tall: eyes(self.tall, to.tall),
+            tilt: eyes(self.tilt, to.tilt),
+            down: eyes(self.down, to.down),
+            curve: mix(self.curve, to.curve),
+            scale: mix(self.scale, to.scale),
+            turn: mix(self.turn, to.turn),
+            color: mix(self.color, to.color),
+            alpha: mix(self.alpha, to.alpha),
+            glyph: shows.glyph,
+            glyph_amt: mix(self.glyph_amt, to.glyph_amt),
+            glyph_t: shows.glyph_t,
+            alert_t: shows.alert_t,
+            dots: shows.dots,
+            still: self.still && to.still,
+            burst: mix(self.burst, to.burst),
+            reach: mix(self.reach, to.reach),
+            room: self.room.max(to.room),
+        }
+    }
+
+    /// How wide it is painted.
+    pub(super) fn width(&self) -> f32 {
+        self.sx.unwrap_or(1. + (1. - self.sy.clamp(0.6, 1.4)) * 0.4)
     }
 
     /// How far apart the furthest parts of a face are in the two, at most, in points.
@@ -293,7 +357,9 @@ impl Pose {
         let looks = by(|p| p.gx).max(by(|p| p.gy)) + by(|p| p.gaze_angle) + by(|p| p.turn) + by(|p| p.focused);
         // (Half an eye's height is under a third of a radius.)
         let lids = by(|p| p.open[0]).max(by(|p| p.open[1])) + by(|p| p.squint) + by(|p| p.slant) + by(|p| p.curve) + by(|p| p.scale);
-        let rest = by(|p| p.glyph_amt) + by(|p| p.dots) + by(|p| p.color) + by(|p| p.alpha) + by(|p| p.burst);
+        let eyes = |part: fn(&Pose) -> [f32; 2]| (0..2).map(|eye| (part(self)[eye] - part(other)[eye]).abs()).fold(0., f32::max);
+        let lids = lids + eyes(|p| p.wide) + eyes(|p| p.tall) + eyes(|p| p.tilt) + eyes(|p| p.down);
+        let rest = by(|p| p.sx.unwrap_or(1.)) + by(|p| p.glyph_amt) + by(|p| p.dots) + by(|p| p.color) + by(|p| p.alpha) + by(|p| p.burst);
         super::paint::radius(size) * (body + looks + 0.3 * lids + rest)
     }
 }
@@ -1222,6 +1288,7 @@ impl Motion {
             still: self.reduced,
             burst: e.burst,
             reach,
+            ..Pose::rest()
         }
     }
 

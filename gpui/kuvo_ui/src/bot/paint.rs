@@ -51,7 +51,7 @@ impl Frame {
         Frame {
             r: radius(size),
             sy,
-            sx: 1. + (1. - sy) * 0.4,
+            sx: pose.width(),
             spin: (pose.spin.sin(), pose.spin.cos()),
             spin_c: 1. - sy,
             lean: (pose.lean.sin(), pose.lean.cos()),
@@ -378,7 +378,7 @@ impl Fit {
             let (x, y) = (f32::from(p.x), f32::from(p.y));
             (l, t, r, b) = (l.min(x), t.min(y), r.max(x), b.max(y));
         }
-        let room = (size - 0.5).max(0.);
+        let room = (size * (1. + 2. * pose.room) - 0.5).max(0.);
         let scale = (room / (r - l).max(b - t)).min(1.);
         let shift = |a: f32, b: f32| px(0f32.max(-room / 2. - a * scale).min(room / 2. - b * scale));
         Self { center: bounds.center() + point(shift(l, r), shift(t, b)), scale }
@@ -438,16 +438,17 @@ pub(super) fn eyes(shape: Shape, color: &str, pose: &Pose, size: f32, mut draw: 
         let (s, depth) = (pose.turn + base * side).sin_cos();
         if depth <= 0.001 { continue }
         let eye = Eye {
-            w: 0.283 * scale * depth / base.cos(), h: 0.568 * scale, q: 2.45,
+            w: 0.283 * scale * pose.wide[i] * depth / base.cos(), h: 0.568 * scale * pose.tall[i], q: 2.45,
             open: pose.open[i], squint: pose.squint, slant: pose.slant, curve: pose.curve, side, min,
             flat: ((size - 160.) / 240.).clamp(0., 1.),
         };
         let mut points = eye.outline();
+        let (own_sin, own_cos) = (-side * pose.tilt[i]).sin_cos();
         for (x, y) in &mut points {
-            let u = *x + 0.81 * s;
-            (*x, *y) = (u * cos - *y * sin, cy + u * sin + *y * cos);
+            let (u, v) = (*x * own_cos - *y * own_sin + 0.81 * s, *x * own_sin + *y * own_cos);
+            (*x, *y) = (u * cos - v * sin, cy + pose.down[i] + u * sin + v * cos);
         }
-        pair.push(points);
+        pair.push((points, angle - side * pose.tilt[i]));
     }
 
     // Constrain both rotated lids as one so a glance never merges the eyes.
@@ -456,19 +457,19 @@ pub(super) fn eyes(shape: Shape, color: &str, pose: &Pose, size: f32, mut draw: 
     let mut shrink = 1.;
     while shrink > 0.01 {
         let (mut lo, mut hi) = (-2f32, 2f32);
-        for &(x, y) in pair.iter().flatten() {
+        for &(x, y) in pair.iter().flat_map(|(eye, _)| eye) {
             let (left, right) = shape.eye_span(y * shrink);
             lo = lo.max(left + margin - x * shrink);
             hi = hi.min(right - margin - x * shrink);
         }
         if lo <= hi {
             let offset = shift.clamp(lo, hi);
-            for mut eye in pair {
+            for (mut eye, turned) in pair {
                 for (x, y) in &mut eye {
                     *x = *x * shrink + offset;
                     *y *= shrink;
                 }
-                draw(eye, angle);
+                draw(eye, turned);
             }
             break;
         }

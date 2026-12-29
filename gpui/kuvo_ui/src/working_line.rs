@@ -13,13 +13,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext as _, Bounds, ClickEvent, ContentMask, Context, Div, ElementId, Entity, Font, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
-    Pixels, Render, RenderOnce, Role, ShapedLine, SharedString, StatefulInteractiveElement as _, Styled, Task, TextAlign, TextRun, Window, canvas, div, point,
+    Pixels, Render, RenderOnce, Role, ShapedLine, SharedString, StatefulInteractiveElement as _, Styled, TextAlign, TextRun, Window, canvas, div, point,
     prelude::FluentBuilder as _, px, size, svg,
 };
 
 use crate::{
     Disclosure,
-    bot::{Face, Look, Material, Shape, Wears},
+    bot::{Attention, Face, FaceStage, Look, Material, Moment, Shape, Wears, acting::{Acting, Wake, plays_along}},
     button::line_focus,
     icon::{mark_color, provider_mark},
     theme::{ActiveTheme, MEDIUM, StyledType, TypeSize, UI_FONT, radius, scaled, space},
@@ -87,6 +87,8 @@ pub(crate) const FACE_GAP: f32 = 10.;
 const LOGO: f32 = 18.;
 /// How far one face is from the next where several work, and how many are drawn.
 const NEXT_FACE: f32 = 15.;
+/// How many seconds one is ahead of the next in what they do.
+const APART: f32 = 0.9;
 const FACES: usize = 3;
 /// New words come in this long (s).
 const IN: f32 = 0.18;
@@ -145,14 +147,16 @@ struct Slot {
 /// What moves in the line: its faces and its words, with the light over them. It's drawn by itself,
 /// so that nothing around it's laid out again for it.
 struct Living {
-    faces: Vec<(Worker, Face)>,
+    faces: Vec<(Worker, Acting)>,
+    /// What the line's first face does as it comes.
+    comes: Option<(Moment, Instant)>,
     look: Look,
     words: LineWords,
     /// Since the words changed, and since the light began (s).
     changed: f32,
     lit: f32,
     last: Instant,
-    wake: Option<(Instant, Task<()>)>,
+    wake: Wake,
     slot: Rc<Cell<Option<Slot>>>,
     /// Pictures of it so far: for tests.
     drawn: usize,
@@ -160,32 +164,41 @@ struct Living {
 
 impl Living {
     fn new(slot: Rc<Cell<Option<Slot>>>, now: Instant) -> Living {
-        Living { faces: Vec::new(), look: Look::default(), words: LineWords::default(), changed: IN, lit: 0., last: now, wake: None, slot, drawn: 0 }
+        Living { faces: Vec::new(), comes: None, look: Look::default(), words: LineWords::default(), changed: IN, lit: 0., last: now, wake: Wake::default(), slot, drawn: 0 }
     }
 
     fn say(&mut self, workers: &[Worker], look: Look, words: LineWords) {
         let same = self.faces.len() == workers.len().min(FACES) && self.faces.iter().zip(workers).all(|((was, _), now)| was == now);
         if !same {
-            self.faces = workers.iter().take(FACES).map(|worker| (worker.clone(), Face::new(look))).collect();
+            self.faces = workers.iter().take(FACES).enumerate().map(|(n, worker)| (worker.clone(), Acting::new(Face::new(look).ahead(n as f32 * APART)))).collect();
+            if let Some((moment, at)) = self.comes.take() {
+                self.play(moment, at);
+            }
         }
         // (Also where it only leaves one state for another.)
         if self.look.lit() != look.lit() {
             self.lit = 0.;
         }
         self.look = look;
-        self.faces.iter_mut().for_each(|(_, face)| face.look(look));
+        self.faces.iter_mut().for_each(|(_, acting)| acting.face.look(look));
         if self.words != words {
             self.changed = if self.words.words.is_empty() { IN } else { 0. };
             self.words = words;
         }
     }
 
+    fn play(&mut self, moment: Moment, now: Instant) {
+        if self.faces.is_empty() {
+            self.comes = Some((moment, now));
+        }
+        self.faces.iter_mut().for_each(|(_, acting)| acting.play(moment, now));
+    }
+
     fn step(&mut self, now: Instant, reduced: bool) {
         let dt = now.saturating_duration_since(self.last).as_secs_f32();
         self.last = now;
-        for (_, face) in &mut self.faces {
-            if reduced { face.snap() } else { face.step(dt) }
-        }
+        let busy = self.look.asks();
+        self.faces.iter_mut().for_each(|(_, acting)| acting.step(dt, busy, reduced, now));
         self.lit += dt;
         self.changed = if reduced { IN } else { (self.changed + dt).min(IN) };
     }
@@ -195,10 +208,10 @@ impl Living {
         if reduced {
             return None;
         }
-        if self.changed < IN || self.faces.iter().any(|(_, face)| face.moves()) {
-            return Some(1. / PICTURES);
-        }
-        self.look.lit().then(|| light::away(self.lit, wide).max(1. / PICTURES))
+        let words = (self.changed < IN).then_some(0.);
+        let light = self.look.lit().then(|| light::away(self.lit, wide));
+        let faces = self.faces.iter().filter(|(worker, _)| worker.body().is_some()).filter_map(|(_, acting)| acting.face.wait());
+        faces.chain(words).chain(light).min_by(f32::total_cmp).map(|wait| wait.max(1. / PICTURES))
     }
 
     /// Paints it where its row left room for it, over a chat that's at `over`, and asks for its next
@@ -212,7 +225,7 @@ impl Living {
             slot
         });
         let Some(slot) = slot.filter(|slot| slot.seen.bounds.intersects(&slot.faces.union(&slot.words))) else {
-            line.update(cx, |line, _| line.wake = None);
+            line.update(cx, |line, _| line.wake.rests());
             return;
         };
         let (now, reduced) = (cx.background_executor().now(), cx.reduce_motion());
@@ -221,32 +234,20 @@ impl Living {
             line.drawn += 1;
             (line.faces.clone(), line.words.clone(), line.look, line.lit, line.changed / IN)
         });
+        let around = cx.theme().colors.background;
         let wide = window.with_content_mask(Some(slot.seen), |window| {
-            for (n, (worker, face)) in faces.iter().enumerate().rev() {
+            for (n, (worker, Acting { face, .. })) in faces.iter().enumerate().rev() {
                 let Some(wears) = worker.body() else { continue };
                 let left = slot.faces.left() + scaled(px(NEXT_FACE)) * n as f32;
-                face.paint(Bounds::new(point(left, slot.faces.top()), size(slot.faces.size.height, slot.faces.size.height)), wears, window, cx);
+                let around = (n + 1 < faces.len()).then_some(around);
+                face.paint(&format!("face-{n}"), Bounds::new(point(left, slot.faces.top()), size(slot.faces.size.height, slot.faces.size.height)), wears, reduced, around, window, cx);
             }
             paint_words(&words, look, (!reduced).then_some(lit), shown, slot.words, window, cx)
         });
         line.update(cx, |line, cx| {
-            let Some(due) = line.wait(wide, reduced).and_then(|wait| now.checked_add(Duration::from_secs_f32(wait))) else {
-                line.wake = None;
-                return;
-            };
-            // (Drawn meanwhile for something else: the picture that was asked for still comes.)
-            if line.wake.as_ref().is_some_and(|(at, _)| *at <= due) {
-                return;
-            }
-            let task = cx.spawn(async move |line, cx| {
-                cx.background_executor().timer(due.saturating_duration_since(now)).await;
-                line.update(cx, |line, cx| {
-                    line.wake = None;
-                    cx.notify();
-                })
-                .ok();
-            });
-            line.wake = Some((due, task));
+            let (wait, mut wake) = (line.wait(wide, reduced), std::mem::take(&mut line.wake));
+            wake.after(wait, now, |line: &mut Living| &mut line.wake, cx);
+            line.wake = wake;
         });
     }
 }
@@ -339,25 +340,48 @@ pub struct LineStage {
     /// Whether the chat is under one: without it, the line's row draws the line itself.
     stands: Rc<Cell<bool>>,
     chats: Rc<Cell<usize>>,
+    /// The chat's other faces that may move: its last message's.
+    faces: FaceStage,
 }
 
 impl LineStage {
     pub fn new(cx: &mut App) -> Self {
         let slot = Rc::default();
         let now = cx.background_executor().now();
-        Self { line: cx.new(|_| Living::new(Rc::clone(&slot), now)), slot, stands: Rc::default(), chats: Rc::default() }
+        Self { line: cx.new(|_| Living::new(Rc::clone(&slot), now)), slot, stands: Rc::default(), chats: Rc::default(), faces: FaceStage::new(cx) }
     }
 
     /// The chat is laid out again: its line is where its row says, or nowhere.
     pub fn clear(&self) {
         self.slot.set(None);
+        self.faces.clear();
         self.chats.set(self.chats.get() + 1);
     }
 
     /// `chat` with the line over it.
     pub fn over(&self, chat: impl IntoElement) -> Div {
         self.stands.set(true);
-        div().relative().size_full().child(chat).child(div().absolute().inset_0().child(self.line.clone()))
+        div().relative().size_full().child(chat).child(self.faces.layer()).child(div().absolute().inset_0().child(self.line.clone()))
+    }
+
+    /// Where the faces are that no line has.
+    pub fn faces(&self) -> &FaceStage {
+        &self.faces
+    }
+
+    /// The line's face does this once, unless it asks for you.
+    pub fn play(&self, moment: Moment, cx: &mut App) {
+        let now = cx.background_executor().now();
+        self.line.update(cx, |line, cx| {
+            line.play(moment, now);
+            cx.notify();
+        });
+    }
+
+    /// What the line's face does now: for tests.
+    #[doc(hidden)]
+    pub fn doing(&self, cx: &App) -> (Option<Moment>, Option<Attention>) {
+        self.line.read(cx).faces.first().map_or((None, None), |(_, acting)| acting.face.doing())
     }
 
     /// How many pictures of the line were drawn: for tests.
@@ -552,10 +576,24 @@ impl RenderOnce for WorkingLine {
             _ => None,
         };
         let faces = Rc::new(Cell::new(Bounds::default()));
+        let (points, presses) = (line.clone(), line.clone());
+        let point = move |at, cx: &mut App| points.update(cx, |line, cx| {
+            line.faces.iter_mut().for_each(|(_, acting)| acting.point(at));
+            cx.notify();
+        });
+        let press = move |cx: &mut App| {
+            let now = cx.background_executor().now();
+            presses.update(cx, |line, cx| {
+                line.play(Moment::Pressed, now);
+                cx.notify();
+            });
+        };
         let leads = div()
+            .id("working-leads")
             .debug_selector(|| if bodies > 0 { "working-face".into() } else { "working-agent".into() })
             .relative().flex_none().w(room).h(face).flex().items_center().justify_center().children(logo)
             .child(canvas({ let faces = faces.clone(); move |bounds, _, _| faces.set(bounds) }, |_, _, _, _| {}).w(wide).h(face).when(bodies == 0, |d| d.absolute()));
+        let leads = if bodies > 0 { plays_along(leads, faces.clone(), point, press) } else { leads };
 
         let said = self.words.whole();
         let (text, who, weight) = set(&self.words, look);
@@ -803,7 +841,9 @@ mod tests {
         for (look, words) in [(Look::You, "Needs your answer"), (Look::Ok, "Needs your OK"), (Look::Shut, "No word for 2 min")] {
             line.change(|chat| (chat.look, chat.words) = (look, LineWords::new(words)));
             line.pass(2.);
-            assert_eq!(line.pass(60.), (0, 0), "{words}");
+            // (One that asks you blinks: eight times in a minute.)
+            let (chat, drawn) = line.pass(60.);
+            assert!(chat == 0 && drawn <= if look.asks() { 48 } else { 0 }, "{words}: {chat}, {drawn}");
         }
         line.change(|chat| (chat.look, chat.words) = (Look::Work, LineWords::new("Running the tests")));
         assert!(line.pass(2.).1 > 0);

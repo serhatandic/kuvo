@@ -4,7 +4,7 @@ use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, Paren
 use kuvo_ui::{
     ActiveTheme, Avatar, AvatarFrame, AvatarSize, ChangedLine, Disclosure, DotSize, EndKept, Icon, IconName, IconSize, Meter, PathLine, ScrollFade,
     LineWords, MessageActions, MessageFace, TextRole, PlaceLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, TypeSize, UnderlineTabs, WayBack, Worker, WorkingLine, bot_message_inset,
-    bot::{Look, Manner, Material, Motion, Shape, State, Wears, paint_bot, seed_of},
+    bot::{Actor, Attention, Expression, Look, Manner, Material, Moment, Motion, Movement, Pose, Shape, State, Wears, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, count_badge, spinner, words_action},
     theme::{radius, space},
@@ -37,6 +37,7 @@ pub fn page(settings: &Settings, _window: &mut Window, cx: &mut Context<Gallery>
             section("Status dots", dots(cx), cx),
             section("Avatars and faces", avatars(cx), cx),
             section("The line of an agent at work", working(), cx),
+            section("What a face acts out", acts(cx), cx),
             section("A bot’s message", bot_message(cx), cx),
             section("A bot’s part elsewhere", places(cx), cx),
             section("What an agent changed", changed(), cx),
@@ -110,8 +111,8 @@ fn toggles(settings: &Settings, cx: &mut Context<Gallery>) -> impl IntoElement +
         )
 }
 
-fn label(text: &'static str, cx: &App) -> gpui::Div {
-    div().w(px(120.)).flex_none().text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_faint).child(text)
+fn label(text: impl Into<gpui::SharedString>, cx: &App) -> gpui::Div {
+    div().w(px(120.)).flex_none().text_ui(TypeSize::Caption).text_color(cx.theme().colors.text_faint).child(text.into())
 }
 
 fn line() -> gpui::Div {
@@ -330,6 +331,41 @@ fn working() -> impl IntoElement {
         .child(div().flex().flex_col().gap(space::S4).child(lines("bot-at-work", bot(), false)).child(group))
         .child(lines("agent-at-work", Worker::Agent("anthropic".into()), true))
         .child(div().flex().flex_col().gap(space::S1).child(StepCount::new("steps-folded", Some(8), false)).child(StepCount::new("steps-open", Some(8), true)).child(StepCount::new("steps-thought", Some(0), false).saying("Thought")))
+}
+
+/// Each movement with each expression, in the one picture of it where nothing may move, and each moment
+/// in pictures as it goes.
+fn acts(cx: &App) -> impl IntoElement {
+    let side = px(40.);
+    let posed = |pose: Pose, material: Material| {
+        div().size(side).m(space::S1).child(canvas(|_, _, _| (), move |bounds, _, window, cx| {
+            let tone = cx.theme().colors.art.bot.clone();
+            paint_bot("acts", bounds, Wears { shape: Shape::Round, color: "violet", material }, &pose, kuvo_ui::bot::Pace::STILL, None, &tone, window, cx)
+        }).size_full())
+    };
+    let movements = Expression::ALL.into_iter().map(|expression| {
+        line().child(label(format!("{expression:?}"), cx)).children(Movement::ALL.into_iter().map(|movement| posed(Actor::new(movement, expression).picture(), Material::Flat))).into_any_element()
+    });
+    let materials = Material::ALL.into_iter().skip(1).map(|material| {
+        line().child(label(material.name(), cx)).children(Movement::ALL.into_iter().map(|movement| posed(Actor::new(movement, Expression::Own).picture(), material))).into_any_element()
+    });
+    const PICTURES: usize = 10;
+    let moments = Moment::ALL.into_iter().map(|moment| {
+        let mut actor = Actor::new(Movement::Rest, Expression::Own);
+        actor.play(moment);
+        line().child(label(format!("{moment:?}"), cx)).children((0..PICTURES).map(|_| {
+            actor.step(moment.length() / (PICTURES + 1) as f32);
+            posed(actor.pose(), Material::Flat)
+        })).into_any_element()
+    });
+    let attentions = line().child(label("Turned to", cx)).children(Attention::ALL.into_iter().map(|attention| {
+        let mut actor = Actor::new(Movement::Rest, Expression::Own);
+        actor.attend(Some(attention));
+        actor.step(1.);
+        actor.step(1.);
+        posed(actor.pose(), Material::Flat)
+    })).into_any_element();
+    lines(movements.chain(materials).chain(moments).chain([attentions]).collect::<Vec<_>>())
 }
 
 fn avatars(cx: &App) -> impl IntoElement {
