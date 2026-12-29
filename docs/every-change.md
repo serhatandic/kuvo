@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- Kuvo leaves the Git index untouched when checking files for changes.
 - Add a Computer now points to Join It on first launch and Join Your Computers… in Settings.
 - Messages waiting for sign-in go one at a time. If the agent rejects the first sign-in, the next message stays queued until you’re signed in again.
 - A sleeping sandbox’s bots keep their color and say “Asleep” while Kuvo updates.

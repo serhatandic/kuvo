@@ -74,7 +74,9 @@ pub(super) async fn as_committed(folder: &Path, staging: &Path, commit: &str, pa
     git(folder, &["read-tree", commit], &env).await.ok_or("git couldn't read the commit")?;
     for some in there.chunks(AT_ONCE) {
         let ask = async |args: &[&str]| named(git(folder, &[&["--literal-pathspecs"], args, &["--"], some].concat(), &env).await);
-        let changed = ask(&["diff", "--name-only", "-z", "--no-renames", commit]).await?;
+        // This private index already is the commit. Unlike diff --name-only
+        // without index refresh, ls-files compares contents even without stats.
+        let changed = ask(&["ls-files", "-z", "--modified"]).await?;
         same.extend(ask(&["ls-files", "-z", "--cached"]).await?.into_iter().filter(|path| !changed.contains(path)));
     }
     Ok(same)
