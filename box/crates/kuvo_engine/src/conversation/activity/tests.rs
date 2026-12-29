@@ -242,6 +242,17 @@ async fn a_step_that_failed_says_nothing_and_counts() {
     assert_eq!(heard.said(), ["Thinking", "Running the tests", "Thinking", "Running the tests", "Thinking"]);
 }
 
+/// One after the other, each long enough to be named: its words stay until the next one's come.
+#[tokio::test(start_paused = true)]
+async fn steps_that_are_named_never_become_several_in_between() {
+    let mut heard = Heard::new();
+    for n in 0..4 {
+        heard.command(n * 5_000, n * 5_000 + 4_000, &format!("c{n}"), "npm test").await;
+    }
+    heard.until(30_000).await;
+    assert_eq!(heard.said(), ["Thinking", "Running the tests", "Thinking"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_turn_joined_midway_never_says_a_count() {
     let mut heard = Heard::new();

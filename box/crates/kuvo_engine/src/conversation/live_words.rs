@@ -8,6 +8,9 @@
 //!   are known ([`shell`]'s list), and an agent's description only where it's plain words. Anything
 //!   else is "Running a command". A value after an option is never said, a path only by its file, and
 //!   of a search only where it looks: never what for.
+//! - What's private is what the line shows, so that's what is looked at: a name that isn't plain by
+//!   itself is said by its kind ("Reading a file"). Of a command that holds a credential nothing is
+//!   shown, neither a name nor the agent's description: only Kuvo's own words for what it does.
 //! - Of several commands in one, only what holds for the whole is said.
 //! - Two or three words, never cut: what's longer is said by the kind of work.
 
@@ -22,7 +25,7 @@ use serde_json::Value;
 
 use super::tool_words;
 use names::{file, host, list, only_words, plain, searched};
-use crate::mask::{sensitive, sensitive_command, sensitive_description};
+use crate::mask::{holds_credential, sensitive, sensitive_description};
 
 /// The longest words of an agent's own. (Of some 14,600 real ones 61 % fit.)
 const LONGEST: usize = 48;
@@ -157,15 +160,21 @@ pub(super) fn words(name: &str, input: &Value) -> Words {
     let work = Work::of(tool);
     let mut words = detail(name, input, tool);
     let field = |key: &&str| input[*key].as_str();
+    // (A command's description has been looked at: without it, what the command does is still known.)
     if words.long()
-        || ["description", "title"].iter().filter_map(field).any(sensitive_description)
-        || ["filePath", "file_path", "path", "notebook_path", "url"].iter().filter_map(field).any(sensitive)
+        || !runs(tool) && ["description", "title"].iter().filter_map(field).any(sensitive_description)
+        || ["filePath", "file_path", "path", "notebook_path", "url"].iter().filter_map(field).any(holds_credential)
         || sensitive(name) || sensitive(&words.object)
     {
         words = Words { kind: words.kind, ..work.words() };
     }
     words.work = work;
     words
+}
+
+/// Whether a tool runs a command.
+fn runs(tool: &str) -> bool {
+    matches!(tool, "shell" | "bash" | "exec_command" | "shell_command" | "powershell")
 }
 
 /// What a service's or the browser's tool does, by the words of its name ("get_issue").
@@ -193,13 +202,13 @@ fn detail(name: &str, input: &Value, tool: &str) -> Words {
     let quoted = |keys: &[&str]| text(keys).filter(|text| text.chars().count() <= LONGEST && only_words(text)).map(|text| format!("“{text}”"));
     let new = |verb: &str, object: &str| Words::new(verb, object);
     match tool {
-        "shell" | "bash" | "exec_command" | "shell_command" | "powershell" => {
+        _ if runs(tool) => {
             let command = command(&input["command"]).or_else(|| command(&input["cmd"])).unwrap_or_default();
-            match text(&["description"]).and_then(described::words) {
-                _ if sensitive_command(&command) => Words::command(),
+            let held = holds_credential(&command);
+            match text(&["description"]).filter(|own| !held && !sensitive_description(own)).and_then(described::words) {
                 Some(own) => own,
                 None => {
-                    let words = shell::words(&command).unwrap_or_else(Words::command);
+                    let words = shell::words(&command, held).unwrap_or_else(Words::command);
                     let away = input["background"] == true || input["run_in_background"] == true;
                     if away && words.verb == "Running" { Words { verb: "Starting".into(), ..words } } else { words }
                 }

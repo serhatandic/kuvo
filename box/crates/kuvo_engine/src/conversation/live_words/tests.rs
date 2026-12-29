@@ -50,7 +50,7 @@ fn a_command_whose_form_is_known_is_said_by_what_it_does() {
         ("npm run build:docs", "Running the script build:docs"),
         ("rm *.log", "Deleting files"),
         ("cd web && git grep -n x", "Searching the code"),
-        ("curl -s https://api.example.com/v1/users?key=abc", "Checking api.example.com"),
+        ("curl -s https://api.example.com/v1/users?page=2", "Checking api.example.com"),
         ("sleep 30", "Waiting 30 s"),
         ("bash -lc 'pytest -q'", "Running the tests"),
         ("rm -rf target/tmp", "Deleting tmp"),
@@ -62,8 +62,8 @@ fn a_command_whose_form_is_known_is_said_by_what_it_does() {
 #[test]
 fn anything_else_is_only_a_command() {
     for command in [
-        "", "$TOOL --go", "frobnicate now", "deploy hunter", "git frobnicate", "npm run", "npm publish", "./frobnicate", "sed 's/a/b/w out' a.rs", "test -f a.lock", "echo 'git push'",
-        "tidy src", "uv pip frobnicate", "exit 0; npm test", "&& &&", "| |", "cd web; export A=b; mkdir -p x", "for f in *; do frobnicate $f; done", "[[ -f x && -f y ]]", "echo 'never closed && npm test",
+        "", "$TOOL --go", "frobnicate now", "deploy hunter", "git frobnicate", "npm run", "npm publish", "./frobnicate", "sed 's/a/b/w out' a.rs", "echo 'git push'",
+        "tidy src", "uv pip frobnicate", "exit 0; npm test", "&& &&", "| |", "cd web; export A=b; mkdir -p x", "for f in *; do frobnicate $f; done", "echo 'never closed && npm test",
     ] {
         assert_eq!(ran(command), PLAIN, "{command}");
     }
@@ -78,9 +78,9 @@ fn a_value_after_an_option_is_never_said() {
         ("pip install -r requirements.txt", "Installing packages"),
         ("rg -e hunter src", "Searching the code"),
         ("cargo test --test hunter -p hunter", "Running the tests"),
-        ("cat --password hunter", PLAIN),
+        ("cat --password hunter", "Reading files"),
         ("rm --what hunter", "Deleting files"),
-        ("curl -u sam:hunter https://example.com", PLAIN),
+        ("curl -u sam:hunter https://example.com", "Checking a web address"),
         ("make -X hunter", "Running make"),
         ("sed --what hunter a.rs", "Reading files"),
     ]);
@@ -224,6 +224,7 @@ fn an_agents_own_description_is_said_only_in_plain_words() {
     assert_eq!(described("Run the settings tests"), "Running the settings tests");
     assert_eq!(described("Fix the login test"), "Fixing the login test");
     assert_eq!(described("Show the last 20 lines"), "Showing the last 20 lines");
+    assert_eq!(described("Compare pace.rs with live_words.rs for #12"), "Comparing pace.rs with live_words.rs for #12");
     for not_plain in [
         "Run docker login -u sam -p hunter2", "Run docker login -u sam -p hunter", "Read /Users/sam/.ssh/config", "Read ~/.ssh/config", "Connect to sam@host.example.com", "Run npm_config_x=y", "Log in with the password hunter",
         "Use the key abcd", "Enter code 123", "Open https://example.com/abc", "Look at C:\\Users\\Sam", "All tests pass", "Quick check", "Build", "Run the tests and push the changes", "Run the tests, then commit", "Run `npm test`",
@@ -417,10 +418,80 @@ fn a_search_pattern_is_never_a_file_name() {
 fn a_private_line_keeps_names_and_descriptions_unless_they_contain_credentials() {
     for text in ["Bearer bluebird", "sk-live-abcdef", "key=abcdefghijklmnop", "ghp_abcdef", "token:abcdef", "token bluebird"] {
         let input = json!({"command":"npm test","description":format!("Check {text}")});
-        assert_eq!(said("bash", input), PLAIN, "{text}");
+        assert_eq!(said("bash", input), "Running the tests", "{text}");
         assert!(!said("task", json!({"description":format!("Review {text}")})).contains(text));
     }
     assert_eq!(said("read", json!({"filePath":"private/Anna.md"})), "Reading Anna.md");
     assert_eq!(said("shell", json!({"command":"rg Anna", "description":"Check Anna notes"})), "Checking Anna notes");
-    assert_eq!(ran("npm run sk-live-abcdef"), PLAIN);
+    assert_eq!(ran("npm run sk-live-abcdef"), "Running a script");
+}
+
+/// Kuvo's own words hold nothing of a command: what's in it never takes them away.
+#[test]
+fn what_a_command_does_is_said_whatever_else_is_in_it() {
+    check(&[
+        ("OUT=/Users/someone/a/long/path/of/its/own npm test", "Running the tests"),
+        ("git log --format=%h%x09%an%x09%s -20", "Looking at the history"),
+        ("rg -n token src", "Searching the code"),
+        ("cat src/tokens.rs", "Reading tokens.rs"),
+        ("cargo test password_reset", "Running the tests"),
+        ("git show 9fceb02d0ae598e95dc970b74767f19372d61af8", "Looking at the changes"),
+        ("cat /tmp/9f8b7a6c-1234-4321-aaaa-bbbbccccdddd/a.rs", "Reading a.rs"),
+        ("ls ses_2c1e662d2000eW6wpWKJe90gQe", "Looking through the files"),
+        ("API_KEY=swordfish npm test", "Running the tests"),
+        ("test -f a.lock", "Looking through the files"),
+        ("[[ -f x && -f y ]]", "Looking through the files"),
+        ("cd web && date", "Checking the time"),
+        ("date; npm test; date", "Running the tests"),
+    ]);
+    assert_eq!(said("bash", json!({ "command": "cat src/tokens.rs", "description": "Read how names are kept" })), "Reading how names are kept");
+}
+
+/// What's named by a command is shown only where it's plain by itself: else it's said by its kind.
+#[test]
+fn a_name_that_is_not_plain_is_said_by_its_kind() {
+    const ID: &str = "9f8b7a6c-1234-4321-aaaa-bbbbccccdddd";
+    check(&[
+        (&format!("cat {ID}.txt"), "Reading a file"),
+        (&format!("cat {ID}.txt a.rs"), "Reading a.rs and 1 more"),
+        (&format!("sed -i '' 's/a/b/' {ID}.txt"), "Editing a file"),
+        (&format!("echo a > {ID}.txt"), "Writing a file"),
+        (&format!("rm {ID}.txt"), "Deleting files"),
+        (&format!("bash {ID}.sh"), "Running a script"),
+        (&format!("npm run {ID}"), "Running a script"),
+        (&format!("npm install {ID}"), "Installing packages"),
+        (&format!("curl https://{ID}.example.com"), "Checking a web address"),
+        (&format!("open https://{ID}.example.com"), "Opening a page"),
+    ]);
+}
+
+/// Wherever a command carries a credential, only Kuvo's own words are said of it: no name in it, and
+/// not what the agent says of it.
+#[test]
+fn nothing_of_a_command_that_holds_a_credential_is_shown() {
+    let rows = [
+        ("API_KEY=swordfish cat swordfish.rs", "Reading a file"),
+        ("cat swordfish.rs --token swordfish", "Reading files"),
+        ("curl -H 'Authorization: Bearer swordfish' https://swordfish.example.com", "Checking a web address"),
+        ("curl -H 'X-Api-Key: swordfish' -o a.txt https://swordfish.example.com", "Downloading a file"),
+        ("curl https://sam:swordfish@swordfish.example.com", "Checking a web address"),
+        ("open https://sam:swordfish@swordfish.example.com", "Opening a page"),
+        ("cat > swordfish.env <<'EOF'\nPASSWORD=swordfish\nEOF", "Writing a file"),
+        ("python3 - <<EOF\nsecret=\"swordfish\"\nEOF", "Running a small script"),
+        ("echo ghp_swordfish1 > swordfish.txt", "Writing a file"),
+        ("echo ghp_swordfish1 | python3 swordfish.py", "Running a script"),
+        ("curl https://swordfish.example.com/a?key=swordfish", "Checking a web address"),
+        ("bash swordfish.sh --password=swordfish", "Running a script"),
+        ("npm run swordfish -- --password swordfish", "Running a script"),
+        ("npm install swordfish --token=swordfish", "Installing packages"),
+        ("export TOKEN=swordfish\nsed -i '' 's/a/b/' swordfish.rs", "Editing files"),
+        ("SECRET=swordfish sleep 30", "Waiting"),
+        ("rm swordfish.txt && echo TOKEN=swordfish", "Deleting files"),
+        ("docker login -u sam -p swordfish && cp swordfish.txt b", "Copying files"),
+    ];
+    for (command, doing) in rows {
+        assert_eq!(ran(command), doing, "{command}");
+        let own = said("bash", json!({ "command": command, "description": "Use swordfish to sign in" }));
+        assert_eq!(own, doing, "{command}");
+    }
 }

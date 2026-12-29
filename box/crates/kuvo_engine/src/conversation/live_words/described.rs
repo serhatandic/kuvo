@@ -2,7 +2,7 @@
 //! and plain words about one thing.
 
 use super::Words;
-use super::names::only_words;
+use super::names::words_and_names;
 
 /// Each verb a description opens with, and as it's being done.
 const VERBS: &[(&str, &str)] = &[
@@ -94,7 +94,7 @@ fn verb(word: &str) -> Option<&'static str> {
 /// The words of a description: one thing done, said with a verb Kuvo knows and in plain words only.
 pub(super) fn words(said: &str) -> Option<Words> {
     let line = said.lines().next()?.trim().trim_end_matches(['.', '…']);
-    if line.chars().count() > LONGEST || !only_words(line) {
+    if line.chars().count() > LONGEST || !words_and_names(line) {
         return None;
     }
     let (first, rest) = line.split_once(' ')?;

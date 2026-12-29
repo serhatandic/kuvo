@@ -6,8 +6,9 @@
 //!
 //! This is what goes on, never what came of it: that a part is named doesn't say it ran, or well.
 
-use super::names::{self, file, host, list, script_file};
+use super::names::{self, file, host, list};
 use super::Words;
+use crate::mask::sensitive;
 
 /// One command of a line: its words, where its output goes, and whether a text is given to it.
 #[derive(Debug, Default)]
@@ -43,20 +44,34 @@ struct Act {
     kind: Kind,
     doing: &'static str,
     object: String,
+    /// The same with nothing of the command in it: what's said where that can't be shown.
+    fixed: &'static str,
     /// Whether it reads files, and which.
     reads: Vec<String>,
 }
 
-fn does(doing: &'static str, object: impl Into<String>) -> Option<Act> {
-    Some(Act { kind: Kind::Does, doing, object: object.into(), reads: Vec::new() })
+/// (Its words are Kuvo's own: what's taken from a command is [`named`].)
+fn does(doing: &'static str, object: &'static str) -> Option<Act> {
+    Some(Act { kind: Kind::Does, doing, object: object.into(), fixed: object, reads: Vec::new() })
 }
 
-fn looks(doing: &'static str, object: impl Into<String>) -> Option<Act> {
+/// What it does to something the command names; `fixed` where that has no name to show.
+fn named(doing: &'static str, object: Option<String>, fixed: &'static str) -> Option<Act> {
+    let shown = object.filter(|object| !sensitive(object) && !Words::new(doing, object.as_str()).long());
+    Some(Act { object: shown.unwrap_or_else(|| fixed.into()), ..does(doing, fixed)? })
+}
+
+fn looks(doing: &'static str, object: &'static str) -> Option<Act> {
     Some(Act { kind: Kind::Looks, ..does(doing, object)? })
 }
 
 fn nothing() -> Option<Act> {
-    Some(Act { kind: Kind::Nothing, ..does("", "")? })
+    aside("", "")
+}
+
+/// It only sets the stage, or is all there is to say.
+fn aside(doing: &'static str, object: &'static str) -> Option<Act> {
+    Some(Act { kind: Kind::Nothing, ..does(doing, object)? })
 }
 
 fn tests() -> Option<Act> {
@@ -121,12 +136,13 @@ fn rank(act: &Act) -> u8 {
     }
 }
 
-/// The words of a whole command; none where nothing of what it does is known.
-pub(super) fn words(command: &str) -> Option<Words> {
+/// The words of a whole command; none where nothing of what it does is known. `held`: it holds a
+/// credential, so nothing of it is said.
+pub(super) fn words(command: &str, held: bool) -> Option<Words> {
     let (acts, starts) = acts(command);
     let act = telling(acts)?;
     let doing = if starts && act.doing == "Running" { "Starting" } else { act.doing };
-    Some(Words::new(doing, act.object))
+    Some(Words::new(doing, if held { act.fixed.to_owned() } else { act.object }))
 }
 
 /// The most telling: at a tie the last. What runs only if something else didn't is said only where
@@ -140,7 +156,8 @@ fn telling(acts: Vec<(bool, Act)>) -> Option<Act> {
         }
         reading(known(or).flat_map(|act| act.reads.clone()).collect())
     };
-    of(false).or_else(|| of(true))
+    let last = || acts.iter().rev().map(|(_, act)| act).find(|act| !act.doing.is_empty()).cloned();
+    of(false).or_else(|| of(true)).or_else(last)
 }
 
 /// What each part known does, whether only if another didn't, and whether all of it is left running.
@@ -198,6 +215,7 @@ fn does_what(part: &Part) -> Option<Act> {
 
 /// What's done to one file after another.
 fn of_several(act: Act) -> Act {
+    let act = if act.fixed == "a file" { Act { fixed: "files", ..act } } else { act };
     if act.object == "a file" { Act { object: "files".into(), reads: Vec::new(), ..act } } else { act }
 }
 
@@ -626,7 +644,8 @@ fn reading(mut files: Vec<String>) -> Option<Act> {
     files.sort_unstable();
     files.dedup();
     let object = list(files.iter().filter_map(|path| file(path)), files.len());
-    Some(Act { reads: files, ..looks("Reading", object)? })
+    let fixed = if files.len() == 1 { "a file" } else { "files" };
+    Some(Act { kind: Kind::Looks, reads: files, ..named("Reading", Some(object), fixed)? })
 }
 
 /// "Reading a.rs"; "Reading files" where its form isn't known, and so which words are files.
@@ -646,7 +665,7 @@ fn from(words: Option<Vec<&str>>, at: usize) -> Option<Vec<&str>> {
 /// "Copying a.rs": the one it's about, where it can be named.
 fn about(doing: &'static str, files: &[&str]) -> Option<Act> {
     match files {
-        [one] => does(doing, file(one).unwrap_or_else(|| "files".into())),
+        [one] => named(doing, file(one), "files"),
         _ => does(doing, "files"),
     }
 }
@@ -700,14 +719,16 @@ fn simple(w: &[String], command: &Simple, part: &Part) -> Option<Act> {
     let has = |of: &[&str]| rest.iter().any(|word| of.contains(&word.as_str()));
     match head {
         "echo" | "printf" | "cat" if command.to.is_some() && (head != "cat" || body.is_some() && rest.is_empty()) => {
-            does("Writing", command.to.as_deref().and_then(file).unwrap_or_else(|| "a file".into()))
+            named("Writing", command.to.as_deref().and_then(file), "a file")
         }
         "apply_patch" => {
             let files = patched(body?);
-            does("Editing", list(files.iter().filter_map(|path| file(path)), files.len()))
+            named("Editing", Some(list(files.iter().filter_map(|path| file(path)), files.len())), "files")
         }
-        "cd" | "pushd" | "popd" | "export" | "unset" | "set" | "true" | "false" | ":" | "echo" | "printf" | "pwd" | "date" | "source" | "." | "mkdir" | "exit" | "return" | "break" | "continue" | "shift"
-        | "local" | "declare" | "typeset" | "readonly" | "let" | "read" | "trap" | "shopt" | "setopt" | "ulimit" | "umask" | "alias" | "test" | "[" | "[[" | "((" | "for" | "basename" | "dirname" | "realpath"
+        "date" => aside("Checking", "the time"),
+        "test" | "[" | "[[" => aside("Looking", FILES),
+        "cd" | "pushd" | "popd" | "export" | "unset" | "set" | "true" | "false" | ":" | "echo" | "printf" | "pwd" | "source" | "." | "mkdir" | "exit" | "return" | "break" | "continue" | "shift"
+        | "local" | "declare" | "typeset" | "readonly" | "let" | "read" | "trap" | "shopt" | "setopt" | "ulimit" | "umask" | "alias" | "((" | "for" | "basename" | "dirname" | "realpath"
         | "readlink" | "seq" | "expr" | "bc" | "mktemp" | "tput" | "clear" | "disown" | "eval" => nothing(),
         "sleep" => {
             // (Again and again until something is so: nobody knows for how long.)
@@ -717,7 +738,7 @@ fn simple(w: &[String], command: &Simple, part: &Part) -> Option<Act> {
             let (number, unit) = sub.split_at(sub.trim_end_matches(['s', 'm', 'h']).len());
             let seconds = number.parse::<f32>().ok()? * match unit { "m" => 60., "h" => 3600., _ => 1. };
             let seconds = seconds.min(1e6) as u32;
-            if seconds < 3 { nothing() } else { does("Waiting", if seconds < 120 { format!("{seconds} s") } else { format!("{} min", seconds / 60) }) }
+            if seconds < 3 { nothing() } else { named("Waiting", Some(if seconds < 120 { format!("{seconds} s") } else { format!("{} min", seconds / 60) }), "") }
         }
         "wait" => does("Waiting", "for it to finish"),
         "cat" | "nl" | "tac" | "less" | "more" if body.is_none() => look(form(rest, &["-n", "-b", "-e", "-t", "-v", "-A", "-s"], if head == "nl" { &["-b", "-w", "-s", "-v"] } else { &[] })),
@@ -738,7 +759,7 @@ fn simple(w: &[String], command: &Simple, part: &Part) -> Option<Act> {
             let rest: Vec<String> = rest.iter().filter(|word| !word.is_empty() && !word.starts_with("-i") && !word.starts_with("--in-place")).cloned().collect();
             let given = rest.iter().any(|word| word == "-e") && head != "perl";
             let words = if head == "perl" { None } else { from(form(&rest, &["-E", "-r", "-n"], &["-e"]), usize::from(!given)) };
-            does("Editing", words.filter(|files| !files.is_empty()).map_or_else(|| "files".into(), |files| list(files.iter().filter_map(|path| file(path)), files.len())))
+            named("Editing", words.filter(|files| !files.is_empty()).map(|files| list(files.iter().filter_map(|path| file(path)), files.len())), "files")
         }
         "sed" | "gsed" => {
             // (One that also writes a file does more than read.)
@@ -791,7 +812,7 @@ fn simple(w: &[String], command: &Simple, part: &Part) -> Option<Act> {
         "defaults" if matches!(sub, "read" | "domains" | "find") => computer(),
         "open" if has(&["-a", "-b"]) => does("Opening", "an app"),
         "open" => match rest.iter().find(|word| word.contains("://")) {
-            Some(address) => does("Opening", host(address).unwrap_or_else(|| "a page".into())),
+            Some(address) => named("Opening", host(address), "a page"),
             None => about("Opening", &form(rest, &["-g", "-n", "-R", "-W", "-F"], &[]).unwrap_or_default()),
         },
         "ping" | "dig" | "nslookup" | "host" | "nc" | "traceroute" => looks("Checking", "the network"),
@@ -834,7 +855,7 @@ fn simple(w: &[String], command: &Simple, part: &Part) -> Option<Act> {
                 return does("Downloading", "a file");
             }
             let sends = has(&["-d", "-X", "-F", "-T", "--request", "--json", "--form", "--upload-file"]) || rest.iter().any(|word| word.starts_with("--data") || word.starts_with("-X"));
-            does(if sends { "Calling" } else { "Checking" }, address.unwrap_or_else(|| "a web address".into()))
+            named(if sends { "Calling" } else { "Checking" }, address, "a web address")
         }
         "wget" => does("Downloading", "a file"),
         "ssh" => does("Working", "on another computer"),
@@ -924,9 +945,10 @@ fn searching(rest: &[String]) -> Option<Act> {
 }
 
 fn installs(rest: &[String], bare: &[&str], valued: &[&str]) -> Option<Act> {
-    let named = form(rest, bare, valued).unwrap_or_default();
-    let names: Vec<String> = named.iter().filter(|name| names::package(name)).map(|name| (*name).to_owned()).collect();
-    does("Installing", if names.is_empty() || names.len() < named.len() { "packages".into() } else { list(names, named.len()) })
+    let given = form(rest, bare, valued).unwrap_or_default();
+    let names: Vec<String> = given.iter().filter(|name| names::package(name)).map(|name| (*name).to_owned()).collect();
+    let all = !names.is_empty() && names.len() == given.len();
+    named("Installing", all.then(|| list(names, given.len())), "packages")
 }
 
 /// Running a script by its path.
@@ -938,7 +960,8 @@ fn script(path: &str, rest: &[String]) -> Option<Act> {
             [one] if one == "build" => builds(),
             _ => None,
         },
-        _ => does("Running", script_file(path)?),
+        _ if names::is_script(path) => named("Running", file(path), "a script"),
+        _ => None,
     }
 }
 
@@ -948,7 +971,7 @@ fn language(head: &str, mut rest: &[String], body: Option<&str>) -> Option<Act> 
         let sub = rest.first().map_or("", String::as_str);
         let after = rest.get(1..).unwrap_or_default();
         return match (head, sub) {
-            ("swift", _) => script_file(sub).and_then(|name| does("Running", name)),
+            ("swift", _) => names::is_script(sub).then(|| named("Running", file(sub), "a script")).flatten(),
             (_, "" | "-") => body.and_then(|_| small_script()),
             ("python" | "python3", "-c") | ("node" | "bun" | "ruby" | "perl" | "osascript" | "lua" | "tsx", "-e") | ("node" | "bun", "-p" | "--eval" | "--print" | "-pe") | ("php", "-r") => small_script(),
             ("perl", _) if sub.starts_with('-') && sub.ends_with('e') => small_script(),
@@ -965,7 +988,7 @@ fn language(head: &str, mut rest: &[String], body: Option<&str>) -> Option<Act> 
             },
             ("node", "--test") | ("bun" | "deno", "test") if !only_says(after) => tests(),
             ("node" | "ruby" | "php", "--check" | "-c" | "-l") => checks(),
-            ("deno" | "bun", "run") => script_file(after.first()?).and_then(|_| script(&after[0], &after[1..])),
+            ("deno" | "bun", "run") => after.first().filter(|path| names::is_script(path)).and_then(|path| script(path, &after[1..])),
             ("deno", "check" | "lint") => checks(),
             // (Its own options, before the file.)
             ("python" | "python3", "-u" | "-B" | "-I" | "-s" | "-E" | "-q" | "-O" | "-S") | ("tsx", "watch") => {
@@ -999,7 +1022,7 @@ fn packages(head: &str, rest: &[String]) -> Option<Act> {
         rest = rest.get(skip..)?;
     }
     let sub = rest.first()?.as_str();
-    let named = match sub {
+    let script = match sub {
         "i" | "install" | "ci" | "add" => {
             let bare = ["-D", "-d", "-g", "-E", "-W", "--save-dev", "--save-exact", "--dev", "--global", "--silent", "--no-audit", "--no-fund", "--frozen-lockfile", "--legacy-peer-deps", "--prefer-offline"];
             return installs(&rest[1..], &bare, &[]);
@@ -1012,14 +1035,14 @@ fn packages(head: &str, rest: &[String]) -> Option<Act> {
         _ if head != "npm" => sub,
         _ => return None,
     };
-    match named.split(':').next()? {
+    match script.split(':').next()? {
         "test" | "tests" => tests(),
         // (`build:docs` is a part of it.)
-        "build" if named == "build" => builds(),
+        "build" if script == "build" => builds(),
         "lint" | "check" | "typecheck" | "type-check" | "tsc" => checks(),
         "format" | "fmt" => tidies(),
         "dev" | "start" | "serve" | "preview" => server(),
-        _ if sub == "run" => does("Running", if names::word(named) { format!("the script {named}") } else { "a script".into() }),
+        _ if sub == "run" => named("Running", (names::word(script) && !sensitive(script)).then(|| format!("the script {script}")), "a script"),
         _ => None,
     }
 }
@@ -1037,7 +1060,7 @@ fn git(mut rest: &[String]) -> Option<Act> {
     let (sub, rest) = rest.split_first()?;
     let has = |of: &[&str]| rest.iter().any(|word| of.contains(&word.as_str()));
     let first = rest.first().map_or("", String::as_str);
-    let at = |what: &str| looks("Looking at", what);
+    let at = |what: &'static str| looks("Looking at", what);
     match sub.as_str() {
         "push" if has(&["--delete", "-d"]) || rest.iter().any(|word| word.starts_with(':')) => return does("Deleting", "a branch"),
         "merge" | "rebase" | "cherry-pick" | "am" | "revert" if has(&["--abort", "--quit"]) => return does("Undoing", "a merge"),
@@ -1083,7 +1106,7 @@ fn git(mut rest: &[String]) -> Option<Act> {
         "init" => does("Setting up", "a repository"),
         "restore" => does("Restoring", "files"),
         // (`git checkout -- a.rs`, or a file's own name.)
-        "checkout" if has(&["--", "--theirs", "--ours"]) || script_file(first).is_some() => does("Restoring", "files"),
+        "checkout" if has(&["--", "--theirs", "--ours"]) || names::is_script(first) => does("Restoring", "files"),
         "checkout" | "switch" => does("Switching", "branches"),
         "rm" | "clean" => does("Deleting", "files"),
         "mv" => does("Moving", "files"),

@@ -474,13 +474,31 @@ pub(crate) fn sensitive(text: &str) -> bool {
         || text.match_indices(|c: char| !c.is_ascii_alphanumeric()).any(|(at, c)| KEY_STARTS.is_match(&text[at + c.len()..]))
 }
 
-/// [`sensitive`], for a whole command however long it is: in pieces of whole lines, each half of the
+pattern!(BEARER, r"(?i)\bbearer\b");
+pattern!(GIVEN, r#"([\w.-]*[A-Za-z_][\w.-]*)=\\?["']?([^\s"'&;|)]+)"#);
+pattern!(NO_SECRET, r"(?i)^(?:[0-9]{1,3}|true|false|yes|no|on|off|none|null)$");
+pattern!(LOGIN, r"(?-u:\b)(?:login|sshpass)(?-u:\b)[^\n]*?\s-p\s*\S");
+
+/// Whether there's a credential in a text itself: a key by how it starts, a secret's name that's given
+/// a value, or what a notice would hide. A name that's only mentioned isn't one, nor is a hash, an id,
+/// a long path or any other value.
+fn holds(text: &str) -> bool {
+    masked(text) != text || BEARER.is_match(text) || LOGIN.is_match(text)
+        || KEY_STARTS.is_match(text)
+        || text.match_indices(|c: char| !c.is_ascii_alphanumeric()).any(|(at, c)| KEY_STARTS.is_match(&text[at + c.len()..]))
+        || GIVEN.captures_iter(text).any(|found| {
+            let name = found[1].to_ascii_lowercase();
+            !matches!(name.as_str(), "pwd" | "oldpwd") && is_secret_name(&name) && !NO_SECRET.is_match(&found[2])
+        })
+}
+
+/// [`holds`], for a whole command however long it is: in pieces of whole words, each half of the
 /// one before, so that nothing that spans two of them is missed.
-pub(crate) fn sensitive_command(text: &str) -> bool {
+pub(crate) fn holds_credential(text: &str) -> bool {
     if text.chars().count() <= SHOWN_LENGTH {
-        return sensitive(text);
+        return holds(text);
     }
-    let lines: Vec<(&str, usize)> = text.split_inclusive('\n').map(|line| (line, line.chars().count())).collect();
+    let lines: Vec<(&str, usize)> = text.split_inclusive(char::is_whitespace).map(|line| (line, line.chars().count())).collect();
     let mut from = 0;
     while from < lines.len() {
         let (mut to, mut long, mut half) = (from, 0, from + 1);
@@ -491,8 +509,8 @@ pub(crate) fn sensitive_command(text: &str) -> bool {
                 half = to.max(from + 1);
             }
         }
-        // (A line longer than what's looked at in one: nobody knows.)
-        if to == from || sensitive(&lines[from..to].iter().map(|(line, _)| *line).collect::<String>()) {
+        // (A word longer than what's looked at in one: nobody knows.)
+        if to == from || holds(&lines[from..to].iter().map(|(line, _)| *line).collect::<String>()) {
             return true;
         }
         if to == lines.len() {
@@ -511,17 +529,36 @@ pub fn shows_all(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{masked, sensitive_command, shows_all};
+    use super::{holds_credential, masked, shows_all};
 
     #[test]
     fn a_long_command_is_looked_through_to_its_end() {
         let plain = "echo a line of its own\n".repeat(2_000);
-        assert!(!sensitive_command(&plain));
+        assert!(!holds_credential(&plain));
         for at in [0, 3_990, 4_010, plain.len()] {
             let at = plain[..at].rfind('\n').map_or(0, |end| end + 1);
-            assert!(sensitive_command(&format!("{}export API_TOKEN=abcdefghijkl1234\n{}", &plain[..at], &plain[at..])), "{at}");
+            assert!(holds_credential(&format!("{}export API_TOKEN=abcdefghijkl1234\n{}", &plain[..at], &plain[at..])), "{at}");
         }
-        assert!(sensitive_command(&"a b ".repeat(2_000)), "a line nobody can look at in one");
+        assert!(!holds_credential(&"a b ".repeat(2_000)), "one long line");
+        assert!(holds_credential(&"ab".repeat(2_001)), "a word nobody can look at in one");
+    }
+
+    #[test]
+    fn a_credential_is_a_value_and_not_a_name() {
+        for held in [
+            "GITHUB_TOKEN=bluebird npm test", "PGPASSWORD='x1' psql", "tool --db-pass=swordfish", "tool --password swordfish", "curl -H 'X-Api-Key: swordfish' a.dev",
+            "curl -H \"Authorization: Bearer $T\" a.dev", "git clone https://sam:swordfish@a.dev/x", "cat <<EOF\nSECRET=swordfish\nEOF", "echo ghp_9aB3x | gh auth login",
+            "docker login -u sam -p swordfish", "sshpass -pswordfish ssh a", "deploy sk-live-abcdef",
+        ] {
+            assert!(holds_credential(held), "{held}");
+        }
+        for none in [
+            "rg token src", "cat src/tokens.rs", "cargo test password_reset", "git show 9fceb02d0ae598e95dc970b74767f19372d61af8", "ls /tmp/9f8b7a6c-1234-4321-aaaa-bbbbccccdddd",
+            "OUT=/Users/someone/a/long/path/of/its/own.txt make", "git log --format=%h%x09%an%x09%s", "pass=0; fail=0", "cd $PWD && PWD=/a/b/c ls", "read_conversation ses_2c1e662d2000",
+            "for key in a b; do echo $key; done",
+        ] {
+            assert!(!holds_credential(none), "{none}");
+        }
     }
 
     #[test]

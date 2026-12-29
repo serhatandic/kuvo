@@ -109,6 +109,8 @@ struct Run {
     kind: Kind,
     began: Instant,
     last: Instant,
+    /// When the last of them ended.
+    ended: Instant,
     several: bool,
 }
 
@@ -194,8 +196,8 @@ impl Pace {
             if quick(step) {
                 let Words { kind, work, .. } = step.words;
                 self.run = Some(match self.run.take().filter(|run| run.goes_on(&step.words, step.began)) {
-                    Some(run) => Run { work, kind, last: now, several: true, ..run },
-                    None => Run { work, kind, began: step.began, last: now, several: false },
+                    Some(run) => Run { work, kind, last: now, ended: now, several: true, ..run },
+                    None => Run { work, kind, began: step.began, last: now, ended: now, several: false },
                 });
             }
             false
@@ -208,8 +210,8 @@ impl Pace {
             return Some(Shown::of(step));
         }
         if let Some(run) = self.run.as_ref().filter(|run| run.several && now >= run.began + NAMED && now < run.last + STAYS)
-            // (A step just named was the last of them.)
-            && self.shown.as_ref().is_none_or(|shown| shown.of.is_none() || shown.over.is_none_or(|over| run.last > over))
+            // (A step just named was the last of them: one under way since may be named itself.)
+            && self.shown.as_ref().is_none_or(|shown| shown.of.is_none() || shown.over.is_none_or(|over| run.ended > over))
         {
             return Some(Shown { of: None, key: "several".to_owned(), words: Words { kind: run.kind, ..run.work.words() }, began: run.began, over: None });
         }
