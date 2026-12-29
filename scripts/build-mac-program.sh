@@ -3,8 +3,10 @@
 # On its own, so that a release compiles it beside the box's programs (scripts/release.sh).
 #
 #   scripts/build-mac-program.sh <file>
-#       VERSION     the version compiled into it (default 0.0.0: a local build)
-#       GITHUB_SHA  the commit compiled into it, if any
+#       VERSION     its version (default 0.0.0: a local build)
+#       GITHUB_SHA  the commit it's built from, for a release (the private feed's too). Then neither is
+#                   compiled in: both are written into the finished program (scripts/stamp-programs.py),
+#                   so a release of source that's compiled already compiles nothing again.
 #       NODE        the Node to read Cargo's answer with (default: node)
 set -eu
 umask 022
@@ -12,6 +14,9 @@ umask 022
 program=$1
 case "$program" in /*) ;; *) program=$PWD/$program ;; esac
 cd "$(dirname "$0")/.."
+root=$PWD commit=${GITHUB_SHA:-} version=${VERSION:-0.0.0}
+unset GITHUB_SHA KUVO_APP_VERSION
+[ -n "$commit" ] || export KUVO_APP_VERSION="$version"
 NODE="${NODE:-node}"
 
 # Rust where gpui/README.md keeps it, when it isn't on the PATH already.
@@ -26,10 +31,14 @@ command -v "$NODE" >/dev/null 2>&1 || { echo "scripts/build-mac-program.sh needs
 # built, including when the caller sets a target directory.
 cd gpui
 # shellcheck disable=SC2016 # Expand arguments inside the locked shell.
-KUVO_APP_VERSION="${VERSION:-0.0.0}" ../scripts/heavy.sh rust sh -ec '
+../scripts/heavy.sh rust sh -ec '
     ../scripts/sccache-server.sh
-    cargo build --release --locked -p kuvo --bin kuvo
     target=$(cargo metadata --format-version 1 --no-deps --locked | "$1" -e "$3")
+    linked=../scripts/linked-programs.py
+    if [ -n "$4" ]; then mkdir -p "$target"; python3 -I "$linked" begin "$target/release-starts.json" "$5"; fi
+    cargo build --release --locked -p kuvo --bin kuvo
     test -x "$target/release/kuvo" || { echo "No kuvo at $target/release/kuvo" >&2; exit 1; }
+    if [ -n "$4" ]; then python3 -I "$linked" check "$target/release-starts.json" "$5" "$target/release/kuvo"; fi
     cp "$target/release/kuvo" "$2"
-' sh "$NODE" "$program" 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory)'
+' sh "$NODE" "$program" 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory)' "$commit" "$root"
+[ -z "$commit" ] || python3 -I ../scripts/stamp-programs.py "$commit" "$version" "$program"

@@ -236,6 +236,11 @@ build_mac_program() {
     KUVO_HEAVY_PRIORITY="${KUVO_HEAVY_PRIORITY:-high}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
         ./scripts/build-mac-program.sh "$R/mac-program/kuvo"
     same_checkout "the Mac app's program"
+    mac_program_is_stamped "$R/mac-program/kuvo"
+}
+# Its commit and version are written in after it's compiled: one without them never ships.
+mac_program_is_stamped() {
+    python3 -I scripts/stamp-programs.py check "$COMMIT" "$VERSION" "$1" || die "the Mac app isn't $VERSION built from $COMMIT."
 }
 
 # Everything that's compiled on this Mac. A failure of the Mac app's program is said when it happens and again
@@ -290,7 +295,7 @@ build_mac() {
     same_checkout 'the Mac app'
     mkdir "$R/mac/helper"
     tar -xzf "$R/mac/build/Kuvo.app/Contents/Resources/box-release/box-$VERSION-aarch64-apple-darwin.tar.gz" -C "$R/mac/helper" "./bin/Kuvo Helper.app"
-    grep -aqF "$(printf '%s' "$COMMIT" | cut -c1-12)" "$R/mac/build/Kuvo.app/Contents/MacOS/kuvo" || die "the Mac app wasn't built from $COMMIT."
+    mac_program_is_stamped "$R/mac/build/Kuvo.app/Contents/MacOS/kuvo"
 }
 
 # The packs of the four systems that need no Mac signature: Linux's and Windows's.
@@ -416,7 +421,7 @@ check_dmg() {
     app="$mount/Kuvo.app"
     [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" == "$VERSION" ]] || { say "The Mac app isn't $VERSION." >&2; bad=1; }
     [[ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" == "$APP_ID" ]] || { say "The Mac app isn't $APP_ID." >&2; bad=1; }
-    grep -aqF "$(printf '%s' "$COMMIT" | cut -c1-12)" "$app/Contents/MacOS/kuvo" || { say "The Mac app wasn't built from $COMMIT." >&2; bad=1; }
+    (mac_program_is_stamped "$app/Contents/MacOS/kuvo") || bad=1
     cmp -s "$app/Contents/Resources/box-release/boxes.json" "$R/signed/carried/boxes.json" || { say "The Mac app doesn't carry the signed release." >&2; bad=1; }
     ./scripts/check-desktop-app.sh "$app" >/dev/null || bad=1
     if [[ -z "$TEST" ]]; then
@@ -616,6 +621,8 @@ sign_apps() {
     mkdir -p "$work" "$R/signed/mac"
     app="$work/Kuvo.app"
     ditto "$R/mac/build/Kuvo.app" "$app"
+    # (Before it's signed: a signed one can't be changed.)
+    mac_program_is_stamped "$app/Contents/MacOS/kuvo"
     # The native installer reads only its own target. The bridge travels in boxes.json.
     local release="$app/Contents/Resources/box-release"
     rm -rf "$release"

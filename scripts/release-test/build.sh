@@ -32,7 +32,9 @@ PY
         done
     done ;;
 build-mac-program.sh)
-    echo "const char *stamp = \"$GITHUB_SHA $VERSION\"; int main(void){return 0;}" | clang -x c - -o "$1" ;;
+    stamp=$(printf '%.12s%-36s' "$GITHUB_SHA" "$VERSION" | tr ' ' -)
+    [[ ! -e "$HOME/unstamped" ]] || stamp=$(printf '%048d' 0 | tr 0 -)
+    echo "const char *stamp = \"kuvo-release-stamp-v1:::$stamp\"; int main(void){return 0;}" | clang -x c - -o "$1" ;;
 build-desktop-app.sh)
     app="$OUT/Kuvo.app/Contents"
     media="$app/Resources/box-release"

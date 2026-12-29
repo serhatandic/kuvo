@@ -13,6 +13,7 @@ the one it has. Settings and dependencies aren't in it: Cargo compares those by 
 A build that's stopped, or fails, leaves programs with no record. So <starts> holds when each start
 of it was and the source it had, until a check has passed: a program linked since one of them is
 known to be of that source, and is taken where the files it was built from are the same here.
+<starts> is in Cargo's target folder, which holds the programs.
 """
 import hashlib
 import json
@@ -27,6 +28,13 @@ def git(checkout, *arguments):
     return subprocess.check_output(["git", "-C", str(checkout), *arguments], text=True)
 
 
+def tree_of(checkout):
+    """Git's name for all that's here, or "" where something was changed and not committed."""
+    if git(checkout, "status", "--porcelain", "--untracked-files=no"):
+        return ""
+    return git(checkout, "rev-parse", "HEAD^{tree}").strip()
+
+
 def read(starts):
     # (None: another release of this checkout has just passed its check, and left a record of each.)
     return json.loads(starts.read_text()) if starts.exists() else []
@@ -34,18 +42,20 @@ def read(starts):
 
 def begin(starts, checkout):
     begun = read(starts)
-    begun.append({"since": int(time.time()), "tree": git(checkout, "rev-parse", "HEAD^{tree}").strip()})
+    begun.append({"since": time.time(), "tree": tree_of(checkout)})
     starts.write_text(json.dumps(begun[-20:]) + "\n")
 
 
-def linked_here(program, files, begun, checkout):
+def linked_here(program, files, begun, tree, checkout):
     """Whether a start of this build linked it, from the files as they are here."""
     start = next((start for start in reversed(begun) if program.stat().st_mtime >= start["since"]), None)
     if start is None:
         return False
-    tree = git(checkout, "rev-parse", "HEAD^{tree}").strip()
-    if start["tree"] == tree:
+    # (The last start is this build's own.)
+    if start is begun[-1] or tree and start["tree"] == tree:
         return True
+    if not tree or not start["tree"]:
+        return False
     names = {str(file.relative_to(checkout)) for file in files}
     # (What Git doesn't keep could have changed without a word.)
     kept = set(git(checkout, "ls-tree", "-r", "-z", "--name-only", tree).split("\0"))
@@ -53,14 +63,14 @@ def linked_here(program, files, begun, checkout):
     return names <= kept and not names & changed
 
 
-def inputs(program, checkout):
+def inputs(program, target, checkout):
     listed = program.with_suffix(".d")
     line = next(line for line in listed.read_text().splitlines() if line.startswith(f"{program}:".replace(" ", "\\ ")))
     names = re.split(r"(?<!\\) ", line)[1:]
     files = set()
     for path in (Path(name.replace("\\ ", " ")).resolve() for name in names if name):
         # (What a build script wrote is in Cargo's folder, and made from files that are listed too.)
-        if path.is_relative_to(checkout) and not path.is_relative_to(program.parents[2]):
+        if path.is_relative_to(checkout) and not path.is_relative_to(target):
             files.update(file for file in path.rglob("*") if file.is_file()) if path.is_dir() else files.add(path)
     if not files:
         sys.exit(f"linked-programs: {listed} names no source of this checkout.")
@@ -76,12 +86,12 @@ def digest_of(files, checkout):
 
 
 def check(starts, checkout, programs):
-    begun = read(starts)
+    begun, tree = read(starts), tree_of(checkout)
     for program in programs:
         record = Path(f"{program}.inputs")
-        files = inputs(program, checkout)
+        files = inputs(program, starts.parent, checkout)
         now = {"inputs": digest_of(files, checkout), "program": hashlib.sha256(program.read_bytes()).hexdigest()}
-        if linked_here(program, files, begun, checkout):
+        if linked_here(program, files, begun, tree, checkout):
             record.write_text(json.dumps(now) + "\n")
             print(f"{program.parts[-3]}: {program.name} linked.")
         elif record.exists() and json.loads(record.read_text()) == now:
@@ -94,8 +104,8 @@ def check(starts, checkout, programs):
 
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "begin":
-        begin(Path(sys.argv[2]), Path(sys.argv[3]).resolve())
+        begin(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve())
     elif len(sys.argv) > 4 and sys.argv[1] == "check":
-        check(Path(sys.argv[2]), Path(sys.argv[3]).resolve(), [Path(name).resolve() for name in sys.argv[4:]])
+        check(Path(sys.argv[2]).resolve(), Path(sys.argv[3]).resolve(), [Path(name).resolve() for name in sys.argv[4:]])
     else:
         sys.exit(__doc__)

@@ -403,6 +403,12 @@ exec /bin/sleep 60""")
         self.assertIn("error: a crate of the app", last)
         self.assertEqual([mark.name for mark in done.iterdir()], ["rust"])
         (home/"compiling").unlink()
+        # One with no version and commit written in goes no further.
+        (home/"unstamped").touch()
+        result = self.call(*ship)
+        self.assertIn("kuvo was never stamped", result.stdout, result.stdout)
+        self.assertIn("Stopped at mac-program", result.stdout)
+        (home/"unstamped").unlink()
         self.assertIn("Stopped at mac", self.call(*ship, FAIL="mac").stdout)
         self.assertEqual(sorted(mark.name for mark in done.iterdir()), ["mac-program", "rust"])
 

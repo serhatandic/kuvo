@@ -2148,7 +2148,7 @@ class CacheServerTests(unittest.TestCase):
     def test_a_server_a_build_starts_works_after_its_session_is_gone(self):
         app = Path(HEAVY).with_name("build-mac-program.sh").read_text()
         # The app's own build step: what it runs in the rust lane, up to where Cargo has built.
-        step = app.split("heavy.sh rust sh -ec '", 1)[1].split("target=", 1)[0]
+        step = app.split("heavy.sh rust sh -ec '", 1)[1].split("    target=", 1)[0] + "cargo build --release"
         for name, command in (
             ("box build", [Path(HEAVY).with_name("cargo-box.sh"), "build"]),
             ("app check", [CARGO_LOCKED, "check"]),
