@@ -957,6 +957,8 @@ export interface SandboxView {
   computerKey?: string | null;
   /** Until when an ended plan's data can be exported (then it's deleted); null while it runs. */
   exportUntil?: string | null;
+  /** The plan ended but the joined computer has yet to stop and open its export window. */
+  savingFiles?: true;
   /** While its erase is held because it's still its owner's main computer: when it's erased anyway. */
   erasesAt?: string | null;
   /** Ended: whether Resubscribe brings it back now (apart from whether a new one is on sale). */
@@ -1041,6 +1043,8 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
         billing: sandbox.billing,
         state,
         ...(state === "ready" && rental ? { sleeping: rental.phase === "sleeping" } : {}),
+        ...(state === "ended" && rental?.joined_at != null && rental.ended_at === null &&
+          !rental.erase_requested && rental.deleted_at === null ? { savingFiles: true as const } : {}),
         ...(state === "starting" && rentals && deps.clock.now() - making > SLOW_AFTER ? { slow: true } : {}),
         ...(state === "failed" && rental?.refund === "done" ? { refunded: true } : {}),
         ...(rentals ? { computerKey: rental?.joined_at != null ? rental.guest_key : null, exportUntil, erasesAt,

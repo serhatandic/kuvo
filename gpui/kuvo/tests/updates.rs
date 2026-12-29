@@ -14,6 +14,7 @@ use kuvo::updates::Updates;
 use kuvo::updates::stand_in::StandIn as Updater;
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::update_menu::AppStep;
 use kuvo_protocol::settings_pages::updates::{AgentUpdates, Trouble};
 use kuvo_ui::{Appearance, Theme};
 
@@ -177,25 +178,32 @@ fn the_app_says_only_what_keeps_it_from_the_newest(cx: &mut TestAppContext) {
     let updater = Rc::new(Updater::installed("0.8.0-beta.62", Some(NOW - HOUR)));
     let mut opened = open(cx, Some((updater.clone(), changes)));
     assert!(shown(opened.cx, "row-kuvo") && !shown(opened.cx, "row-app-version"));
+    // A newer one is being made ready: nothing to press.
+    updater.facts.borrow_mut().step = AppStep::Preparing;
+    tell.try_send(()).unwrap();
+    opened.cx.run_until_parked();
+    assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("You don’t need to do anything now. Once it’s ready, a restart finishes it."));
+    assert!(!shown(opened.cx, "row-app-version-restart-to-update"));
+    updater.facts.borrow_mut().step = AppStep::Nothing;
     // It was switched: the new one opens once the app restarts, which it can at once from here.
     updater.facts.borrow_mut().ready = Some("0.8.0-beta.63".into());
     tell.try_send(()).unwrap();
     opened.cx.run_until_parked();
-    assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("It opens once Kuvo restarts."));
-    assert!(shown(opened.cx, "row-app-version-restart"));
+    assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("Restart to finish the update. Or leave it, and it finishes the next time you open Kuvo."));
+    assert!(shown(opened.cx, "row-app-version-restart-to-update"));
     // It restarted, and something kept the new one out: that, and Restart again.
     updater.facts.borrow_mut().held = Some("Another copy of Kuvo was still open.".into());
     tell.try_send(()).unwrap();
     opened.cx.run_until_parked();
     assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("Another copy of Kuvo was still open."));
-    assert!(shown(opened.cx, "row-app-version-restart"));
+    assert!(shown(opened.cx, "row-app-version-restart-to-update"));
     // It didn't open, and the one before went on: why, in a sentence.
     updater.facts.borrow_mut().ready = None;
     updater.facts.borrow_mut().notice = Some("Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62.".into());
     tell.try_send(()).unwrap();
     opened.cx.run_until_parked();
     assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62."));
-    assert!(!shown(opened.cx, "row-app-version-restart"));
+    assert!(!shown(opened.cx, "row-app-version-restart-to-update"));
 }
 
 #[gpui::test]
@@ -204,7 +212,7 @@ fn an_app_that_cant_update_itself_says_so(cx: &mut TestAppContext) {
     // (Sparkle said why once, in its own window; it can't check from then on.)
     updater.facts.borrow_mut().can_check = false;
     let mut opened = open(cx, Some((updater, changes)));
-    assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("It can’t look for updates now."));
+    assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("Get the newest Kuvo from kuvo.run/download and install it. Your sessions and settings stay."));
 }
 
 #[gpui::test]

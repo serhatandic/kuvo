@@ -327,6 +327,10 @@ most: unchanged models never make a mail of their own. A receiver that keeps ano
 changed goes by itself. The same list never goes twice to a computer that has it. A computer tells its
 models as far as it knows them: no agent is started to list them. One that never listed its own is in
 the catalog's `listing`, and is told once something there asks it, such as a picker opened for that computer.
+Within a provider the catalog keeps the sending picker's order. Models marked `hidden` or
+`retiring` can still name an existing conversation. They never enter `toSignIn` or `startsOn`.
+Free models also stay out of sign-in choices. These optional marks are sent only when true.
+Through beta 106, senders sorted the models as text and omitted the marks.
 
 With `line.asked`, `setupLists` also carries `asked`: `{asked: [{action, resource, project?, days}],
 unread?}`, what that computer's agents asked the person most in the last eight days, by day
@@ -828,6 +832,10 @@ Settings › Kuvo Account draws a subscription's `paid` (the licence's) or its s
 cost and renewal, or what's wrong), `warning`, `billingLabel` where paying it needs doing (the billing
 action), and `cancel` (`label`, `title`, `message`). A cost or day the box doesn't know isn't said.
 A rented computer is on standby only while its plan runs; one whose plan ended is never woken.
+On a Computers row, `sandbox.planOnly: true` means show only the plan card, even when another
+tab was selected. Hide the tabs and the switch for allowing other computers to start work here.
+The row has no computer actions. While `sandbox.savingFiles` is true, show `banner.title` and
+`banner.exportNote`. The deadline and file name are empty until the export window opens.
 `GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams
 one tar with its exact `Content-Length`. The app can send the space available at the
 destination in bytes as `x-kuvo-export-space`. For layered snapshots the buying computer
@@ -2078,8 +2086,10 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   writes that it's open in its own folder; one from before that posts its version and process to
   `kuvo/box/app`, which writes it there. `update.waiting` in that route's answer is the version that
   opens once the app restarts, `update.held` why it still waits though the app restarted for it (a Mac's),
-  and `update.back` says once that a version didn't open. `appCheck` on this computer's own row changes when the
-  app should ask again.
+  and `update.back` says once that a version didn't open. `update.busy` says that the computer looks for a
+  version or makes one ready, `update.preparing` that it makes one ready. The open app follows
+  `kuvo/box/app/events`, only on its own computer; with a box from before that,
+  `appCheck` on this computer's own row changes when the app should ask again.
 
 ### OpenCode program updates
 

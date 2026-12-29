@@ -517,7 +517,7 @@ fn remember_spawn(state: &mut VendorState, native: &str, known: KnownSpawn) -> i
     }
     if !knowns.contains_key(native) && knowns.len() >= 100 {
         if let Some(old) = knowns.keys().next().cloned() {
-            knowns.remove(&old);
+            knowns.shift_remove(&old);
         }
     }
     knowns.insert(native.into(), value);

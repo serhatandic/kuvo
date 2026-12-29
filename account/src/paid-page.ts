@@ -43,7 +43,7 @@ const PAID_STYLE = [
 
 export function paidPage(): Response {
   return html(
-    `<main>${KUVO_LOGO}<h1>Payment received.</h1><p>Your sandbox is getting ready in Kuvo, where it shows under Computers as “Getting ready…”. You can close this tab.</p></main>`,
+    `<main>${KUVO_LOGO}<h1>Payment received.</h1><p>What you bought is on its way to Kuvo and shows up there by itself. You can close this tab.</p></main>`,
     200, { title: "Payment received · Kuvo", style: PAID_STYLE, noindex: true },
   );
 }

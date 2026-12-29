@@ -121,7 +121,7 @@ kuvo_store/src/test_cuts.rs 2
 kuvo_store/src/tidy.rs 1
 kuvo_store/src/vault_list.rs 1
 kuvo_telemetry/src/store.rs 1
-kuvo_work/src/bots/import/mod.rs 4
+kuvo_work/src/bots/import/mod.rs 2
 kuvo_work/src/bots/import/read.rs 2
 kuvo_work/src/bots/tell.rs 1
 kuvo_work/src/group_chats/files.rs 1

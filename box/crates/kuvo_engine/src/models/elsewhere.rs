@@ -77,16 +77,17 @@ impl Engine {
                 let Some(id) = row["providerID"].as_str() else {
                     continue;
                 };
-                if local.contains(id)
-                    || row["free"] == true
-                    || row["retiring"] == true
-                    || row["hidden"] == true
-                {
+                if local.contains(id) {
                     continue;
                 }
+                // Choose the newest list before filtering. Even a list with no choices
+                // supersedes older copies that may still offer those models.
                 let (uses, newest, names) = by_id
                     .entry(id.to_owned())
                     .or_insert_with(|| (0, index, vec![]));
+                if row["free"] == true || row["retiring"] == true || row["hidden"] == true {
+                    continue;
+                }
                 *uses += usize::from(seen.insert(id.to_owned()));
                 if *newest == index {
                     // Only picker fields belong on the client response.
@@ -95,7 +96,7 @@ impl Engine {
                 }
             }
         }
-        let mut ordered: Vec<_> = by_id.into_values().collect();
+        let mut ordered: Vec<_> = by_id.into_values().filter(|(_, _, names)| !names.is_empty()).collect();
         ordered.sort_by_key(|(count, newest, _)| (std::cmp::Reverse(*count), *newest));
         let mut choices = Vec::new();
         for (_, _, names) in ordered {
@@ -169,6 +170,30 @@ mod tests {
                     why: Why::Never,
                 })))
             })
+        }
+    }
+
+    #[tokio::test]
+    async fn an_older_list_cannot_offer_a_providers_last_hidden_or_retiring_models() {
+        let home = tempfile::tempdir().unwrap();
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+            .with_agent_model_source(Arc::new(SignedOut))
+            .with_other_models(|| {
+                let row = |id: &str| json!({"providerID":"codex-cli","id":id,"name":id,
+                    "side":"agents","aliases":[],"efforts":[]});
+                let older = vec![row("archive"), row("early")];
+                let mut latest = older.clone();
+                latest[0]["hidden"] = true.into();
+                latest[1]["retiring"] = true.into();
+                OtherModels { nobody:false, computers:vec![latest, older] }
+            });
+        for id in ["archive", "early"] {
+            let model = ModelRef { provider: "codex-cli".into(), id: id.into(), variant: None };
+            assert_eq!(engine.name_elsewhere(&model).as_deref(), Some(id));
+            let mut reply = json!({"models":[],"starting":null});
+            engine.offer_sign_ins(&mut reply, &[Some(model)], None).await;
+            assert!(reply.get("startsOn").is_none(), "{reply}");
+            assert_eq!(reply["toSignIn"], json!([]));
         }
     }
 

@@ -1,5 +1,6 @@
 //! Computer-owned settings, `settings` in `settings_store`. Once they're this computer's own (`OWN`),
-//! neither a change nor a read consults OpenCode's configuration.
+//! ordinary reads and changes never consult OpenCode's configuration. A trial import
+//! stays open only until that update is confirmed.
 //! A malformed record (including a legacy one) is data loss, not empty settings.
 
 use crate::{files, settings_store::{self, SETTINGS}};
@@ -232,10 +233,18 @@ fn write<T>(home: &Path, mac: bool, change: impl FnOnce(&mut Map<String, Value>)
 /// COMPAT(2027-03-11): What the files settings were kept in before say, one over the other.
 /// Goes once no supported upgrade, repair or rollback can reach this older installation.
 fn older(home: &Path, mac: bool) -> io::Result<Option<Map<String, Value>>> {
+    layers(home, mac, None)
+}
+
+fn layers(home: &Path, mac: bool, projection: Option<(&Path, &Map<String, Value>)>) -> io::Result<Option<Map<String, Value>>> {
     let mut found = false;
     let mut fields = Map::new();
     for source in older_files(home, mac) {
-        if let Some(mut layer) = read(&source)? {
+        let layer = match projection {
+            Some((path, fields)) if path == source => Some(fields.clone()),
+            _ => read(&source)?,
+        };
+        if let Some(mut layer) = layer {
             found = true;
             // File references were relative to the old config, not this one.
             // Keep the reference, not the secret it points at.
@@ -281,9 +290,11 @@ fn older_files(home: &Path, mac: bool) -> Vec<PathBuf> {
         };
     let machine = home.join("box/opencode.json");
     let older = home.join("keys/settings.json");
-    // The earlier machine layout move had already folded the global JSON
-    // into box/opencode.json. Do not duplicate its ordered permission rules.
-    let adopted = !mac && machine.is_file() && home.join("box/global-adopted").is_file();
+    // The earlier machine move folded global settings into the machine file.
+    // A later projection also repeats its rules in the global file. In both
+    // cases a rollback edit to the machine file replaces those rules.
+    let adopted = !mac && machine.is_file()
+        && (home.join("box/global-adopted").is_file() || home.join("box/opencode-projected-v1").is_file());
     let mut sources = if adopted {
         vec![global.with_extension("jsonc")]
     } else {
@@ -320,7 +331,73 @@ pub fn bring(home: &Path, mac: bool) -> io::Result<()> {
 /// As this computer first starts: what the older files say is taken, and from then on they don't
 /// count, also where there were none.
 pub fn initialize(home: &Path, mac: bool) -> io::Result<()> {
-    write(home, mac, |_| Ok(()))
+    if crate::kuvo_updates::on_trial(home) {
+        return stage(home, mac);
+    }
+    write(home, mac, |_| Ok(()))?;
+    if !settings_store::read(home, TRIAL)?.is_empty() {
+        settings_store::change(home, TRIAL, |saved| { saved.clear(); Ok(()) })?;
+    }
+    Ok(())
+}
+
+// COMPAT(2027-03-11): only a home first imported during a trial can go
+// back to 0.7.2. Never reopen the older files of an already settled beta.
+// Goes once no supported upgrade can roll back to the bridge.
+const TRIAL: &str = "opencode-trial";
+
+fn fingerprints(fields: &Map<String, Value>) -> Map<String, Value> {
+    use sha2::{Digest, Sha256};
+    fields.iter().map(|(name, value)| {
+        (name.clone(), Value::String(hex::encode(Sha256::digest(value.to_string()))))
+    }).collect()
+}
+
+/// Called before admission, while the keeper may still take the update back.
+/// The receipt and the choices it covers always commit together. Compare by
+/// setting, since a projection omits settings such as the branch prefix.
+pub(crate) fn stage(home: &Path, mac: bool) -> io::Result<()> {
+    settings_store::together(home, || {
+        let kept = settings_store::read(home, SETTINGS)?;
+        let mut before = settings_store::read(home, TRIAL)?;
+        let first = !kept.contains_key(OWN);
+        if !first && before.is_empty() {
+            return Ok(());
+        }
+        let found = older(home, mac)?;
+        let any = found.is_some();
+        let mut fields = found.unwrap_or_default();
+        let now = fingerprints(&fields);
+        let projected = before.shift_remove("projected");
+        let previous = before.get("fields").and_then(Value::as_object);
+        settings_store::change(home, SETTINGS, |settings| {
+            if first {
+                *settings = own(checked(fields)?, any);
+            } else if let Some(previous) = previous {
+                let projected = projected.as_ref().and_then(Value::as_object);
+                for name in previous.keys().chain(now.keys()).collect::<BTreeSet<_>>() {
+                    if name == OWN || previous.get(name) == now.get(name)
+                        || projected.is_some_and(|ours| ours.get(name) == now.get(name))
+                    {
+                        continue;
+                    }
+                    match fields.shift_remove(name) {
+                        Some(value) => { settings.insert(name.clone(), value); }
+                        None => { settings.shift_remove(name); }
+                    }
+                }
+                if any { settings.insert(OWN.into(), true.into()); }
+                validate(settings).map_err(io::Error::other)?;
+            }
+            Ok(())
+        })?;
+        settings_store::change(home, TRIAL, |receipt| {
+            receipt.clear();
+            receipt.insert("mac".into(), mac.into());
+            receipt.insert("fields".into(), Value::Object(now));
+            Ok(())
+        })
+    })
 }
 
 fn merge(under: &mut Map<String, Value>, over: Map<String, Value>) {
@@ -503,7 +580,7 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
             layer.insert("mcp".into(), serde_json::json!({"servers": independent}));
         }
         if *layer != original {
-            save_opencode(&jsonc, layer)?;
+            project_file(home, &jsonc, layer)?;
         }
     }
     fields.retain(|key, _| !belongs_to_kuvo(key));
@@ -527,7 +604,7 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
             fields.insert((*key).into(), value.clone());
         }
     }
-    save_opencode(&file, &fields)?;
+    project_file(home, &file, &fields)?;
     files::write_atomic(&projected_mcp, &serde_json::to_vec(&names).map_err(io::Error::other)?)?;
     files::write_atomic(&projected, b"")
 }
@@ -632,7 +709,7 @@ pub fn retire_opencode_marketplace(home: &Path, before: &Map<String, Value>, pen
         let count = servers.len();
         servers.retain(|name, value| !name.starts_with("marketplace-") || ![before, pending].into_iter()
             .any(|entries| entries.get(name).is_some_and(|entry| marketplace_projection_matches(home, value, entry))));
-        if servers.len() != count { save_opencode(&file, &fields)?; }
+        if servers.len() != count { project_file(home, &file, &fields)?; }
     }
     let projected = home.join("box/opencode-projected-mcp-v1.json");
     if let Some(bytes) = files::read(&projected)? {
@@ -673,7 +750,7 @@ pub fn retire_opencode_servers(home: &Path, entries: &Map<String, Value>) -> io:
         let Some(servers) = fields.get_mut("mcp").and_then(|m| m["servers"].as_object_mut()) else { continue; };
         let count = servers.len();
         servers.retain(|name, _| !names.contains(name));
-        if count != servers.len() { save_opencode(&path, &fields)?; }
+        if count != servers.len() { project_file(home, &path, &fields)?; }
     }
     Ok(names)
 }
@@ -701,6 +778,40 @@ pub(crate) fn read_opencode(file: &Path) -> io::Result<Option<Map<String, Value>
         serde_json::from_slice(&bytes).map_err(|error| invalid(file, error))?
     };
     Ok(Some(fields))
+}
+
+// During a trial a stop on either side of the file rename must count as
+// our own write. Keep both possibilities until the rename finishes.
+fn project_file(home: &Path, file: &Path, fields: &Map<String, Value>) -> io::Result<()> {
+    if !crate::kuvo_updates::on_trial(home) {
+        return save_opencode(file, fields);
+    }
+    let receipt = settings_store::read(home, TRIAL)?;
+    let Some(mac) = receipt.get("mac").and_then(Value::as_bool) else {
+        return save_opencode(file, fields);
+    };
+    // On a machine the global projection repeats the machine's rules. After
+    // projecting, the machine file alone speaks for them.
+    let empty = Map::new();
+    let projected = if !mac && file == desktop_file(home) && home.join("box/opencode.json").is_file() {
+        &empty
+    } else {
+        fields
+    };
+    let next = fingerprints(&layers(home, mac, Some((file, projected)))?.unwrap_or_default());
+    if receipt.get("fields").and_then(Value::as_object) == Some(&next) && !receipt.contains_key("projected") {
+        return save_opencode(file, fields);
+    }
+    settings_store::change(home, TRIAL, |receipt| {
+        receipt.insert("projected".into(), Value::Object(next.clone()));
+        Ok(())
+    })?;
+    save_opencode(file, fields)?;
+    settings_store::change(home, TRIAL, |receipt| {
+        receipt.shift_remove("projected");
+        receipt.insert("fields".into(), Value::Object(next));
+        Ok(())
+    })
 }
 
 fn save_opencode(file: &Path, fields: &Map<String, Value>) -> io::Result<()> {
@@ -816,6 +927,52 @@ mod opencode_overlay_tests {
         let changed = serde_json::json!({ "permissions": [rule("git push *", "allow"), rule("git *", "ask")] });
         save(home.path(), changed.as_object().unwrap()).unwrap();
         assert_eq!(load(home.path(), false).unwrap().unwrap()["permissions"], changed["permissions"]);
+    }
+
+    #[test]
+    fn another_trial_takes_a_rollback_deny_but_never_its_own_projection() {
+        for mac in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path();
+            let file = if mac { desktop_file(home) } else { home.join("box/opencode.json") };
+            files::write_atomic(&home.join("run/previous"), b"0.7.2").unwrap();
+            let rule = |effect: &str| serde_json::json!({"action":"shell","resource":"git *","effect":effect});
+            let old = serde_json::json!({"permissions":[rule("allow")],"branch_prefix":"mine"});
+            files::write_atomic(&file, old.to_string().as_bytes()).unwrap();
+            initialize(home, mac).unwrap();
+            project_opencode(home).unwrap();
+            initialize(home, mac).unwrap();
+            assert_eq!(value(home, mac).unwrap(), old);
+            change(home, mac, |settings| {
+                settings.insert("branch_prefix".into(), "new".into());
+                Ok(())
+            }).unwrap();
+            let mut rollback = read(&file).unwrap().unwrap();
+            rollback.insert("permissions".into(), serde_json::json!([rule("deny")]));
+            save_opencode(&file, &rollback).unwrap();
+            initialize(home, mac).unwrap();
+            let settings = value(home, mac).unwrap();
+            assert_eq!(settings["permissions"], serde_json::json!([rule("deny")]));
+            assert_eq!(settings["branch_prefix"], "new");
+            fs::remove_file(home.join("run/previous")).unwrap();
+            files::write_atomic(&file, old.to_string().as_bytes()).unwrap();
+            initialize(home, mac).unwrap();
+            assert_eq!(value(home, mac).unwrap(), settings);
+        }
+    }
+
+    #[test]
+    fn a_machine_projection_never_removes_a_global_deny_on_another_trial() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        files::write_atomic(&home.join("run/previous"), b"0.7.2").unwrap();
+        files::write_atomic(&home.join("box/opencode.json"), br#"{"branch_prefix":"mine"}"#).unwrap();
+        let deny = serde_json::json!([{"action":"shell","resource":"git *","effect":"deny"}]);
+        files::write_atomic(&desktop_file(home), serde_json::json!({"permissions":deny}).to_string().as_bytes()).unwrap();
+        initialize(home, false).unwrap();
+        project_opencode(home).unwrap();
+        initialize(home, false).unwrap();
+        assert_eq!(value(home, false).unwrap()["permissions"], deny);
     }
 
     #[test]

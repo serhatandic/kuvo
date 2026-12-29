@@ -218,39 +218,126 @@ impl Status {
             nothing_newer: false,
         }
     }
-    pub fn app(
-        version: &str,
-        target: &str,
-        ready: Option<&str>,
-        back: Option<&(String, String)>,
-    ) -> Self {
-        if let Some((_, why)) =
-            back.filter(|(failed, _)| covers(failed, target) && !covers(version, failed))
-        {
-            return Self::new(
-                Mark::Failed,
-                format!("Back on {}", short(version)),
-                Some(why.clone()),
-            );
+}
+
+/// What's under way with the open app's own update.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AppStep {
+    /// What updates it hasn't said how it stands.
+    #[default]
+    Unheard,
+    Nothing,
+    /// It looks for a newer version.
+    Looking,
+    /// It makes one ready.
+    Preparing,
+}
+
+/// The open app, as what updates it says it stands.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppFacts<'a> {
+    pub version: &'a str,
+    /// The newest version of the computers it works with, where that's known.
+    pub target: Option<&'a str>,
+    /// The one that opens once it restarts.
+    pub ready: Option<&'a str>,
+    /// Why that one isn't in place though the app restarted for it, or couldn't.
+    pub held: Option<&'a str>,
+    /// The version that didn't open, and a sentence of it.
+    pub back: Option<(&'a str, &'a str)>,
+    /// Why it isn't as new as it could be.
+    pub said: Option<&'a str>,
+    /// Why it can't update itself, and what helps.
+    pub cannot: Option<&'a str>,
+    pub step: AppStep,
+    /// Its computer's own Kuvo updates it; otherwise it does that itself, in windows of its own.
+    pub by_computer: bool,
+    pub can_check: bool,
+}
+
+/// How the open app stands, and the same words for it wherever that's said: the update card and Settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenApp {
+    /// Its row: its mark, few words, and what's said under `title`.
+    pub status: Status,
+    pub title: String,
+    /// It's said before anything about the computers: only a person gets it further.
+    leads: bool,
+    /// A look for its update can be asked for now.
+    pub can_check: bool,
+}
+
+impl OpenApp {
+    pub const NAME: &str = "This app";
+
+    pub fn new(app: &AppFacts) -> Self {
+        let on = short(app.version);
+        let older = app.target.is_none_or(|target| !covers(app.version, target));
+        let to = app.target.filter(|_| older).map(|target| format!(" to {}", short(target))).unwrap_or_default();
+        let newer = app.target.filter(|_| older).map_or("a newer version", short);
+        let still = format!("This app still runs {on}");
+        let row = |step: &str| format!("{on} · {step}");
+        let of = |mark, label: String, title: String, detail: String| Self {
+            status: Status { runs: older.then(|| app.version.into()), ..Status::new(mark, label, detail) },
+            title,
+            leads: false,
+            can_check: false,
+        };
+        let gone_back = app.back.filter(|(failed, _)| app.target.is_none_or(|target| covers(failed, target)) && !covers(app.version, failed));
+        if let Some((_, why)) = gone_back {
+            let detail = format!("{why} The next version comes by itself.");
+            return Self { leads: true, ..of(Mark::Failed, format!("Back on {on}"), "Kuvo went back to an earlier version".into(), detail) };
         }
-        if ready.is_some() {
-            return Self::new(
-                Mark::Prepared,
-                format!("{} · Restart needed", short(version)),
-                Some("Restart now or let Kuvo update next time you open it.".into()),
-            );
+        if let Some(ready) = app.ready {
+            return match app.held {
+                Some(held) => Self { leads: true, ..of(Mark::Failed, row("Restart needed"), format!("Kuvo {ready} isn’t in place yet"), held.into()) },
+                None => of(
+                    Mark::Prepared,
+                    row("Restart needed"),
+                    format!("Kuvo {ready} is ready"),
+                    "Restart to finish the update. Or leave it, and it finishes the next time you open Kuvo.".into(),
+                ),
+            };
         }
-        if covers(version, target) {
-            Self::new(Mark::Current, short(version), None)
-        } else {
-            let mut status = Self::new(
-                Mark::Behind,
-                short(version),
-                Some(format!("The open app still runs {version}.")),
-            );
-            status.runs = Some(version.into());
-            status
+        if app.target.is_some() && !older {
+            let mut current = of(Mark::Current, on.into(), format!("This app is on Kuvo {}", app.version), String::new());
+            current.status.detail = None;
+            return current;
         }
+        if let Some(why) = app.cannot {
+            return of(Mark::Failed, row("Can’t update"), "This app can’t update itself".into(), why.into());
+        }
+        // (What went back is said by the version that did, not as if another one had failed.)
+        let said = app.said.filter(|said| app.back.is_none_or(|(_, back)| back != *said));
+        let can_check = app.can_check && matches!(app.step, AppStep::Nothing);
+        let by_computer = app.by_computer;
+        let mut this = match app.step {
+            AppStep::Preparing if by_computer => of(
+                Mark::Preparing,
+                row("Preparing…"),
+                format!("Getting {newer} ready for this app"),
+                "You don’t need to do anything now. Once it’s ready, a restart finishes it.".into(),
+            ),
+            AppStep::Preparing => of(
+                Mark::Preparing,
+                row("Updating…"),
+                format!("Getting {newer} for this app"),
+                "You don’t need to do anything unless a window asks you to.".into(),
+            ),
+            _ if let Some(said) = said => of(Mark::Failed, row("Can’t update"), format!("This app couldn’t update{to}"), said.into()),
+            AppStep::Looking => of(Mark::Behind, row("Checking…"), still, "Kuvo is checking for updates. You don’t need to do anything.".into()),
+            AppStep::Unheard => of(Mark::Checking, row("Checking…"), "Checking this app’s update…".into(), "Kuvo on this computer hasn’t said yet how it stands.".into()),
+            AppStep::Nothing => {
+                let detail = match (by_computer, can_check) {
+                    (true, true) => format!("Kuvo gets {newer} ready by itself. Check Now starts it sooner."),
+                    (true, false) => format!("Kuvo gets {newer} ready by itself. You don’t need to do anything."),
+                    (false, _) => format!("Check Now gets {newer} for it."),
+                };
+                of(Mark::Behind, row("Not started"), still, detail)
+            }
+        };
+        this.can_check = can_check;
+        this
     }
 }
 
@@ -365,54 +452,55 @@ pub struct Heading {
     pub title: String,
     pub detail: Option<String>,
     pub mark: Mark,
+    /// It's about the open app, not a computer.
+    pub of_app: bool,
 }
 
-pub fn heading(target: &str, app: &Status, work: Option<(&str, &Status)>) -> Heading {
+pub fn heading(target: &str, app: &OpenApp, work: Option<(&str, &Status)>) -> Heading {
     use Mark::*;
     let Some((name, computer)) = work else {
         return Heading {
             title: "Checking updates…".into(),
             detail: Some("Waiting for the computer list.".into()),
             mark: Checking,
+            of_app: false,
         };
     };
-    let (title, detail, mark) = match (app.mark, computer.mark) {
-        (Failed, _) => (
-            "Kuvo went back to an earlier version".into(),
-            app.detail.clone(),
-            Failed,
-        ),
-        (_, Failed) => (format!("{name} couldn’t update"), None, Failed),
-        (Prepared, _) => (
-            format!("Restart Kuvo for {target}"),
-            app.detail.clone(),
-            Prepared,
-        ),
-        (Current, Current) => (
+    // Where the computer is up to date only the app is left; and a computer that works on its own update
+    // doesn't hide that the app waits for a person.
+    let of_app = app.leads
+        || app.status.mark == Prepared && computer.mark != Failed
+        || computer.mark == Current && app.status.mark != Current;
+    if of_app {
+        return Heading { title: app.title.clone(), detail: app.status.detail.clone(), mark: app.status.mark, of_app };
+    }
+    let (title, detail, mark) = match computer.mark {
+        Failed => (format!("{name} couldn’t update"), None, Failed),
+        Current => (
             format!("Kuvo is up to date on {name}"),
             Some("You can use the new features here.".into()),
             Current,
         ),
-        (_, Away) => (format!("Waiting for {name}"), computer.detail.clone(), Away),
-        (_, Switching) => (
+        Away => (format!("Waiting for {name}"), computer.detail.clone(), Away),
+        Switching => (
             format!("{name} is switching versions"),
             computer.detail.clone(),
             Switching,
         ),
-        (_, Preparing) => (
+        Preparing => (
             format!("Preparing Kuvo {}", computer.release.as_deref().unwrap_or(target)),
             computer.detail.clone(),
             Preparing,
         ),
-        (_, Prepared) => (
+        Prepared => (
             format!("Kuvo {} is ready on {name}", computer.release.as_deref().unwrap_or(target)),
             Some(format!(
                 "{name} has prepared the update and is waiting to switch."
             )),
             Behind,
         ),
-        (_, Checking) => ("Checking updates…".into(), computer.detail.clone(), Checking),
-        (_, Behind) => (
+        Checking => ("Checking updates…".into(), computer.detail.clone(), Checking),
+        Behind => (
             match &computer.runs {
                 Some(version) => format!("{name} still runs {}", short(version)),
                 None => format!("{name} still runs an older version"),
@@ -420,20 +508,12 @@ pub fn heading(target: &str, app: &Status, work: Option<(&str, &Status)>) -> Hea
             computer.detail.clone(),
             Behind,
         ),
-        // (Only the open app is left.)
-        (_, Current) => (
-            match &app.runs {
-                Some(version) => format!("The open app still runs {}", short(version)),
-                None => "The open app still runs an older version".into(),
-            },
-            Some(format!("Kuvo is up to date on {name}. Only this app is left to update.")),
-            Behind,
-        ),
     };
     Heading {
         title,
         detail,
         mark,
+        of_app,
     }
 }
 
@@ -591,6 +671,74 @@ mod tests {
         .unwrap()
     }
 
+    fn facts<'a>(version: &'a str, target: &'a str) -> AppFacts<'a> {
+        AppFacts { version, target: Some(target), step: AppStep::Nothing, by_computer: true, can_check: true, ..Default::default() }
+    }
+
+    fn this_app(version: &str, target: &str, ready: Option<&str>) -> OpenApp {
+        OpenApp::new(&AppFacts { ready, ..facts(version, target) })
+    }
+
+    /// Each way the open app can stand while its computer is up to date: the title, what's under it, its
+    /// row, and whether a look can be asked for.
+    #[test]
+    fn the_open_app_always_says_whats_happening_and_what_to_do() {
+        let still = "This app still runs beta.64";
+        let current = Read::Answer(answer(NEXT)).status("Studio", NEXT, NEXT, NOW);
+        let older = || facts(OLD, NEXT);
+        let back = "Kuvo 0.8.0-beta.65 didn’t open, so you’re back on beta.64.";
+        for (app, mark, title, detail, row, check) in [
+            (AppFacts { step: AppStep::Unheard, ..older() }, Mark::Checking, "Checking this app’s update…",
+                "Kuvo on this computer hasn’t said yet how it stands.", "beta.64 · Checking…", false),
+            (older(), Mark::Behind, still, "Kuvo gets beta.65 ready by itself. Check Now starts it sooner.", "beta.64 · Not started", true),
+            (AppFacts { can_check: false, ..older() }, Mark::Behind, still, "Kuvo gets beta.65 ready by itself. You don’t need to do anything.", "beta.64 · Not started", false),
+            (AppFacts { step: AppStep::Looking, ..older() }, Mark::Behind, still, "Kuvo is checking for updates. You don’t need to do anything.", "beta.64 · Checking…", false),
+            // (What failed before says nothing of the try that's under way.)
+            (AppFacts { step: AppStep::Preparing, said: Some("There isn’t room."), ..older() }, Mark::Preparing, "Getting beta.65 ready for this app",
+                "You don’t need to do anything now. Once it’s ready, a restart finishes it.", "beta.64 · Preparing…", false),
+            (AppFacts { ready: Some(NEXT), ..older() }, Mark::Prepared, "Kuvo 0.8.0-beta.65 is ready",
+                "Restart to finish the update. Or leave it, and it finishes the next time you open Kuvo.", "beta.64 · Restart needed", false),
+            (AppFacts { ready: Some(NEXT), held: Some("Another copy of Kuvo was still open."), ..older() }, Mark::Failed, "Kuvo 0.8.0-beta.65 isn’t in place yet",
+                "Another copy of Kuvo was still open.", "beta.64 · Restart needed", false),
+            (AppFacts { said: Some("There isn’t room."), ..older() }, Mark::Failed, "This app couldn’t update to beta.65", "There isn’t room.", "beta.64 · Can’t update", true),
+            (AppFacts { back: Some((NEXT, back)), said: Some(back), ..older() }, Mark::Failed, "Kuvo went back to an earlier version",
+                "Kuvo 0.8.0-beta.65 didn’t open, so you’re back on beta.64. The next version comes by itself.", "Back on beta.64", false),
+            (AppFacts { cannot: Some("Get the newest Kuvo from kuvo.run/download."), ..older() }, Mark::Failed, "This app can’t update itself",
+                "Get the newest Kuvo from kuvo.run/download.", "beta.64 · Can’t update", false),
+            // One that updates itself, in windows of its own.
+            (AppFacts { by_computer: false, ..older() }, Mark::Behind, still, "Check Now gets beta.65 for it.", "beta.64 · Not started", true),
+            (AppFacts { by_computer: false, step: AppStep::Preparing, ..older() }, Mark::Preparing, "Getting beta.65 for this app",
+                "You don’t need to do anything unless a window asks you to.", "beta.64 · Updating…", false),
+        ] {
+            let this = OpenApp::new(&app);
+            let menu = heading(NEXT, &this, Some(("Studio", &current)));
+            assert_eq!((menu.of_app, menu.mark, menu.title.as_str(), menu.detail.as_deref()), (true, mark, title, Some(detail)), "{app:?}");
+            assert_eq!((this.status.label.as_str(), this.can_check), (row, check), "{app:?}");
+        }
+        let app = OpenApp::new(&facts(NEXT, NEXT));
+        assert_eq!((app.status.mark, app.status.label.as_str(), &app.status.detail), (Mark::Current, "beta.65", &None));
+        // A newer one than the version it went back from is on its way: that's what's said.
+        let next = AppFacts { back: Some((NEXT, back)), said: Some(back), step: AppStep::Nothing, ..facts(OLD, "0.8.0-beta.66") };
+        assert_eq!(OpenApp::new(&next).title, still);
+        assert_eq!(OpenApp::new(&AppFacts { target: None, step: AppStep::Preparing, ..older() }).title, "Getting a newer version ready for this app");
+    }
+
+    /// A computer that isn't up to date comes first, unless the app waits for a person.
+    #[test]
+    fn what_a_person_has_to_do_for_the_app_isnt_hidden_by_a_computers_own_update() {
+        let mut getting = answer(OLD);
+        getting.release_step = Some("getting-ready".into());
+        let mut failed = answer(OLD);
+        failed.release_problem = Some("There isn’t room.".into());
+        let [getting, failed] = [getting, failed].map(|said| Read::Answer(said).status("Studio", NEXT, NEXT, NOW));
+        let of_app = |app: AppFacts, computer: &Status| heading(NEXT, &OpenApp::new(&app), Some(("Studio", computer))).of_app;
+        let held = || AppFacts { ready: Some(NEXT), held: Some("It’s open twice."), ..facts(OLD, NEXT) };
+        assert!(of_app(AppFacts { ready: Some(NEXT), ..facts(OLD, NEXT) }, &getting) && of_app(held(), &getting) && of_app(held(), &failed));
+        assert!(!of_app(AppFacts { ready: Some(NEXT), ..facts(OLD, NEXT) }, &failed));
+        assert!(!of_app(AppFacts { said: Some("There isn’t room."), ..facts(OLD, NEXT) }, &getting));
+        assert!(!of_app(facts(OLD, NEXT), &getting));
+    }
+
     #[test]
     fn a_recheck_keeps_progress_but_the_reply_can_end_the_switch() {
         let mut progress = Progress::default();
@@ -682,7 +830,7 @@ mod tests {
 
     #[test]
     fn release_activation_needs_startup_and_features() {
-        let app = Status::app(NEXT, NEXT, None, None);
+        let app = this_app(NEXT, NEXT, None);
         let mark = |r: Receipt| {
             heading(
                 NEXT,
@@ -745,7 +893,7 @@ mod tests {
         let late = current
             .accept(&current, success, at + Request::TIMEOUT)
             .unwrap();
-        let app = Status::app(NEXT, NEXT, None, None);
+        let app = this_app(NEXT, NEXT, None);
         let status = late.status("Studio", NEXT, NEXT, NOW);
         let menu = heading(NEXT, &app, Some(("Studio", &status)));
         assert_eq!(menu.mark, Mark::Away);
@@ -755,7 +903,7 @@ mod tests {
 
     #[test]
     fn release_restart_is_independent_of_the_work_computer() {
-        let app = Status::app(OLD, NEXT, Some(NEXT), None);
+        let app = this_app(OLD, NEXT, Some(NEXT));
         for state in [Read::Checking, Read::Offline, Read::Timeout] {
             let work = state.status("Studio", NEXT, NEXT, NOW);
             assert_eq!(
@@ -773,13 +921,13 @@ mod tests {
         ] {
             assert_eq!(read.status("Studio", NEXT, NEXT, NOW).detail.as_deref(), Some(detail));
         }
-        let app = Status::app(OLD, NEXT, Some(NEXT), None);
+        let app = this_app(OLD, NEXT, Some(NEXT));
         let work = Read::Checking.status("Studio", NEXT, NEXT, NOW);
         let menu = heading(NEXT, &app, Some(("Studio", &work)));
-        assert_eq!(app.label, "beta.64 · Restart needed");
-        assert_eq!(menu.title, format!("Restart Kuvo for {NEXT}"));
-        assert_eq!(menu.detail, app.detail);
-        assert_eq!(menu.detail.as_deref(), Some("Restart now or let Kuvo update next time you open it."));
+        assert_eq!(app.status.label, "beta.64 · Restart needed");
+        assert_eq!(menu.title, format!("Kuvo {NEXT} is ready"));
+        assert_eq!(menu.detail, app.status.detail);
+        assert_eq!(menu.detail.as_deref(), Some("Restart to finish the update. Or leave it, and it finishes the next time you open Kuvo."));
     }
 
     /// The app is on NEXT and Studio on OLD, saying `said` of itself: its row and the title.
@@ -787,7 +935,7 @@ mod tests {
         let mut answer = json!({"runningRelease":OLD,"serverGeneration":"start-1","features":[]});
         answer.as_object_mut().unwrap().extend(said.as_object().unwrap().clone());
         let status = Read::Answer(serde_json::from_value(answer).unwrap()).status("Studio", NEXT, NEXT, NOW);
-        let title = heading(NEXT, &Status::app(NEXT, NEXT, None, None), Some(("Studio", &status)));
+        let title = heading(NEXT, &this_app(NEXT, NEXT, None), Some(("Studio", &status)));
         (status, title)
     }
 
@@ -845,13 +993,13 @@ mod tests {
         answer.release_step = Some("getting-ready".into());
         let status = Read::Answer(answer).status("Studio", app, app, NOW);
         assert_eq!(status.mark, Mark::Preparing);
-        let title = heading(app, &Status::app(app, app, None, None), Some(("Studio", &status))).title;
+        let title = heading(app, &this_app(app, app, None), Some(("Studio", &status))).title;
         assert_eq!(title, format!("Preparing Kuvo {NEXT}"));
     }
 
     #[test]
     fn a_computer_that_isnt_answering_is_never_preparing() {
-        let app = Status::app(NEXT, NEXT, None, None);
+        let app = this_app(NEXT, NEXT, None);
         for (read, label, title) in [
             (Read::Asleep, "Asleep", "Waiting for Studio"),
             (Read::Offline, "Offline", "Waiting for Studio"),
@@ -865,9 +1013,9 @@ mod tests {
             assert!(!matches!(heading.mark, Mark::Preparing | Mark::Switching));
         }
         // Only the open app is left on the older version.
-        let app = Status::app(OLD, NEXT, None, None);
+        let app = this_app(OLD, NEXT, None);
         let heading = heading(NEXT, &app, Some(("Studio", &Read::Answer(answer(NEXT)).status("Studio", NEXT, NEXT, NOW))));
-        assert_eq!((heading.title.as_str(), heading.mark), ("The open app still runs beta.64", Mark::Behind));
+        assert_eq!((heading.title.as_str(), heading.mark), ("This app still runs beta.64", Mark::Behind));
     }
 
     /// A release may retire a name an older app still looks for. The computer that did is up to date, and only
@@ -882,11 +1030,11 @@ mod tests {
             };
             let status = without(NEXT).status("Studio", NEXT, OLD, NOW);
             assert_eq!((status.mark, status.label.as_str(), &status.detail), (Mark::Current, "beta.65", &None), "{retired}");
-            let left = heading(NEXT, &Status::app(OLD, NEXT, None, None), Some(("Studio", &status)));
-            assert_eq!(left.title, "The open app still runs beta.64");
-            assert_eq!(left.detail.as_deref(), Some("Kuvo is up to date on Studio. Only this app is left to update."));
-            let ready = heading(NEXT, &Status::app(OLD, NEXT, Some(NEXT), None), Some(("Studio", &status)));
-            assert_eq!(ready.title, format!("Restart Kuvo for {NEXT}"));
+            let left = heading(NEXT, &this_app(OLD, NEXT, None), Some(("Studio", &status)));
+            assert_eq!(left.title, "This app still runs beta.64");
+            assert_eq!(left.detail.as_deref(), Some("Kuvo gets beta.65 ready by itself. Check Now starts it sooner."));
+            let ready = heading(NEXT, &this_app(OLD, NEXT, Some(NEXT)), Some(("Studio", &status)));
+            assert_eq!(ready.title, format!("Kuvo {NEXT} is ready"));
             assert_eq!(without(NEXT).status("Studio", NEXT, NEXT, NOW).label, "beta.65 · Unconfirmed", "{retired}");
         }
         // Nothing works without the first ones, whatever its version.

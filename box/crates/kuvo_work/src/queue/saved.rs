@@ -398,7 +398,7 @@ impl Saved {
             |kept| kept["missing"] == true);
         let says = kept.is_some_and(|kept| (kept["missing"] == true) == missing);
         if missing {
-            eprintln!("Work Queue: queue.db was in {} and is missing. That isn't an empty list: Kuvo waits for your other computers to give it back. To start an empty one instead, stop Kuvo, delete {RECEIPT} there and start it again.", root.display());
+            eprintln!("Work Queue: queue.db was in {} and is missing. Waiting for another copy or a confirmed recovery.", root.display());
             self.missing.store(true, Ordering::Release);
         }
         // (Where it can't be saved now, the list is as readable as before. The next start does it.)
@@ -413,6 +413,29 @@ impl Saved {
         })();
         if let Err(error) = saved { eprintln!("Work Queue: {RECEIPT} wasn't saved: {error}"); }
         Ok(())
+    }
+
+    /// With the queue turn held. Never erase a restored list, including a
+    /// backup put back since this process saw the missing database.
+    /// A preview and a confirmation both check eligibility from disk.
+    pub(super) fn start_empty(&self, confirm: bool) -> Result<bool, Error> {
+        let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut view = self.database.read(View::load)?;
+        if !self.missing() || !view.own.is_empty() || !view.copy.is_empty() || !view.waiting.is_empty()
+            || !view.merges.is_empty() || !view.states.get(state::KEPT).is_some_and(|mark| mark["missing"] == true)
+        {
+            return Ok(false);
+        }
+        if !confirm {
+            return Ok(true);
+        }
+        let step = kept_step(false);
+        view.apply(&step)?;
+        self.database.write(|tables| step.save(tables))?;
+        *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(view));
+        self.missing.store(false, Ordering::Release);
+        store::notify_readers();
+        Ok(true)
     }
 
     fn commit(&self, mut steps: Vec<Step>) -> Result<(), Error> {
@@ -1031,6 +1054,28 @@ mod tests {
         // One who wants to begin again takes the receipt away too.
         std::fs::remove_file(home.path().join("run/work-queue").join(RECEIPT)).unwrap();
         removed_database(home.path()).available().unwrap();
+    }
+
+    #[test]
+    fn confirmed_empty_is_durable_and_does_not_replace_a_list() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        store.open().unwrap();
+        assert!(!store.saved.start_empty(true).unwrap());
+        drop(store);
+        let store = removed_database(home.path());
+        assert!(matches!(store.available(), Err(Error::Missing)));
+        assert!(store.saved.start_empty(false).unwrap());
+        assert!(matches!(store.available(), Err(Error::Missing)));
+        assert!(store.saved.start_empty(true).unwrap());
+        store.available().unwrap();
+        drop(store);
+        let store = Store::new(home.path());
+        store.open().unwrap();
+        store.available().unwrap();
+        store.save_items(Place::Own, vec![row("one")], Vec::new()).unwrap();
+        assert!(!store.saved.start_empty(true).unwrap());
+        assert_eq!(titles(&store).len(), 1);
     }
 
     #[test]

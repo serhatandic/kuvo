@@ -33,7 +33,8 @@
 #   LLVM_MINGW        existing llvm-mingw override for both Windows targets (default ~/.kuvo-code-build/tools/llvm-mingw-20261117-ucrt-macos-universal)
 #   ZIG               existing zig override, whose cc builds the Linux programs' C (default ~/.kuvo-code-build/tools/ziglang/zig);
 #                     they link with the toolchain's rust-lld
-#   CARGO_BUILD_JOBS  Cargo parallel jobs for the release build (default 2, to fit 16 GB RAM under fat LTO)
+#   CARGO_BUILD_JOBS  Cargo parallel jobs for the release build (default 2, to fit 16 GB RAM; the final links
+#                     run as many at once as the memory holds, scripts/rustc-in-turn.sh)
 #   KUVO_HEAVY_LIMIT  heavy.sh lane time limit per pair (default 5h)
 #
 # Self-tests: the Apple silicon program here; the Intel Mac one where Rosetta is installed. The
@@ -113,6 +114,11 @@ check() {
             kind=$(file -b "$program")
             # shellcheck disable=SC2254 # (The kind is a pattern.)
             case "$kind" in $(kind_of "$target")) ;; *) say "$target: $name is for another system ($kind)." >&2; bad=1; continue ;; esac
+            # (Stripped: a few hundred names are left of some 400,000. On a failed strip Cargo only warns.)
+            case "$target" in
+                *-apple-darwin) [ "$(nm "$program" 2>/dev/null | wc -l)" -lt 5000 ] || kind="not stripped" ;;
+            esac
+            case "$kind" in *"not stripped"*) say "$target: $name still has its symbols: its strip failed (Cargo's warning says why)." >&2; bad=1 ;; esac
         done
     done
     [ "$bad" = 0 ] || return 1
@@ -242,6 +248,13 @@ toolchain() {
         export "CC_${arch}_pc_windows_gnullvm=$LLVM_MINGW/bin/$arch-w64-mingw32-clang" "AR_${arch}_pc_windows_gnullvm=$LLVM_MINGW/bin/llvm-ar"
         export "CARGO_TARGET_${upper}_PC_WINDOWS_GNULLVM_LINKER=$LLVM_MINGW/bin/$arch-w64-mingw32-clang"
     done
+    # On Arm, LLVM ends with a pass over the whole program (the machine outliner) that keeps every
+    # function's machine code in memory until then: the keeper's link peaks at 1.2 GB with it and 0.8
+    # without. It only looks at code built for the smallest size (opt-level z), and ours isn't, so
+    # without it the program is the same but for a few bytes of the standard library.
+    outliner="-C llvm-args=-enable-machine-outliner=never"
+    export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="$outliner" CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS="$outliner"
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS $outliner"
     # (Each target's flags are its own, as above: none from the caller's environment.)
     unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
     # (The Macs' as the release's: from macOS 13.)
@@ -266,14 +279,21 @@ prepare() {
     export PATH
     toolchain "$BUILD_HOME/tools/rust-release-wrappers"
     target_dir=$(cd box && cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+    # Final links run at once only where the memory holds them, and everything still compiles through
+    # the wrapper Cargo is set up with (sccache).
+    KUVO_RUSTC_NEXT=$(./scripts/sccache-server.sh wrapper)
+    KUVO_BIG_TURNS="$target_dir/turns"
+    RUSTC_WRAPPER="$PWD/scripts/rustc-in-turn.sh"
+    mkdir -p "$KUVO_BIG_TURNS"
+    export KUVO_RUSTC_NEXT KUVO_BIG_TURNS RUSTC_WRAPPER
 }
 
 # Builds the six in pairs, and runs $1 with each pair's targets once it's built, before the next.
 build_pairs() {
     built_pair=$1
     head=$(git rev-parse HEAD)
-    # Two fat LTO links can use about 10 GB on the 16 GB Mini. Keep one box slot
-    # and give queued sessions a turn between pairs, even on a priority release.
+    # A pair compiles side by side, and its two final links take turns where memory asks for it
+    # (prepare). Keep one box slot and give queued sessions a turn between pairs, even on a priority release.
     priority=${KUVO_HEAVY_PRIORITY:-normal}
     # shellcheck disable=SC2086 # Each target triple is a separate argument.
     set -- $TARGETS

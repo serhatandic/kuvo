@@ -1321,7 +1321,7 @@ impl Account {
         let enrolled = self.update_enrolled(scope, |enrolled| {
             let kept = (enrolled.names.len(), enrolled.keys.len());
             if whole {
-                let listed = |id: &String| rows.iter().any(|rental| rental.id == *id && (rental.state != RentalState::Ended
+                let listed = |id: &String| rows.iter().any(|rental| rental.id == *id && (rental.state != RentalState::Ended || rental.saving_files == Some(true)
                     || matches!(&rental.export_until, Some(kuvo_protocol::json::Nullable::Value(until)) if until.parse::<jiff::Timestamp>().is_ok_and(|until| until > now))));
                 enrolled.names.retain(|id, _| listed(id));
                 enrolled.keys.retain(|id, _| listed(id));

@@ -173,6 +173,37 @@ fn a_late_edit_stays_on_the_initial_run_too() {
 }
 
 #[test]
+fn undo_preserves_an_edit_between_checkout_and_observation() {
+    let t = Trip::new(false, |_| {});
+    put(&t.away, "page", Some(b"away"));
+    put(&t.away, "extra", Some(b"added"));
+    t.plan();
+
+    // Split publication at the last point an editor can save before
+    // Kuvo records what landed. Neither file was skipped at checkout.
+    let mut plan = t.job.plan(Action::Land).unwrap();
+    let git = t.job.git(plan.plain).unwrap();
+    t.job.record(Action::Land, Phase::Writing).unwrap();
+    let skipped = t.job.checkout(&plan, &git, false, false, None).unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"away");
+    assert_eq!(fs::read(t.home.join("extra")).unwrap(), b"added");
+    put(&t.home, "page", Some(b"saved by the editor"));
+    t.job.observe(&mut plan, &git, false).unwrap();
+    t.job.save(&plan).unwrap();
+    let report = t.job.finish().unwrap();
+
+    t.job.action(Action::Undo).unwrap();
+    assert_eq!(
+        fs::read(t.home.join("page")).unwrap(),
+        b"saved by the editor"
+    );
+    assert!(!t.home.join("extra").exists());
+    assert_eq!(report.left, ["page"]);
+    assert_eq!(report.files, 1);
+}
+
+#[test]
 fn a_hidden_flag_changed_after_planning_protects_index_only_entries() {
     let t = Trip::new(true, |_| {});
     put(&t.away, "page", Some(b"new"));
@@ -210,6 +241,26 @@ fn undo_never_follows_a_checkout() {
     git(&t.home, &["checkout", "-qb", "other"]);
     assert!(t.job.action(Action::Undo).is_err());
     assert_eq!(fs::read(t.home.join("feature")).unwrap(), b"yes");
+}
+
+#[test]
+fn undo_refuses_a_later_commit_even_with_the_same_branch_index_and_files() {
+    let t = Trip::new(true, |_| {});
+    put(&t.away, "page", Some(b"from away"));
+    git(&t.away, &["commit", "-qam", "away"]);
+    assert_eq!(t.land().commits, 1);
+    let head = || git(&t.home, &["rev-parse", "HEAD"]);
+    assert_eq!(head(), git(&t.away, &["rev-parse", "HEAD"]));
+
+    // Only HEAD changes. A different tree could trip the staging guard.
+    git(&t.home, &["commit", "--allow-empty", "-qm", "later"]);
+    let later = head();
+    let undo = t.job.action(Action::Undo);
+    assert_eq!(head(), later);
+    assert!(undo.is_err());
+    assert_eq!(git(&t.home, &["status", "--porcelain"]), "");
+    assert_eq!(fs::read(t.home.join("page")).unwrap(), b"from away");
+    assert_eq!(t.job.report().unwrap().unwrap().0, Action::Land);
 }
 
 #[test]

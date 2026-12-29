@@ -108,6 +108,24 @@ class HeavyTests(unittest.TestCase):
         # As from the 29th, when the old single lock is over (the day before, test_the_day_before).
         self.env = without_background_priority(dict(clean_environment(), KUVO_HEAVY_DIR=self.locks, KUVO_HEAVY_LOAD="1000", KUVO_HEAVY_MEMORY="0", KUVO_HEAVY_OLD_UNTIL="20000101", KUVO_XCODE_CACHE="0"))
 
+        self.readings = Path(self.locks) / "readings"
+        # Most tests exercise the two always available slots on a busy computer.
+        self.readings.write_text("12 78 1 11")
+        sysctl = Path(self.locks) / "sysctl"
+        sysctl.write_text("""#!/bin/sh
+case "$*" in
+    "-n hw.ncpu kern.memorystatus_level kern.memorystatus_vm_pressure_level vm.loadavg")
+        read -r cores free pressure load < "$KUVO_HEAVY_DIR/readings" || :
+        echo "$cores"
+        echo "$free"
+        echo "$pressure"
+        echo "{ $load 0 0 }" ;;
+    *) exec /usr/sbin/sysctl "$@" ;;
+esac
+""")
+        sysctl.chmod(0o755)
+        self.env["PATH"] = self.locks + os.pathsep + self.env["PATH"]
+
     def run_heavy(self, kind, *command, **env):
         result = subprocess.run([HEAVY, kind, *command], env=dict(self.env, KUVO_HEAVY_WAIT="0", **env), capture_output=True, text=True, timeout=30)
         return result.returncode, result.stderr
@@ -200,10 +218,10 @@ class HeavyTests(unittest.TestCase):
         out, _ = second.communicate(timeout=30)
         self.assertEqual((second.returncode, out), (7, "ran\n"))
 
-    def queued(self, kind, command, cwd=None, expected_wait=None, **env):
+    def queued(self, kind, command, cwd=None, expected_wait=None, helper=HEAVY, **env):
         """A job that waits in line: started, once it says it waits. Stopped with its session at the
         end of the test if it's still there."""
-        job = subprocess.Popen([HEAVY, kind, *command], cwd=cwd, env=dict(self.env, **env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        job = subprocess.Popen([helper, kind, *command], cwd=cwd, env=dict(self.env, **env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         def stop():
             if job.poll() is None:
                 os.killpg(job.pid, signal.SIGKILL)
@@ -354,7 +372,8 @@ class HeavyTests(unittest.TestCase):
         """The race between looking at a slot and taking it: of many jobs that find a slot free at
         the same moment, one gets it, and the others say so at once (none waits for it, nor runs
         after it). The winners hold their slots until every other has answered."""
-        for kind, slots, env in (("mac", 1, {}), ("mac-build", 2, {}), ("box", 2, {})):
+        self.readings.write_text("12 78 1 5")
+        for kind, slots, env in (("mac", 1, {}), ("mac-build", 2, {}), ("box", 4, {})):
             for attempt in range(3):
                 with self.subTest(kind=kind, attempt=attempt):
                     done = os.path.join(self.locks, f"done-{kind}-{attempt}")
@@ -815,6 +834,96 @@ second line'
         finally:
             first.let_go()
 
+    def test_box_uses_extra_slots_only_while_there_is_room(self):
+        with ExitStack() as stack:
+            for _ in range(2):
+                stack.callback(Held([HEAVY, "box"], self.env).let_go)
+            for values, reason in (("12 78 1 10", "load"), ("12 39 1 5", "memory"),
+                                   ("12 78 2 5", "pressure"), ("", "unknown")):
+                with self.subTest(values=values):
+                    self.readings.write_text(values)
+                    self.assertEqual(self.run_heavy("box", "true")[0], WAITS)
+                    line = self.status()["box"]
+                    for n in (3, 4):
+                        self.assertIn(f"slot {n} held back ({reason})", line)
+            job = self.queued("box", ["sh", "-c", 'echo "$KUVO_HEAVY_SLOT"'])
+            self.readings.write_text("12 78 1 5")
+            self.assertEqual(job.communicate(timeout=30)[0], "3\n")
+            self.assertEqual(job.returncode, 0)
+            for n, env in ((3, self.env), (4, self.refused_ps())):
+                # Re-enter after pressure rises. A stale slot and suffix must not survive.
+                script = """echo '12 78 2 5' > "$KUVO_HEAVY_DIR/readings"
+                    "$1" --holds box && KUVO_HEAVY_SLOT=1 KUVO_HEAVY_BUILD_SUFFIX=-1 "$1" box sh -c '
+                        echo "$KUVO_HEAVY_SLOT|${KUVO_HEAVY_BUILD_SUFFIX-}"'"""
+                result = subprocess.run([HEAVY, "box", "sh", "-c", script, "sh", HEAVY],
+                                        env=dict(env, KUVO_HEAVY_WAIT="0"), capture_output=True, text=True, timeout=30)
+                self.assertEqual((result.returncode, result.stdout), (0, f"{n}|\n"), result.stderr)
+                self.readings.write_text("12 78 1 5")
+                if n == 3:
+                    third = Held([HEAVY, "box"], self.env)
+                    stack.callback(third.let_go)
+                    self.assertIn("slot 3 pid", self.status()["box"])
+
+    def test_box_swap_still_limits_extra_slots_after_the_initial_wait_expires(self):
+        self.readings.write_text("12 78 1 5")
+        with ExitStack() as stack:
+            for _ in range(2):
+                stack.callback(Held([HEAVY, "box"], self.env).let_go)
+            vm_stat = Path(self.locks) / "vm_stat"
+            vm_stat.write_text("""#!/bin/sh
+echo "Mach Virtual Memory Statistics: (page size of 16384 bytes)"
+echo "Swapouts: $(date +%s)000."
+""")
+            vm_stat.chmod(0o755)
+            code, _ = self.run_heavy("box", "true", KUVO_HEAVY_MEMORY="1", KUVO_HEAVY_MEMORY_WAIT_FOR="0")
+            self.assertEqual(code, WAITS)
+            self.assertIn("slot 3 held back (swap)", self.status()["box"])
+            (Path(self.queue("box")) / "swapping").write_text("1\n")
+            self.assertEqual(self.run_heavy("box", "true")[0], 0)
+
+    def test_box_release_blocks_extra_slots_and_the_waiter_sees_it_end(self):
+        self.readings.write_text("12 78 1 5")
+        with ExitStack() as stack:
+            for _ in range(2):
+                stack.callback(Held([HEAVY, "box"], self.env).let_go)
+            ordinary = Held([HEAVY, "rust-box"], self.env)
+            try:
+                self.assertEqual(self.run_heavy("box", "true")[0], 0)
+            finally:
+                ordinary.let_go()
+            for kind, env in (("rust-box", {"KUVO_RELEASE_BUILD": "1"}), ("rust", {"KUVO_HEAVY_PRIORITY": "high"})):
+                release = Held([HEAVY, kind], dict(self.env, **env))
+                try:
+                    self.assertIn("slot 3 held back (release build)", self.status()["box"])
+                    job = self.queued("box", ["sh", "-c", 'echo "$KUVO_HEAVY_SLOT"'])
+                finally:
+                    release.let_go()
+                self.assertEqual(job.communicate(timeout=30)[0], "3\n")
+
+    def test_box_extra_slots_keep_the_same_line_with_an_old_copy(self):
+        old = self.previous_heavy("5f542849d3")
+        output = Path(self.locks) / "order"
+        with ExitStack() as stack:
+            stack.callback(Held([old, "box"], self.env).let_go)
+            stack.callback(Held([HEAVY, "box"], self.env).let_go)
+
+            def join(helper, name, priority="normal"):
+                command = ["sh", "-c", f'echo {name} "$KUVO_HEAVY_SLOT" >> "{output}"']
+                return self.queued("box", command, helper=helper, KUVO_HEAVY_PRIORITY=priority)
+            first = join(old, "first")
+            second_job = join(HEAVY, "second")
+            dead = join(HEAVY, "dead", "high")
+            high = join(HEAVY, "high", "high")
+            dead.kill()
+            dead.wait(timeout=30)
+            self.readings.write_text("12 78 1 5")
+            self.assertEqual(high.wait(timeout=30), 0)
+            self.assertEqual(self.run_heavy("box", "true")[0], WAITS)
+            self.assertEqual(output.read_text(), "high 3\n")
+        for job in (first, second_job):
+            self.assertEqual(job.wait(timeout=30), 0)
+        self.assertCountEqual([line.split()[0] for line in output.read_text().splitlines()], ["high", "first", "second"])
+
     def test_two_box_jobs_run_at_once_each_knowing_its_slot_and_a_third_waits(self):
         # Any caller: nothing to opt into. No simulator and no build folder: only its slot's number.
         first = Held([HEAVY, "box"], self.env)
@@ -824,7 +933,7 @@ second line'
                 self.assertEqual((first.seen, second.seen), ("|1|", "|2|"))
                 code, said = self.run_heavy("box", "true")
                 self.assertEqual(code, WAITS)
-                self.assertIn("Another box job is running in each of its two slots", said)
+                self.assertIn("All available box slots are busy", said)
                 self.assertEqual(self.run_heavy("mac-build", "true")[0], 0)
             finally:
                 second.let_go()
@@ -1167,10 +1276,10 @@ second line'
         self.assertEqual(sorted(lanes), ["box", "lokum", "mac", "mac-build", "observe", "pc", "rust", "rust-box"])
         job = Held([HEAVY, "box"], self.env)
         try:
-            self.assertRegex(self.status()["box"], r"^box: slot 1 pid \d+ \(.+\), held \d+s, running \d+s; slot 2 free; none waiting$")
+            self.assertRegex(self.status()["box"], r"^box: slot 1 pid \d+ \(.+\), held \d+s, running \d+s; slot 2 free; slot 3 held back \(load\); slot 4 held back \(load\); none waiting$")
             other = Held([HEAVY, "box"], self.env)
             try:
-                self.assertRegex(self.status()["box"], r"^box: slot 1 pid \d+ \(.+\), held \d+s, running \d+s; slot 2 pid \d+ \(.+\), held \d+s, running \d+s; none waiting$")
+                self.assertRegex(self.status()["box"], r"^box: slot 1 pid \d+ \(.+\), held \d+s, running \d+s; slot 2 pid \d+ \(.+\), held \d+s, running \d+s; slot 3 held back \(load\); slot 4 held back \(load\); none waiting$")
                 waiting = self.queued("box", ["true"])
                 self.assertRegex(self.status()["box"], r"; 1 waiting, the longest for \d+s$")
             finally:
@@ -1178,9 +1287,9 @@ second line'
         finally:
             job.let_go()
         self.assertEqual(waiting.wait(timeout=30), 0)
-        self.assertEqual(self.status()["box"], "box: slot 1 free; slot 2 free; none waiting")
+        self.assertEqual(self.status()["box"], "box: slot 1 free; slot 2 free; slot 3 held back (load); slot 4 held back (load); none waiting")
         holder = self.older_holder("box")
-        self.assertRegex(self.status()["box"], rf"^box: slot 1 pid {holder.pid} \(an older heavy.sh\)(, held for [\d:]+)?, not running its command: it waits for room under the lock; slot 2 free; none waiting$")
+        self.assertRegex(self.status()["box"], rf"^box: slot 1 pid {holder.pid} \(an older heavy.sh\)(, held for [\d:]+)?, not running its command: it waits for room under the lock; slot 2 free; slot 3 held back \(load\); slot 4 held back \(load\); none waiting$")
 
     def test_those_in_line_say_when_a_slots_holder_hasnt_run_its_command_for_a_while(self):
         holder = self.older_holder()
