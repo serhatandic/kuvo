@@ -6,7 +6,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     path::PathBuf,
     sync::{
@@ -89,12 +89,22 @@ pub(super) struct Process {
     // session/cancel is one-way. Only the prompt's answer proves the
     // cancelled parent can no longer start another child.
     cancelling: Plain<Vec<Value>>,
+    // Replies can reach dispatch before the actor knows its request number.
+    // Keep them through release, even while an actor is still attaching.
+    answered: Plain<HashSet<Value>>,
     sessions: Plain<Map<String, Value>>,
     /// Sessions being opened in it: updates for one not yet known wait for it.
     opening: Plain<Staging>,
-    /// Native child to native parent. None is a retired or unowned address.
-    children: Plain<HashMap<String, Option<String>>>,
+    /// A retired address stays closed. Explicit proof can still resolve an ambiguity.
+    children: Plain<HashMap<String, ChildRoute>>,
     unclaimed: Plain<Unclaimed>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ChildRoute {
+    Parent(String),
+    Ambiguous,
+    Retired,
 }
 
 #[derive(Default)]
@@ -112,8 +122,8 @@ struct Staging {
 impl Process {
     pub(crate) fn close_children(&self, parent: &str) {
         for owner in lock(&self.children).values_mut() {
-            if owner.as_deref() == Some(parent) {
-                *owner = None;
+            if matches!(owner, ChildRoute::Parent(id) if id == parent) {
+                *owner = ChildRoute::Retired;
             }
         }
     }
@@ -158,7 +168,7 @@ impl Process {
 
     fn with_children(&self, native: &str, mut note: Value) -> Value {
         let children: Vec<_> = lock(&self.children).iter()
-            .filter(|(_, owner)| owner.as_deref() == Some(native)).map(|(id, _)| id.clone()).collect();
+            .filter(|(_, owner)| matches!(owner, ChildRoute::Parent(id) if id == native)).map(|(id, _)| id.clone()).collect();
         if !children.is_empty() { note["state"]["children"] = json!(children); }
         note
     }
@@ -190,19 +200,42 @@ impl Process {
         ])).await;
     }
 
-    fn cancelled(self: &Arc<Self>, id: &Value) -> bool {
+    fn answered_cancelled_prompt(self: &Arc<Self>, id: &Value, prompt: bool) -> bool {
         let mut pending = lock(&self.cancelling);
-        let Some(at) = pending.iter().position(|request| request == id && !id.is_null()) else { return false };
+        let Some(at) = pending.iter().position(|request| request == id && !id.is_null()) else {
+            if prompt { lock(&self.answered).insert(id.clone()); }
+            return false;
+        };
         pending.swap_remove(at);
         drop(pending);
         self.save_routes();
         true
     }
 
-    /// Keeps `session`'s turn (none: it ended) in its holder's record, for a resident taking it up.
-    pub async fn note_turn(&self, session: &str, note: Option<Value>) {
+    pub async fn note_turn(&self, session: &str, note: Value) {
         let _notes = self.notes.lock().await;
-        let turns = change(&self.turns, session, note.map(|n| self.with_children(session, n)));
+        let turns = change(&self.turns, session, Some(self.with_children(session, note)));
+        self.record(turns).await;
+    }
+
+    /// Transfer ownership before the route goes idle. Stop and even a native
+    /// transcript can end our turn without answering the outstanding prompts.
+    pub async fn end_turn(&self, session: &str, request: Option<&Value>) {
+        let _notes = self.notes.lock().await;
+        let turns = {
+            let mut turns = lock(&self.turns);
+            let note = turns.remove(session);
+            let mut pending = lock(&self.cancelling);
+            let mut answered = lock(&self.answered);
+            // Compaction has a request but no saved turn. A legacy turn
+            // without a number stays ambiguous for this process.
+            let current = request.or_else(|| note.as_ref().map(|n| &n["request"]));
+            let earlier = note.as_ref().and_then(|n| n["earlier"].as_array());
+            for id in current.into_iter().chain(earlier.into_iter().flatten()) {
+                if !answered.remove(id) && !pending.contains(id) { pending.push(id.clone()); }
+            }
+            turns.clone()
+        };
         self.record(turns).await;
     }
 
@@ -227,7 +260,7 @@ impl Process {
             return;
         }
         if note.is_none() {
-            lock(&self.children).insert(session.into(), None);
+            lock(&self.children).insert(session.into(), ChildRoute::Retired);
         }
         let sessions = change(&self.sessions, session, note);
         self.rpc
@@ -754,8 +787,8 @@ impl Shared {
         let mut children = HashMap::new();
         for (parent, note) in &turns {
             for child in note["state"]["children"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                let owner = children.entry(child.to_owned()).or_insert_with(|| Some(parent.clone()));
-                if owner.as_ref() != Some(parent) { *owner = None; }
+                let owner = children.entry(child.to_owned()).or_insert_with(|| ChildRoute::Parent(parent.clone()));
+                if !matches!(owner, ChildRoute::Parent(id) if id == parent) { *owner = ChildRoute::Ambiguous; }
             }
         }
         let process = Arc::new(Process {
@@ -778,6 +811,7 @@ impl Shared {
             notes: Mutex::new(()),
             routes_dirty: AtomicBool::new(false),
             cancelling: Plain::new(cancelling),
+            answered: Plain::default(),
             sessions: Plain::new(sessions),
             opening: Plain::default(),
             children: Plain::new(children),
@@ -794,7 +828,7 @@ impl Shared {
                     message = incoming.recv() => message,
                     () = stop.notified() => {
                         if let Some(process) = own.upgrade() {
-                            process.rpc.stop().await;
+                            tokio::spawn(async move { process.rpc.stop().await; });
                         }
                         continue;
                     }
@@ -832,16 +866,9 @@ impl Shared {
                 route.process = None;
             }
             // This is a known root, never a previously unseen child of a neighbour.
-            lock(&process.children).insert(native.into(), None);
+            lock(&process.children).insert(native.into(), ChildRoute::Retired);
             process.close_children(native);
             let dropped = self.mail.take(process.id, session);
-            if let Some(note) = process.turn_note(native)
-                && !dropped.iter().any(|e| matches!(e, Event::Answer { id, .. } if id == &note["request"])) {
-                let request = note["request"].clone();
-                // An older record with no ID stays ambiguous for this process.
-                let mut pending = lock(&process.cancelling);
-                if !pending.contains(&request) { pending.push(request); }
-            }
             self.close_unclaimed(process);
             dropped
         };
@@ -861,7 +888,7 @@ impl Shared {
         if self.mail.pending(process.id) { return; }
         let mut children = lock(&process.children);
         for (id, event) in std::mem::take(&mut *lock(&process.unclaimed)).events {
-            children.insert(id, None);
+            children.entry(id).or_insert(ChildRoute::Ambiguous);
             if matches!(event, Event::Request { .. }) { tokio::spawn(Self::decline(event)); }
         }
     }
@@ -898,16 +925,18 @@ impl Shared {
         if known(native) {
             return (self.send(process, &routes, Some(native), event), None);
         }
-        let owner = lock(&process.children).get(native).cloned();
-        if let Some(owner) = owner {
-            return (match owner {
-                Some(parent) => self.send(process, &routes, Some(&parent), event),
-                None => Some(event),
-            }, None);
+        let named = [params, &params["_meta"], &params["update"], &params["update"]["_meta"]].into_iter()
+            .find_map(|data| data["parentSessionId"].as_str().or_else(|| data["parentSessionID"].as_str()));
+        match lock(&process.children).get(native).cloned() {
+            Some(ChildRoute::Parent(parent)) => return (self.send(process, &routes, Some(&parent), event), None),
+            Some(ChildRoute::Retired) => return (Some(event), None),
+            Some(ChildRoute::Ambiguous) if named.is_none() => return (Some(event), None),
+            _ => {}
         }
-        // Opening and claiming staged updates both hold routes. A reader
-        // cannot finish opening between this decision and the enqueue.
-        {
+        let selected = if let Some(parent) = named {
+            known(parent).then(|| parent.to_owned())
+        } else {
+            // Only an unknown address could belong to the session opening.
             let mut opening = lock(&process.opening);
             if opening.opening > 0 {
                 return match event {
@@ -918,20 +947,22 @@ impl Shared {
                     other => (Some(other), None),
                 };
             }
-        }
-        let mut waiting = lock(&process.unclaimed);
-        let parent = [params, &params["_meta"], &params["update"], &params["update"]["_meta"]].into_iter()
-            .find_map(|data| data["parentSessionId"].as_str().or_else(|| data["parentSessionID"].as_str()));
-        let selected = if let Some(parent) = parent {
-            known(parent).then(|| parent.to_owned())
-        } else if !waiting.events.iter().any(|(id, _)| id == native)
-            && matches!(&event, Event::Update { update, .. } if !update.replay && matches!(update.update,
+            drop(opening);
+            // Titles and usage can precede a child's first actual output.
+            if matches!(&event, Event::Update { update, .. } if update.replay || !matches!(update.update,
                 super::wire::Update::UserChunk(_) | super::wire::Update::Chunk { .. } | super::wire::Update::Tool(_))) {
-            let mut parents: std::collections::HashSet<_> = lock(&process.turns).keys().cloned().collect();
+                return (Some(event), None);
+            }
+            let mut parents: HashSet<_> = lock(&process.turns).keys().cloned().collect();
             parents.extend(routes.values().filter(here).filter(|r| r.busy.load(Ordering::Acquire))
                 .filter_map(|r| r.native.clone()));
-            if parents.len() == 1 && lock(&process.cancelling).is_empty() { parents.into_iter().next() } else { None }
-        } else { None };
+            if parents.len() <= 1 && lock(&process.cancelling).is_empty()
+                && !lock(&process.unclaimed).events.iter().any(|(id, _)| id == native) {
+                if parents.is_empty() || !matches!(event, Event::Update { .. }) { return (Some(event), None); }
+                parents.into_iter().next()
+            } else { None }
+        };
+        let mut waiting = lock(&process.unclaimed);
         let Some(parent) = selected else {
             if self.mail.pending(process.id) && waiting.events.len() < STAGED {
                 waiting.bytes = waiting.bytes.saturating_add(params.to_string().len());
@@ -940,10 +971,10 @@ impl Shared {
                     return (None, None);
                 }
             }
-            lock(&process.children).insert(native.into(), None);
+            lock(&process.children).insert(native.into(), ChildRoute::Ambiguous);
             return (Some(event), None);
         };
-        lock(&process.children).insert(native.into(), Some(parent.clone()));
+        lock(&process.children).insert(native.into(), ChildRoute::Parent(parent.clone()));
         for (_, earlier) in waiting.events.extract_if(.., |(id, _)| id == native) {
             if let Some(event) = self.send(process, &routes, Some(&parent), earlier) { tokio::spawn(Self::decline(event)); }
         }
@@ -976,7 +1007,7 @@ impl Shared {
             }
             Incoming::Answer { id, answer, .. } => {
                 let routes = self.routes();
-                if process.cancelled(&Value::from(id)) { return; }
+                if process.answered_cancelled_prompt(&Value::from(id), true) { return; }
                 for route in routes.values()
                     .filter(|route| route.process == Some(process.id))
                 {
@@ -989,7 +1020,7 @@ impl Shared {
             }
             Incoming::Stray { id, answer } => {
                 let routes = self.routes();
-                if !process.cancelled(&id) && native.is_some() {
+                if !process.answered_cancelled_prompt(&id, native.is_some()) && native.is_some() {
                     self.send(process, &routes, native, Event::Answer { process: process.id, id, answer });
                 }
             }
@@ -1156,7 +1187,7 @@ impl Shared {
                 .map(|(native, _)| native.clone());
             let Some(native) = native else { continue };
             self.discard_mail(&process, &native, session).await;
-            process.note_turn(&native, None).await;
+            process.end_turn(&native, None).await;
             process
                 .rpc
                 .notify("session/cancel", Some(json!({"sessionId": native})))
@@ -1283,7 +1314,7 @@ async fn acp_recovery_orders() {
             let saved = process.turn_note("a").unwrap();
             assert!(saved["state"]["children"].as_array().unwrap().contains(&json!("identified")));
         }
-        assert_eq!(lock(&process.children).get("unknown"), Some(&None));
+        assert_eq!(lock(&process.children).get("unknown"), Some(&ChildRoute::Ambiguous));
         for expected in order.iter().filter(|s| **s != Attach) {
             let seen = match tokio::time::timeout(Duration::from_secs(3), a.recv()).await {
                 Ok(Some(Event::Update { update, .. })) if update.session.as_deref()==Some("saved-child") => Child,
@@ -1399,3 +1430,74 @@ async fn dispatch_does_not_wait_for_the_prompt_writer() {
 async fn a_cancelled_parent_can_still_have_an_unseen_child() {
     child_during_prompt(true).await;
 }
+
+#[cfg(all(test, unix))]
+#[derive(Clone, Copy, PartialEq)]
+enum ChildArrival { AfterStop, DuringOpen, AfterTitle }
+
+#[cfg(all(test, unix))]
+async fn late_child(arrival: ChildArrival) {
+    use crate::hold::{Replay, stand_in::Wire};
+    use ChildArrival::*;
+    let scratch = tempfile::tempdir().unwrap();
+    let home = Home::new(scratch.path().join("home")).unwrap();
+    let flavour = super::antigravity::Antigravity::new(home.clone(), "agy".into(), None, "unused".into(), None);
+    let shared = Shared::new(Arc::new(flavour), home, "unused".into(), "agy".into());
+    let (wire, agent) = Wire::start().await;
+    let controller = wire.holders.adopt(&agent.record(), Replay::Idle).await.unwrap();
+    let turns = json!({"a":{"session":"a","request":19,"from":0,"state":{}}});
+    let p = shared.serve(controller, "key".into(), None, None, None, 100, turns.as_object().unwrap().clone(), Map::new());
+    let attach = |native: &str| {
+        let (events, read) = mpsc::unbounded_channel();
+        shared.routes().insert(native.into(), Route {
+            native: Some(native.into()), process: Some(p.id), events, busy: Arc::new(AtomicBool::new(true)),
+        });
+        shared.listen(p.id, native);
+        read
+    };
+    let mut a = attach("a");
+    let mut b = None;
+    let mut params = json!({"sessionId":"child","update":{"sessionUpdate":"agent_message_chunk",
+        "content":{"type":"text","text":"only for A"}}});
+    match arrival {
+        AfterStop => {
+            b = Some(attach("b"));
+            p.retire();
+            p.end_turn("a", None).await;
+            shared.routes()["a"].busy.store(false, Ordering::Release);
+        }
+        DuringOpen => {
+            p.opening();
+            params["parentSessionId"] = json!("a");
+            shared.dispatch(&p, Some("child"), Incoming::Request { id: json!(17), method:"session/request_permission".into(),
+                params: json!({"sessionId":"child","_meta":{"parentSessionId":"a"}}), sequence:1 }).await;
+            assert!(matches!(a.try_recv(), Ok(Event::Request { id, .. }) if id==17));
+        }
+        AfterTitle => {
+            shared.dispatch(&p, Some("child"), Incoming::Notification { method:"session/update".into(),
+                params:json!({"sessionId":"child","update":{"sessionUpdate":"session_info_update","title":"Title"}}), sequence:1 }).await;
+        }
+    }
+    shared.dispatch(&p, Some("child"), Incoming::Notification { method:"session/update".into(), params, sequence:2 }).await;
+    if let Some(mut b) = b {
+        assert!(b.try_recv().is_err(), "A's unacknowledged stop gave its child to B");
+        assert!(lock(&p.cancelling).contains(&json!(19)));
+        shared.dispatch(&p, Some("a"), Incoming::Stray { id:json!(19), answer:Ok(json!({})) }).await;
+        assert!(lock(&p.cancelling).is_empty());
+    } else {
+        assert!(matches!(a.try_recv(), Ok(Event::Update { sequence:2, .. })));
+    }
+    agent.finish().await;
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn a_timed_out_stop_keeps_the_pending_parent() { late_child(ChildArrival::AfterStop).await; }
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn a_named_child_is_not_staged_while_another_session_opens() { late_child(ChildArrival::DuringOpen).await; }
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn a_title_cannot_disown_the_child() { late_child(ChildArrival::AfterTitle).await; }

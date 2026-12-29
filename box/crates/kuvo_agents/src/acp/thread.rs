@@ -2166,7 +2166,7 @@ impl Actor {
                 note["state"]["recordMark"] = json!(record.mark);
                 note["state"]["recordFrom"] = json!(record.from);
             }
-            active.process.note_turn(native, Some(note)).await;
+            active.process.note_turn(native, note).await;
         }
         Ok(())
     }
@@ -2361,7 +2361,7 @@ impl Actor {
             active.sink.event(envelope(event)).await?;
         }
         if !active.process.closed() {
-            active.process.note_turn(&native, None).await;
+            active.process.end_turn(&native, active.request.as_ref()).await;
             active.process.touch();
         }
         self.set_busy();

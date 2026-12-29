@@ -27,7 +27,7 @@ use crate::{
 };
 
 use super::{
-    account::{Account, Heard},
+    account::Account,
     program::{LaunchSettings, Program, fingerprint},
 };
 
@@ -808,6 +808,25 @@ impl Shared {
         for (session, native) in roots {
             self.mail.reserve(server.id, &server, &native, &session);
         }
+        // Sign-in and plan changes must stay in order, but can read files
+        // and ask this very RPC connection for models. Keep draining it.
+        let (accounts, mut changes) = mpsc::unbounded_channel::<(Incoming, Use)>();
+        let account = Arc::downgrade(self);
+        let source = server.clone();
+        tokio::spawn(async move {
+            while let Some((change, _used)) = changes.recv().await {
+                let Some(shared) = account.upgrade() else { return };
+                let Incoming::Notification { method, params, sequence } = change else { continue };
+                if let Some(mark) = shared.account.heard(&shared, &source, &method, &params).await {
+                    for route in shared.routes().values().filter(|r| r.server == Some(source.id)) {
+                        let _ = route.events.send(Event::Notification {
+                            server: source.id, method: method.clone(), params: params.clone(), sequence,
+                            sign_in: Some(mark.clone()),
+                        });
+                    }
+                }
+            }
+        });
         start();
         let shared = Arc::downgrade(self);
         let own = server.clone();
@@ -816,6 +835,10 @@ impl Shared {
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };
+                if matches!(&message, Incoming::Notification { method, .. } if method.starts_with("account/")) {
+                    let _ = accounts.send((message, shared.using()));
+                    continue;
+                }
                 let thread = match &message {
                     Incoming::Stray { id, .. } => requests.remove(id),
                     Incoming::Notification { method, params, .. } | Incoming::Request { method, params, .. } =>
@@ -903,17 +926,9 @@ impl Shared {
                 params,
                 sequence,
             } => {
-                let heard = self.account.heard(self, server, &method, &params).await;
-                if matches!(heard, Heard::Taken) {
-                    return;
-                }
-                // For whoever's at work: each conversation with a turn under way hears it.
-                let sign_in = match heard {
-                    Heard::Everyone(mark) => Some(mark),
-                    _ => None,
-                };
-                let everyone = sign_in.is_some()
-                    || thread.is_none()
+                // owner() has already recorded any spawned thread.
+                if method == "thread/started" { return; }
+                let everyone = thread.is_none()
                         && matches!(
                             method.as_str(),
                             "warning"
@@ -923,7 +938,7 @@ impl Shared {
                                 | "serverRequest/resolved"
                         );
                 let event = || Event::Notification {
-                    server: server.id, method: method.clone(), params: params.clone(), sequence, sign_in: sign_in.clone(),
+                    server: server.id, method: method.clone(), params: params.clone(), sequence, sign_in: None,
                 };
                 if everyone {
                     for route in self.routes().values().filter(|r| r.server == Some(server.id)) {
@@ -942,14 +957,16 @@ impl Shared {
                 // A tool of the app's: it gives Codex none.
                 if method == "item/tool/call" {
                     let answer = json!({"success":false,"contentItems":[{"type":"inputText","text":"Kuvo has no such tool."}]});
-                    return server.rpc.answer(Asked { id, sequence }, Ok(answer)).await;
+                    let rpc = server.rpc.clone();
+                    tokio::spawn(async move { rpc.answer(Asked { id, sequence }, Ok(answer)).await; });
+                    return;
                 }
                 let event = Event::Request { server: server.clone(), id, method, params, sequence };
                 let unsent = match thread {
                     Some(native) => self.deliver(server.id, &native, event),
                     None => Some(event),
                 };
-                if let Some(event) = unsent { Self::decline(event).await; }
+                if let Some(event) = unsent { tokio::spawn(Self::decline(event)); }
             }
             Incoming::Stray { id, answer } => {
                 if let Some(native) = thread {

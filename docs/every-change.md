@@ -6,6 +6,8 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- Stopping one conversation or opening another no longer sends a subagent’s reply to the wrong conversation or hides its permission request.
+- Signing in to Codex no longer holds up other conversations while the list of models loads.
 - After a restart, a subagent can no longer stall a different conversation or send it a reply while its own conversation is being cancelled.
 - You can archive or delete a conversation even if Kuvo can’t recover a message edit after a restart.
 - If Kuvo can’t reopen a conversation after a restart, it tells you after three minutes. You can still archive or delete it.
