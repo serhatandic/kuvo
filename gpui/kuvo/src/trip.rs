@@ -9,6 +9,7 @@ use gpui::{AnyElement, App, ClickEvent, Entity, InteractiveElement as _, IntoEle
 use kuvo_box::BoxClient;
 use kuvo_box::moves::{Beside, Companions, Moving, Stays, Target, TheirFiles};
 use kuvo_box::project_place::Landing;
+use kuvo_protocol::bot_words::take_sessions;
 use kuvo_ui::menu::Tooltip;
 use kuvo_ui::small::{Checkbox, spinner};
 use kuvo_ui::theme::space;
@@ -216,7 +217,7 @@ pub(crate) fn companions(moves: &Entity<MovesView>, choice: &Choice, fixed: bool
         Checkbox::new(id, on).disabled(fixed || !any).on_change(move |on, _, cx| moves.update(cx, |moves, cx| moves.tick(&target, |ticks| change(ticks, on), cx)))
     };
     let under = |id: &'static str| div().debug_selector(move || id.into()).w_full().min_w_0().pl(UNDER_LABEL).flex().flex_col().text_ui(TypeSize::Small).text_color(muted);
-    let sessions = tick("move-sessions", on, |ticks, on| ticks.sessions = on).label(its_sessions(all));
+    let sessions = tick("move-sessions", on, |ticks, on| ticks.sessions = on).label(take_sessions(all.count, all.staying_count));
     let stays = (all.staying_count > 0).then(|| {
         let (shown, rest) = staying(all);
         // (Each why in full where it's cut.)
@@ -236,15 +237,6 @@ pub(crate) fn companions(moves: &Entity<MovesView>, choice: &Choice, fixed: bool
         boxes = boxes.child(div().w_full().min_w_0().flex().flex_col().gap(px(1.)).child(check).children(names));
     }
     Some(boxes.into_any_element())
-}
-
-/// `Also take its session`, `Also take its 3 sessions`, `Also take 2 of its 3 sessions`
-fn its_sessions(all: &Companions) -> String {
-    match (all.can_go(), all.count) {
-        (_, 1) => "Also take its session".into(),
-        (go, count) if go > 0 && go < count => format!("Also take {go} of its {count} sessions"),
-        (_, count) => format!("Also take its {count} sessions"),
-    }
 }
 
 /// `“Invoices” stays. A command is running.`, a line each, and how many more.
@@ -467,7 +459,7 @@ mod tests {
 
     #[test]
     fn a_bots_sessions_are_one_tick_and_those_that_stay_a_line_each() {
-        let label = |count: usize, staying_count: usize| its_sessions(&Companions { count, staying_count, ..Default::default() });
+        let label = take_sessions;
         assert_eq!((label(1, 0), label(3, 0)), ("Also take its session".to_owned(), "Also take its 3 sessions".to_owned()));
         assert_eq!((label(3, 1), label(9, 8)), ("Also take 2 of its 3 sessions".to_owned(), "Also take 1 of its 9 sessions".to_owned()), "it counts what goes");
         assert_eq!((label(1, 1), label(3, 3)), ("Also take its session".to_owned(), "Also take its 3 sessions".to_owned()), "none can: the box can't be ticked");
