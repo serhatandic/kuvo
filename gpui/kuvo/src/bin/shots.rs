@@ -1284,6 +1284,7 @@ const SCREENS: &[Screen] = &[
     // Docs deleted from its page: the bot below it picked (#5335).
     Screen { slug: "bot-deleted-next-picked", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_deleted) },
     Screen { slug: "bot-page", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
+    Screen { slug: "bot-page-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-row", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bot-move-menu", width: 1280., height: 1180., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_menu) },
     // (#989) Mira busy: every computer's reason the same, said once over them.
@@ -7361,6 +7362,7 @@ fn main() -> anyhow::Result<()> {
             },
             _ if screen.slug.starts_with("chief-") => chief_setup(&stand_in, screen.slug),
             _ if screen.slug.starts_with("bot-on-devbox-") => bot_on_devbox_setup(&stand_in, on_devbox(screen.slug).1),
+            "bot-page-none" => bot_job_setup(&stand_in, "none"),
             _ if screen.slug.starts_with("bot-job") => bot_job_setup(&stand_in, job_state(screen.slug)),
             _ if screen.slug.starts_with("bot-work") || screen.slug.starts_with("bot-settings") => bot_work_setup(&stand_in, screen.slug),
             _ if screen.slug.starts_with("bot-memory") => bot_memory_setup(&stand_in, memory_state(screen.slug)),

@@ -430,6 +430,8 @@ pub struct NewBot {
     pub template: Option<String>,
     /// That template as it was picked ([`Template::digest`]).
     pub digest: Option<String>,
+    /// The short provisional name when a chat message follows the creation request.
+    pub first_words: Option<String>,
     /// What it should help with, as typed: its line (none: the box takes it from the details) and
     /// its details. It wins over the template's.
     pub job: Option<(Option<String>, String)>,
@@ -495,7 +497,10 @@ impl NewBot {
             body.insert("name".into(), json!(self.name));
         } else if !names_itself {
             let words = self.job.as_ref().map_or("", |(_, details)| details);
-            body.insert("name".into(), json!(kuvo_protocol::new_bot::name_from(words)));
+            body.insert("name".into(), json!(self.first_words.clone().unwrap_or_else(|| kuvo_protocol::new_bot::name_from(words))));
+        }
+        if let Some(words) = &self.first_words {
+            body.insert("firstWords".into(), json!(if self.name.is_empty() { words.as_str() } else { "" }));
         }
         body.insert("request".into(), json!(self.request));
         if let Some(look) = &self.look {

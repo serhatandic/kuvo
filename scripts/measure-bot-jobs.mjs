@@ -30,7 +30,7 @@ const COMPUTER = [
 ];
 
 if (process.argv[2] === "--tools") serveTools(process.argv[3], process.argv[4]);
-else await measure();
+else if (path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await measure();
 
 /** The stand-in for Kuvo's tools: it writes down what's called, and says it's done. */
 function serveTools(offer, log) {
@@ -55,7 +55,7 @@ function serveTools(offer, log) {
 }
 
 /** Kuvo's words in `ref` (none: as they are here), as a bot is told them. */
-function wordsOf(ref) {
+export function wordsOf(ref) {
   const file = name => ref ? execFileSync("git", ["show", `${ref}:${name}`], { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 }) : fs.readFileSync(path.join(root, name), "utf8");
   const kit = JSON.parse(file("box/resources/shared/bot-words.json"));
   const config = JSON.parse(file("box/resources/browser/config.json"));
@@ -81,6 +81,7 @@ function wordsOf(ref) {
     return words;
   };
   return {
+    told, kit,
     offer: { instructions: config.instructions, tools: [...tools, ...COMPUTER] },
     bots: {
       chief: told("Chief", { line, details: role }),

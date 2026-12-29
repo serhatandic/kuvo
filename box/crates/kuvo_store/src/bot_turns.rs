@@ -118,6 +118,16 @@ pub fn yours(row: &Value) -> bool {
     !waits(row) && persons_word(row) && !groups_answer(row)
 }
 
+/// A message the person sent to this bot, including a delivered steer. A job
+/// Kuvo opened for them and the answers to cards can also bear their mark.
+pub fn job_message(row: &Value) -> bool {
+    let marks = &row["metadata"]["kuvo"];
+    yours(row) && marks["steerPending"] != true && marks["withNext"] != true
+        && marks["jobStart"] != true && marks["goesOn"] != true
+        && ["notice", "proposal", "questionAnswer", "answer", "note"].iter().all(|key| marks[*key].is_null())
+        && (marks["wake"].is_null() || marks["routineOriginalBytes"].is_u64())
+}
+
 /// A message that waits its turn hasn't begun or joined anything yet.
 pub fn waits(row: &Value) -> bool {
     row["delivery"] == "queue"

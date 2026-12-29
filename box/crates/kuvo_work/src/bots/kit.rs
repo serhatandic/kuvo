@@ -512,7 +512,7 @@ mod tests {
         assert!(told.contains("in the user's time zone, Asia/Tokyo"));
         assert!(told.contains("You have a web browser: one on this machine"));
         assert!(!told.contains('⟦'), "{told}");
-        assert!(told.contains("You don't have a job yet"));
+        assert!(told.contains("You can help the user without a standing job"));
     }
 
     /// As the header of each message to it says (`LetterText::from_agent`).
@@ -589,7 +589,7 @@ mod tests {
         assert!(told.contains("Your personality: Straight Shooter."));
         assert!(told.contains(": Watches the build"));
         assert!(told.contains("Your job:\nWatches the build"));
-        assert!(!told.contains("You don't have a job yet"));
+        assert!(!told.contains("You can help the user without a standing job"));
         assert!(!told.contains('⟦'), "{told}");
     }
 

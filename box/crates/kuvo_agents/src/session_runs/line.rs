@@ -1656,6 +1656,7 @@ impl Service {
             // An automatic result is never a person's answer to an open question.
             prompt.synthetic |= input.is_background_result();
             service.say_of_the_person(&input, &mut prompt);
+            service.say_of_job(&session, &input, &mut prompt).await;
             let mut receipt = None;
             let mut handed = !handing.cancelled.load(Ordering::SeqCst);
             if handed {
@@ -4079,6 +4080,7 @@ impl Service {
         if !child {
             if kuvo_store::bot_note::is_bot(&Value::Object(fields.clone())) {
                 self.say_who_reads(&input, &mut prompt);
+                self.say_of_job(session, &input, &mut prompt).await;
             }
             self.say_of_the_person(&input, &mut prompt);
         }

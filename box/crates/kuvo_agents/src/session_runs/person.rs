@@ -42,6 +42,16 @@ fn readers(input: &Input) -> Option<&'static str> {
 }
 
 impl Service {
+    /// Change only the agent's prompt. The chat and user_request both use the
+    /// original input, including on agents with fixed standing instructions.
+    pub(super) async fn say_of_job(&self, session: &str, input: &Input, prompt: &mut Prompt) {
+        if input.card_answer.is_none() && bot_turns::job_message(&input.row())
+            && let Some(words) = self.store.job_note(&self.settings.home, session).await
+        {
+            prompt.text.push_str(&format!("\n\n<system-reminder>\n{words}\n</system-reminder>"));
+        }
+    }
+
     /// Tells a bot who reads what it says in the turn `input` begins.
     pub(super) fn say_who_reads(&self, input: &Input, prompt: &mut Prompt) {
         if let Some(line) = readers(input) {

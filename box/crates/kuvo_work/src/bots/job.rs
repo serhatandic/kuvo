@@ -67,6 +67,13 @@ pub(super) fn as_kept(id: &str, job: &Job) -> Job {
 /// The job and its old-client summary belong to the same description commit.
 pub(super) fn set_job(description: &mut Map<String, Value>, job: &Job) {
     let job = as_kept(description.get("id").and_then(Value::as_str).unwrap_or_default(), job);
+    // Filling an empty job or clearing a given one ends its introduction.
+    // A later change back mustn't start it again.
+    if let Some(given) = description.get("startingJob").and_then(Value::as_bool)
+        && given == (job.line.is_empty() && job.details.is_empty())
+    {
+        description.remove("startingJob");
+    }
     description.insert("job".into(), json!(job.line));
     description.insert("offlineJob".into(), json!({"line": job.line, "details": job.details}));
 }
