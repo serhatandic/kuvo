@@ -101,7 +101,7 @@ pub fn working_line_height() -> Pixels {
 /// The soft light that passes over the words while their agent is at work.
 mod light {
     /// It passes once in this long, and takes this long over them (s).
-    const EVERY: f32 = 2.;
+    pub const EVERY: f32 = 4.;
     const TAKES: f32 = 1.3;
     /// How wide it is, and where in that it begins, is brightest and ends (points).
     const WIDE: f32 = 150.;
@@ -709,13 +709,13 @@ mod tests {
     fn the_light_passes_over_the_words_and_then_waits() {
         for wide in [40., 120., 400.] {
             let bright = |t: f32| (0..=wide as usize).map(|x| light::at(t, x as f32, wide)).fold(0., f32::max);
-            for tick in 0..200 {
+            for tick in 0..(light::EVERY * 100.) as usize {
                 let t = tick as f32 / 100.;
                 let away = light::away(t, wide);
-                assert!((0. ..2.).contains(&away));
+                assert!((0. ..light::EVERY).contains(&away));
                 assert!(away == 0. || bright(t) < 0.05, "{wide}: on the words at {t}, and said to be {away} away");
                 let then = if away == 0. { t.max(0.05) - 0.05 } else { t + away };
-                assert!(bright(then % 2.) + bright((then + 0.05) % 2.) > 0., "{wide}: comes {away} after {t}");
+                assert!(bright(then % light::EVERY) + bright((then + 0.05) % light::EVERY) > 0., "{wide}: comes {away} after {t}");
             }
             assert!(bright(0.65) > 0.95 && bright(1.5) == 0.);
         }
@@ -793,7 +793,7 @@ mod tests {
             line.pass(1.);
             let (chat, own) = line.pass(20.);
             assert_eq!(chat, 0);
-            assert!((60..=310).contains(&own), "no more than 15 pictures a second: {own}");
+            assert!((40..=310).contains(&own), "no more than 15 pictures a second: {own}");
         }
     }
 
