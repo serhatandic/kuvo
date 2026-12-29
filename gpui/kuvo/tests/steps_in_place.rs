@@ -258,7 +258,8 @@ fn while_the_agent_works_new_steps_join_next_to_a_line_that_stays(cx: &mut TestA
         if up < 0. {
             // (A little up from the end, the line still clear of the composer.)
             let end = at(cx, "steps-now").top();
-            scroll(&view, -40., cx);
+            // (No further: wholly behind the composer it isn't drawn.)
+            scroll(&view, -20., cx);
             let by = at(cx, "steps-now").top() - end;
             scroll(&view, f32::from(by) + up, cx);
             assert!(!following(&view, cx));
