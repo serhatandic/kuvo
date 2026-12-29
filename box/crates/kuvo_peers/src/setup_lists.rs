@@ -364,6 +364,7 @@ enum Change {
     Bell(notices::Action, oneshot::Sender<io::Result<()>>),
     Archives(Arc<Archives>),
     RentalPlans(Arc<RentalPlans>),
+    PlanHint(Option<String>),
     Dispatch(kuvo_server::Dispatcher),
     WorkCalls,
     TransferWorker,
@@ -690,6 +691,10 @@ impl ResidentPeers {
         let _ = self.changes.send(Change::Archives(Arc::new(copy))).await;
     }
 
+    pub async fn plan_hint(&self, digest: Option<String>) {
+        let _ = self.changes.send(Change::PlanHint(digest)).await;
+    }
+
     /// The rented computers' plans as this box's account last said them (`RentalPlans`).
     pub async fn rental_plans(&self, plans: RentalPlans) {
         let _ = self.changes.send(Change::RentalPlans(Arc::new(plans))).await;
@@ -875,6 +880,8 @@ impl Resident {
             notice_copies,
             local_archives: None,
             rental_plans: None,
+            plan_hint: None,
+            plan_hints: BTreeMap::new(),
             archive_copies,
             activities,
             announced: Arc::new(announced),
@@ -1060,6 +1067,14 @@ impl Resident {
                     Some(Change::Archives(archives)) => {
                         if self.view.local_archives.as_deref() != Some(&archives) {
                             self.view.local_archives = Some(archives);
+                            if let Some(publisher) = &mut publisher {
+                                publisher.request(self.view.clone(), clock(), Refresh::None);
+                            }
+                        }
+                    },
+                    Some(Change::PlanHint(hint)) => {
+                        if self.view.plan_hint != hint {
+                            self.view.plan_hint = hint;
                             if let Some(publisher) = &mut publisher {
                                 publisher.request(self.view.clone(), clock(), Refresh::None);
                             }
@@ -1320,6 +1335,7 @@ impl Resident {
                 let roster = self.view.roster.clone();
                 let member = |key: &ComputerKey| roster.member(key).is_some();
                 self.view.lists.retain(|key, _| member(key));
+                self.view.plan_hints.retain(|key, _| member(key));
                 self.view.models.retain(|key, _| member(key));
                 self.view.earlier_accounts.retain(|key, _| member(key));
                 self.view.notice_copies.retain(|key, _| member(key));
@@ -1383,6 +1399,7 @@ impl Resident {
             } => {
                 if let Some(peer) = self.view.roster.at_address(address) {
                     let key = encode(&peer.key);
+                    self.view.plan_hints.remove(&peer.key);
                     self.copies_asked.retain(|(asked, _), _| *asked != peer.key);
                     change_reach(&mut self.view.reach, |reach| reach.unreachable(&self.run, &key, now))?;
                 }
@@ -1395,6 +1412,15 @@ impl Resident {
                 let Some(peer) = self.view.roster.member(&key) else {
                     return Ok(Received::default());
                 };
+                // Only an equality hint. A changed one costs a read from the holder,
+                // and cannot grant authority or replace a row on its own.
+                if let Some(hint) = payload.get("planHint").and_then(Value::as_str) {
+                    if hint.is_empty() {
+                        self.view.plan_hints.remove(&key);
+                    } else if hint.len() <= 16 {
+                        self.view.plan_hints.insert(key, hint.to_owned());
+                    }
+                }
                 // Temporary queue reads deliberately leave durable reach alone.
                 if payload
                     .get("workQueue")
@@ -2691,6 +2717,18 @@ mod announced_tests {
         assert_eq!(reply.1.0["ask"], "copies");
         restarted.receive(mail(json!({"noticeMarks":{"at":12,"marks":{"ntc_one":{"state":"seen"}}}})), now).unwrap();
         assert!(restarted.receive(mail(check), now).unwrap().reply.is_none());
+    }
+
+    #[test]
+    fn a_plan_hint_survives_the_senders_clock_going_backwards() {
+        let run = tempfile::tempdir().unwrap();
+        let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
+        for (at, hint) in [(100_000, "account-one"), (1, "account-two"), (0, "-")] {
+            resident.receive(relay::Event::Mail {
+                from: [8; 16], key: [7; 32], envelope: envelope(json!({"at":at,"planHint":hint})),
+            }, 100_000).unwrap();
+            assert_eq!(resident.view.plan_hints[&[7; 32]], hint);
+        }
     }
 
     #[test]

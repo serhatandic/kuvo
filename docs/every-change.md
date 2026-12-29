@@ -9,6 +9,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
 
+- Your computers check for changes to sandbox plans without asking each other for the whole list every few seconds.
+- Paid sandboxes stay listed through a temporary outage after restarting. Opening Plans checks current prices and which upgrades are available.
+- Signing in on another computer keeps your sandboxes listed even if the old computer replies late. An interrupted plan check retries on the next request.
 - After an update, Kuvo keeps track of prompts and Claude Code task results sent to an older running agent, and keeps a subagent’s reply when its conversation takes longer to reopen.
 
 - Development builds stay disconnected from Kuvo’s public services unless you name the services to use.
