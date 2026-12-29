@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a session’s turn fails, a long reason wraps inside the chat instead of running past both edges, and you can select and copy it.
 - New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
 
 - Your computers check for changes to sandbox plans without asking each other for the whole list every few seconds.

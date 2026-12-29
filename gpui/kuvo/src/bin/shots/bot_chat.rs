@@ -18,8 +18,11 @@ use super::NOW;
 const LONG: &str = "Yes, and there are two ways to do it. I'd take the first.\n\nToday every computer asks GitHub by itself, without the sign-in it may already have. GitHub allows 60 such requests an hour, so a computer with many skills runs out.\n\n### Use the sign-in that's already there\n\nMost computers have one for `git`. With it the limit is 5,000 an hour, and nobody has to do anything. Nothing is copied: each computer uses its own.\n\n### Ask once, share the answer\n\nThe main computer asks and tells the others. That's fewer requests, but a computer that's offline when the answer comes has an old list, and we'd have to say so on screen.\n\nI'd build the first now. The second only helps people with more than ten computers, and we have two of those.";
 const CODE: &str = "The page is refused because `lastReply` isn't in its list of allowed fields. This is the whole fix:\n\n```rust\nconst PAGE_FIELDS: &[&str] = &[\n    \"id\", \"name\", \"sessions\", \"commands\", \"queue\",\n    \"lastReply\", // beta.102 and newer send it with every bot page they answer\n];\n```\n\n| Computer | Version | Page loads | After the fix |\n| --- | --- | --- | --- |\n| Studio | beta.102 | No | Yes |\n| devbox | beta.102 | No | Yes |\n| Office PC | beta.101 | Yes | Yes |";
 
+/// Why an agent refused, longer than any line, with a link no line can hold.
+const REFUSED: &str = "This request was refused because it may break the provider's usage policy. If you think that's a mistake, change what you asked and try again, start a new session, or read how requests are checked before they reach the model: https://example.com/help/requests/how-requests-are-checked-before-they-reach-the-model/and-what-you-can-do-when-one-of-yours-was-refused-by-mistake?reference=a1b2c3d4e5f60718293a4b5c6d7e8f90";
+
 /// Each state, and how wide its window is.
-const STATES: [(&str, f32); 47] = [
+const STATES: [(&str, f32); 55] = [
     ("job", 1080.), ("job-panel", 1440.), ("job-undone", 1440.), ("job-since", 1440.), ("job-several", 1080.), ("job-narrow", 440.),
     ("empty", 1080.), ("working", 1080.), ("working-said", 1080.), ("working-quiet", 1080.), ("own-turn", 1080.), ("own-turn-narrow", 720.), ("own-turn-asked", 1080.), ("own-turn-card", 1080.),
     ("own-turn-wide", 1280.), ("own-turn-wide-asked", 1280.), ("own-turn-wake", 1080.), ("own-turn-long", 1080.), ("own-turn-long-narrow", 440.), ("own-turn-only", 1080.), ("own-turn-group", 1080.), ("own-turn-empty", 1080.), ("short", 1080.), ("pointed", 1080.), ("keyboard", 1080.), ("long", 1080.), ("code", 1080.),
@@ -27,6 +30,8 @@ const STATES: [(&str, f32); 47] = [
     ("turns", 1080.), ("error", 1080.), ("failed", 1080.), ("failed-step", 1080.), ("stopped", 1080.), ("card", 1080.), ("answered", 1080.),
     ("group-working", 1080.), ("groups", 1080.), ("groups-narrow", 440.), ("group-result", 1080.),
     ("narrow", 440.), ("code-narrow", 440.), ("session", 1080.),
+    ("refused", 1080.), ("refused-narrow", 440.), ("refused-session", 1080.), ("refused-session-narrow", 440.),
+    ("ended-long", 1080.), ("ended-long-session", 1080.), ("ended-long-session-narrow", 440.), ("failed-session", 1080.),
 ];
 
 /// A bot's job, and what one request changed of it.
@@ -257,7 +262,15 @@ fn finished(state: &str) -> Vec<Value> {
                 "metadata": { "kuvo": { "stopped": { "title": "Stopped", "line": "The model is overloaded. Try again in a few minutes." } } } }),
             json!({ "type": "idle", "id": "bc_i", "time": { "created": at(10.) }, "outcome": "failed", "line": "The turn didn’t finish", "tone": "danger" }),
         ],
-        "failed" => {
+        _ if state.starts_with("refused") || state.starts_with("ended-long") => {
+            let (outcome, tone) = if state.starts_with("refused") { ("failed", "danger") } else { ("interrupted", "quiet") };
+            vec![
+                you("bc_u", 12., "look for open ports on the test server"),
+                bot("bc_a", 11., vec![read("t1", "notes/server.md"), words("I'll start with what the notes say about it."), ran("t2", "ls scripts"), read("t3", "scripts/check.sh")]),
+                json!({ "type": "idle", "id": "bc_i", "time": { "created": at(10.) }, "outcome": outcome, "line": REFUSED, "tone": tone }),
+            ]
+        }
+        "failed" | "failed-session" => {
             let mut all: Vec<Value> = morning().into_iter().take(3).collect();
             all.extend([
                 json!({ "type": "assistant", "id": "bc_b", "time": { "created": at(11.), "completed": at(10.5) }, "agent": "build", "finish": "error", "error": { "type": "provider", "message": "The model is overloaded. Try again in a few minutes." }, "content": [],
@@ -375,7 +388,8 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 let job = match state { "job-undone" => job_now(true), "job-since" => job_now(false).replace("Every evening, say", "Every Friday, say"), _ => job_now(false) };
                 stand_in.write_job("ses_mira", "bot_mira", &job);
             }
-            let session = if state == "session" { "ses_dark" } else { "ses_mira" };
+            let in_session = state.contains("session");
+            let session = if in_session { "ses_dark" } else { "ses_mira" };
             let client = BoxClient::new(stand_in.clone());
             let window: AnyWindowHandle = cx.open_window(size(px(width), px(640.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?.into();
             cx.update_window(window, |root, window, cx| {
@@ -383,7 +397,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 workspace.update(cx, |workspace, cx| {
                     workspace.set_now(NOW, cx);
                     workspace.read_at_once(cx);
-                    if state == "session" {
+                    if in_session {
                         workspace.open_read_at_once(session, window, cx);
                     } else {
                         workspace.show_area(Area::Bots, window, cx);
