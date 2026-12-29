@@ -67,6 +67,7 @@ build-desktop-app.sh)
     rm -rf "$frame/XPCServices" "$frame/Versions/B/XPCServices" ;;
 build-desktop-pc.sh)
     commit=$2 out=$4 release=$6
+    [[ $8 == --generated && $9 == "$(dirname "$out")/generated" ]]
     target=$(basename "$release")
     version=$(basename "$release"/box-*.tar.gz)
     version=${version#box-}

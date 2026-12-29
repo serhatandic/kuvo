@@ -363,7 +363,7 @@ build_pc() {
     [[ -n "${KUVO_WIN_HOST:-}" ]] || die "KUVO_WIN_HOST: the PC the Windows and Linux apps are built on."
     mkdir -p "$R/pc"
     # (A build that starts cold on the PC takes longer than its lane's usual hour.)
-    KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/build-desktop-pc.sh --commit "$COMMIT" --out "$R/pc" --box-release "$R/carried/$(pack_target "$target")" "$target"
+    KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/build-desktop-pc.sh --commit "$COMMIT" --out "$R/pc" --box-release "$R/carried/$(pack_target "$target")" "$target" --generated "$R/generated"
     local pack
     pack="$R/pc/app-$VERSION-$(pack_target "$target").tar.gz"
     [[ -s "$pack" && "$(cat "$pack.built-from")" == "$COMMIT" ]] || die "$target: no app pack from $COMMIT."
