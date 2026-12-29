@@ -546,6 +546,36 @@ mod tests {
         eprintln!("Status including offline history: {} -> {} bytes", old[0].to_string().len(), wire.len());
     }
     #[test]
+    fn keeping_a_persons_decision_costs_one_field_when_history_moves_on() {
+        let mut was = vec![item("a", 3000)];
+        was.extend((0..3000).map(|n| {
+            let mut other = item("b", 1);
+            other["id"] = format!("wqi_{n:020}").into();
+            other
+        }));
+        let mut now = was.clone();
+        now[0]["updated"]["at"] = 5.into();
+        now[0]["priority"] = "high".into();
+        let size = |now: &[Value]| {
+            let diff = change(&was, now, &BTreeMap::new());
+            [true, false].map(|compact| for_peer(vec![json!(diff)], compact)[0].to_string().len())
+        };
+        super::super::reconcile::record(&was[0], &mut now[0], "12345678901", 1_800_000_000_000);
+        let before = size(&now);
+        now[0]["assigneeByUser"] = 1_800_000_000_000i64.into();
+        super::super::reconcile::record(&was[0], &mut now[0], "12345678901", 1_800_000_000_000);
+        let after = size(&now);
+        eprintln!("Remembering the author: {before:?} -> {after:?} bytes");
+        assert_eq!(after[0] - before[0], 31);
+        assert_eq!(after[1] - before[1], 106);
+        now[0]["assigneeByUser"] = (-1_800_000_000_000i64).into();
+        super::super::reconcile::record(&was[0], &mut now[0], "12345678901", 1_800_000_000_000);
+        let agent = size(&now);
+        assert_eq!(agent[0] - before[0], 32);
+        assert_eq!(agent[1] - before[1], 107);
+    }
+
+    #[test]
     fn a_change_takes_what_it_changes_whatever_the_item_and_the_queue_have() {
         let size = |history, others: usize| {
             let mut was = vec![item("a", history)];

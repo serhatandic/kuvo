@@ -658,6 +658,16 @@ impl Resident {
             Ok(json!({ "grants": local.grants()? }))
         });
         let resident = self.clone();
+        routes.register::<post_kuvo_vault_rebuild::Spec, _, _>(Access::LocalApp, move |call| {
+            let resident = resident.clone();
+            async move {
+                let confirm = call.body.confirm;
+                let fleet = resident.fleet.get().ok_or_else(|| refusal(Error::refused(409, "There’s no setup list to rebuild from.")))?;
+                let unavailable = fleet.rebuild(&resident, confirm).await.map_err(refusal)?;
+                typed::<post_kuvo_vault_rebuild::Spec, 200>(json!({"rebuilt":confirm,"unavailable":unavailable}))
+            }
+        });
+        let resident = self.clone();
         routes.register::<post_kuvo_vault_pause::Spec, _, _>(Access::Any, move |call| {
             let resident = resident.clone();
             async move {

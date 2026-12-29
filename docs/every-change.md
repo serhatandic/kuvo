@@ -22,6 +22,15 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - When a session comes home, it brings untracked files Git lists even in folders like build and dist. Deleting the session away from home warns about new files Git ignores outside generated folders.
 - On Windows, Kuvo no longer counts the previous version closing during an update as a failure of the new version.
+- Long conversations with many subagents save only the child sessions that changed.
+- A removed computer can join again with a code while keeping unsent bot edits stopped for you to check. Kuvo sets aside any it can’t verify.
+- When a bot’s new permission prevents replacing a key, the typed key stays separate on that computer and you can edit or remove the original.
+- Before you confirm a Vault rebuild, Kuvo counts the items it can’t reopen here. It sets the damaged file aside and recovers matching passwords even on a single computer.
+- If your only computer loses its Work Queue, Kuvo can start an empty one after you confirm.
+- A paused group chat remembers that you took a task back, even after 50 more edits.
+- After a failed update, Kuvo brings over the settings you changed in 0.7.2, including any new rules that deny access. An unreadable settings file no longer blocks the update.
+- A computer that missed you turning usage sharing off and back on discards what it recorded while away.
+- A Vault permission that was waiting for an answer no longer gives an agent access to a replacement item. Changes that only reduce access still apply after an edit.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.
 - When a bot works by itself, a small line at the end of its chat says why and what it’s doing, like “Working for Neon · Reading the build”. Its row in the sidebar says why too, until its last message is back.
 - Settings you change while the main computer is offline no longer need another change to reach it when it comes back.

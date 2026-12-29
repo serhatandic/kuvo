@@ -356,6 +356,7 @@ async fn join_at(
         && link.key.as_deref().is_some_and(|stored| kuvo_wire::keys::decode_exact::<32>(stored) != Some(key)) {
         return Err(Error::Invalid("rental already has another computer identity"));
     }
+    let mut replacing = None;
     let id = hash(&code.token);
     let mut claim = local_claim(&link)?;
     let already_joined = link.setup.as_ref().is_some_and(|setup| {
@@ -416,6 +417,7 @@ async fn join_at(
             if reuse {
                 link.extra.insert("codeIdentity".into(), json!(id));
             } else {
+                replacing = Some(Identity::read(&link).ok());
                 fresh_keys(&mut link, match joining_key {
                     Some(JoiningKey::Rental(key) | JoiningKey::Approved(key)) => Some(key),
                     None => None,
@@ -452,7 +454,13 @@ async fn join_at(
     let identity = Identity::read(&link)?;
     if !already_joined && cancellation.is_none() {
         remember_link_key(&mut link, &identity, KIND);
+        let held = replacing.map(|old| crate::held_edits::prepare(&files.path("run/bots-held"),
+            old.as_ref().map(|identity| &identity.secret), &identity.secret))
+            .transpose().map_err(|_| desktop::unmovable())?.unwrap_or_default();
         saved_link.write(&link)?;
+        if let Err(error) = crate::held_edits::finish(held) {
+            eprintln!("Kept both seals for held bot edits: {error}");
+        }
     }
     let name = link.name.clone().unwrap_or(name);
     let (mut relay, mut given) = applicant(&link, &identity, KIND, &code, name)?;

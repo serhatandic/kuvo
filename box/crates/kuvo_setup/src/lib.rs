@@ -19,6 +19,7 @@ mod cleanup;
 mod discovery;
 mod document;
 mod edits;
+pub mod held_edits;
 pub mod installer;
 mod preferences;
 mod routes;

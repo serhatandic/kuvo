@@ -762,6 +762,8 @@ test("a main whose list went missing says so while nobody is online, and gets it
       assert.equal(answer.status, 500, answer.text);
       assert.match(answer.json.message, /The saved Work Queue database .*is missing/);
     }
+    const reset = await ask.Studio("POST", "kuvo/work-queue/start-empty", { confirm: true }, app);
+    assert.equal(reset.status, 409, "An offline computer still has a copy.");
     assert.ok(!savedState(main, "main"), "It took over with an empty list.\n" + logs());
     if (!n) await runs.Studio.stop();
   }
