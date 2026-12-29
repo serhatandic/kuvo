@@ -828,6 +828,10 @@ Settings › Kuvo Account draws a subscription's `paid` (the licence's) or its s
 cost and renewal, or what's wrong), `warning`, `billingLabel` where paying it needs doing (the billing
 action), and `cancel` (`label`, `title`, `message`). A cost or day the box doesn't know isn't said.
 A rented computer is on standby only while its plan runs; one whose plan ended is never woken.
+On a Computers row, `sandbox.planOnly: true` means show only the plan card, even when another
+tab was selected. Hide the tabs and the switch for allowing other computers to start work here.
+The row has no computer actions. While `sandbox.savingFiles` is true, show `banner.title` and
+`banner.exportNote`. The deadline and file name are empty until the export window opens.
 `GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams
 one tar with its exact `Content-Length`. The app can send the space available at the
 destination in bytes as `x-kuvo-export-space`. For layered snapshots the buying computer

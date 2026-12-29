@@ -236,7 +236,22 @@ pub(super) fn say(rental: &mut Rental, others: Others, said: &Said) {
     rental.export = None;
     say_plan(rental, &name, others, said);
     let status = status(rental);
+    rental.plan_only = (rental.state == State::Ended).then_some(true);
     if rental.state == State::Ended {
+        if rental.saving_files == Some(true) {
+            rental.line = Some(Line { words: "Ended · Saving files…".into(), short: Some("Saving files…".into()), tone: Tone::Quiet });
+            rental.banner = Some(Banner {
+                title: format!("Plan ended for {name}"),
+                export_note: Some("Kuvo is saving your files for export.".into()),
+                deletes_at: String::new(),
+                file_name: String::new(),
+                export_label: None,
+                resubscribe_label: None,
+                billing_label: None,
+                heading: None,
+            });
+            return;
+        }
         let Some(until) = rental.export_until.as_ref().and_then(|until| match until {
             kuvo_protocol::json::Nullable::Value(until) => until.parse::<jiff::Timestamp>().ok(),
             kuvo_protocol::json::Nullable::Null(_) => None,

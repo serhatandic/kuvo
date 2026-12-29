@@ -1416,7 +1416,7 @@ impl Account {
                 let named = account.update_enrolled(&scoped, |enrolled| {
                     let unnamed: Vec<_> = rows.iter().filter(|rental| rental.state != RentalState::Ended && !enrolled.names.contains_key(&rental.id)).map(|rental| rental.id.clone()).collect();
                     let kept = enrolled.names.len();
-                    enrolled.names.retain(|id, _| rows.iter().any(|rental| rental.id == *id && (rental.state != RentalState::Ended
+                    enrolled.names.retain(|id, _| rows.iter().any(|rental| rental.id == *id && (rental.state != RentalState::Ended || rental.saving_files == Some(true)
                         || matches!(&rental.export_until, Some(kuvo_protocol::json::Nullable::Value(until)) if until.parse::<jiff::Timestamp>().is_ok_and(|until| until > now)))));
                     let news = !unnamed.is_empty() || enrolled.names.len() != kept;
                     let view = account.peers.view();

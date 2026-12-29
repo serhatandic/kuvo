@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- An ended sandbox keeps its name and plan card while Kuvo saves its files.
+- Subscription emails say how to get your files back after a sandbox plan ends.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - The owner can test sandbox purchases even when the provider balance covers less than a week of use.
 - If Kuvo restarts while combining files after a session comes home, Try Again starts a fresh attempt.
