@@ -1,7 +1,7 @@
 // What one sender, or many, may hold of the relay: connections, memory and slow requests. Every relay here is a local one on loopback.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { connect, type AddressInfo } from 'node:net';
+import { connect, type AddressInfo, type Socket } from 'node:net';
 import { test } from 'node:test';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
@@ -32,25 +32,30 @@ async function until(what: string, ok: () => boolean, ms = 5000) {
 test('a device that takes in nothing of what waits for it is dropped, though the relay holds back its reading', { timeout: 15_000 }, async t => {
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 0 });
   const { relay, url } = await smallRelay({ pingIntervalMs: 100, pingClock: Date.now, holdBytes: 16 * 1024, messagesPerSecond: 1000 });
+  const accepted = new Promise<Socket>(resolve => relay.server.once('connection', resolve));
+  const client = new Client(url);
   try {
     const secret = randomBytes(32);
-    const client = new Client(url);
     const closed = closeCode(client);
     await hello(client, secret);
-    // It stops reading and sends itself more than the network between holds: the relay keeps
-    // what it can't pass on, and stops reading the device until that goes. When the network is full
-    // shows nowhere: until then something may wait for a moment at a check, and be gone by the next.
+    const socket = await accepted;
+    // Fill the return path without piling up writes on the client. Only advance
+    // the ping clock while the relay has bytes waiting and has paused reading.
     client.pause();
     const chunk = bytes([2], addressOf(secret), randomBytes(60_000));
-    for (let i = 0; i < 200; i++) client.send(chunk);
-    for (let check = 0; check < 60 && relay.connections() > 0; check++) {
-      await pause(100);
-      t.mock.timers.tick(100);
-    }
+    await until('the relay lets it go', () => {
+      if (relay.connections() === 0) return true;
+      if (!socket.isPaused()) client.send(chunk);
+      else if (socket.writableLength > 0) t.mock.timers.tick(100);
+      return false;
+    });
     assert.equal(relay.refusals().slow, 1, 'dropped for what waits for it');
-    assert.equal(await Promise.race([closed, pause(5000).then(() => 'still connected')]), 1006);
-    await until('the relay lets it go', () => relay.connections() === 0);
+    assert.equal(relay.takeCapacity().connections, 0);
+    // A paused client can have unread data ahead of the disconnect.
+    client.resume();
+    assert.equal(await closed, 1006);
   } finally {
+    client.terminate();
     await relay.close();
   }
 });
