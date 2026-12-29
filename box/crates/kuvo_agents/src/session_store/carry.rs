@@ -26,6 +26,14 @@ use std::{
 };
 use tokio::sync::Mutex;
 
+/// The same inventory that selects a family decides which lines can
+/// advance on their own. A subagent answers its parent instead.
+pub struct MoveFamily {
+    pub sessions: Vec<String>,
+    pub owners: Vec<usize>,
+    pub lines: BTreeSet<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct FileProof {
     path: String,
@@ -195,17 +203,18 @@ impl Carrying {
 
     /// A single inventory read for the selected roots and all their descendants.
     pub async fn families(&self, roots: &[String]) -> io::Result<Vec<String>> {
-        Ok(self.families_with_roots(roots).await?.0)
+        Ok(self.families_with_roots(roots).await?.sessions)
     }
 
     /// For each session in the inventory, which selected root brought it along.
-    pub async fn families_with_roots(&self, roots: &[String]) -> io::Result<(Vec<String>, Vec<usize>)> {
+    pub async fn families_with_roots(&self, roots: &[String]) -> io::Result<MoveFamily> {
         let all = self.store.headers().await?;
         if roots.is_empty() || roots.iter().any(|root| !all.iter().any(|header| header.id() == root)) {
             return Err(ErrorKind::NotFound.into());
         }
         let mut family = vec![];
         let mut owners = Vec::new();
+        let mut lines: BTreeSet<_> = roots.iter().cloned().collect();
         let mut pending: VecDeque<_> = roots.iter().cloned().enumerate().collect();
         let mut known = BTreeSet::new();
         while let Some((root, id)) = pending.pop_front() {
@@ -223,11 +232,12 @@ impl Carrying {
                 .filter(|header| header.parent().is_none() && header.side_of() == Some(id.as_str()))
                 .collect::<Vec<_>>();
             sides.sort_by(|one, other| one.created().cmp(&other.created()).then_with(|| one.id().cmp(other.id())));
+            lines.extend(sides.iter().map(|side| side.id().to_owned()));
             pending.extend(sides.into_iter().map(|side| (root, side.id().to_owned())));
             family.push(id);
             owners.push(root);
         }
-        Ok((family, owners))
+        Ok(MoveFamily { sessions: family, owners, lines })
     }
 
     /// The side chats kept beside `root` (`kuvo.sideOf`), in the order they were started.

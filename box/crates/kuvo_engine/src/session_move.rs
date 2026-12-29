@@ -938,11 +938,11 @@ impl AgentMove {
     }
 
     pub async fn waiting_order(
-        &self, sessions: Vec<String>, turns: std::sync::Arc<BTreeMap<String, String>>,
+        &self, sessions: Vec<String>, lines: std::collections::BTreeSet<String>,
         listed: fn(&str, &str) -> serde_json::Result<Value>,
     ) -> io::Result<BTreeMap<String, Vec<String>>> {
         let home = self.engine.home.clone();
-        tokio::task::spawn_blocking(move || queue::QueueStore::saved_order(&home, &sessions, &turns, listed))
+        tokio::task::spawn_blocking(move || queue::QueueStore::saved_order(&home, &sessions, lines, listed))
             .await.map_err(io::Error::other)?
     }
 

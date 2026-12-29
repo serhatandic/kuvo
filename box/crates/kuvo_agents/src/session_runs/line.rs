@@ -888,7 +888,7 @@ impl Service {
         };
         let conversation = state.conversation(session);
         if closing || conversation.retired || conversation.editing || conversation.own.is_some()
-            || conversation.decline_own
+            || conversation.decline_own || self.store.move_holds_line(session).await.unwrap_or(true)
         {
             return false;
         }
@@ -914,7 +914,11 @@ impl Service {
     /// what it does), its asks with it.
     async fn start_own(&self, state: &mut State, session: &str, own: OwnStart) {
         let provider = own.model.provider.clone();
-        if self.begin_own(state, session, own).await.is_none() {
+        // The provider may have offered this turn while the previous
+        // one was still running, before the move was approved.
+        if self.store.move_holds_line(session).await.unwrap_or(true)
+            || self.begin_own(state, session, own).await.is_none()
+        {
             self.discard_own(session, &provider).await;
         }
     }

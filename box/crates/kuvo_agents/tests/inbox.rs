@@ -3338,6 +3338,76 @@ async fn a_lost_connection_to_an_agent_is_never_left_to_be_tried_again() {
     assert_eq!(case.idles(&id).await[0]["outcome"], "failed");
 }
 
+fn reserve_line(case: &Case, id: &str) -> PathBuf {
+    let dir = case.root.join("run/moves");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("mov_line.json");
+    std::fs::write(&path, json!({
+        "formatVersion": 2, "id": "mov_line", "thing": id, "sessions": [id],
+        "role": "from", "stage": "holding", "phase": "copying", "trip": {}, "reservation": {}
+    }).to_string()).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn a_reserved_line_declines_a_new_native_turn() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_ownmove");
+    case.send(&id, "first", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let own = case.with(|script| script.own_turns.clone()).unwrap();
+    let journal = reserve_line(&case, &id);
+    assert!(!own.offer(&id, "codex-cli").await);
+    std::fs::remove_file(journal).unwrap();
+    assert!(own.offer(&id, "codex-cli").await);
+    case.settled(&id, 2).await;
+}
+
+#[tokio::test]
+async fn a_reserved_line_rechecks_a_native_turn_offered_before_the_move() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_lateownmove");
+    case.with(|script| script.mode = Mode::Works);
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let own = case.with(|script| script.own_turns.clone()).unwrap();
+    assert!(own.offer(&id, "codex-cli").await);
+    reserve_line(&case, &id);
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert!(case.runs.current_turn(id.clone()).await.unwrap().is_none());
+    assert_eq!(case.runs(), ["first"]);
+}
+
+#[tokio::test]
+async fn a_reserved_line_keeps_a_due_native_completion_when_the_turn_ends() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_nativemove");
+    case.with(|script| script.mode = Mode::Works);
+    case.send(&id, "first", Delivery::Steer).await;
+    until("the first turn", || case.runs().len() == 1).await;
+    let journal = reserve_line(&case, &id);
+    let mut input = Input::new("msg_done".into(), "finished".into(), vec![], Delivery::Steer);
+    input.metadata = json!({"kuvo": {
+        "routineAt": kuvo_store::now_ms_u64(), "nativeCompletion": true
+    }}).as_object().cloned();
+    case.store.edit_line(&id, move |line| {
+        line.inputs.push(input);
+        ((), true)
+    }).await.unwrap();
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert!(case.runs.current_turn(id.clone()).await.unwrap().is_none());
+    assert_eq!(case.inbox(&id).await.len(), 1);
+    assert_eq!(case.runs(), ["first"]);
+    std::fs::remove_file(journal).unwrap();
+    case.runs.advance_line(id.clone(), "msg_done".into(), false).await.unwrap();
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["first", "finished"]);
+}
+
 #[tokio::test]
 async fn late_native_offer_after_stop_is_declined_until_next_user_message() {
     let mut case = Case::new().await;

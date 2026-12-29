@@ -122,6 +122,8 @@ struct TripShown {
 #[derive(Clone, Deserialize, Serialize)]
 struct Reservation {
     settings: SettingsChoice,
+    // A key reserves the agent's line even when its first message
+    // arrives only after approval. The values are the ranks at approval.
     waiting: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool: Option<ToolMove>,

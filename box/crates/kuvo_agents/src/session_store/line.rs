@@ -234,9 +234,9 @@ impl SessionStore {
         }).await? else { return Ok(None) };
         let moving = !inputs.is_empty() && self.move_holds_line(session).await?;
         if moving {
-            // An existing steer can finish with the current turn. Ordinary
-            // inputs (including routine news) must wait for the decision.
-            held.extend(inputs.iter().filter(|i| i.delivery == Delivery::Queue).map(|i| i.id.clone()));
+            // A provider can deliver a completion as a steer even after
+            // the last turn ended. It must not start the next turn here.
+            held.extend(inputs.iter().map(|i| i.id.clone()));
         }
         Ok(Some((inputs, held, in_turn || moving)))
     }
