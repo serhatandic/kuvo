@@ -828,6 +828,10 @@ that isn't known: one at a time). A subscription's `sandboxes` lists every sandb
 cancelled by itself has `endsAt`. `cancel.only` says others go on: cancel it with
 `POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel`, else its subscription. A
 subscription's `changes` says which sizes it can change to now (none said: go by availability).
+A paid checkout with `askHeard: true` is the account's first purchase: a client may ask once how they
+heard about Kuvo and send `POST kuvo/account/holds/:id/heard {answer, words?}` (`assistant`, `search`,
+`x`, `youtube`, `github`, `friend` or `other`, only this one with `words`, up to 60 characters). The box
+answers 204 at once and sends it on by itself, for about 40 minutes while the service can't be reached.
 Settings › Kuvo Account draws a subscription's `paid` (the licence's) or its sandboxes' `paid` as it is: `words` (its
 cost and renewal, or what's wrong), `warning`, `billingLabel` where paying it needs doing (the billing
 action), and `cancel` (`label`, `title`, `message`). A cost or day the box doesn't know isn't said.

@@ -124,6 +124,10 @@
       "relayBytes": 32768,
       "area": "account"
     },
+    "POST kuvo/account/holds/:id/heard": {
+      "relayBytes": 32768,
+      "area": "account"
+    },
     "GET kuvo/account/subscriptions": {
       "relayBytes": 409600,
       "area": "account"

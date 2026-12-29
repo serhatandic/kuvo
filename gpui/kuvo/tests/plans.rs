@@ -1964,3 +1964,189 @@ fn a_checkout_asked_about_too_often_is_asked_again(cx: &mut TestAppContext) {
     check_payment(&page, cx);
     assert!(shown(cx, "plans-paying-Payment received"));
 }
+
+// MARK: How they heard about Kuvo
+
+/// Half a second at a time, as the card counts its own.
+fn goes_on(cx: &mut VisualTestContext, seconds: f32) {
+    for _ in 0..(seconds * 2.) as usize {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        cx.run_until_parked();
+    }
+}
+
+/// Paid for a sandbox (or the licence) in a window that's in front, and what was bought is on screen.
+fn just_bought<'a>(cx: &'a mut TestAppContext, first: bool, licence: bool) -> (StandIn, Entity<Workspace>, Entity<ComputersView>, &'a mut VisualTestContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { ask_heard: first, ..Cloud::signed_in(Vec::new(), Licence::None) });
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    cx.update(|window, _| window.activate_window());
+    show(&workspace, "plans", cx);
+    click(cx, if licence { "plans-licence-get" } else { "plans-buy-pro" });
+    stand_in.checkout_becomes("paid");
+    if licence {
+        spot(&stand_in, |cloud| cloud.licence = Licence::Own);
+    }
+    check_payment(&page, cx);
+    assert!(!shown(cx, "heard-note"));
+    pass(cx, 1);
+    if !licence {
+        goes_on(cx, 5.);
+        assert!(!shown(cx, "heard-note"), "never while the payment is still on screen");
+        come(&stand_in, &page, &["Sandbox"], cx);
+        assert_eq!(page_shown(&page, cx), Shown::Computer("sandbox:sb_Sandbox".into()));
+    }
+    (stand_in, workspace, page, cx)
+}
+
+fn heard(stand_in: &StandIn) -> Vec<(String, serde_json::Value)> {
+    stand_in.cloud_now().unwrap().heard
+}
+
+fn settings_place(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).selected().map(str::to_owned)))
+}
+
+/// Asked once the new sandbox's page is up, never sooner. One press answers, it says thanks, and goes.
+#[gpui::test]
+fn a_first_purchase_asks_how_they_heard_once_its_page_is_up(cx: &mut TestAppContext) {
+    let (stand_in, _, _, cx) = just_bought(cx, true, false);
+    goes_on(cx, 1.5);
+    assert!(!shown(cx, "heard-note"));
+    goes_on(cx, 0.5);
+    assert!(shown(cx, "heard-note"));
+    let before = bounds(cx, "heard-note").unwrap();
+    click(cx, "heard-youtube");
+    assert_eq!(heard(&stand_in), [("hold_1".to_owned(), serde_json::json!({ "answer": "youtube" }))]);
+    assert!(shown(cx, "heard-thanks"));
+    assert_eq!(bounds(cx, "heard-note"), Some(before), "it stays where and as large as it was");
+    click(cx, "heard-github");
+    assert_eq!(heard(&stand_in).len(), 1, "answered once");
+    goes_on(cx, 3.);
+    assert!(!shown(cx, "heard-note"));
+    goes_on(cx, 5.);
+    assert!(!shown(cx, "heard-note"));
+}
+
+/// The licence shows in Kuvo Account, which opens, and that's where it's asked.
+#[gpui::test]
+fn a_licence_bought_opens_kuvo_account_and_asks_there(cx: &mut TestAppContext) {
+    let (stand_in, workspace, _, cx) = just_bought(cx, true, true);
+    assert_eq!(settings_place(&workspace, cx).as_deref(), Some("yours/account"));
+    assert!(shown(cx, "account-licence"));
+    goes_on(cx, 2.);
+    click(cx, "heard-friend");
+    assert_eq!(heard(&stand_in), [("lic_1".to_owned(), serde_json::json!({ "answer": "friend" }))]);
+}
+
+/// Bought by someone who had bought before: the licence's page opens all the same, and nothing's asked.
+#[gpui::test]
+fn a_later_purchase_asks_nothing(cx: &mut TestAppContext) {
+    let (stand_in, workspace, _, cx) = just_bought(cx, false, true);
+    assert_eq!(settings_place(&workspace, cx).as_deref(), Some("yours/account"));
+    goes_on(cx, 10.);
+    assert!(!shown(cx, "heard-note") && heard(&stand_in).is_empty());
+}
+
+/// Their own words: a field in the same place, up to 60 characters. Escape takes it back.
+#[gpui::test]
+fn somewhere_else_is_said_in_their_own_words(cx: &mut TestAppContext) {
+    let (stand_in, _, _, cx) = just_bought(cx, true, false);
+    goes_on(cx, 2.);
+    let before = bounds(cx, "heard-note").unwrap();
+    click(cx, "heard-other");
+    assert_eq!(bounds(cx, "heard-note"), Some(before), "nothing moves as the field opens");
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shown(cx, "heard-other") && !shown(cx, "heard-send") && heard(&stand_in).is_empty());
+    click(cx, "heard-other");
+    cx.simulate_input(&format!("The Changelog podcast {}", "a".repeat(60)));
+    goes_on(cx, 90.);
+    assert!(shown(cx, "heard-send"), "it waits while someone types");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let words = format!("The Changelog podcast {}", "a".repeat(38));
+    assert_eq!(heard(&stand_in), [("hold_1".to_owned(), serde_json::json!({ "answer": "other", "words": words }))]);
+    let (card, chip) = (bounds(cx, "heard-note").unwrap(), bounds(cx, "heard-other").unwrap());
+    assert!(chip.right() <= card.right() && card.size == before.size, "sixty characters stay inside the card");
+    goes_on(cx, 3.);
+    assert!(!shown(cx, "heard-note"));
+}
+
+/// Opened and left: only that it was somewhere else counts, never the words that weren't sent.
+#[gpui::test]
+fn words_that_were_never_sent_arent(cx: &mut TestAppContext) {
+    let (stand_in, workspace, _, cx) = just_bought(cx, true, false);
+    goes_on(cx, 2.);
+    click(cx, "heard-other");
+    cx.simulate_input("my employer");
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/general", window, cx));
+    goes_on(cx, 0.5);
+    assert!(!shown(cx, "heard-note"));
+    assert_eq!(heard(&stand_in), [("hold_1".to_owned(), serde_json::json!({ "answer": "other" }))]);
+}
+
+/// Closed, left alone for a minute, or left behind on another page: it goes, and nothing is sent.
+#[gpui::test]
+fn whoever_doesnt_answer_is_left_alone(cx: &mut TestAppContext) {
+    for way in ["close", "minute", "page"] {
+        let (stand_in, workspace, _, cx) = just_bought(cx, true, false);
+        goes_on(cx, 2.);
+        assert!(shown(cx, "heard-note"));
+        match way {
+            "close" => click(cx, "heard-close"),
+            "minute" => {
+                // (Behind another window, or pointed at, its time stands still.)
+                cx.deactivate_window();
+                goes_on(cx, 90.);
+                cx.update(|window, _| window.activate_window());
+                cx.run_until_parked();
+                let at = bounds(cx, "heard-note").unwrap().center();
+                cx.simulate_mouse_move(at, None, Modifiers::default());
+                goes_on(cx, 90.);
+                assert!(shown(cx, "heard-note"));
+                cx.simulate_mouse_move(gpui::point(px(5.), px(5.)), None, Modifiers::default());
+                goes_on(cx, 59.);
+                assert!(shown(cx, "heard-note"));
+                goes_on(cx, 1.);
+            }
+            _ => {
+                workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/general", window, cx));
+                cx.run_until_parked();
+                assert!(!shown(cx, "heard-note"), "at once");
+                goes_on(cx, 0.5);
+            }
+        }
+        assert!(!shown(cx, "heard-note"), "{way}");
+        show(&workspace, "computer:sandbox:sb_Sandbox", cx);
+        goes_on(cx, 5.);
+        assert!(!shown(cx, "heard-note") && heard(&stand_in).is_empty(), "{way}");
+    }
+}
+
+/// Elsewhere before it was bought, or a sandbox that couldn't be made: nothing's asked.
+#[gpui::test]
+fn nothing_is_asked_where_the_purchase_isnt_on_screen(cx: &mut TestAppContext) {
+    {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.cloud(Cloud { ask_heard: true, ..Cloud::signed_in(Vec::new(), Licence::None) });
+        let (workspace, page, cx) = open(cx, stand_in.clone());
+        cx.update(|window, _| window.activate_window());
+        show(&workspace, "plans", cx);
+        click(cx, "plans-licence-get");
+        stand_in.checkout_becomes("paid");
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/general", window, cx));
+        cx.run_until_parked();
+        check_payment(&page, cx);
+        goes_on(cx, 6.);
+        assert_eq!(settings_place(&workspace, cx).as_deref(), Some("yours/general"), "nobody is pulled away");
+        assert!(!shown(cx, "heard-note"));
+    }
+    let (stand_in, _, page, cx) = just_bought(cx, true, false);
+    goes_on(cx, 2.);
+    assert!(shown(cx, "heard-note"));
+    spot(&stand_in, |cloud| cloud.sandboxes = vec![Sandbox::new("Sandbox", "pro", "monthly", "failed", "2027-01-14T00:00:00.000Z")]);
+    come(&stand_in, &page, &[], cx);
+    goes_on(cx, 0.5);
+    assert!(!shown(cx, "heard-note") && heard(&stand_in).is_empty());
+}

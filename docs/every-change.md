@@ -29,6 +29,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Searching Settings says when a computer is offline, on standby or needs an update, instead of that it didn’t answer.
 - Sign in to an agent right in the model picker. Agents not signed in on that computer stand dimmed below a line, and picking one shows Sign In above its models. The picker stays open, and the agent moves up once you’re signed in. A plan bought from a provider asks for its key at once there, at the message box and in Settings.
 - After you pay for a sandbox, “Payment received” stays until the sandbox is in your list, then its page opens. Sandboxes getting ready have the names they’ll keep, and each is listed once while it joins. When you switch to a plan without the work licence, Kuvo says when the licence ends.
+- After your first purchase, Kuvo asks once how you heard about it, in a small card in the window’s corner. Answering is optional, only totals are counted, and closing it or leaving it alone sends nothing.
+- After you buy the work licence, Kuvo Account opens and shows it.
 - When a sandbox’s plan has ended, its page shows only the plan, with Export Data and Resubscribe. Until your files are ready to export, it says they’re being saved.
 - On a new computer’s page, the agents you use on your other computers show by themselves as soon as it hears of them.
 - When a coding agent corrects its usage log, an old copy from another computer can no longer bring a removed call back on the original computer.
