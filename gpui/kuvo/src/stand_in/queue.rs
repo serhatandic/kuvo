@@ -437,7 +437,7 @@ impl Queue {
             ("POST", ["start-empty"]) => match (self.missing, body["confirm"] == true) {
                 (None, _) | (Some(Missing::Elsewhere), _) => (409, json!({ "message": "You can start empty only if the Work Queue is missing on your only computer." })),
                 (Some(Missing::Older), _) => (404, json!({ "message": "Not found." })),
-                (Some(Missing::Fails), true) => (500, json!({ "message": "The Work Queue couldn’t be started. Nothing changed. Try again." })),
+                (Some(Missing::Fails), true) => (500, json!({ "message": "The Work Queue couldn’t be started. Nothing changed. Try again in a moment." })),
                 (Some(_), false) => (200, json!({ "started": false })),
                 (Some(_), true) => {
                     self.missing = None;
