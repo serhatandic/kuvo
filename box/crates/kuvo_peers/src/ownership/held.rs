@@ -230,7 +230,13 @@ impl Handle {
                 next
             }
             Some(CustodyStatus::Refused) => {
-                if !self.active_rental(&peer) { return Err(Failed::Unsent(Error::Unreachable)); }
+                // A plan refresh can reach the queue before the guest.
+                // If it is already starting, wait for the direct route.
+                if !self.active_rental(&peer)
+                    || matches!(self.reader.wake_status(peer), Some(WakeStatus::Starting | WakeStatus::Delayed))
+                {
+                    return Err(Failed::Unsent(Error::Unreachable));
+                }
                 return self.request(peer, request, wait).await;
             }
             Some(CustodyStatus::Unknown) => return Err(Failed::Unanswered(Error::Unreachable)),
@@ -445,6 +451,20 @@ mod tests {
             assert!(owner.resume_delivery(peer, request.clone(), AGAIN).await.is_err());
         }
         assert_eq!(relay.0.load(Ordering::SeqCst), 1, "no new copy went to the relay");
+    }
+
+    #[tokio::test]
+    async fn a_known_miss_waits_for_the_open_in_progress_without_uploading_again() {
+        let home = tempfile::tempdir().unwrap();
+        let (owner, peer, request, relay) = expired_hold(home.path()).await;
+        assert!(matches!(owner.resume_delivery(peer, request.clone(), AGAIN).await, Err(Failed::Unsent(_))));
+        let (_, opening) = owner.schedule(peer, Demand::Direct).unwrap();
+        opening.unwrap().send(Some(true)).unwrap();
+        // The plan refresh is visible to the lane before the owner announces itself.
+        assert!(matches!(owner.resume_delivery(peer, request.clone(), AGAIN).await, Err(Failed::Unsent(_))),
+            "a direct open should not upload the expired draft again");
+        assert_eq!(relay.0.load(Ordering::SeqCst), 1);
+        assert!(matches!(owner.held.plan(peer, &request, true, true, true), Plan::Send));
     }
 
     struct Holds(Mutex<Vec<String>>);

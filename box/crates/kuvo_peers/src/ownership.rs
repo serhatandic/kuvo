@@ -1073,13 +1073,20 @@ impl Handle {
         let delivery = matches!(&request.action, Action::Deliver { .. } | Action::Submit { .. });
         // A plan ending (or a plan refresh) cannot undo a previous hold.
         // Only the decision to start a new one depends on the plan.
+        let rental = delivery && self.custody.is_some() && self.active_rental(&peer);
+        let reachable = delivery && self.answering(&peer);
         let checking = if delivery && self.custody.is_some() {
             // The owner announces this only after subscribing to requests.
             // The first packet from a starting computer can precede that by seconds.
             let view = self.reader.view();
             let ready = view.confirmed_announcement(&encode(&peer))
                 .is_some_and(|said| said.supports("typed.submission-recovery"));
-            match self.held.plan(peer, &request, true, self.answering(&peer), ready) {
+            match self.held.plan(peer, &request, true, reachable, ready) {
+                // An unheld draft needs the same live receiver as a receipt
+                // check. Leave it unsent until the guest advertises that worker.
+                held::Plan::Send if rental && reachable && !ready => {
+                    return Err(Failed::Unsent(Error::Unreachable));
+                }
                 held::Plan::Send => None,
                 held::Plan::Wait(status) => {
                     self.address(peer, &request.setup).map_err(Failed::Unsent)?;
@@ -1091,8 +1098,7 @@ impl Handle {
                 held::Plan::Check(status) => Some(status),
             }
         } else { None };
-        let rental = delivery && self.custody.is_some() && self.active_rental(&peer);
-        let away = rental && checking.is_none() && !self.answering(&peer);
+        let away = rental && checking.is_none() && !reachable;
         if away {
             match self.hold_if_rental(peer, &request).await {
                 CustodyStatus::Held(until) => return Err(Failed::Custody(until)),
