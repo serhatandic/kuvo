@@ -7,18 +7,21 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use futures_core::Stream;
+use futures_util::StreamExt as _;
 use http::StatusCode;
 use kuvo_keeper::{app::{self, View}, fleet, update_status, updater};
 use kuvo_peers::setup_lists::{LocalVersions, ResidentPeers};
 use kuvo_protocol::routes::{
-    get_kuvo_box_app as get, post_kuvo_box_app as post, post_kuvo_box_app_open as open,
+    get_kuvo_box_app as get, get_kuvo_box_app_events as events, post_kuvo_box_app as post, post_kuvo_box_app_open as open,
     types::{GetKuvoBoxAppStatus200 as Status, GetKuvoBoxAppStatus200Update as Update, GetKuvoBoxAppStatus200UpdateBack as Back, GetKuvoBoxAppStatus200UpdateWaiting as Waiting},
 };
-use kuvo_server::{Access, Caller, LocalOrigin, Refusal, Registry, RouteReply, Transport};
+use kuvo_server::{Access, Caller, JsonLine, LocalOrigin, Refusal, Registry, RouteReply, Transport};
 use kuvo_services::{config, mac_app};
 use kuvo_store::{home::Home, release_version};
 use serde_json::Value;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 
 struct App {
     home: Home,
@@ -85,6 +88,8 @@ impl App {
     async fn status(&self) -> Status {
         let mut status = mac_app::status(&self.home.run(), now());
         status.update = self.installed().await.and_then(|view| {
+            // (One that ended while it made a version ready can't have said that it stopped.)
+            let preparing = view.preparing && updater::owns_updates(&self.home);
             Some(Update {
                 installed: view.installed?,
                 waiting: view.waiting.map(|waiting| Waiting { version: waiting.version, since: waiting.since.into() }),
@@ -92,11 +97,34 @@ impl App {
                 held: view.held,
                 back: view.back.map(|back| Back { words: back.words(), version: back.from }),
                 // The keeper records the check before it clears its busy marker.
-                busy: view.preparing || updater::busy(&self.home),
+                busy: preparing || updater::busy(&self.home),
+                preparing: Some(preparing),
                 checked: update_status::checked(&self.home).map(Into::into),
             })
         });
         status
+    }
+
+    /// How this computer's app stands, now and as that changes: read again only as the updater, or the
+    /// app, writes something of it.
+    fn follow(self: Arc<Self>, cancel: CancellationToken) -> impl Stream<Item = Status> + Send + 'static {
+        async_stream::stream! {
+            let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
+            files.set_files(app::says_in(&self.home).into_iter().chain(updater::busy_in(&self.home)).collect());
+            let mut said = None;
+            loop {
+                let status = self.status().await;
+                let now = serde_json::to_value(&status.update).ok();
+                if said.as_ref() != Some(&now) {
+                    said = Some(now);
+                    yield status;
+                }
+                tokio::select! {
+                    () = files.changed() => {}
+                    () = cancel.cancelled() => break,
+                }
+            }
+        }
     }
 
     /// COMPAT(2027-03-11): An app from before it said so to the updater itself says that it's open: its version and process.
@@ -161,6 +189,16 @@ pub async fn register(
                 app.own_home()?;
             }
             Ok(RouteReply::json::<200>(app.status().await))
+        }
+    });
+    let follows = app.clone();
+    routes.register::<events::Spec, _, _>(Access::LocalApp, move |call| {
+        let app = follows.clone();
+        async move {
+            if app.installed().await.is_none() {
+                app.own_home()?;
+            }
+            Ok(RouteReply::ndjson::<200>(app.follow(call.cancel).map(JsonLine::new)))
         }
     });
     let registration = app.clone();

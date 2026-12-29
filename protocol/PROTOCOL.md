@@ -2082,8 +2082,10 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   writes that it's open in its own folder; one from before that posts its version and process to
   `kuvo/box/app`, which writes it there. `update.waiting` in that route's answer is the version that
   opens once the app restarts, `update.held` why it still waits though the app restarted for it (a Mac's),
-  and `update.back` says once that a version didn't open. `appCheck` on this computer's own row changes when the
-  app should ask again.
+  and `update.back` says once that a version didn't open. `update.busy` says that the computer looks for a
+  version or makes one ready, `update.preparing` that it makes one ready. The open app follows
+  `kuvo/box/app/events`, only on its own computer; with a box from before that,
+  `appCheck` on this computer's own row changes when the app should ask again.
 
 ### OpenCode program updates
 

@@ -7,6 +7,7 @@ use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_ui::{Appearance, Theme};
+use kuvo_box::update_menu::AppStep;
 use serde_json::json;
 
 const NOW: f64 = 1_794_650_000_000.0;
@@ -497,6 +498,62 @@ fn the_checklist_says_each_rows_few_words_as_the_box_does(cx: &mut TestAppContex
     );
 }
 
+/// The card stays open while the open app's update goes on: each step says what happens, and the button is
+/// there once a person has something to do, below the rows, so none moves.
+#[gpui::test]
+fn the_card_follows_the_open_apps_own_update(cx: &mut TestAppContext) {
+    let app = std::rc::Rc::new(kuvo::updates::stand_in::StandIn::installed(PREVIOUS, None));
+    app.facts.borrow_mut().step = AppStep::Unheard;
+    let (tell, changes) = async_channel::unbounded();
+    let went = std::rc::Rc::new(std::cell::Cell::new(0));
+    let goes = went.clone();
+    cx.update(|cx| {
+        kuvo::updates::Updates::install(app.clone(), Some(changes), cx);
+        cx.set_global(kuvo::reopen::Restarts { go: std::rc::Rc::new(move |_, _| { goes.set(goes.get() + 1); Ok(()) }) });
+    });
+    let here = StandIn::at(Replies::Never, NOW);
+    here.fleet_phase(5);
+    let (home, cx) = open(cx, here.clone());
+    click(cx, "fleet-chip");
+    let rows = ["fleet-row-app", "fleet-row-key_stand_in", "fleet-row-key_devbox"].map(|row| bounds(cx, row).unwrap());
+    let now = |cx: &mut VisualTestContext, change: &dyn Fn(&mut kuvo::updates::Facts)| {
+        change(&mut app.facts.borrow_mut());
+        tell.try_send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(["fleet-row-app", "fleet-row-key_stand_in", "fleet-row-key_devbox"].map(|row| bounds(cx, row).unwrap()), rows, "a row moved");
+        (title(&home, cx), shown(cx, "fleet-card-check"), shown(cx, "fleet-app-restart"), shown(cx, "fleet-chip-spinner"))
+    };
+    let still = || "This app still runs beta.43".to_owned();
+    assert_eq!(now(cx, &|_| ()), ("Checking this app’s update…".into(), false, false, false));
+    assert_eq!(now(cx, &|app| app.step = AppStep::Nothing), (still(), true, false, false));
+    // Check Now looks for the app's too.
+    click(cx, "fleet-card-check");
+    assert_eq!(*app.asked.borrow(), ["check quietly", "check"]);
+    assert_eq!(title(&home, cx), still());
+    assert!(here.seen_at("POST", "kuvo/update").is_empty(), "the computers are up to date");
+    assert_eq!(now(cx, &|app| app.step = AppStep::Preparing), ("Getting beta.44 ready for this app".into(), false, false, true));
+    assert_eq!(now(cx, &|app| (app.step, app.notice) = (AppStep::Nothing, Some("There isn’t room.".into()))).0, "This app couldn’t update to beta.44");
+    assert!(shown(cx, "fleet-chip-warning") && !shown(cx, "fleet-why-app"), "the reason is said once");
+    assert_eq!(now(cx, &|app| (app.ready, app.notice) = (Some(RELEASE.into()), None)), (format!("Kuvo {RELEASE} is ready"), false, true, false));
+    click(cx, "fleet-app-restart");
+    assert_eq!(went.get(), 1, "the title bar's restart");
+    assert!(!shown(cx, "fleet-card"));
+}
+
+/// While a computer updates, the heading is about that; why the app couldn't stays with its own row.
+#[gpui::test]
+fn why_the_app_couldnt_update_stays_under_its_row_while_a_computer_updates(cx: &mut TestAppContext) {
+    let app = kuvo::updates::stand_in::StandIn::installed(PREVIOUS, None);
+    app.facts.borrow_mut().notice = Some("There isn’t room.".into());
+    cx.update(|cx| kuvo::updates::Updates::install(std::rc::Rc::new(app), None, cx));
+    let here = StandIn::at(Replies::Never, NOW);
+    here.fleet_phase(0);
+    let (home, cx) = open(cx, here);
+    click(cx, "fleet-chip");
+    assert!(title(&home, cx).starts_with("Preparing Kuvo"));
+    assert!(shown(cx, "fleet-why-app"));
+}
+
 /// A timer on another computer never establishes success for this app.
 #[gpui::test]
 fn a_passed_clock_cannot_confirm_an_older_app(cx: &mut TestAppContext) {
@@ -534,7 +591,8 @@ fn the_window_stays_in_place_through_the_whole_update(cx: &mut TestAppContext) {
         queue: usize,
     }
 
-    installed(cx, PREVIOUS, false);
+    let app = std::rc::Rc::new(kuvo::updates::stand_in::StandIn::installed(PREVIOUS, None));
+    let updates = cx.update(|cx| kuvo::updates::Updates::install(app.clone(), None, cx));
     let here = StandIn::at(Replies::Never, NOW);
     here.share_setup_lists();
     here.queue_needs(2);
@@ -632,6 +690,9 @@ fn the_window_stays_in_place_through_the_whole_update(cx: &mut TestAppContext) {
     record(30, cx);
     peer.set_down(false);
     here.fleet_phase(5);
+    // This computer's Kuvo goes on with the app.
+    app.facts.borrow_mut().step = AppStep::Preparing;
+    updates.update(cx, |updates, cx| updates.refresh(cx));
     record(31, cx);
     record(36, cx);
 
@@ -647,7 +708,7 @@ fn the_window_stays_in_place_through_the_whole_update(cx: &mut TestAppContext) {
             0..=5 => "Preparing",
             6..=7 => "ready on",
             8..=30 => "switching versions",
-            _ => "open app",
+            _ => "for this app",
         };
         assert!(heading.contains(expected), "wrong heading at {second}s: {heading}");
         assert_eq!(progress.len(), last.len());
