@@ -263,9 +263,9 @@ impl Handle {
             CustodyReceipt::Unsupported => {}
         }
         let result = self.request(peer, request.clone(), wait).await;
-        if matches!(result, Err(Failed::Unsent(_))) && self.sleeping_rental(&peer) {
-            // A missing row and an outstanding pause don't justify an
-            // HTTP lookup every time the engine revisits its queue.
+        if matches!(result, Err(Failed::Unsent(_))) && !self.answering(&peer) {
+            // An ended plan can still have a last receipt. While its owner
+            // is away, ordinary delivery retries must not poll the relay.
             self.held.defer(peer, &request, Duration::from_secs(60));
         }
         result
@@ -375,6 +375,57 @@ mod tests {
     use super::*;
     use crate::{directory::Roster, session::ComputerKind, setup_lists::ResidentPeers};
     use std::sync::atomic::{AtomicI64, Ordering};
+
+    #[derive(Default)]
+    struct Expired(std::sync::atomic::AtomicUsize);
+
+    impl Custody for Expired {
+        fn receipt<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyReceipt> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { CustodyReceipt::Missing })
+        }
+        fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request, _: bool) -> CustodyFuture<'a, (CustodyStatus, HoldWake)> {
+            Box::pin(async { (CustodyStatus::Held(Instant::now() + LIFETIME), HoldWake::Refused) })
+        }
+        fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, Error>> { unreachable!() }
+        fn ack<'a>(&'a self, _: ComputerKey, _: &'a str) -> CustodyFuture<'a, ()> { unreachable!() }
+    }
+
+    async fn expired_hold(home: &std::path::Path) -> (Handle, ComputerKey, Request, Arc<Expired>) {
+        let peer = [7; 32];
+        let roster = Roster {
+            here: Some([1; 32]), name: "Here".into(), main: Some([1; 32]),
+            members: vec![Member { id: None, key: peer, name: "Guest".into(), address: Some([8; 16]), kind: ComputerKind::Machine }],
+        };
+        let peers = ResidentPeers::start(home, roster, None, None, Arc::new(|| 1_800_000_000_000)).await.unwrap();
+        let devices = Devices::load(home, "Here".into(), ComputerKind::Machine).await.unwrap().devices;
+        let relay = Arc::new(Expired::default());
+        let owner = Handle::new(peers.reader().with_delivery_socket(true), None, devices, || SetupState {
+            id: Some(format!("set_{}", encode(&[1; 16]))), grants_current: true, ..Default::default()
+        }).with_custody(Some(relay.clone()), false, |_, _| true);
+        let request = Request {
+            setup: format!("set_{}", encode(&[1; 16])), session: "ses_waiting".into(),
+            operation: encode(&[9; 32]), submitter: Submitter::Computer,
+            action: Action::Submit { draft: json!({"id":"msg_expired"}) },
+        };
+        assert!(matches!(owner.request(peer, request.clone(), AGAIN).await, Err(Failed::Custody(_))));
+        // Expire the relay's copy while the sender's start reservation is still in force.
+        tokio::time::pause();
+        tokio::time::advance(LIFETIME + AGAIN).await;
+        (owner, peer, request, relay)
+    }
+
+    #[tokio::test]
+    async fn an_ended_plan_does_not_poll_for_an_expired_hold() {
+        let home = tempfile::tempdir().unwrap();
+        let (owner, peer, request, relay) = expired_hold(home.path()).await;
+        let ended = owner.with_ended_rentals(|_, _| true);
+        for _ in 0..10 {
+            assert!(ended.resume_delivery(peer, request.clone(), AGAIN).await.is_err());
+            tokio::time::advance(AGAIN).await;
+        }
+        assert_eq!(relay.0.load(Ordering::SeqCst), 1);
+    }
 
     struct Holds(Mutex<Vec<String>>);
     impl Custody for Holds {
