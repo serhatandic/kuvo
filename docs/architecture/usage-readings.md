@@ -16,7 +16,11 @@ neither the desktop app nor another computer receives the credentials. See [agen
   replaces earlier windows, including ones heard during turns. If it omits the plan, ask
   `account/read` on the same server. A changed sign-in triggers a new reading even for the same
   member. On a changed sign-in, plan or set of windows, Codex refreshes its own model cache
-  with `debug models` before a new app-server lists the models.
+  with `debug models` before a new app-server lists the models. A live
+  `account/rateLimits/updated` belongs to that server's turns even without a thread ID.
+  Deliver it in order with turn completion, including during recovery. The usage service
+  checks the server's sign-in against the current credentials before accepting the reading.
+  The account worker can finish updating the catalog later.
 - **Grok Build:** Kuvo owns CLI API keys, exchanged for a short-lived access token. Secondary lookups
   fail without undoing a successful usage read. A failed exchange, deadline, connection and
   unexpected response stay distinguishable.

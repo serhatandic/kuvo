@@ -14,6 +14,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - The line under a chat always says what the agent does now, never what it did. It changes calmly: words stay 2 seconds or longer, and quick steps no longer flash by.
 - Commands with several parts, loops or conditions say what they do (“Running the tests”) instead of “Running a command” or “Running several commands”. A name that’s better not shown is left out (“Reading a file”), and nothing of a command with a key or password in it is ever shown.
 - A permission says “Needs your OK” in the line under a chat, a question still “Needs your answer”. Steps that fail no longer show there.
+- The plan ring keeps Codex’s latest usage reading even when a reply finishes while account details are loading.
 - Standby headings in conversations and side panels now use the same capitals as other headings.
 - Suggested replies take timing into account so you’re less likely to be prompted to ask for a result the agent just promised.
 - You can send another message to a Codex subagent that accepts direct messages, even after a restart.
