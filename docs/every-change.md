@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a coding agent doesn’t say its version because the computer is busy, Kuvo asks again after a minute instead of four hours, so its update shows up sooner.
 - A message you send just after a turn fails can start the next turn without waiting for you to resume the queue.
 - Kuvo passes a prompt and its turn number to the agent process together, so a crash between them can’t leave a turn marked as working.
 - Kuvo checks whether the agent read a message sent as a turn ended. An unconfirmed answer to a question offers only the option to send it again.

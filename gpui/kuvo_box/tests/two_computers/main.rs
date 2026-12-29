@@ -1866,8 +1866,8 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     let app = two.app();
     let follow = app.follow_setup_notices();
     // Discover the update as Accounts would on B, without a bell following B. (The list a sign-in is
-    // chosen from checks no versions.)
-    let heard = until("B's available update on A's notice line", Duration::from_secs(60), || {
+    // chosen from checks no versions. A computer too busy to say Codex's asks it again after a minute.)
+    let heard = until("B's available update on A's notice line", Duration::from_secs(180), || {
         two.on_b().sign_in_agent_accounts().expect("B's Accounts");
         while let Ok(Followed::Now(frame)) = follow.updates().try_recv() {
             if !frame.origins.iter().any(|origin| origin.computer.id == two.b.key && origin.telling && !origin.away) {
