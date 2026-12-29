@@ -701,7 +701,7 @@ esac
         scripts = root / "scripts"
         scripts.mkdir()
         (root / "gpui").mkdir()
-        for name in ("heavy.sh", "build-version.sh", "build-desktop-app.sh", "assemble-desktop-app.sh"):
+        for name in ("heavy.sh", "build-version.sh", "build-desktop-app.sh", "build-mac-program.sh", "assemble-desktop-app.sh"):
             shutil.copy2(Path(HEAVY).with_name(name), scripts / name)
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt", "gpui/LICENSES-DEPS.md", "gpui/kuvo/mac/Info.plist"):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -2146,7 +2146,7 @@ class CacheServerTests(unittest.TestCase):
             self.assertEqual((self.root / "cargo-tmp").read_text(), session, "the build lost its own TMPDIR")
 
     def test_a_server_a_build_starts_works_after_its_session_is_gone(self):
-        app = Path(HEAVY).with_name("build-desktop-app.sh").read_text()
+        app = Path(HEAVY).with_name("build-mac-program.sh").read_text()
         # The app's own build step: what it runs in the rust lane, up to where Cargo has built.
         step = app.split("heavy.sh rust sh -ec '", 1)[1].split("target=", 1)[0]
         for name, command in (

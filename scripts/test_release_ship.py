@@ -173,7 +173,7 @@ exec "$TEST_SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.
         for name in ["codesign", "xcrun"]:
             (home/"bin"/name).unlink()
         executable(repo/"scripts/sparkle.sh", 'echo "$TEST_SPARKLE"')
-        for name in ["build-desktop-app.sh", "rust-release.sh", "build-desktop-pc.sh", "build-dmg.sh"]:
+        for name in ["build-mac-program.sh", "build-desktop-app.sh", "rust-release.sh", "build-desktop-pc.sh", "build-dmg.sh"]:
             script = repo/"scripts"/name
             shutil.copy(repo/"scripts/release-test/build.sh", script)
             script.chmod(0o700)
@@ -332,7 +332,7 @@ find "$HOME/cache" -type f | sort | head -n 1 | while read -r one; do rm "$one";
         times = {}
         latest = home/"site/latest/download/appcast.xml"
         previous = (home/"releases.json").read_bytes()
-        for step in ["rust", "mac", "packs", "sign-box", "carried", "pc-windows-x64", "pc-windows-arm64",
+        for step in ["rust", "mac-program", "mac", "packs", "sign-box", "carried", "pc-windows-x64", "pc-windows-arm64",
                      "pc-linux-x64", "pc-linux-arm64", "install-sh", "pc-checked", "sign-apps", "assemble", "release-check",
                      "release-target", "publish-plan", "publish", "upload", "latest-appcast", "interrupted", "check"]:
             result = self.call(*ship, FAIL=step)
@@ -373,6 +373,38 @@ find "$HOME/cache" -type f | sort | head -n 1 | while read -r one; do rm "$one";
             for file in [stage/"release/appcast.xml", home/"0.7.2"]])
         self.assertIn("Nothing to do", self.ok(*ship))
         self.ok("scripts/test_release_mac.sh", str(stage))
+
+    def test_the_mac_program_compiles_beside_the_six(self):
+        self.serve()
+        home = self.home
+        ship = ["scripts/release.sh", "ship", VERSION, "--test", str(home/"keys"), "--trial", str(home)]
+        done = home/"test-releases"/VERSION/"done"
+        # The six fail while it compiles: it ends with them.
+        executable(home/"compiling", """
+echo $$ > "$HOME/$1.pid"
+until [[ -s "$HOME/build-mac-program.pid" && -s "$HOME/rust-release.pid" ]]; do /bin/sleep 0.05; done
+[[ $1 != rust-release ]] || { echo "error: a crate of the box"; exit 9; }
+exec /bin/sleep 60""")
+        result = self.call(*ship)
+        self.assertIn("error: a crate of the box", result.stdout, result.stdout)
+        self.assertIn("Stopped at rust", result.stdout)
+        self.assertNotIn("Mac app's program wasn't built", result.stdout)
+        self.assertEqual(list(done.iterdir()), [])
+        pid = int((home/"build-mac-program.pid").read_text())
+        self.assertRaises(ProcessLookupError, os.kill, pid, 0)
+        # It fails: said then, with its error, and again once the six are done, which stay.
+        executable(home/"compiling", """
+[[ $1 != build-mac-program ]] || { echo "error: a crate of the app"; exit 9; }
+[[ $1 != rust-release ]] || { /bin/sleep 1; echo "the six are built"; }""")
+        result = self.call(*ship)
+        self.assertIn("Stopped at mac-program", result.stdout, result.stdout)
+        first, _, last = result.stdout.partition("the six are built")
+        self.assertIn("error: a crate of the app", first)
+        self.assertIn("error: a crate of the app", last)
+        self.assertEqual([mark.name for mark in done.iterdir()], ["rust"])
+        (home/"compiling").unlink()
+        self.assertIn("Stopped at mac", self.call(*ship, FAIL="mac").stdout)
+        self.assertEqual(sorted(mark.name for mark in done.iterdir()), ["mac-program", "rust"])
 
     def staged(self):
         """The beta staged and ready to publish, on a channel that has an earlier one. The command that publishes it."""

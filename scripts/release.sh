@@ -228,6 +228,46 @@ build_rust() {
 }
 programs() { echo "$R/rust/$VERSION/programs/rust-program-$1"; }
 
+# The Mac app's program, compiled beside the six: it needs none of them. What it says goes to a log of its own.
+build_mac_program() {
+    same_checkout "the Mac app's program"
+    rm -rf "$R/mac-program"
+    mkdir "$R/mac-program"
+    KUVO_HEAVY_PRIORITY="${KUVO_HEAVY_PRIORITY:-high}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
+        ./scripts/build-mac-program.sh "$R/mac-program/kuvo"
+    same_checkout "the Mac app's program"
+}
+
+# Everything that's compiled on this Mac. A failure of the Mac app's program is said when it happens and again
+# at the end, with its error; the six go on, since what they come to is kept. One of theirs ends both.
+build_programs() {
+    local log="$R/mac-program.log"
+    if [[ -e "$R/done/mac-program" ]]; then
+        step mac-program build_mac_program
+    else
+        say "→ mac-program, beside rust ($log)"
+        # (A group of its own, so that all it started ends with the release: finish_release.)
+        set -m
+        (
+            exec 3>&2 > "$log" 2>&1 < /dev/null
+            trap '(($? == 0)) || mac_program_failed >&3' EXIT
+            step mac-program build_mac_program
+        ) &
+        BESIDE=$!
+        set +m
+    fi
+    step rust build_rust
+    [[ -n "$BESIDE" ]] || return 0
+    PHASE=mac-program
+    wait "$BESIDE" || { BESIDE=""; mac_program_failed >&2; exit 1; }
+    BESIDE=""
+    tail -n 1 "$log"
+}
+mac_program_failed() {
+    say "The Mac app's program wasn't built. The end of $R/mac-program.log:"
+    tail -n 40 "$R/mac-program.log"
+}
+
 # The Mac app, signed ad hoc for now, and Kuvo Helper out of it: signed with the Developer ID when the
 # release is. (The release it carries here is replaced by the signed one then.)
 build_mac() {
@@ -245,7 +285,7 @@ build_mac() {
         feed=(RELEASE=1)
     fi
     env -u KUVO_BOX_SIGNING_KEY -u PRIVATE_FEED -u SIGN_IDENTITY "${feed[@]}" APP_ID="$APP_ID" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
-        RUST_PROGRAMS="$R/rust/$VERSION/programs" OUT="$R/mac/build" BOX_URL="$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" \
+        APP_PROGRAM="$R/mac-program/kuvo" RUST_PROGRAMS="$R/rust/$VERSION/programs" OUT="$R/mac/build" BOX_URL="$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" \
         KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/build-desktop-app.sh
     same_checkout 'the Mac app'
     mkdir "$R/mac/helper"
@@ -412,7 +452,7 @@ build() {
     start
     say "Kuvo $VERSION from $COMMIT, in $R${TEST:+ (a test release, signed with the keys in $TEST)}."
     check_kept
-    step rust build_rust
+    build_programs
     step mac build_mac
     step packs build_packs
     wait_for_signature box
@@ -1332,7 +1372,7 @@ status_of() {
     [[ -f "$R/meta.json" ]] || { say "  nothing built yet"; return; }
     say "  from $(json "$R/meta.json" commit), at $(json "$R/meta.json" address)${TEST:+ (a test release)}"
     local name
-    for name in rust mac packs sign-box carried pc-windows-x64 pc-windows-arm64 pc-linux-x64 pc-linux-arm64 install-sh pc-checked sign-apps assemble latest-appcast upload publish; do
+    for name in rust mac-program mac packs sign-box carried pc-windows-x64 pc-windows-arm64 pc-linux-x64 pc-linux-arm64 install-sh pc-checked sign-apps assemble latest-appcast upload publish; do
         [[ "$name" != latest-appcast || "$LANE" == before ]] || continue
         if [[ -e "$R/done/$name" ]]; then say "  ✓ $name  $(cat "$R/done/$name")"; else say "  · $name"; fi
     done
@@ -1353,6 +1393,8 @@ phase() {
 }
 finish_release() {
     local status=$?
+    # (What still compiles beside the step that ended: its group, which this script started.)
+    if [[ -n "${BESIDE:-}" ]]; then kill -TERM -- "-$BESIDE" 2>/dev/null || true; wait "$BESIDE" 2>/dev/null || true; fi
     [[ -z "${PUBLISH_LOCK:-}" ]] || rm -f "$PUBLISH_LOCK"
     [[ -z "${BUILD_LOCK:-}" ]] || rm -f "$BUILD_LOCK"
     [[ -z "${SHIP_LOCK:-}" ]] || rm -f "$SHIP_LOCK"
@@ -1364,7 +1406,7 @@ finish_release() {
 }
 case "${1:-}" in
     ship|build|publish)
-        PHASE=arguments BUILD_LOCK="" SHIP_LOCK="" PUBLISH_LOCK=""
+        PHASE=arguments BESIDE="" BUILD_LOCK="" SHIP_LOCK="" PUBLISH_LOCK=""
         printf -v RESUME '%q ' scripts/release.sh "$@"
         trap finish_release EXIT
         trap 'exit 130' INT TERM HUP ;;

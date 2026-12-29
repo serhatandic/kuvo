@@ -1,6 +1,8 @@
 #!/bin/bash
 # Compiler substitutes for test_release_ship.py. Keep real signing, archives and checks.
 set -euo pipefail
+# What a test has happen while a compiler runs.
+[[ ! -x "$HOME/compiling" || ${1:-} == check* ]] || "$HOME/compiling" "$(basename "$0" .sh)"
 case "$(basename "$0")" in
 rust-release.sh)
     [[ $1 != check* ]] || exit 0
@@ -29,13 +31,15 @@ PY
             esac
         done
     done ;;
+build-mac-program.sh)
+    echo "const char *stamp = \"$GITHUB_SHA $VERSION\"; int main(void){return 0;}" | clang -x c - -o "$1" ;;
 build-desktop-app.sh)
     app="$OUT/Kuvo.app/Contents"
     media="$app/Resources/box-release"
     helper="$OUT/bin/Kuvo Helper.app/Contents"
     in_app="$app/Library/Kuvo Helper.app/Contents"
     mkdir -p "$app/MacOS" "$app/Frameworks" "$media" "$helper/MacOS" "$in_app/MacOS"
-    cp "$HOME/program" "$app/MacOS/kuvo"
+    cp "$APP_PROGRAM" "$app/MacOS/kuvo"
     cp "$HOME/program" "$app/MacOS/kuvo-keys"
     cp "$HOME/program" "$helper/MacOS/Kuvo Helper"
     cp "$HOME/program" "$in_app/MacOS/Kuvo Helper"
