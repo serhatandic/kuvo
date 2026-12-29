@@ -2064,6 +2064,53 @@ fn a_computers_vault_lists_what_waits_its_items_and_activity_in_the_boxs_words(c
     assert!(shown(cx, "row-pause-switch") && shown(cx, "row-paused-bot_ranger-let-go-on"));
 }
 
+/// A damaged Vault is said in one card in place of its items (never an empty list, nor Add), and
+/// Rebuild asks first with what stays unavailable. It fails: said, with the card still there.
+#[gpui::test]
+fn a_damaged_vault_is_rebuilt_after_a_question(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.damage("failed"));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "vault");
+    assert_eq!(view.read_with(cx, |view, _| view.page_rows()), vec!["row-vault-damaged".to_owned()]);
+    click(cx, "row-vault-damaged-rebuild");
+    let (title, body, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("asked first");
+    assert_eq!((title.as_str(), button.as_str()), ("Rebuild the Vault on this Mac?", "Rebuild"));
+    assert_eq!(body, "Kuvo will set the damaged file aside and rebuild your Vault, leaving 2 items unavailable here.");
+    click(cx, "confirm-cancel");
+    assert!(vault_sent(&stand_in).is_empty());
+    click(cx, "row-vault-damaged-rebuild");
+    click(cx, "confirm-go");
+    assert_eq!(vault_sent(&stand_in), vec!["rebuild".to_owned()]);
+    assert!(shown(cx, "row-vault-damaged-rebuild"), "it can be tried again");
+    stand_in.with_vault(|vault| vault.rebuild_fails = false);
+    click(cx, "row-vault-damaged-rebuild");
+    click(cx, "confirm-go");
+    assert!(!shown(cx, "row-vault-damaged") && shown(cx, &format!("row-{}", vault_item("GitHub"))), "its items are back");
+}
+
+/// What can't be rebuilt from here offers no Rebuild; where waiting helps, Try Again reads it anew.
+#[gpui::test]
+fn a_damaged_vault_offers_only_what_helps_now(cx: &mut TestAppContext) {
+    for (state, again) in [("waits", true), ("asleep", true), ("elsewhere", true), ("updating", true), ("unchecked", true), ("never", false)] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.show_vault();
+        stand_in.with_vault(|vault| vault.damage(state));
+        let (workspace, cx) = open(cx, stand_in.clone());
+        section(&workspace, cx, "vault");
+        assert!(shown(cx, "row-vault-damaged") && !shown(cx, "row-vault-damaged-rebuild"), "{state}");
+        assert_eq!(shown(cx, "row-vault-damaged-try-again"), again, "{state}");
+        if again {
+            stand_in.with_vault(|vault| vault.damage("none"));
+            click(cx, "row-vault-damaged-try-again");
+            park(cx);
+            assert!(shown(cx, "row-vault-damaged-rebuild"), "{state}");
+        }
+        assert!(vault_sent(&stand_in).is_empty());
+    }
+}
+
 /// An integration token's row opens its own sheet over the Vault page, never Integrations: the
 /// token for that integration on that computer, read only on Show and gone on Hide, with nothing to
 /// change it there. Another computer's token, and a sign-in, have nothing to read, and say why.

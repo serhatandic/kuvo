@@ -3159,7 +3159,10 @@ impl SettingsView {
             }
             Act::Do { at, action, confirm, asked } => {
                 if let (false, Some(asks)) = (asked, confirm.clone()) {
+                    // (Red is for what takes something away: what the box offers as the way on isn't.)
+                    let calm = self.action_said(&at.section, &at.row, &action).is_some_and(|said| said.style.as_deref() == Some("primary"));
                     self.ask(asks.title, asks.body, asks.button, Act::Do { at, action, confirm, asked: true });
+                    if let Some(asked) = &mut self.confirm { asked.calm = calm; }
                 } else {
                     // (Check Now looks for this app too, where it updates itself.)
                     if at.section == UPDATES

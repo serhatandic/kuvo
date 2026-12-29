@@ -128,12 +128,49 @@ test("a damaged Vault is set aside on one computer and its matching passwords re
   const preview = await rebuild(false);
   assert.equal(preview.status, 200, preview.text);
   assert.deepEqual(preview.json, { rebuilt: false, unavailable: 0 });
+  assert.match((await damagedCard(studio)).actions[0].confirm.body, /rebuild your Vault\. All your items will be available\.$/);
   assert.equal(fs.readFileSync(file, "utf8"), "damaged fixture");
   const result = await rebuild(true);
   assert.equal(result.status, 200, result.text);
   assert.equal(result.json.unavailable, 0);
   assert.ok(await same(studio, "Mail"));
   assert.ok(await same(studio, "Shop"));
+});
+
+/** The card in the Vault page's place while its records are damaged, alone on it. */
+async function damagedCard(each) {
+  const page = await each.ask("GET", "kuvo/settings/vault", undefined, app, 60_000);
+  assert.equal(page.status, 200, page.text);
+  const rows = page.json.groups.flatMap(group => group.rows);
+  assert.deepEqual(rows.map(row => row.id), ["vault-damaged"], page.text);
+  return rows[0];
+}
+
+test("the main computer's damaged Vault says what comes back from the other computer, and it does once that is on", { timeout: LONG }, async t => {
+  const fixture = await bench(t);
+  let [main, desk] = await joined(fixture);
+  await add(main, "Mail");
+  await add(main, "Shop");
+  await has(desk, ["Mail", "Shop"], "the copies never came");
+  await main.process.stop();
+  fs.writeFileSync(path.join(main.computer.home, "box/vault", "vault.db"), "damaged fixture");
+  main = await starts(main.computer);
+  // An item added elsewhere names the computer whose Vault it is, and is refused.
+  const added = await desk.ask("POST", VAULT + "/items", { kind: "login", name: "Bank", values: { password: secret("Bank") } }, app, 60_000);
+  assert.ok(added.status >= 400, added.text);
+  assert.match(added.json.message, /^The Vault on Studio is damaged, so nothing was changed\. .*open Kuvo on Studio/);
+  const body = async () => (await damagedCard(main)).actions[0].confirm.body;
+  await until(async () => /2 items come back from Lab\.$/.test(await body()), body, 60_000, 500);
+  await desk.process.stop();
+  await until(async () => /2 items come back once Lab is on\.$/.test(await body()), body, 90_000, 500);
+  const card = await damagedCard(main);
+  const answer = await main.ask("POST", "kuvo/settings/vault/vault-damaged/rebuild", { was: card.revision }, app, 60_000);
+  assert.equal(answer.status, 200, answer.text);
+  desk = await starts(desk.computer);
+  await has(main, ["Mail", "Shop"], "the items did not come back");
+  await until(async () => await same(main, "Mail") && await same(main, "Shop"), "the passwords did not come back", 90_000, 500);
+  await add(main, "Bank");
+  await has(desk, ["Bank", "Mail", "Shop"], "the rebuilt main could not save");
 });
 
 for (const mixed of new Set([undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN])) {
