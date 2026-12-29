@@ -13,7 +13,7 @@ use kuvo::workspace::Workspace;
 use kuvo_box::follow::ConversationUpdate;
 use kuvo_box::messages::{Message, Run};
 use kuvo_box::{BoxClient, Conversation, Where};
-use kuvo_ui::bot::Look;
+use kuvo_ui::bot::{Attention, Look, Moment};
 use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
 
@@ -363,4 +363,87 @@ fn its_words_read_as_one_text_with_nothing_between_them(cx: &mut TestAppContext)
     let (first, second) = (drawn(cx, "words-a"), drawn(cx, "entry-a#2"));
     let gap = second.top() - first.bottom();
     assert!(gap <= px(14.), "a paragraph's space, not a row's: {gap:?}");
+}
+
+/// What the line's face and the last message's do, a few pictures on.
+fn does(chat: &Chat, cx: &mut VisualTestContext) -> [(Option<Moment>, Option<Attention>); 2] {
+    (0..4).for_each(|_| next_frame(cx));
+    chat.view.read_with(cx, |view, cx| view.faces_do(cx))
+}
+
+const NOTHING: (Option<Moment>, Option<Attention>) = (None, None);
+
+/// The turn's end, by its box's words, `minutes` after it began.
+fn ending(outcome: &str, tone: &str, minutes: f64, cx: &mut TestAppContext) -> [(Option<Moment>, Option<Attention>); 2] {
+    let (mut chat, cx) = open_in(BOT, cx);
+    chat.view.update(cx, |view, cx| view.set_now(NOW + minutes * 60_000., cx));
+    let end = json!({ "outcome": outcome, "line": (tone == "danger").then_some("The model refused it"), "tone": tone });
+    match outcome {
+        "succeeded" => chat.hear("session.execution.succeeded", json!({}), cx),
+        "failed" => chat.hear("session.execution.failed", end, cx),
+        _ => chat.hear("session.execution.interrupted", end, cx),
+    }
+    does(&chat, cx)
+}
+
+#[gpui::test]
+fn a_bot_smiles_as_its_done_and_hops_after_long(cx: &mut TestAppContext) {
+    assert_eq!(ending("succeeded", "quiet", 1., cx), [NOTHING, (Some(Moment::Done), None)]);
+}
+
+#[gpui::test]
+fn a_bot_hops_as_its_done_after_long(cx: &mut TestAppContext) {
+    assert_eq!(ending("succeeded", "quiet", 7., cx), [NOTHING, (Some(Moment::DoneAtLast), None)]);
+}
+
+#[gpui::test]
+fn a_stopped_turn_ends_without_a_smile(cx: &mut TestAppContext) {
+    assert_eq!(ending("interrupted", "quiet", 1., cx)[1], NOTHING);
+}
+
+/// It listens while you write to it, from the third letter until two seconds after the last, and the
+/// chat isn't drawn for that.
+#[gpui::test]
+fn a_bot_at_rest_listens_as_you_write(cx: &mut TestAppContext) {
+    let (mut chat, cx) = open_in(BOT, cx);
+    let write = |chat: &Chat, text: &str, cx: &mut VisualTestContext| {
+        let composer = chat.view.read_with(cx, |view, _| view.composer().clone());
+        let field = composer.read_with(cx, |composer, _| composer.field().clone());
+        field.update(cx, |field, cx| field.set_text(text, cx));
+        cx.run_until_parked();
+    };
+    write(&chat, "Look at", cx);
+    assert_eq!(does(&chat, cx)[1], NOTHING, "while it works");
+    write(&chat, "", cx);
+    chat.hear("session.execution.succeeded", json!({}), cx);
+    frames(4, cx);
+    write(&chat, "Lo", cx);
+    assert_eq!(does(&chat, cx)[1], NOTHING, "two letters");
+    write(&chat, "Loo", cx);
+    assert_eq!(does(&chat, cx)[1], (None, Some(Attention::Listen)));
+    frames(1, cx);
+    let drawn = chat.view.read_with(cx, |view, _| view.drawn());
+    frames(2, cx);
+    assert_eq!(does(&chat, cx)[1], NOTHING);
+    frames(2, cx);
+    assert_eq!(chat.view.read_with(cx, |view, _| view.drawn()), drawn);
+    assert_eq!(frames(30, cx), 0, "still again");
+}
+
+/// Several steps in a row that didn't work: it shakes its head once, and then thinks, unsure.
+#[gpui::test]
+fn a_bot_whose_steps_fail_again_and_again_is_unsure(cx: &mut TestAppContext) {
+    let (mut chat, cx) = open_in(BOT, cx);
+    let line = |chat: &mut Chat, failing: bool, cx: &mut VisualTestContext| {
+        chat.order += 1;
+        let line = json!({ "step": "thinking", "verb": "Thinking", "running": false, "look": "think", "failing": failing });
+        chat.hear("session.activity.updated", json!({ "activity": { "phase": "thinking", "mark": "think", "title": "Thinking", "order": chat.order, "line": line } }), cx);
+    };
+    line(&mut chat, false, cx);
+    assert_eq!((does(&chat, cx)[0], chat.says(cx).0), (NOTHING, Look::Think));
+    line(&mut chat, true, cx);
+    assert_eq!((does(&chat, cx)[0], chat.says(cx).0), ((Some(Moment::Failed), None), Look::Unsure));
+    frames(2, cx);
+    line(&mut chat, true, cx);
+    assert_eq!(does(&chat, cx)[0], NOTHING, "once");
 }

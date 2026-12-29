@@ -13,6 +13,30 @@ use crate::conversation::{live_words::{self, Kind, Words, Work}, tool_words};
 /// How many steps are kept: an agent whose ends never come can't grow this without end.
 const MOST: usize = 256;
 
+/// How many steps in a row didn't work, up to now. One is ordinary work, [`FAILING`] aren't.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Failed(u32);
+
+const FAILING: u32 = 3;
+
+impl Failed {
+    /// Whether an event ended a step, and well.
+    pub(crate) fn hear(&mut self, kind: &str, data: &Value) -> Option<bool> {
+        let well = match kind {
+            "session.tool.success" => ended_well(data),
+            "session.tool.failed" => false,
+            _ => return None,
+        };
+        self.0 = if well { 0 } else { self.0.saturating_add(1) };
+        Some(well)
+    }
+
+    /// Several in a row didn't work, and none has since.
+    pub(crate) fn again_and_again(self) -> bool {
+        self.0 >= FAILING
+    }
+}
+
 /// How often a silent turn is listened to again.
 const LISTEN: Duration = Duration::from_secs(5);
 
@@ -94,6 +118,7 @@ pub(super) struct Evidence {
     pub(super) asks: Option<Asks>,
     /// Its agent finished speaking, and the turn goes on.
     pub(super) finished: bool,
+    failed: Failed,
     last_word: Instant,
     /// Heard from the turn's start, so its steps can be counted.
     pub(super) whole: bool,
@@ -110,6 +135,7 @@ impl Evidence {
             since: now,
             asks: None,
             finished: false,
+            failed: Failed::default(),
             last_word: now,
             whole,
             agent: None,
@@ -170,13 +196,13 @@ impl Evidence {
                 self.called(id(), data, now);
             }
             "session.tool.success" | "session.tool.failed" => {
-                let (id, failed) = (id(), kind == "session.tool.failed");
+                let (id, well) = (id(), self.failed.hear(kind, data) == Some(true));
                 let of = Of::Tool(id.clone());
                 if !self.steps.iter().any(|step| step.of == of && step.ended.is_none()) {
                     // (One whose call wasn't heard.)
                     self.called(id, data, now);
                 }
-                self.end(&of, !failed && ended_well(data));
+                self.end(&of, well);
             }
             "session.compaction.started" => {
                 self.begin(Of::Summary, Work("Summarising", "").words(), now);
@@ -251,6 +277,11 @@ impl Evidence {
         for step in self.steps.iter_mut().filter(|step| step.of == *of && step.ended.is_none()) {
             step.ended = Some(well);
         }
+    }
+
+    /// Whether several steps in a row didn't work, and none has since.
+    pub(super) fn failing(&self) -> bool {
+        self.failed.again_and_again()
     }
 
     /// What the turn stands still for you for.

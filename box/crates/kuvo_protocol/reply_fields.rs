@@ -62,7 +62,7 @@ pub(super) fn add(
 /// (`session.activity.updated` says the same); `unasked`: a bot is at it by itself, and
 /// `why` it is (only here and as the turn starts); the higher `order` is the newer. In its line, `kind`
 /// is the kind of work where `look` doesn't tell, and `note` comes only from an older computer.
-const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","unasked?":"bool","why?":"string","order":"number","line?":{"object":{"step":"string","verb?":"string","object?":"string","running":"bool","look":"string","kind?":"string","nods":"number","note?":"string","timed?":"string","from?":"number","elapsed?":"number"}}}}"#;
+const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","unasked?":"bool","why?":"string","order":"number","line?":{"object":{"step":"string","verb?":"string","object?":"string","running":"bool","look":"string","kind?":"string","nods":"number","failing?":"bool","note?":"string","timed?":"string","from?":"number","elapsed?":"number"}}}}"#;
 
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
 pub(super) const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","group?":{"oneOf":[{"literal":"failed"},{"literal":"new"},{"literal":"earlier"}]},"state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;

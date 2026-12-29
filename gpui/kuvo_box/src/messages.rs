@@ -880,6 +880,9 @@ pub struct Conversation {
     unasked: Option<bool>,
     /// Why it is at it, in its computer's words: said once, as the turn starts or is read.
     why: Option<String>,
+    /// Whether the last turn ended well, as its computer said when it did: none while one is under way,
+    /// and where that wasn't heard.
+    succeeded: Option<bool>,
     /// The way back to messages before these, while there may be some.
     pub earlier: Option<String>,
     /// The way on to messages after these, where they aren't the newest (a stretch further back).
@@ -992,6 +995,7 @@ impl Conversation {
             activity: None,
             unasked: None,
             why: None,
+            succeeded: None,
             earlier: None,
             later: None,
             away: None,
@@ -1112,6 +1116,7 @@ impl Conversation {
                 self.activity = None;
                 self.unasked = data["unasked"].as_bool();
                 self.why = data["why"].as_str().map(str::to_owned);
+                self.succeeded = None;
                 Applied::Changed
             }
             "session.idle" if self.running => {
@@ -1121,6 +1126,7 @@ impl Conversation {
                 Applied::ChangedAndReadAgain
             }
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
+                self.succeeded = Some(kind == "session.execution.succeeded");
                 self.running = false;
                 self.turn = None;
                 self.activity = None;
@@ -1455,6 +1461,9 @@ impl Conversation {
                 self.why = None;
             }
             self.running = running;
+            if running {
+                self.succeeded = None;
+            }
             self.turn = turn;
             if running && activity.is_some() {
                 self.take_activity(activity);
@@ -1517,6 +1526,13 @@ impl Conversation {
     /// Whether a bot is at work by itself, so no answer is on its way to you.
     pub fn unasked(&self) -> bool {
         self.running && self.unasked == Some(true)
+    }
+
+    /// Whether its last turn ended by itself, with nothing gone wrong: not where that isn't known.
+    pub fn ended_well(&self) -> bool {
+        !self.running && self.succeeded.unwrap_or_else(|| {
+            matches!(self.messages.last(), Some(Message::Idle { outcome, .. }) if outcome == "succeeded")
+        })
     }
 
     /// Why it is, while it's at work by itself: none where its computer doesn't say.

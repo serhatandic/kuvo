@@ -254,6 +254,22 @@ async fn steps_that_are_named_never_become_several_in_between() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn three_steps_in_a_row_that_fail_are_said_until_one_works() {
+    let mut heard = Heard::new();
+    let mut at = 0;
+    for (n, works) in [false, false, true, false, false, false, false, true].into_iter().enumerate() {
+        let id = format!("c{n}");
+        heard.runs(at, &id, "shell", json!({ "command": "npm test" })).await;
+        heard.then(at + 4_000, if works { "session.tool.success" } else { "session.tool.failed" }, json!({ "id": id })).await;
+        heard.until(at + 4_500).await;
+        assert_eq!(heard.line()["failing"] == true, matches!(n, 5 | 6), "after step {n}");
+        at += 5_000;
+    }
+    // (Said by the face alone: its words are those of any other turn.)
+    assert!(heard.said().iter().all(|said| ["Running the tests", "Thinking", ""].contains(&said.as_str())), "{:?}", heard.said());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_turn_joined_midway_never_says_a_count() {
     let mut heard = Heard::new();
     heard.turns.0.clear();

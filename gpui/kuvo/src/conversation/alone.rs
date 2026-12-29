@@ -25,6 +25,8 @@ pub(super) struct Alone {
     /// The line of the turn under way as it was last read, also while it isn't shown yet.
     line: Option<(Entry, u64)>,
     phase: Phase,
+    /// Its line is still to come, and it wakes with it.
+    wakes: bool,
     /// Draws it again when that changes with nothing new read.
     due: Option<(Instant, Task<()>)>,
 }
@@ -83,12 +85,19 @@ impl ConversationView {
                     if now >= opens {
                         self.working_room.open(opens);
                     }
+                    self.alone.wakes = true;
                     due = Some(if now < opens { opens } else { *until });
                     rows.pop();
                     revisions.pop();
                 }
                 // (An older computer doesn't say why.)
-                Phase::Shows { .. } if !yours => live.why = Some(self.alone.why.clone().unwrap_or_else(|| "Working on its own".into())),
+                Phase::Shows { .. } if !yours => {
+                    live.why = Some(self.alone.why.clone().unwrap_or_else(|| "Working on its own".into()));
+                    // (Nobody wrote to it: it woke by itself.)
+                    if std::mem::take(&mut self.alone.wakes) {
+                        self.stage.play(kuvo_ui::bot::Moment::Wakes, cx);
+                    }
+                }
                 _ => {}
             }
             phase

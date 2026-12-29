@@ -75,6 +75,8 @@ pub(super) struct Line {
     /// How often the turn has nodded, for an app from before the kinds of work.
     pub(super) nods: u32,
     pub(super) steps: u32,
+    /// Several steps in a row didn't work, and none has since.
+    pub(super) failing: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -241,6 +243,7 @@ impl Pace {
             timed: None,
             nods: self.nods,
             steps: self.steps,
+            failing: evidence.failing(),
         };
         if let Some(asks) = evidence.asks_you() {
             let words = match asks {

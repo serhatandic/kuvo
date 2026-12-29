@@ -1832,8 +1832,8 @@ mark, title, elapsed?}`: on `kuvo/sessions/:session/open`, `kuvo/peer-session/..
 each of `kuvo/agents/api/session/active`, and as `session.activity.updated` (`data.activity`, null
 when it isn't known any more) in `kuvo/agents/api/event`, told only as it changes.
 
-- `line` is what a client draws: `{step, verb?, object?, running, look, kind?, nods, timed?, from?,
-  elapsed?}`. `verb` and `object` are its words ("Running", "the tests"), said with a space between
+- `line` is what a client draws: `{step, verb?, object?, running, look, kind?, failing?, nods, timed?,
+  from?, elapsed?}`. `verb` and `object` are its words ("Running", "the tests"), said with a space between
   them, always as what goes on now: nothing here says what came of a step, also not that it failed.
   The box makes them from the tool and its input, for every agent. An agent's own description is
   said where it reads as plain words and isn't over 48 characters; it's never cut. A command is often
@@ -1846,6 +1846,8 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
   from the agent for 2 minutes: "No word for 2 min", and nothing about work). `kind` says which work
   where that isn't plain work: `reading`, `searching`, `web`, `waiting` or `again` (the model didn't
   answer: "Trying again"); with `you`, `ok` says it's a permission. A client draws a `look` or `kind` it doesn't know as `work`.
+- `failing` is there (true) once 3 steps in a row didn't work, until one does. One that failed is
+  ordinary work and is never said; this isn't either, but a bot's face shows it.
 - `step` tells which step the words are about, and `running` whether they name one at all.
 - `elapsed` is how long what it says has gone on (ms), not a time of day: computers' clocks differ.
   A client says it only where the person asks, as by pointing at the line.

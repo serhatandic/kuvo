@@ -275,6 +275,8 @@ pub struct Live {
     /// pointed at.
     pub why: Option<gpui::SharedString>,
     pub did: TurnSteps,
+    /// Several of its steps in a row didn't work, and none has since.
+    pub failing: bool,
 }
 
 impl Entry {
@@ -615,14 +617,15 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
                 (Some(done), Some(said)) if activity.line.is_some() => Some(done.min(said)),
                 (steps, said) => steps.or(said),
             };
+            let failing = activity.line.as_ref().is_some_and(|line| line.failing);
             let (words, look) = said_line(activity);
-            Live { words, look, began: since, turn: id, steps, told: true, why: None, did }
+            Live { words, look, began: since, turn: id, steps, told: true, why: None, did, failing }
         }
         None => {
             // COMPAT(2027-06-23): A computer from before `activity` says only that it works.
             // Goes when all supported peers and rollback releases send it.
             let words = if summarizing { "Summarising" } else { "Working" };
-            Live { words: LineWords::new(words), look: Look::Work, began: since, turn: id, steps, told: false, why: None, did }
+            Live { words: LineWords::new(words), look: Look::Work, began: since, turn: id, steps, told: false, why: None, did, failing: false }
         }
     };
     rows.push(Entry::Working(live));
@@ -645,7 +648,10 @@ pub(crate) fn said_line(activity: Activity) -> (LineWords, Look) {
         };
         return (LineWords::new(activity.title), look);
     };
-    let look = Look::of(&line.look, line.kind.as_deref());
+    let look = match Look::of(&line.look, line.kind.as_deref()) {
+        Look::Think if line.failing => Look::Unsure,
+        look => look,
+    };
     // COMPAT(2027-06-23): A computer from before the kinds of work also says what a step did
     // ("Ran the tests"), and its silence after that. The line says only what goes on.
     // Goes when all supported peers and rollback releases send `kind`.
@@ -1045,6 +1051,8 @@ pub struct Around {
     pub next: Next,
     /// Where its line is drawn, over the chat, and how much of the chat's end is covered there.
     pub stage: Option<(LineStage, gpui::Pixels)>,
+    /// It's the row with the chat's last face, which acts what happens to its bot.
+    pub last: bool,
 }
 
 /// Where the start of a turn is whose first steps aren't loaded.
@@ -1060,7 +1068,7 @@ pub enum Start {
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, group_chat: Rc::new(|_, _| None), open_group_chat: Rc::new(|_, _, _| {}), start: Start::Loading, now: time::now_ms(), bot: None, next: Next::Other, stage: None }
+        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, group_chat: Rc::new(|_, _| None), open_group_chat: Rc::new(|_, _, _| {}), start: Start::Loading, now: time::now_ms(), bot: None, next: Next::Other, stage: None, last: false }
     }
 }
 
@@ -1197,7 +1205,10 @@ pub fn render(
     let (body, inset) = if let Some(row) = bot.filter(|row| row.inset) {
         let inset = bot_message_inset();
         let body = div().relative().w_full().min_w_0().pl(inset)
-            .when(row.first, |d| d.child(MessageFace::new(around.worker.clone()).beside(key)))
+            .when(row.first, |d| {
+                let stage = around.stage.as_ref().filter(|_| around.last).map(|(stage, under)| (stage.faces().clone(), *under));
+                d.child(MessageFace::new(around.worker.clone()).on(stage).beside(key))
+            })
             .child(body);
         (body.into_any_element(), inset)
     } else {

@@ -61,6 +61,9 @@ impl Said {
                 line[key] = json!(words);
             }
         }
+        if self.line.failing {
+            line["failing"] = json!(true);
+        }
         let elapsed = timed.as_ref().map(|timed| {
             let elapsed = now.saturating_duration_since(timed.since).as_millis() as u64;
             line["timed"] = json!("{}");

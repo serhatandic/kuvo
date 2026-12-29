@@ -50,6 +50,9 @@ pub struct Line {
     /// `again` or `ok` (none: some other, or its computer is from before the kinds).
     #[serde(default)]
     pub kind: Option<String>,
+    /// Several steps in a row didn't work, and none has since.
+    #[serde(default)]
+    pub failing: bool,
     // COMPAT(2027-06-23): Said after its words ("no word for 2 min") by a computer from before the
     // kinds. Goes when all supported peers and rollback releases send `kind`.
     #[serde(default)]
