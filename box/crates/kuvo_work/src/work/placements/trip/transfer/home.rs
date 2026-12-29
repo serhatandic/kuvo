@@ -861,7 +861,7 @@ impl Placements {
     }
 }
 
-fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
+fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<PathBuf> {
     let at = root(home, id)?;
     if old.source || old.home || old.folder != at.join("work") {
         return Err(damaged());
@@ -883,13 +883,14 @@ fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
     ));
     let target = to.join("work");
     if !old.folder.try_exists()? {
-        return Ok(());
+        return Ok(target);
     }
     if !same_folder(&old.folder, &old.identity)? || target.try_exists()? {
         return Err(damaged());
     }
     files::create_private_dirs(&to)?;
-    files::replace_synced(&old.folder, &target)
+    files::replace_synced(&old.folder, &target)?;
+    Ok(target)
 }
 #[cfg(test)]
 mod tests;
