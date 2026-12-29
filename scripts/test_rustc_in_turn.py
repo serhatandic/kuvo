@@ -84,7 +84,7 @@ class InTurn(unittest.TestCase):
         self.assertEqual(self.started(3), ["kuvo_agents", "kuvo_box", "kuvo_box"])
 
     def test_as_many_final_programs_at_a_time_as_there_is_memory_for(self):
-        for memory, together in (("8", 1), ("43", 1), ("44", 2), ("96", 4)):
+        for memory, together in (("8", 1), ("27", 1), ("28", 2), ("60", 4)):
             with self.subTest(memory=memory):
                 self.log.write_text("")
                 runs = [self.compile("kuvo_box", KUVO_MEMORY_GB=memory) for _ in range(5)]

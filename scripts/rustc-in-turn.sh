@@ -2,9 +2,9 @@
 # Cargo's RUSTC_WRAPPER for an optimized build of the box: as many final kuvo-box links at a time as
 # this computer has memory for (at least one), at most two of the crates that take gigabytes each, a
 # final one counted in, and everything else beside them. Cargo counts jobs, not memory: our largest
-# crates take 2 to 5 GB each and a final link, with fat LTO, 22. Two of those on a 16 GB Mac swapped
-# for 35 minutes without an end, and took 4 one after the other. One waiting here holds up nothing it
-# needs: Cargo starts a crate only when what it's built from is ready.
+# crates take 2 to 5 GB each and a final link, with fat LTO, 10.5 (22 for Arm before rust-release.sh
+# left out a pass: two of those on a 16 GB Mac swapped for 35 minutes without an end). One waiting
+# here holds up nothing it needs: Cargo starts a crate only when what it's built from is ready.
 #
 #   KUVO_BIG_TURNS   the folder of the turns' locks
 #   KUVO_MEMORY_GB   the memory to go by (this computer's unless set)
@@ -22,7 +22,8 @@ case " $* " in
     *" --crate-name kuvo_box "*)
         # (A final one's own turn first, then one like the others'.)
         memory=${KUVO_MEMORY_GB:-$(($(/usr/sbin/sysctl -n hw.memsize) / 1073741824))}
-        links=$((memory / 22))
+        # (10.5 GB measured for the arm64 Mac's and Linux x64's, and room for what else runs.)
+        links=$((memory / 14))
         [ "$links" -ge 1 ] || links=1
         [ "$links" -le "$most" ] || most=$links
         link=1
