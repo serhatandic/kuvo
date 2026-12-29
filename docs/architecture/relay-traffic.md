@@ -51,6 +51,12 @@ The custody cases in `relay/test/rust-rental.test.mjs` use two debug residents, 
 local relay and ten 12 KiB drafts. Set `KUVO_TEST_CUSTODY_TEN_MINUTES=1` for
 the long run. Each request and response body counts once, plus addressed
 custody notices. HTTP headers, TLS and ordinary mail are outside this count.
+In the short restart case with signed receipt lookup, the ten drafts
+uploaded once each (173,555 bytes). Dropping a hold, a take and an
+acknowledgment reply and restarting both computers and the relay cost
+12 lookups (4,512 bytes) and 12 answers (480 bytes). Before recovering
+the later holds by ID, nine duplicate uploads cost 156,213 bytes.
+
 The Mac run below compares five-second resends with keeping the expiry in
 memory, before adding the broker outcome to the hold receipt.
 

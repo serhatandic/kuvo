@@ -1,6 +1,5 @@
 //! A relay receipt stops uploads. Only the owner's answer can finish an operation.
-//! Neither side needs another file: after a restart the same durable operation can
-//! be offered again and the relay keeps the first copy until its original expiry.
+//! After a restart recover each hold by ID, including those behind the head.
 use super::*;
 use tokio::time::Instant;
 
@@ -53,7 +52,7 @@ impl Book {
         Some(if row.confirmed { CustodyStatus::Held(row.until) } else { CustodyStatus::Unknown })
     }
 
-    fn defer(&self, peer: ComputerKey, request: &Request, delay: Duration) {
+    pub(super) fn defer(&self, peer: ComputerKey, request: &Request, delay: Duration) {
         self.remember(peer, request, CustodyStatus::Unknown);
         if let Some(row) = self.sent.lock().unwrap().get_mut(&key(peer, request)) {
             row.until = Instant::now() + delay;

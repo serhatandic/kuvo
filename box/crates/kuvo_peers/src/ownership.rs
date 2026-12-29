@@ -560,6 +560,19 @@ impl Handle {
     }
 
     pub async fn hold_if_rental(&self, peer: ComputerKey, request: &Request) -> CustodyStatus {
+        self.offer_hold(peer, request, true, None).await
+    }
+
+    /// The engine sends followers here only after confirming the earlier holds.
+    pub async fn hold_behind(
+        &self, peer: ComputerKey, request: &Request, retry_before: Option<tokio::time::Instant>,
+    ) -> CustodyStatus {
+        self.offer_hold(peer, request, false, retry_before).await
+    }
+
+    async fn offer_hold(
+        &self, peer: ComputerKey, request: &Request, head: bool, retry_before: Option<tokio::time::Instant>,
+    ) -> CustodyStatus {
         if !matches!(
             &request.action,
             Action::Deliver { .. } | Action::Submit { .. }
@@ -578,7 +591,7 @@ impl Handle {
         let newest = self.newest_send(&peer);
         if request.needs_direct_delivery() || self.held.batch_ending(peer, request) {
             // HTTP may still work while the delivery socket is down.
-            if sleeping && self.direct_route(&peer)
+            if head && sleeping && self.direct_route(&peer)
                 && let Some(wake) = self.attempt(peer, Demand::Queued { newest })
                 && !wake.refused()
             {
@@ -586,7 +599,28 @@ impl Handle {
             }
             return CustodyStatus::Refused;
         }
-        let answer = if !sleeping || self.held.recover(peer, request) {
+        // A restart leaves the draft marked tried but loses the in-memory
+        // lease. Restore each follower by ID. Only the head can settle it.
+        if let Some(deadline) = retry_before {
+            match custody.receipt(peer, request).await {
+                CustodyReceipt::Held(until) => {
+                    let status = CustodyStatus::Held(until);
+                    self.held.remember(peer, request, status);
+                    return self.held_deadline(peer, status);
+                }
+                CustodyReceipt::Taken(_) | CustodyReceipt::Unavailable => {
+                    self.held.defer(peer, request, Duration::from_secs(60));
+                    return CustodyStatus::Unknown;
+                }
+                CustodyReceipt::Missing | CustodyReceipt::Unsupported => {}
+            }
+            if deadline <= tokio::time::Instant::now() || !self.direct_route(&peer)
+                || !self.active_rental(&peer) || self.held.batch_ending(peer, request)
+            {
+                return CustodyStatus::Refused;
+            }
+        }
+        let answer = if !head || !sleeping || self.held.recover(peer, request) {
             None
         } else {
             let Some((_, answer)) = self.schedule(peer, Demand::Queued { newest }) else {

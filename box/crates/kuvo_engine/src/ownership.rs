@@ -223,7 +223,8 @@ pub trait SessionOwnership: Send + Sync {
         self.request(target, request, wait)
     }
     /// Only hand off to the relay, never bypass an earlier held operation by sending direct.
-    fn hold(&self, _target: ComputerKey, _request: OwnedRequest) -> PeerReply<'_> {
+    /// On a retry, recover the previous hold before the earlier operation expires.
+    fn hold(&self, _target: ComputerKey, _request: OwnedRequest, _retry_before: Option<tokio::time::Instant>) -> PeerReply<'_> {
         Box::pin(async { Err(Unanswered::Refused(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Custody unavailable."))) })
     }
 }

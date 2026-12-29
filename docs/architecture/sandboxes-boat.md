@@ -64,7 +64,8 @@ for its recipient. A later send behind it contributes its publication number.
 Both direct delivery and a small draft sent through HTTP custody require
 a connected relay socket before asking for a start. A refusal leaves the draft held.
 On reconnect and before another start the head checks for the owner’s sealed decision.
-A duplicate hold requests no start.
+After a restart the sender recovers each later draft’s hold by ID before
+offering its contents again. Only the head may request a start.
 The sender asks again when due, without uploading a live hold again.
 After a refusal or expiry, attempts are spaced by 1, 2, 5, 10, 20 and 40 minutes,
 then an hour while work waits. A new send anywhere in the queue, an explicit

@@ -684,7 +684,7 @@ impl crate::SessionOwnership for Answering {
             }
         })))
     }
-    fn hold(&self, _: crate::ComputerKey, request: crate::OwnedRequest) -> crate::PeerReply<'_> {
+    fn hold(&self, _: crate::ComputerKey, request: crate::OwnedRequest, _: Option<tokio::time::Instant>) -> crate::PeerReply<'_> {
         let crate::OwnerAction::Deliver { message } = &request.action else { panic!("not a held message") };
         let id = message["draft"]["id"].as_str().unwrap_or_default().to_owned();
         self.held.lock().unwrap().push(id);
