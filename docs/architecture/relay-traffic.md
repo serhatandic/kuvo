@@ -384,6 +384,18 @@ Earlier chips of each number use that answer too. An older computer answers
 the usual owner view at most once a minute per conversation. No chat opens
 a Work Queue subscription.
 
+The bot’s Work tab shows one count. Its computer builds the queue answer
+locally, even for a caller on the relay. With 600 open and 2,400 done items
+assigned to the bot, `a_short_bot_page_counts_instead_of_building_every_item`
+measured these averages over three reads in one Mac debug run, including
+dispatch, encoding and parsing. The test checks row and byte limits. Times
+vary with machine load.
+
+| Internal read | Rows built | JSON bytes | Time per read |
+|---|---:|---:|---:|
+| Whole view used by older apps | 3,000 | 1,549,487 | 274 ms |
+| Short page with `rows=0` | 0 | 1,847 | 17 ms |
+
 ## Work Queue edits and recovery
 
 `work-queue-traffic.test.mjs` counts packed relay frames with 3,000 items, 2,000 comments

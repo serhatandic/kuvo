@@ -228,6 +228,13 @@ pub fn page_with_computer_names<'a>(
         "No open items yet. Items you hand it show here.",
         3,
     );
+    // A count-only reading still has an empty items array. Keep the filtered count
+    // until short() folds the section into the single Work Queue row.
+    if let Some(open) = queue["counts"]["open_matching"].as_u64()
+        && queue["items"].as_array().is_some_and(Vec::is_empty)
+    {
+        tasks["all"] = open.into();
+    }
     if !queue["items"].is_array() {
         failed(&mut tasks, "Couldn’t load the Work Queue.");
     } else if rows(&queue["pendingComputers"]).next().is_some() {
@@ -286,7 +293,7 @@ pub fn left_out(sessions: &Value, listed: Value) -> Value {
 
 /// The Work Queue as where a bot's work comes from.
 fn work_from(queue: &Value) -> Value {
-    let open = queue["rows"].as_array().map_or(0, Vec::len);
+    let open = queue["all"].as_u64().map_or_else(|| rows(&queue["rows"]).count(), |n| n as usize);
     let mut items = json!({"id":"queue","kind":"queue","title":"Work Queue","detail":"Items you hand it","meta":"","action":"queue"});
     match (queue["failed"].as_str(), queue["partial"].is_string()) {
         (Some(words), _) => items["detail"] = json!(words),
@@ -399,6 +406,14 @@ mod tests {
         assert_eq!(schedule["id"], "schedule");
         assert_eq!(from["rows"], json!([{"id":"queue","kind":"queue","title":"Work Queue","detail":"Items you hand it","meta":"303 open","action":"queue"}]));
         assert_eq!(from["partial"], "lab didn’t answer.");
+    }
+
+    #[test]
+    fn a_short_page_counts_open_items_without_listing_them() {
+        let queue = json!({"items":[], "counts":{"open_matching":600,"open_total":800}});
+        let mut answer = page(&json!({"id":"bot_a"}), &Value::Null, &Value::Null, &queue, 10_000.);
+        short(&mut answer, None);
+        assert_eq!(answer["sections"][2]["rows"][0]["meta"], "600 open");
     }
 
     #[test]
