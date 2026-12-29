@@ -133,10 +133,17 @@ fn result() -> Value {
 async fn turn_under_way(
     shown: Arc<Shown>,
 ) -> (Wire, Claude, Arc<dyn ActiveTurn>, tempfile::TempDir) {
+    recovered_turn(shown, false).await
+}
+
+async fn recovered_turn(
+    shown: Arc<Shown>,
+    pending_task: bool,
+) -> (Wire, Claude, Arc<dyn ActiveTurn>, tempfile::TempDir) {
     let scratch = tempfile::tempdir().unwrap();
     let (wire, agent) = Wire::start_as(HoldKind::ControlJson).await;
     let mut claude = Claude(agent);
-    let controller = wire
+    let mut controller = wire
         .holders
         .adopt(&claude.0.record(), Replay::Idle)
         .await
@@ -146,7 +153,7 @@ async fn turn_under_way(
         id: "sonnet".into(),
         variant: None,
     };
-    let note = TurnNote {
+    let mut note = TurnNote {
         session: "ses_claude".into(),
         from: 0,
         replay_gap: false,
@@ -156,6 +163,10 @@ async fn turn_under_way(
         sent_at: None,
         state: Some(json!({ "model": model })),
     };
+    if pending_task {
+        controller.input.noted_input = false;
+        note.state.as_mut().unwrap()["taskNotifications"] = json!([{"task_id":"task_probe"}]);
+    }
     let home = scratch.path().join("home");
     let directory = scratch.path().join("project");
     fs::create_dir_all(&directory).unwrap();
@@ -199,7 +210,17 @@ async fn turn_under_way(
         .await
         .unwrap();
     // Taken over: Claude Code is asked what it's still asking, as a new resident asks it.
-    claude.initialized(&[]).await;
+    if pending_task {
+        let request = claude.hear().await;
+        assert_eq!(request["request"]["subtype"], "initialize");
+        wire.lose_writes(0);
+        claude.say(json!({"type":"control_response","response":{
+            "subtype":"success", "request_id":request["request_id"],
+            "response":{"session_state":"idle"}, "pending_permission_requests":[],
+        }})).await;
+    } else {
+        claude.initialized(&[]).await;
+    }
     (wire, claude, turn, scratch)
 }
 
@@ -441,4 +462,19 @@ async fn a_message_nothing_shows_arrived_is_never_sent_again_and_the_turn_ends_a
     );
     assert_eq!(claude.0.record().meta["claudeSaid"], said);
     assert_eq!(claude.unread(), Vec::<Value>::new(), "never sent again");
+}
+
+#[tokio::test]
+async fn a_task_continuation_reaches_an_old_holder_before_its_sent_marker() {
+    let (mut wire, claude, _turn, _scratch) =
+        recovered_turn(Arc::new(Shown::default()), true).await;
+    // Retain just the first complete frame as if the resident crashed before
+    // the second. The holder must still have pending tasks or have the prompt.
+    let first = wire.first_lost_input().await;
+    wire.cut(0);
+    let prompt: Value = serde_json::from_str(first["i"].as_str()
+        .expect("marked sent before the prompt reached Claude Code")).unwrap();
+    assert_eq!(prompt["type"], "user");
+    assert!(prompt.to_string().contains("task_probe"));
+    claude.0.finish().await;
 }

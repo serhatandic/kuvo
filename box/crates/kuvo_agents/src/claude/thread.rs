@@ -31,7 +31,7 @@ use crate::{
         AgentProcess, Controller, Directory, Exit, HoldKind, Limits, Metadata, Output, Start,
         TurnNote,
     },
-    rpc::link::{self, Dialect, Writer},
+    rpc::link::{self, Dialect, NoteOrder, Writer},
     runtime::AdapterCall,
     session::{
         ActiveTurn, Delivery, EventEnvelope, MessageRead, ModelRef, Outcome, OwnTurns, Position, Prompt,
@@ -295,8 +295,8 @@ impl Pipe {
 
     /// A message of the conversation, and after it a note never written before: the holder took
     /// the message if its record has the note. A message nothing shows it took is never sent again.
-    async fn say(&mut self, frame: &Value, meta: Metadata) -> io::Result<()> {
-        self.input.write_noted(frame.to_string(), meta).await?;
+    async fn say(&mut self, frame: &Value, meta: Metadata, order: NoteOrder) -> io::Result<()> {
+        self.input.write_noted(frame.to_string(), meta, order).await?;
         self.input
             .note(Metadata::from_iter([(
                 "claudeSaid".into(),
@@ -1901,7 +1901,7 @@ impl Actor {
                 );
             }
         }
-        if let Err(error) = pipe.say(&message, meta).await {
+        if let Err(error) = pipe.say(&message, meta, NoteOrder::Before).await {
             let error = pipe.classify_loss(error);
             self.running.take();
             self.pipe.take();
@@ -2517,7 +2517,9 @@ impl Actor {
             state.insert("taskNotificationSent".into(), json!(true));
             state.insert("taskNotificationPrompt".into(), json!(turn.prompt));
         }
-        pipe.say(&frame, turn_note(Some(&turn.note))?).await
+        // This note removes the pending tasks. On a two-frame holder the
+        // continuation must already be there before the note can say so.
+        pipe.say(&frame, turn_note(Some(&turn.note))?, NoteOrder::After).await
     }
 
     /// A turn it began on its own that isn't taken: it stops (nothing would show what it does),
@@ -2762,7 +2764,7 @@ impl Actor {
         let state = active.note.state.get_or_insert_with(|| json!({}));
         state["steered"] = json!(active.steered);
         state["compact"] = json!(active.explicit_compaction);
-        if pipe.say(&frame, turn_note(Some(&active.note))?).await.is_err() {
+        if pipe.say(&frame, turn_note(Some(&active.note))?, NoteOrder::Before).await.is_err() {
             return Ok(Steer::InDoubt(SteerReceipt {
                 thread: self.session.clone(),
                 turn: turn.into(),

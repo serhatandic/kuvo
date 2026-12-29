@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- After an update, Kuvo keeps track of prompts and Claude Code task results sent to an older running agent, and keeps a subagent’s reply when its conversation takes longer to reopen.
+
 - A message you send just after a turn fails can start the next turn without waiting for you to resume the queue.
 - Kuvo passes a prompt and its turn number to the agent process together, so a crash between them can’t leave a turn marked as working.
 - Kuvo checks whether the agent read a message sent as a turn ended. An unconfirmed answer to a question offers only the option to send it again.
