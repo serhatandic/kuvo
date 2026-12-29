@@ -46,7 +46,7 @@ class InTurn(unittest.TestCase):
 
     def compile(self, crate, **env):
         run = subprocess.Popen([str(SCRIPT), self.rustc, "--crate-name", crate, "x.rs"],
-                               env={"PATH": "/usr/bin:/bin", "LOG": str(self.log), "KUVO_BIG_TURNS": str(self.folder), **env})
+                               env={"PATH": "/usr/bin:/bin", "LOG": str(self.log), "KUVO_BIG_TURNS": str(self.folder), "KUVO_MEMORY_GB": "16", **env})
         self.addCleanup(run.wait, 10)
         self.addCleanup(self.finish, crate)
         return run
@@ -82,6 +82,17 @@ class InTurn(unittest.TestCase):
         self.assertEqual(self.started(2), ["kuvo_agents", "kuvo_box"])
         self.finish("kuvo_box")
         self.assertEqual(self.started(3), ["kuvo_agents", "kuvo_box", "kuvo_box"])
+
+    def test_as_many_final_programs_at_a_time_as_there_is_memory_for(self):
+        for memory, together in (("8", 1), ("43", 1), ("44", 2), ("96", 4)):
+            with self.subTest(memory=memory):
+                self.log.write_text("")
+                runs = [self.compile("kuvo_box", KUVO_MEMORY_GB=memory) for _ in range(5)]
+                self.assertEqual(len(self.started(together)), together)
+                self.finish("kuvo_box")
+                self.assertEqual([run.wait(20) for run in runs], [0] * 5)
+                self.assertEqual(len(self.started(5)), 5)
+                (self.folder / "log.kuvo_box.done").unlink()
 
     def test_the_compilers_answer_library_and_the_cache_get_through(self):
         through = self.program("sccache", CACHE)
