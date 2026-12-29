@@ -60,11 +60,12 @@ async function pair(t, seed, drain = false) {
   };
   const connect = () => desk.ask("POST", "kuvo/computers/" + guest.key + "/connect?wait=work", {});
   // Wait for demand before resuming. No clock-dependent overlap is needed.
-  const waking = async action => {
+  const waking = async (action, beforeResume) => {
     const before = leases.wakes;
     leases.acceptWakes = true;
     const answer = action();
     await until(() => leases.wakes > before, "No wake requested", 10000);
+    await beforeResume?.();
     await resume();
     const result = await answer;
     assert.equal(leases.wakes, before + 1);
@@ -459,4 +460,38 @@ for (const kind of ["chat", "bot"]) test(`an agent previews a sleeping ${kind} w
   }
   await until(() => fs.existsSync(path.join(desk.home, "agents/sessions", id, "session.json")), logs, 60000);
   assert.equal(leases.wakes, before + 1);
+});
+
+test("a move approval already owns the queue while its sandbox wakes", { timeout: 180000 }, async t => {
+  const id = "ses_lead";
+  const { desk, guest, sleep, waking } = await pair(t, desk => {
+    const directory = path.join(desk.home, "chats");
+    fs.mkdirSync(directory, { recursive: true });
+    for (const session of [id, "ses_barrier"]) {
+      desk.agents.seed(session, { directory, title: session, metadata: { kuvo: { chat: directory } } });
+    }
+  });
+  const logs = () => desk.process.log() + guest.process.log();
+  const place = await until(async () => (await desk.ask("GET", "kuvo/moves/places?kind=chat&id=" + id))
+    .json?.places?.find(p => p.key === guest.key && p.ok), logs, 30000);
+  await sleep();
+  const args = { computer: place.name };
+  await desk.agents.holdTurn(id, { name: "move_session", args });
+  const waiting = { id: "msg_later", text: "Wait until arrival" };
+  const added = await desk.ask("POST", "kuvo/sessions/" + id + "/queue/add", waiting);
+  assert.equal(added.status, 200, added.text);
+  await tool(desk, "move_session", args);
+  const asks = "kuvo/sessions/" + id + "/asks";
+  const card = await until(async () => (await desk.ask("GET", asks)).json.asks.find(r => r.proposal?.accept), logs, 15000);
+  const yes = await waking(() => desk.ask("POST", asks + "/" + card.id, { answer: "once", version: card.proposal.version }), async () => {
+    await desk.agents.finishTurn(id);
+    await desk.agents.holdTurn("ses_barrier");
+    await desk.agents.finishTurn("ses_barrier");
+    assert.ok(!desk.agents.inputs().some(text => text.includes(waiting.text)), "the queue ran while waking");
+    const moves = (await desk.ask("GET", "kuvo/moves")).json.moves;
+    assert.equal(moves.length, 1, "no durable reservation before the wake");
+  });
+  assert.equal(yes.status, 200, yes.text);
+  await until(() => guest.agents.inputs().some(text => text.includes(waiting.text)), logs, 60000);
+  assert.equal(guest.agents.inputs().length, 1);
 });

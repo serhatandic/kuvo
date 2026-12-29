@@ -691,6 +691,12 @@ pub(crate) fn register_start(
                     Ok(value)=>preview=value,
                     Err(e)=>{issue=Some(e.to_string());preview.name=folder.file_name().unwrap_or_default().to_string_lossy().into_owned();}
                 }
+                // A tool approval is for this move only, even if a previous
+                // Runs on choice would have included these files.
+                if preview.copying_settings && query(&call.request.path, "askSettings").as_deref() == Some("1") {
+                    preview.env = std::mem::take(&mut preview.remembered_files);
+                    preview.copying_settings = false;
+                }
                 let others=engine.agent_move().ok_or_else(result_unavailable)?.project_sessions().await.map_err(|_| result_unavailable())?;
                 let mut sessions=Vec::new();
                 let mut ids=vec![root.clone()];

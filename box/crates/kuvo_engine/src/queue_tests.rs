@@ -1987,7 +1987,7 @@ async fn a_tool_move_adds_one_stable_message_only_to_the_departing_copy() {
     }
     let sessions: Vec<_> = std::iter::once(SESSION.to_owned()).chain((0..2000).map(|n|format!("ses_{n}"))).collect();
     let turns = json!({(SESSION):"msg_turn"});
-    let next = crate::MoveNext { movement:"mov_abcdef123456", at: 1800000000000, destination:"Lab", turns:Some(&turns), then:Some("Finish the report"), answers_you: false };
+    let next = crate::MoveNext { movement:"mov_abcdef123456", at: 1800000000000, destination:"Lab", waiting:None, turns:Some(&turns), then:Some("Finish the report"), answers_you: false };
     let snapshot = || super::pack_move(&engine, super::Target(&source), &sessions, Some(next));
     let sent = snapshot().await.unwrap();
     assert_eq!(sent, snapshot().await.unwrap());
@@ -1996,7 +1996,7 @@ async fn a_tool_move_adds_one_stable_message_only_to_the_departing_copy() {
     eprintln!("one next step among 2001 sessions and 3000 messages: {bytes} bytes");
     assert!(bytes < 640);
     assert!(engine.queues.get(SESSION).await.unwrap().waiting.is_empty());
-    super::continue_move(&engine, SESSION, "msg_turn").await.unwrap();
+    super::continue_move(&engine, SESSION, "msg_turn", None).await.unwrap();
     let cut = snapshot().await.unwrap();
     let waiting = cut[SESSION]["waiting"].as_array().unwrap();
     assert_eq!(waiting.len(), 1);
@@ -2017,8 +2017,8 @@ async fn a_cut_carries_the_queue_it_owns_but_never_a_handoff() {
     let sessions = [SESSION.to_owned()];
     let snapshot = || super::pack_move(&engine, super::Target(&source), &sessions, None);
     assert!(matches!(snapshot().await, Err(crate::MoveEngineError::WaitingQueue)));
-    super::continue_move(&engine, SESSION, "msg_turn").await.unwrap();
-    super::continue_move(&engine, SESSION, "msg_turn").await.unwrap();
+    super::continue_move(&engine, SESSION, "msg_turn", None).await.unwrap();
+    super::continue_move(&engine, SESSION, "msg_turn", None).await.unwrap();
     let sent = snapshot().await.unwrap();
     let items = sent[SESSION]["waiting"].as_array().unwrap();
     assert_eq!(items.len(), 2);

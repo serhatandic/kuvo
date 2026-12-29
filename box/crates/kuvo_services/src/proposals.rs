@@ -59,6 +59,12 @@ pub trait ProposalKind: Send + Sync {
     fn view<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<View, String>>;
     /// The person said yes. A refusal is shown on the card, which stays to try again.
     fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>>;
+    /// When this action takes its own conversation away, the owner must
+    /// reserve it with the answered card before acknowledging the press.
+    fn begin_with_answer<'a>(&'a self, _payload: &'a Value, _answer: Value) -> Later<'a, Result<Value, Refusal>> {
+        Box::pin(async { Err(Refusal::new(StatusCode::CONFLICT, UNREAD)) })
+    }
+
     /// What was said yes to goes on after its answer (`Done::then`): a step of it, after a restart
     /// too. `Some`: it isn't over, so it's kept with this payload and this comes again soon.
     fn go_on<'a>(&'a self, _payload: &'a Value) -> Later<'a, Option<Value>> {
@@ -312,8 +318,7 @@ pub enum Then {
     Nothing,
     /// It goes on: the kind follows it to its end (`ProposalKind::go_on`).
     GoesOn,
-    /// It's only begun then, by `ProposalKind::go_on`, and nobody is woken by the answer: it takes
-    /// the conversation away.
+    /// Its own journal takes the answer with it. Older proposals may still need go_on to begin.
     Begins,
     /// Nobody is woken by it: its conversation shows it, and the agent reads it with its next
     /// message.
@@ -976,13 +981,20 @@ impl Proposals {
                 view = View { line: done.brief.or(view.line), look: view.look, rows: done.rows, ..View::default() };
             }
             let card = kept_card(&record, &view, shown);
-            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false, left, then: done.then }
+            let delivered = done.then == Then::Begins;
+            if delivered {
+                record.payload = kind.begin_with_answer(&record.payload, json!({"line":done.line,"card":card}))
+                    .await.inspect_err(|_| self.changed())?;
+            }
+            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered, left, then: done.then }
         };
+        let following = answered.delivered && answered.then.goes_on();
         record.answered = Some(answered);
         {
             let _writing = self.0.writing.lock().expect("proposals");
             self.write(&record).map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Your answer couldn't be kept: {error}")))?;
         }
+        if following { self.0.going.notify_one(); }
         self.changed();
         self.0.answered.notify_one();
         Ok(())

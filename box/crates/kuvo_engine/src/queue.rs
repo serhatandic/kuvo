@@ -1797,6 +1797,16 @@ impl Queue {
         self.order.insert(0, id);
     }
 
+    /// A recovered agent can have moved an item between the line and the
+    /// resident queue. Both owners use these same ranks on release.
+    fn rank_move(&mut self, waiting: &[String], cut: Option<String>) {
+        self.order = waiting.to_vec();
+        if let Some(id) = cut.filter(|id| self.contains(id)) {
+            self.order.retain(|other| *other != id);
+            self.order.insert(0, id);
+        }
+    }
+
     /// Only edit the snapshot. If the move fails, a cut resumes locally
     /// with its original instruction and a completed turn stays quiet.
     fn going_on(&mut self, session: &str, next: crate::MoveNext<'_>) {
@@ -1826,14 +1836,26 @@ impl Queue {
 
 /// Keep the continuation in the queue owned by the conversation. Cancellation
 /// releases it here, a switch releases it there. Its id is stable across retries.
-pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str) -> io::Result<()> {
+pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str, waiting: Option<&[String]>) -> io::Result<()> {
     let _guard = engine.turn(session).await;
     let id = move_message_id(session, turn);
+    let waiting = waiting.map(<[String]>::to_vec);
     engine.queues.put(session, move |state| {
         if !state.contains(&id) {
-            state.move_message(id, "Your turn was interrupted. Continue the work you were doing from where you stopped.".into(), disk::now());
+            state.move_message(id.clone(), "Your turn was interrupted. Continue the work you were doing from where you stopped.".into(), disk::now());
         }
+        if let Some(waiting) = waiting { state.rank_move(&waiting, Some(id)); }
     }).await.map(drop)
+}
+
+/// Record ids in the same order as the normal dispatcher, without reading
+/// attachments or duplicating the body of any message in the journal.
+pub(crate) async fn move_order(
+    engine: &Engine, target: Target<'_>, session: &str,
+) -> Result<Vec<String>, MoveEngineError> {
+    let state = engine.queues.get(session).await.map_err(MoveEngineError::UnreadableQueue)?;
+    let entries = inbox(engine, target, session).await?;
+    Ok(state.order(&entries).into_iter().map(str::to_owned).collect())
 }
 
 pub(crate) async fn pack_move(
@@ -1872,7 +1894,14 @@ pub(crate) async fn pack_move(
                 next.then = None;
                 next.answers_you = false;
             }
-            state.going_on(session, next);
+            // Preserve the approved order across a runtime handover. The
+            // continuation, if present, always precedes these ranks.
+            if let Some(order) = next.waiting.and_then(|by_session| by_session.get(session)) {
+                let cut = next.turns.and_then(|turns| turns[session].as_str())
+                    .map(|turn| move_message_id(session, turn));
+                state.rank_move(order, cut);
+            }
+            if !next.destination.is_empty() { state.going_on(session, next); }
         }
         if !state.is_paused() && state.waiting.is_empty() && entries.is_empty() {
             continue;

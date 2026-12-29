@@ -293,7 +293,7 @@ impl Work {
         let (kind, id) = bot.as_ref().map_or(("chat", session), |bot| ("bot", bot.id.as_str()));
         match args.get("do").and_then(Value::as_str) {
             Some("place") => {
-                let places = self.own_route(Method::GET, format!("kuvo/moves/places?kind={kind}&id={id}"), None, None).await?;
+                let places = self.own_route(Method::GET, format!("kuvo/moves/places?kind={kind}&id={id}&askSettings=1"), None, None).await?;
                 let place = places["places"].as_array().into_iter().flatten().find(|place| place["key"] == to).cloned();
                 let title = match &bot {
                     Some(bot) => bot.described.get("name").and_then(Value::as_str).map(str::to_owned),
@@ -325,7 +325,7 @@ impl Work {
                     }
                     body["agent"] = agent.clone();
                 }
-                for field in ["project", "with", "env", "envFiles", "envIdentity", "takeSessions", "takeSettings"] {
+                for field in ["project", "with", "env", "envFiles", "envIdentity", "takeSessions", "takeSettings", "answer"] {
                     if let Some(value) = args.get(field) { body[field] = value.clone(); }
                 }
                 let begun = self.own_route(Method::POST, "kuvo/moves".into(), Some(body), caller).await?;
@@ -510,7 +510,7 @@ impl Work {
             bot: caller.bot.as_ref().map(|bot| bot.id.clone()),
             name: caller.bot.is_some().then(|| caller.name.clone()),
         };
-        let draft = Draft {
+        let mut draft = Draft {
             kind: KIND,
             key: format!("move:{session}"),
             title: format!("Move “{title}” to {to_name}"),
@@ -521,12 +521,17 @@ impl Work {
             payload,
         };
         if direct {
+            // Do not return the tool result until the source owns the queue.
+            draft.payload = match self.begin_move(&draft.payload, None, None).await {
+                Ok(started) => started,
+                Err(why) => return refused(why),
+            };
             return match proposals.follow(asker, draft) {
                 Ok(_) => {
                     let after = if own_move { " End this turn now." } else { "" };
                     said(format!("Moving “{title}” to {to_name}.{summary}{after} Kuvo will report the result in the chat."))
                 }
-                Err(why) => refused(why),
+                Err(_) => said(format!("The move to {to_name} started. Check the conversation there for the result.")),
             };
         }
         let after = if own_move && continues {
@@ -685,9 +690,12 @@ impl Work {
     }
 
     /// Begins the move: the payload with its id, to follow it by. An error: it didn't begin.
-    async fn begin_move(&self, payload: &Value, by: Option<Requester>) -> Result<Value, String> {
+    async fn begin_move(&self, payload: &Value, by: Option<Requester>, answer: Option<Value>) -> Result<Value, String> {
         let (there, caller) = self.move_from(payload).await?;
         let mut request = json!({ "do": "move", "session": payload["session"], "to": payload["to"] });
+        if let Some(answer) = answer {
+            request["answer"] = answer;
+        }
         if let Some(ticket) = payload["ticket"].as_str() {
             request["agent"] = json!({
                 "ticket": ticket, "own": payload["own"], "direct": payload["direct"], "then": payload["then"],
@@ -700,13 +708,12 @@ impl Work {
         if payload["project"].is_object() {
             request["project"] = true.into();
             if let Some(ids) = payload["with"].as_array() { request["with"] = json!(ids); }
-            let env = &payload["project"]["env"];
-            if env.is_object() {
-                request["env"] = (payload["env"] == true).into();
-                if payload["env"] == true {
-                    request["envFiles"] = env["files"].clone();
-                    request["envIdentity"] = env["identity"].clone();
-                }
+            // Never let an omitted field consult a choice from a different move.
+            request["env"] = (payload["env"] == true).into();
+            if payload["env"] == true {
+                let env = &payload["project"]["env"];
+                request["envFiles"] = env["files"].clone();
+                request["envIdentity"] = env["identity"].clone();
             }
         }
         let begun = self.move_do(there.as_ref(), caller.as_ref(), by, request).await?;
@@ -795,17 +802,21 @@ impl ProposalKind for Moves {
                 }
                 chosen["with"] = json!(answer.picked.iter().filter(|id| id.as_str() != root && session_id(id)).collect::<Vec<_>>());
                 chosen["env"] = answer.picked.iter().any(|id| id == "env").into();
-                if payload["with"].is_array() && chosen != *payload {
-                    // Only an identical retry can follow the previous receipt.
+            }
+            // A press starts a new attempt, including an identical press after a
+            // failure. Only retries *within* an attempt reuse its receipt.
+            if payload["move"].is_string() || payload["with"].is_array() {
+                if payload["ticket"].is_string() {
                     let mut bytes = [0; 12];
                     getrandom::fill(&mut bytes).map_err(|_| bad(STARTING))?;
                     chosen["ticket"] = format!("mov_{}", hex::encode(bytes)).into();
-                    for field in ["move", "since", "unconfirmed"] {
-                        chosen.as_object_mut().expect("move proposal").remove(field);
-                    }
                 }
-                answer.keep.payload(chosen.clone())?;
+                for field in ["move", "since", "unconfirmed"] {
+                    chosen.as_object_mut().expect("move proposal").remove(field);
+                }
             }
+            if !chosen["with"].is_array() { chosen["with"] = json!([]); }
+            answer.keep.payload(chosen.clone())?;
             let payload = &chosen;
             // Its own conversation would take this card with it: the answer is kept there first.
             if payload["own"] == true {
@@ -817,7 +828,7 @@ impl ProposalKind for Moves {
                     ..Done::default()
                 });
             }
-            let begun = self.0.begin_move(payload, Some(answer.request.caller.clone())).await.map_err(bad)?;
+            let begun = self.0.begin_move(payload, Some(answer.request.caller.clone()), None).await.map_err(bad)?;
             // (It's under way whether or not this is kept: then only its end isn't told.)
             if let Err(error) = answer.keep.payload(begun.clone()) { eprintln!("A move's id couldn't be kept: {}", words_of(error).await); }
             let since = tokio::time::Instant::now();
@@ -848,6 +859,10 @@ impl ProposalKind for Moves {
         })
     }
 
+    fn begin_with_answer<'a>(&'a self, payload: &'a Value, answer: Value) -> Later<'a, Result<Value, Refusal>> {
+        Box::pin(async move { self.0.begin_move(payload, None, Some(answer)).await.map_err(bad) })
+    }
+
     fn go_on<'a>(&'a self, payload: &'a Value) -> Later<'a, Option<Value>> {
         Box::pin(async move {
             let work = &self.0;
@@ -872,7 +887,7 @@ impl ProposalKind for Moves {
                         payload["starting"] = started.into();
                         return Some(payload);
                     }
-                    match work.begin_move(&payload, None).await {
+                    match work.begin_move(&payload, None, None).await {
                         Ok(begun) => return Some(begun),
                         Err(why) => Some(why),
                     }

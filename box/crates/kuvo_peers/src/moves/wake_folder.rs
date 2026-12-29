@@ -315,7 +315,12 @@ pub(super) fn discard(run: &Path, row: &Journal) -> io::Result<()> {
     }
     let folder = at(run, row.kind.unwrap_or(Kind::Chat), &row.thing)?;
     if row.kind == Some(Kind::Bot) && metadata(&folder)?.is_some() {
-        let trash = home(run).join("trash").join(&row.id);
+        // A changed source can replace more than one held generation.
+        // Never rename over an earlier discarded folder.
+        let mut trash = home(run).join("trash").join(&row.id);
+        if let Some(generation) = row.bundle.generation {
+            trash.push(format!("copy-{generation}"));
+        }
         files::create_private_dirs(&trash)?;
         files::replace_synced(&folder, &trash.join(&row.thing))?;
     }

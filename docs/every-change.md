@@ -7,6 +7,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A move keeps queued messages in order while the other computer wakes. After a restart, an interrupted job continues before those messages.
+- Kuvo takes along edits saved while a move is sending and checks the received project and bot files before the switch.
+- Trying a move again starts a fresh attempt. Local settings go only with the files you chose for that attempt.
+
 - If you change your mind about taking local settings when retrying a move, Kuvo follows your latest choice. A bot’s move question counts only the sessions that can go and explains which ones stay.
 - A move requested in chat keeps waiting messages behind the current job, even if the computer restarts while copying project files.
 - If you save a file in a bot’s folder while it’s being copied, Kuvo checks the folder before switching computers. Later edits to the original are kept in the trash when the bot moves back.

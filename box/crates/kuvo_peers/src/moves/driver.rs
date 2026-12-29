@@ -74,6 +74,7 @@ struct AgentRequest {
 #[derive(Deserialize)]
 pub(super) struct Request {
     agent: Option<AgentRequest>,
+    answer: Option<super::MoveAnswer>,
     #[serde(rename = "takeSessions")]
     take_sessions: Option<String>,
     #[serde(default, rename = "takeSettings")]
@@ -118,6 +119,7 @@ impl Request {
         let settings = item.settings.as_ref().filter(|choice| choice.take);
         Self {
             kind: Kind::Chat, id: item.id.clone(), to, receipt: true,
+            answer: None,
             agent: Some(AgentRequest { ticket, own: false, direct: false, then: None }),
             selected: None, take_sessions: None, take_settings: Vec::new(),
             project: item.project, with: Vec::new(), env: item.project.then_some(settings.is_some()),
@@ -180,14 +182,6 @@ impl Handle {
     }
 
     pub(super) async fn begin(&self, request: Request) -> Result<Journal, Refusal> {
-        if let Some(key) = decode_exact(&request.to) {
-            let needs: &[&str] = match request.kind {
-                Kind::Chat if request.project => &["moves", "moves.agents", super::PROJECTS],
-                Kind::Chat => &["moves"],
-                Kind::Bot | Kind::Group => &["moves", "moves.agents"],
-            };
-            self.3.before_work(key, needs).await?;
-        }
         let (result, receive) = oneshot::channel();
         self.0
             .send(Command::Begin { request, result })
@@ -470,6 +464,11 @@ impl Driver {
                 && active.peer == request.to
                 && request.project
                 && active.thing == request.id
+                && active.reservation.as_ref().is_none_or(|r| {
+                    request.env.is_none_or(|take| take == r.settings.take)
+                        && request.env_files.as_ref().is_none_or(|files| *files == r.settings.files)
+                        && request.env_identity.as_ref().is_none_or(|id| Some(id) == r.settings.identity.as_ref())
+                })
                 && active.extra["trip"]["sessions"] == json!(std::iter::once(&request.id)
                     .chain(request.with.iter()).collect::<Vec<_>>())
             {
@@ -522,11 +521,12 @@ impl Driver {
         // a new announcement says its worker is starting, give it a brief chance
         // to become ready before reserving any work.
         let mut reader = self.reader.clone();
+        let waking = destination.is_some_and(|peer| self.ownership.awaiting_work(&peer.key));
         let accepted = listing::checkpointed(self.run_dir());
         let deadline = Instant::now() + Duration::from_secs(3);
         let view = loop {
             let view = reader.view();
-            if !listing::starting_moves(&view, &request.to, accepted, lane) {
+            if waking || !listing::starting_moves(&view, &request.to, accepted, lane) {
                 break view;
             }
             let entry = view.announced.get(&request.to);
@@ -638,17 +638,14 @@ impl Driver {
         let mut row = new_chat_journal(id, request.id, name, encode(&here), request.to, Role::From, now);
         row.kind = Some(request.kind);
         row.sessions.push(root);
-        if let Some(ask) = request.agent {
-            let to = listing::place_name(destination.map(|peer| peer.name.as_str()));
-            row.extra.insert("toolDestination".into(), to.into());
-            if let Some(work) = ask.then { row.extra.insert("then".into(), work.into()); }
-            if ask.direct { row.extra.insert("direct".into(), true.into()); }
-            if !ask.own && folder.is_none() {
-                row.extra.insert("pauseForMove".into(), true.into());
-            }
-        }
+        let tool = request.agent.map(|ask| super::ToolMove {
+            destination: listing::place_name(destination.map(|peer| peer.name.as_str())),
+            own: ask.own,
+            direct: ask.direct,
+            then: ask.then,
+        });
         row.lane = lane;
-        row.step = check.then(|| "check".to_owned());
+        row.step = if waking { Some("wake".into()) } else { check.then(|| "check".to_owned()) };
         row.extra.insert("twoComputers".into(), true.into());
         if let Some(model) = model {
             row.extra.insert("model".into(), json!(model));
@@ -656,8 +653,11 @@ impl Driver {
         if folder.is_none() && !sides.is_empty() {
             row.extra.insert("sides".into(), json!(sides));
         }
-        let names = request.env_files.as_deref();
-        let identity = request.env_identity.as_deref();
+        let mut settings = super::SettingsChoice {
+            take: request.env == Some(true),
+            files: request.env_files.unwrap_or_default(),
+            identity: request.env_identity,
+        };
         let trip = if let Some(folder) = folder {
             let mut sessions = vec![row.thing.clone()];
             let mut titles = vec![row.display_name().to_owned()];
@@ -708,8 +708,19 @@ impl Driver {
             }
             let trips = self.engine.project_places().ok_or_else(unavailable)?.trips();
             let home = trips.returning(&folder, &row.peer);
+            // Legacy app buttons can mean "use the named settings already
+            // approved". Resolve that once here, never in a later copy pass.
+            if home { settings.take = false; }
+            if !settings.take {
+                let look = trips.inspect(&folder, Vec::new()).await.map_err(|e| settings_refusal(e.to_string()))?;
+                settings.identity = Some(look.identity);
+                if !home && request.env.is_none() && tool.is_none() && look.copying_settings {
+                    settings.take = true;
+                    settings.files = look.remembered_files;
+                }
+            }
             let trip = kuvo_engine::ProjectTrip {
-                id: row.id.clone(), folder, peer: row.peer.clone(), sessions, env: request.env, home,
+                id: row.id.clone(), folder, peer: row.peer.clone(), sessions, env: Some(settings.take), home,
             };
             row.extra.insert("trip".into(), json!(trip));
             // All selected sessions and descendants must pass before freezing settings or pausing.
@@ -731,21 +742,34 @@ impl Driver {
                     None => Refusal::new(StatusCode::CONFLICT, message),
                 });
             }
-            if trip.env == Some(true) && (names.is_none_or(|n| n.is_empty() || n.len() > 20)
-                || identity.is_none_or(str::is_empty))
+            if settings.take && (settings.files.is_empty() || settings.files.len() > 20
+                || settings.identity.as_deref().is_none_or(str::is_empty))
             {
                 return Err(settings_refusal("Choose which local settings files to take."));
             }
-            // Own the private copy before creating it. An interrupted confirmation can
-            // only be discarded, never repeated against a different set of files.
-            row.extra.insert("givingUp".into(), "The move was interrupted before the project was ready.".into());
-            row.extra.insert("phase".into(), "copying".into());
+            // A missing phase means the approved list has yet to be frozen.
             Some((trips, trip))
         } else { None };
         let unsaved = |error: io::Error| {
             eprintln!("Saving a new move: {error}");
             Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The move couldn’t be saved on this computer. Try again.")
         };
+        let mut waiting = std::collections::BTreeMap::new();
+        if lane {
+            let agents = self.agents.get().ok_or_else(unavailable)?;
+            if trip.is_none() {
+                row.sessions = agents.carrying.family(root_of(&row)).await.map_err(unsaved)?;
+            }
+            for session in &row.sessions {
+                let ids = agents.sessions.waiting_order(session).await.map_err(|e| unsaved(io::Error::other(e)))?;
+                if !ids.is_empty() { waiting.insert(session.clone(), ids); }
+            }
+            let active = agents.carrying.runs().turns();
+            let turns = row.sessions.iter().filter_map(|id| active.get(id).map(|turn| (id, turn)))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            row.extra.insert("turns".into(), json!(turns));
+        }
+        row.reservation = Some(super::Reservation { settings, waiting, tool, answer: request.answer });
         if let Some(plan) = request.selected {
             // Staged once, before publishing the journal. An orphaned stage
             // follows the existing cleanup for unreferenced bundles.
@@ -758,15 +782,16 @@ impl Driver {
             return Err(Refusal::new(StatusCode::CONFLICT, MOVING));
         }
         if let Some((trips, trip)) = trip {
-            if let Err(error) = trips.freeze(&trip, names, identity) {
-                trips.settle(&row.peer, &row.id, false, None).map_err(unsaved)?;
-                handoff::remove_completed(self.run_dir(), &row).map_err(unsaved)?;
+            if handoff::testing("reserved") { return Ok(row); }
+            let choice = &row.reservation.as_ref().expect("source reservation").settings;
+            if let Err(error) = trips.freeze(&trip, Some(&choice.files), choice.identity.as_deref()) {
+                let key = decode_exact(&row.peer).ok_or_else(unavailable)?;
+                self.fail_source(&view, key, &mut row, error.to_string(), 409).await.map_err(unsaved)?;
                 return Err(if trip.env == Some(true) && error.kind() == io::ErrorKind::InvalidInput {
                     settings_refusal(error.to_string())
                 } else { Refusal::new(StatusCode::CONFLICT, error.to_string()) });
             }
-            row.extra.shift_remove("givingUp");
-            row.save(self.run_dir()).map_err(unsaved)?;
+            row.set_phase(self.run_dir(), "copying").map_err(unsaved)?;
         }
         self.owned.insert(row.id.clone());
         Ok(row)
@@ -782,7 +807,7 @@ impl Driver {
         files::create_private_dirs(&moves)?;
         let _guard = try_file_lock(&moves.join(".admission-edit.lock"))?;
         let rows = journals(self.run_dir()).map_err(io::Error::other)?;
-        if row.extra.contains_key("toolDestination")
+        if row.reservation.is_some()
             && (moves.join(format!("{}.outcome.json", row.id)).try_exists()?
                 || moves.join("decisions").join(format!("{}.json", row.id)).try_exists()?)
         {
@@ -951,6 +976,10 @@ impl Driver {
                 }
                 return next;
             }
+            if row.step.as_deref() == Some("wake") {
+                at(wall(resume_until(row).saturating_add(1)));
+                return next;
+            }
             if connected && row.stage == Stage::Holding && self.waits_for_link(row) {
                 at(ticks + Duration::from_secs(1));
             }
@@ -1079,8 +1108,8 @@ impl Driver {
             && !self.engine.project_places().is_some_and(|places| places.transfer_ready())
     }
 
-    /// Only the parent goes through Handle::begin (including the sandbox
-    /// wake). A child is an ordinary move with its own ownership decision.
+    /// The parent completes the sandbox wake before starting this list.
+    /// A child is an ordinary move with its own ownership decision.
     /// Persist its ticket before starting it and consume the receipt before
     /// advancing. A restart at either boundary cannot start a second copy.
     async fn next_child(&mut self, view: &View, row: &mut Journal) -> io::Result<bool> {
@@ -1195,6 +1224,56 @@ impl Driver {
             }
             return Ok(());
         }
+        if let Some(reservation) = &row.reservation
+            && let Some(trip) = row.extra.get("trip")
+            && !row.extra.contains_key("phase")
+        {
+            if handoff::testing("reserved") { return Ok(()); }
+            let choice = &reservation.settings;
+            let trip = serde_json::from_value(trip.clone())?;
+            if let Err(error) = self.trips()?.freeze(&trip, Some(&choice.files), choice.identity.as_deref()) {
+                return self.fail_source(view, key, row, error.to_string(), 409).await;
+            }
+            row.set_phase(self.run_dir(), "copying")?;
+        }
+        // A self-move takes its answer with it. The journal already owns
+        // the line, so redoing this write after a crash cannot start a turn.
+        if let Some(answer) = row.reservation.as_ref().and_then(|r| r.answer.as_ref()) {
+            let agents = self.target(row.lane).map_err(io::Error::other)?;
+            agents.sessions.move_answer(root_of(row), &row.id, &answer.line, &answer.card).await?;
+            row.reservation.as_mut().expect("reserved").answer = None;
+            row.save(self.run_dir())?;
+        }
+        if row.step.as_deref() == Some("wake") {
+            if now > resume_until(row) {
+                return self.fail_source(view, key, row, preparation_timeout(self.run_dir(), row), 409).await;
+            }
+            if !self.is_relay_connected(view) { return Ok(()); }
+            // No command or activation is blocked on the broker. On restart
+            // join the outstanding wake or observe the already awake owner.
+            let needs: &[&str] = match row.kind {
+                Some(Kind::Chat) if row.extra.contains_key("trip") => &["moves", "moves.agents", super::PROJECTS],
+                Some(Kind::Chat) => &["moves"],
+                _ => &["moves", "moves.agents"],
+            };
+            let ownership = self.ownership.clone();
+            let reader = self.reader.clone();
+            let mut job = row.clone();
+            let (cancel, mut stop) = watch::channel(false);
+            self.preparing.insert(row.id.clone(), cancel);
+            self.workers.spawn(async move {
+                let result = tokio::select! {
+                    _ = stop.changed() => Err(io::Error::other("The session stayed here.")),
+                    ready = ownership.before_work(key, needs) => ready.map_err(io::Error::other).and_then(|_| {
+                        let check = job.extra.contains_key("trip") || reader.view().advertises(&key, "moves.check");
+                        job.step = check.then(|| "check".into());
+                        job.save(&reader.run)
+                    }),
+                };
+                (job.id, result)
+            });
+            return Ok(());
+        }
         if row.extra.contains_key("selection") && row.step.is_none() && row.stage == Stage::Holding {
             match self.next_child(view, row).await {
                 Ok(false) => return Ok(()),
@@ -1287,7 +1366,11 @@ impl Driver {
             }
         } else if row.stage == Stage::Holding {
             let trip = row.extra.get("trip").filter(|_| !row.extra.contains_key("left"));
-            let pause = row.extra.contains_key("pauseForMove") && !row.extra.contains_key("pausedForMove");
+            // A project has already settled the family in its final pass.
+            let pause = !row.extra.contains_key("trip")
+                && row.reservation.as_ref().and_then(|r| r.tool.as_ref())
+                .map_or_else(|| row.extra.contains_key("pauseForMove"), |tool| !tool.own)
+                && !row.extra.contains_key("pausedForMove");
             if trip.is_some() || pause {
                 if trip.is_some() && self.waits_for_link(row) { return Ok(()); }
                 let trip = trip.cloned().map(serde_json::from_value).transpose()?;
@@ -1750,6 +1833,9 @@ impl Driver {
         if discovered {
             self.check_background(row)?;
         }
+        if trip.is_none() && row.reservation.is_some() {
+            handoff::reconcile(&agents, row).await?;
+        }
         // Stop and Hold can settle a working source. Close that admission
         // before packing and wait for any request that already entered.
         row.extra.insert("queueSettled".into(), true.into());
@@ -1846,13 +1932,15 @@ impl Driver {
         if let Some(summary) = row.extra.get("companions") {
             manifest.extra.insert("companions".into(), summary.clone());
         }
-        if row.extra.contains_key("direct") {
+        if row.reservation.as_ref().and_then(|r| r.tool.as_ref()).is_some_and(|tool| tool.direct)
+            || row.extra.contains_key("direct")
+        {
             manifest.extra.insert("direct".into(), true.into());
         }
         if let Some(t) = &trip {
             manifest.extra.insert(
                 "trip".into(),
-                json!({"id":t.id,"home":t.home,"roots":roots,"left":row.extra.get("left"),"stops":row.extra.get("stops"),"wakes":wake_folder::pack_trip(self.run_dir(),row)?}),
+                json!({"id":t.id,"home":t.home,"roots":roots,"pass":row.extra.get("projectPass"),"left":row.extra.get("left"),"stops":row.extra.get("stops"),"wakes":wake_folder::pack_trip(self.run_dir(),row)?}),
             );
         }
         self.stage_manifest(row, manifest, carried, wake, setup, evidence_refused)
@@ -2031,6 +2119,21 @@ impl Driver {
         Ok(())
     }
 
+    fn repack(&mut self, row: &mut Journal) -> io::Result<()> {
+        if row.bundle.generation.unwrap_or_default() >= 3 {
+            return Err(io::Error::other(format!(
+                "{} kept changing while it moved, so it stayed where it is. Try again in a moment.",
+                row.display_name()
+            )));
+        }
+        row.extra.insert("tries".into(), row.bundle.generation.unwrap_or_default().into());
+        row.stage = Stage::Holding;
+        row.step = None;
+        row.save(self.run_dir())?;
+        self.sending.remove(&row.id);
+        Ok(())
+    }
+
     async fn switch(&mut self, view: &View, key: ComputerKey, row: &mut Journal) -> io::Result<()> {
         let Some(sending) = self.sending.get(&row.id) else {
             return Ok(());
@@ -2055,20 +2158,7 @@ impl Driver {
             || session_notes::pack(self.run_dir(), &row.sessions)? != sending.manifest.session_notes
             || evidence != sending.manifest.forward_evidence
         {
-            if row.bundle.generation.unwrap_or_default() >= 3 {
-                return Err(io::Error::other(format!(
-                    "{} kept getting messages while it moved, so it stayed where it is. Try again in a moment.",
-                    row.display_name()
-                )));
-            }
-            row.extra.insert(
-                "tries".into(),
-                row.bundle.generation.unwrap_or_default().into(),
-            );
-            row.stage = Stage::Holding;
-            row.step = None;
-            row.save(self.run_dir())?;
-            return Ok(());
+            return self.repack(row);
         }
         let home = self.run_dir().parent().expect("resident has a home");
         session_files::source_unchanged(
@@ -2082,7 +2172,14 @@ impl Driver {
         if let Some(trip) = row.extra.get("trip") {
             if handoff::testing("sending") { return Ok(()); }
             row.check_waits(&agents, self.reader.view().advertises(&key, "sign-in.waits")).await?;
-            self.trips()?.check_source(&serde_json::from_value(trip.clone())?)?;
+            let trip = serde_json::from_value(trip.clone())?;
+            if !self.trips()?.check_source(&trip, row.extra.get("projectPass").and_then(Value::as_str)).await? {
+                // The final receipt is now the basis of the next delta. Stay
+                // fenced in sending, without pausing any conversation twice.
+                row.extra.shift_remove("left");
+                row.extra.shift_remove("projectPass");
+                return self.repack(row);
+            }
         }
         if row.kind == Some(Kind::Bot) {
             let folder = wake_folder::original(self.run_dir(), row)?.ok_or(io::ErrorKind::NotFound)?;
@@ -2092,7 +2189,7 @@ impl Driver {
                 proof.is_some_and(|proof| archive::bot_matches(&folder, &name, &proof).unwrap_or(false))
             }).await?;
             if !unchanged {
-                return Err(io::Error::other("The bot’s folder changed while Kuvo was copying it. Check it and try again."));
+                return self.repack(row);
             }
         }
         let decision = try_file_lock(&self.run_dir().join("moves/.admission-edit.lock"))?;
@@ -2185,7 +2282,7 @@ impl Driver {
             }
             let mut released = true;
             for session in &row.sessions {
-                released &= self.engine.release_waiting(session, row.extra.contains_key("toolDestination")).await?;
+                released &= self.engine.release_waiting(session, row.reservation.is_some() || row.extra.contains_key("toolDestination")).await?;
             }
             if released {
                 row.extra.insert("released".into(), true.into());
@@ -2747,8 +2844,11 @@ impl Driver {
                 } else {
                     None
                 };
+                // Home has its own durable landing and recovery after admission.
+                // Its external disk may go away between admission and landing.
                 if row.activation.is_none() && row.complete
-                    && let Err(error) = self.check_folder(row)
+                    && row.extra.get("trip").is_some_and(|trip| trip["home"] == true)
+                    && let Err(error) = self.check_folder(row).await
                 {
                     if error.kind() == io::ErrorKind::WouldBlock { return Err(error); }
                     return self.drop_copy(view, key, row, true).await;
@@ -2904,7 +3004,7 @@ impl Driver {
                 }
             }
             row.extra
-                .insert("trip".into(), json!({"id":trip,"folder":directory,"sessions":project_roots,"home":t["home"]}));
+                .insert("trip".into(), json!({"id":trip,"folder":directory,"sessions":project_roots,"home":t["home"],"pass":t["pass"]}));
             for field in ["left", "stops"] {
                 row.extra.insert(field.into(), t[field].clone());
             }
@@ -3025,6 +3125,12 @@ impl Driver {
                     placed.model.as_ref(),
                     placed.came.as_ref(),
                 )?;
+            // The destination has rebound its workspace, agent and local
+            // settings. Seal those installed bytes while the bot is held.
+            let folder = wake_folder::at(self.run_dir(), Kind::Bot, &row.thing)?;
+            let name = row.thing.clone();
+            let proof = tokio::task::spawn_blocking(move || archive::bot_proof(&folder, &name)).await??;
+            row.extra.insert("botProof".into(), proof.into());
         }
         let unpaused = engine.sessions
             .place_queues(&row.sessions, queues)
@@ -3102,8 +3208,17 @@ impl Driver {
         self.tell(view, key, row, "arrived", extra).await;
     }
 
-    fn check_folder(&self, row: &Journal) -> io::Result<()> {
+    async fn check_folder(&self, row: &Journal) -> io::Result<()> {
+        if row.kind == Some(Kind::Bot) && let Some(expected) = row.extra.get("botProof") {
+            let folder = wake_folder::at(self.run_dir(), Kind::Bot, &row.thing)?;
+            let name = row.thing.clone();
+            let proof = tokio::task::spawn_blocking(move || archive::bot_proof(&folder, &name)).await??;
+            if expected.as_str() != Some(proof.as_str()) {
+                return Err(io::Error::other("The bot’s files didn’t arrive intact."));
+            }
+        }
         if let Some(trip) = row.extra.get("trip") {
+            self.trips()?.check_copy(&row.id, trip["pass"].as_str()).await?;
             let carry = self.staged(&row.id).join("received-carry");
             self.trips()?.can_admit(&row.peer, &row.id, &carry)?;
             for root in row.roots()? {
@@ -3116,8 +3231,8 @@ impl Driver {
         Ok(())
     }
 
-    async fn activate(&mut self, view: &View, key: ComputerKey, row: &Journal) -> io::Result<()> {
-        if row.extra.contains_key("trip") && handoff::testing("activation") { return Ok(()); }
+    async fn activate(&mut self, view: &View, key: ComputerKey, row: &mut Journal) -> io::Result<()> {
+        if handoff::testing("activation") { return Ok(()); }
         let receipts = Receipts::open(self.run_dir());
         if let Some(decision) = receipts
             .for_peer(&row.id, &row.peer)
@@ -3147,6 +3262,19 @@ impl Driver {
             let engine = self.target(row.lane).map_err(io::Error::other)?;
             let unpaused: Vec<String> = row.extra.get("queuesGoOn").cloned()
                 .map(serde_json::from_value).transpose()?.unwrap_or_default();
+            if row.step.as_deref() == Some("verify") {
+                // A restart before the claim must check the installed bytes
+                // again. After the claim, local edits belong to the new owner.
+                if let Err(error) = self.check_folder(row).await {
+                    if error.kind() == io::ErrorKind::WouldBlock { return Err(error); }
+                    row.activation = None;
+                    row.step = None;
+                    row.save(self.run_dir())?;
+                    return self.drop_copy(view, key, row, true).await;
+                }
+                row.step = None;
+                row.save(self.run_dir())?;
+            }
             handoff::claim_destination(self.run_dir(), row, &encode(&here))?;
             let mut accepted = None;
             if row.extra.contains_key("trip") {
@@ -3625,13 +3753,21 @@ async fn snapshot(
     engine: &AgentMoves,
     row: &Journal,
 ) -> io::Result<std::collections::BTreeMap<String, Value>> {
-    let next = row.extra.get("toolDestination").and_then(Value::as_str).map(|destination| kuvo_engine::MoveNext {
+    let tool = row.reservation.as_ref().and_then(|r| r.tool.as_ref());
+    let destination = tool.map(|tool| tool.destination.as_str())
+        .or_else(|| row.extra.get("toolDestination").and_then(Value::as_str))
+        .or_else(|| row.reservation.as_ref().map(|_| ""));
+    let next = destination.map(|destination| kuvo_engine::MoveNext {
         movement: &row.id,
         at: row.started.try_into().unwrap_or_default(),
         destination,
         turns: row.extra.get("turns"),
-        then: row.extra.get("then").and_then(Value::as_str),
-        answers_you: row.kind == Some(Kind::Bot) && !row.extra.contains_key("pauseForMove"),
+        waiting: row.reservation.as_ref().map(|r| &r.waiting),
+        then: tool.and_then(|tool| tool.then.as_deref()).or_else(|| row.extra.get("then").and_then(Value::as_str)),
+        answers_you: row.kind == Some(Kind::Bot) && tool.map_or_else(
+            || row.extra.contains_key("toolDestination") && !row.extra.contains_key("pauseForMove"),
+            |tool| tool.own,
+        ),
     });
     let queues = engine.sessions
         .queue_snapshot(&row.sessions, next)
@@ -3990,6 +4126,7 @@ fn new_chat_journal(
     started: Millis,
 ) -> Journal {
     Journal {
+        reservation: None,
         id,
         thing,
         name: Some(name),
@@ -4141,6 +4278,9 @@ mod tests {
     #[test]
     fn a_project_names_the_trip_once_and_never_repeats_its_family_in_each_part() {
         let id = "mov_0123456789abcdef";
+        let pass = format!("5:{}", "0".repeat(64));
+        let with = json!({"id":id, "pass":pass}).to_string().len();
+        assert_eq!(with - json!({"id":id}).to_string().len(), 76);
         let bundle = Bundle { generation: Some(1), hash: Some(encode(&[0; 32])) };
         let bytes = |op, extra| serde_json::to_vec(&packet(id, &bundle, op, extra, 1_800_000_000_000).0).unwrap().len();
         let drop = bytes("drop", json!({"project":true}));

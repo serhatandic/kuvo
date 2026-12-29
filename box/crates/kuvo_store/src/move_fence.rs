@@ -15,6 +15,7 @@ pub enum Admission<'a> {
 struct Fence {
     #[serde(rename = "toolDestination")]
     tool_destination: Option<String>,
+    reservation: Option<serde::de::IgnoredAny>,
     phase: Option<String>,
     id: String,
     thing: String,
@@ -57,16 +58,16 @@ pub fn held(
             return Err(io::Error::other("An ownership record could not be read"));
         }
         if row.failed.as_deref().is_some_and(|text| !text.is_empty()) { continue; }
-        let tool = row.role == "from" && row.tool_destination.is_some();
-        // Runs on lets work continue during its first copy. A tool move
-        // already owns the next turn, including when a restart ends this one.
-        if !tool && (row.step.as_deref() == Some("check") || row.phase.as_deref() == Some("copying")) {
+        // Older journals opened the fence at the first cut. New moves own
+        // the line as soon as approval was recorded, including during wake.
+        let reserved = row.role == "from" && (row.reservation.is_some() || row.tool_destination.is_some());
+        if !reserved && (row.step.as_deref() == Some("check") || row.phase.as_deref() == Some("copying")) {
             continue;
         }
         let member = row.sessions.iter().any(|id| id == session);
         if !member && row.thing != session { continue; }
         let Admission::Prompt { activating, queue_hold } = admission else {
-            if tool { return Ok(true); }
+            if reserved { return Ok(true); }
             continue;
         };
         let own_activation = activating == Some(row.id.as_str())

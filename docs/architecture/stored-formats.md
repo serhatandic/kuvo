@@ -412,6 +412,24 @@ Reading a model's context window for display does not publish a session header. 
 recent hints can wait for a turn's outcome. An agent's own measurement wins, and a different
 conversation or model cannot inherit the hint.
 
+### Approving a move
+
+The source publishes one journal (v2 for projects, v1 otherwise) in `run/moves/mov_<id>.json` before waking the destination.
+The attempt id stays the same through retries of that operation. A fresh press after a failure
+gets a fresh id. Optional `reservation` holds the explicit settings choice and file names,
+the destination and continuation for a tool move, waiting message ids in dispatch order per
+session, and any self-move answer until it is in the transcript. `sessions` names the family,
+`trip.sessions` the project roots and `turns` the active input ids. The journal references the
+immutable companion selection and the current file generation. It contains no private file contents.
+
+A source reservation holds new work even during `wake`, `check` and the first copy. The initial
+project entry has no phase until its settings are frozen. Recovery can reuse a matching frozen
+choice. An idle row written during repair carries the optional `metadata.kuvo.interruptedTurn`
+of the open turn. Only its matching recorded input or an explicit cut can supply the stable
+continuation ahead of the queue. On failure the source releases that queue. Otherwise the
+destination activates it under the same decision as the staged files. Existing journals
+without a reservation retain their earlier admission and continuation rules.
+
 ### Bot originals
 
 An outgoing bot's v1 move journal and its cleanup row in `run/moves/left.json` can carry
@@ -421,6 +439,12 @@ before switching and again before removing its original on return or expiry. A c
 unverifiable original stays in the trash. For these backups the saved transcript sits beside
 the original in the same trash entry, under `<bot>.conversation`, so the bot can have its own
 `conversation` folder. An older reader ignores the optional proof.
+The receiver checks extracted bytes against the bundle, then seals the installed folder
+with a local `botProof` after rebinding the workspace and agent. It checks that seal before
+accepting ownership. A new source generation replaces a held copy before the decision.
+On a visiting project or bot the destination saves the `verify` step with the pending
+activation. It repeats verification after a restart until it records the decision to
+claim the copy. A returning project retains its own durable landing decision.
 
 ### Sessions taken with a bot
 
@@ -748,7 +772,15 @@ snapshots, pack receipts and staged data. The move can resume from these
 records after a restart. Older versions ignore the directory. A new version
 stops when the record is newer. A move cancellation is an empty marker.
 A transfer has at most six numbered passes. Its first-N.json snapshots
-and pass-N.json receipts stay until the admission decision. sending.json
+and pass-N.json receipts stay until the admission decision. Optional revisions-N.json
+records the local identity, size and times of files in that snapshot. On return, the
+last pass holds the local comparison and the revisions of the private incoming files.
+A missing revision
+forces a fresh read. Both sides use the same cleanup as for first-N.json. The source journal's
+`projectPass` and the v4 manifest's optional `trip.pass` bind a finished pass number to its
+pack digest. A save before switching extends the last pass with a numbered delta. Each
+side preserves the previous base before advancing. An older receiver may refuse that
+extra pass, leaving the session and its edits on the source. sending.json
 records the next pass. pending.json pins the identity of the first private
 checkout across a rename. Partial packs in parts/ are kept by digest for
 one day. Each recipient has a separate grant beside the shared pack.

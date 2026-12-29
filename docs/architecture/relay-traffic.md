@@ -908,6 +908,11 @@ compression for a 17-byte step with its queue position, among 2,001 sessions and
 messages. The test keeps it under 640 bytes. Replaying
 the same move or combining it with an interrupted turn adds no second message.
 
+A project carries its final pass number and 64-character pack digest in the existing
+manifest, 76 bytes before compression. Both sets of file revisions stay local. A late
+save before the switch uses another numbered pass containing the differences. A bot's
+installed folder proof, the approval record and its queue ranks add no status messages.
+
 For a bot, the destination-specific choice is a count and a 43-character revision. The
 3,000-session case in `moves::batch` bounds it at 120 bytes with no exceptions. Names and
 reasons for those staying, and optional settings choices, each have an 8 KiB budget. Sending

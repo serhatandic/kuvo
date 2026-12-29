@@ -155,7 +155,12 @@ pub struct ProjectTrip {
 pub trait ProjectTrips: Send + Sync {
     /// The visiting sessions can run and the incoming journal is gone.
     fn activated(&self, _id: &str) {}
-    fn check_source(&self, trip: &ProjectTrip) -> io::Result<()>;
+    fn sent_pass(&self, id: &str) -> io::Result<String>;
+    /// False schedules another differential pass before any switch.
+    fn check_source<'a>(&'a self, trip: &'a ProjectTrip, sent: Option<&'a str>)
+        -> futures_util::future::BoxFuture<'a, io::Result<bool>>;
+    fn check_copy<'a>(&'a self, id: &'a str, sent: Option<&'a str>)
+        -> futures_util::future::BoxFuture<'a, io::Result<()>>;
     fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>, identity: Option<&str>) -> io::Result<()>;
     fn can_admit(&self, peer: &str, id: &str, carry: &std::path::Path) -> io::Result<()>;
     /// After the switch decision the files own their recovery, including every side chat.
@@ -192,6 +197,7 @@ pub struct TripPreview {
     pub env: Vec<String>,
     pub home: Option<String>,
     pub copying_settings: bool,
+    pub remembered_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]

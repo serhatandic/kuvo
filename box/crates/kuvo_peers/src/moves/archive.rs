@@ -208,10 +208,14 @@ fn bot_entries<W: Write>(archive: &mut Builder<Contents<W>>, root: &Path, name: 
     Ok(encode(&archive.get_mut().proof.take().expect("hashing bot entries").finalize()))
 }
 
-pub(super) fn bot_matches(folder: &Path, name: &str, proof: &str) -> io::Result<bool> {
+pub(super) fn bot_proof(folder: &Path, name: &str) -> io::Result<String> {
     wake_archive::measure(folder, MAX_BUNDLE_BYTES)?;
     let mut archive = Builder::new(Contents::new(io::sink()));
-    Ok(bot_entries(&mut archive, folder, name)? == proof)
+    bot_entries(&mut archive, folder, name)
+}
+
+pub(super) fn bot_matches(folder: &Path, name: &str, proof: &str) -> io::Result<bool> {
+    Ok(bot_proof(folder, name)? == proof)
 }
 
 pub(super) fn unpack_chat_files(

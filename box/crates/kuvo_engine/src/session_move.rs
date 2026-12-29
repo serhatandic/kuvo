@@ -821,6 +821,7 @@ pub struct MoveNext<'a> {
     pub at: u64,
     pub destination: &'a str,
     pub turns: Option<&'a Value>,
+    pub waiting: Option<&'a std::collections::BTreeMap<String, Vec<String>>>,
     pub then: Option<&'a str>,
     pub answers_you: bool,
 }
@@ -893,8 +894,8 @@ impl AgentMove {
         settle_writes(&self.engine, sessions).await.map_err(io::Error::other)
     }
 
-    pub async fn continue_cut(&self, session: &str, turn: &str) -> io::Result<()> {
-        queue::continue_move(&self.engine, session, turn).await
+    pub async fn continue_cut(&self, session: &str, turn: &str, waiting: Option<&[String]>) -> io::Result<()> {
+        queue::continue_move(&self.engine, session, turn, waiting).await
     }
 
     pub async fn settle(&self, sessions: &[String]) -> Result<(), MoveEngineError> {
@@ -932,6 +933,21 @@ impl AgentMove {
             if self.engine.queues.choosing(session) { return Err(MoveEngineError::SigningIn); }
             self.engine.queues.get(session).await.map_err(MoveEngineError::UnreadableQueue)?
                 .check_move(accepts_waits)?;
+        }
+        Ok(())
+    }
+
+    pub async fn waiting_order(&self, session: &str) -> Result<Vec<String>, MoveEngineError> {
+        queue::move_order(&self.engine, queue::Target(self.source.as_ref()), session).await
+    }
+
+    /// The source owns the turn already. Persist the answered card through
+    /// the same idempotent transcript writer used for arrival notices.
+    pub async fn move_answer(&self, session: &str, movement: &str, line: &str, card: &Value) -> io::Result<()> {
+        let id = format!("msg_answer{}", movement.trim_start_matches("mov_"));
+        let metadata = json!({"kuvo":{"notice":true,"proposal":card}});
+        if !self.source.keep_line(session, &id, line.into(), metadata).await? {
+            return Err(io::Error::other("The conversation isn't ready."));
         }
         Ok(())
     }

@@ -149,7 +149,11 @@ fn preview(home: &Path, folder: &Path) -> io::Result<TripPreview> {
     let mut result = TripPreview { identity: home::stamp(home, folder)?, name, ..Default::default() };
     let names = settings::list(folder)?;
     match settings::remembered(home, folder, &names)? {
-        Some(approved) => result.copying_settings = approved,
+        Some(true) => {
+            result.copying_settings = true;
+            result.remembered_files = names;
+        }
+        Some(false) => {}
         None => result.env = names,
     }
     Ok(result)
@@ -179,20 +183,21 @@ impl ProjectTrips for Placements {
         self.combine(id)
     }
 
-    fn check_source(&self, trip: &ProjectTrip) -> io::Result<()> {
-        let at = root(&self.home, &trip.id)?;
-        let row = record(&at)?;
-        if !row.ready
-            || !row.source
-            || trip.peer != row.peer
-            || trip.folder != row.folder
-            || row.identity != home::identity(&row.folder)?
-        {
-            return Err(io::Error::other(
-                "The project folder changed. Check it and try again.",
-            ));
-        }
-        Ok(())
+    fn sent_pass(&self, id: &str) -> io::Result<String> {
+        let at = root(&self.home, id)?;
+        let pass: u32 = read(&at.join("sending.json"))?;
+        let sent: Pass = read(&at.join(format!("pass-{pass}.json")))?;
+        Ok(format!("{pass}:{}", sent.pack.id))
+    }
+
+    fn check_source<'a>(&'a self, trip: &'a ProjectTrip, sent: Option<&'a str>) -> Answering<'a, io::Result<bool>> {
+        let (places, trip, sent) = (self.clone(), trip.clone(), sent.map(str::to_owned));
+        Box::pin(blocking(move || places.source_matches(&trip, sent.as_deref())))
+    }
+
+    fn check_copy<'a>(&'a self, id: &'a str, sent: Option<&'a str>) -> Answering<'a, io::Result<()>> {
+        let (home, id, sent) = (self.home.clone(), id.to_owned(), sent.map(str::to_owned));
+        Box::pin(blocking(move || check_received(&home, &id, sent.as_deref())))
     }
 
     fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>, identity: Option<&str>) -> io::Result<()> {
@@ -313,6 +318,7 @@ impl ProjectTrips for Placements {
                 report.home = Some(o.computer);
                 report.env.clear();
                 report.copying_settings = false;
+                report.remembered_files.clear();
             }
             Ok(report)
         })
@@ -460,8 +466,18 @@ impl Placements {
                 return Err(damaged());
             }
         } else {
-            if row.ready || offer.pass > 0 && !at.join(format!("pass-{}.json", offer.pass - 1)).try_exists()? {
+            if offer.pass > 0 && !at.join(format!("pass-{}.json", offer.pass - 1)).try_exists()? {
                 return Err(damaged());
+            }
+            if row.ready {
+                // A late save extends the sealed copy by one numbered delta.
+                // Never reopen an admitted folder or an earlier generation.
+                if !offer.last || offer.pass == 0 || at.join("admitted").try_exists()? {
+                    return Err(damaged());
+                }
+                retain_pass(&at, offer.pass - 1)?;
+                row.ready = false;
+                write(&path, &row)?;
             }
             let _awake = kuvo_os::rental::enter().map_err(|_| unavailable())?;
             pack::check_room(&at, built.size)?;
@@ -516,12 +532,18 @@ impl Placements {
                     })
                     .transpose()?;
                 let send = offer.clone();
-                row.identity = blocking(move || receive_copy(&folder, &send, &archive, reuse)).await?;
+                let (identity, revisions) = blocking(move || {
+                    let mut revisions = Revisions::new();
+                    let identity = install_copy(&folder, &send, &archive, reuse, &mut revisions)?;
+                    Ok((identity, revisions))
+                }).await?;
+                row.identity = identity;
                 write(&path, &row)?;
+                write(&at.join(format!("revisions-{}.json", offer.pass)), &revisions)?;
             }
             write(&receipt, built)?;
         }
-        if offer.last && !row.ready {
+        if offer.last && !row.ready && !at.join(format!("first-{}.json", offer.pass)).try_exists()? {
             row.stays = offer.stays;
             row.ready = true;
             write(&path, &row)?;
@@ -530,7 +552,58 @@ impl Placements {
     }
 }
 
+// The prior snapshot must survive a crash during a replacement of base.json.
+fn retain_pass(at: &Path, pass: u32) -> io::Result<()> {
+    let saved = at.join(format!("first-{pass}.json"));
+    if !saved.try_exists()? {
+        let base = at.join("base.json");
+        files::write_new(&saved, &fs::read(base)?)?;
+    }
+    Ok(())
+}
+
+fn revisions_at(at: &Path, pass: u32) -> io::Result<Revisions> {
+    Ok(files::read_json(&at.join(format!("revisions-{pass}.json")))?.unwrap_or_default())
+}
+
+fn latest_pass(at: &Path) -> Option<u32> {
+    (0..=sending::LAST).rev().find(|n| at.join(format!("pass-{n}.json")).is_file())
+}
+
+fn check_received(home: &Path, id: &str, sent: Option<&str>) -> io::Result<()> {
+    let at = root(home, id)?;
+    let _guard = try_file_lock(&at.join(".transfer"))?;
+    let row = record(&at)?;
+    if row.source || !row.ready { return Err(damaged()); }
+    let pass = latest_pass(&at).ok_or_else(damaged)?;
+    let received: pack::Built = read(&at.join(format!("pass-{pass}.json")))?;
+    if sent.is_some_and(|s| s != format!("{pass}:{}", received.id)) {
+        return Err(damaged());
+    }
+    if row.home {
+        return home::verify_return(home, id);
+    }
+    let expected = read(&at.join("base.json"))?;
+    verify_work(&at, &expected, &expected, &revisions_at(&at, pass)?, &mut Revisions::new())
+}
+
+fn verify_work(at: &Path, expected: &Snapshot, previous: &Snapshot, old: &Revisions, revisions: &mut Revisions) -> io::Result<()> {
+    let actual = capture_pass(&at.join("work"), &at.join("base"), &Disk::default(),
+        Some((previous, old)), revisions)?;
+    if actual.git != expected.git || actual.files.len() != expected.files.len()
+        || actual.files.iter().any(|(name, f)| !expected.files.get(name)
+            .is_some_and(|e| e.digest == f.digest && (cfg!(windows) || f.mode == e.mode)))
+    {
+        return Err(io::Error::other("The project files didn’t arrive intact."));
+    }
+    Ok(())
+}
+
 fn receive_copy(at: &Path, offer: &Offer, archive: &Path, reuse: Option<(PathBuf, String)>) -> io::Result<String> {
+    install_copy(at, offer, archive, reuse, &mut Revisions::new())
+}
+
+fn install_copy(at: &Path, offer: &Offer, archive: &Path, reuse: Option<(PathBuf, String)>, revisions: &mut Revisions) -> io::Result<String> {
     let work = at.join("work");
     let cache = at.join("base");
     let record = record(at)?;
@@ -559,7 +632,7 @@ fn receive_copy(at: &Path, offer: &Offer, archive: &Path, reuse: Option<(PathBuf
         if let Some(trees) = &first.git {
             Git::scratch(&new, &cache)?.retain(trees)?;
         } else {
-            let copy = capture(&new, &cache, &Disk::default())?;
+            let copy = capture_pass(&new, &cache, &Disk::default(), None, revisions)?;
             if !copy.files.iter().all(|(n, f)| first.files.get(n).is_some_and(|e| e.digest == f.digest))
                 || first.files.len() != copy.files.len()
             {
@@ -595,6 +668,8 @@ fn receive_copy(at: &Path, offer: &Offer, archive: &Path, reuse: Option<(PathBuf
         root(at, id)?;
         write(&at.join("visitor"), &home::Point::Inherited(id.clone()))?;
     }
+    let old = revisions_at(at, offer.pass - 1)?;
+    verify_work(at, &next, &prior, &old, revisions)?;
     write(&path, &next)?;
     Ok(record.identity)
 }
@@ -688,7 +763,7 @@ impl Placements {
                 Ok(false) => {}
             }
             for pass in 0..=sending::LAST {
-                for prefix in ["first", "pass"] {
+                for prefix in ["first", "pass", "revisions"] {
                     let _ = files::remove_file_synced(&at.join(format!("{prefix}-{pass}.json")));
                 }
             }
