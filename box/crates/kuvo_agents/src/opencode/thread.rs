@@ -3791,7 +3791,7 @@ mod tests {
     use std::sync::Mutex as Plain;
 
     #[derive(Default)]
-    struct Heard { read: Plain<Vec<String>>, kept: Plain<Vec<String>>, missed: Plain<Vec<String>> }
+    struct Heard { text: Plain<String>, slow: std::sync::atomic::AtomicBool, read: Plain<Vec<String>>, kept: Plain<Vec<String>>, missed: Plain<Vec<String>> }
     impl AskSink for Heard {
         fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> { Box::pin(async { Ok(Preflight::NoOverride) }) }
         fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> { Box::pin(async { Ok(Decision::Once.into()) }) }
@@ -3801,7 +3801,14 @@ mod tests {
     impl TurnSink for Heard {
         fn event(&self, envelope: EventEnvelope) -> AdapterCall<'_, ()> {
             Box::pin(async move {
+                if self.slow.swap(false, Ordering::SeqCst) {
+                    tokio::time::pause();
+                    tokio::time::advance(Duration::from_secs(9)).await;
+                    tokio::time::resume();
+                    tokio::task::yield_now().await;
+                }
                 match envelope.event {
+                    TurnEvent::TextDelta { delta, .. } => self.text.lock().unwrap().push_str(&delta),
                     TurnEvent::Message { id, read: MessageRead::NextTurn } => self.kept.lock().unwrap().push(id),
                     TurnEvent::Message { id, read: MessageRead::Now } => self.read.lock().unwrap().push(id),
                     TurnEvent::Finished(result) => *self.missed.lock().unwrap() = result.missed,
@@ -3828,6 +3835,191 @@ mod tests {
                 ModelRef { provider: "opencode-agent".into(), id: "default".into(), variant: None }, sink.clone(), Ledger::default())
         };
         (reader, sink)
+    }
+
+    #[derive(Default)]
+    struct Snapshot {
+        rows: Plain<Vec<Value>>,
+        fail: std::sync::atomic::AtomicBool,
+        slow: std::sync::atomic::AtomicBool,
+    }
+
+    async fn snapshot() -> (Arc<Snapshot>, u16, tokio::task::JoinHandle<()>) {
+        use http_body_util::Full;
+        use hyper::{Request, Response, body::{Bytes, Incoming}, service::service_fn};
+        let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let state = Arc::new(Snapshot::default());
+        let current = state.clone();
+        let http = tokio::spawn(async move {
+            while let Ok((tcp, _)) = socket.accept().await {
+                let state = current.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |request: Request<Incoming>| {
+                        let state = state.clone();
+                        async move {
+                            if state.slow.swap(false, Ordering::SeqCst) {
+                                // Move the clock while this request is in flight.
+                                tokio::time::pause();
+                                tokio::time::advance(Duration::from_secs(9)).await;
+                                tokio::time::resume();
+                            }
+                            let (status, body) = match request.uri().path() {
+                                "/api/session/active" | "/api/session/ses_run/inbox" => (200, json!([])),
+                                "/api/session/ses_run/message" if state.fail.swap(false, Ordering::SeqCst) => (503, Value::Null),
+                                "/api/session/ses_run/message" => {
+                                    let limit = if request.uri().query().unwrap_or_default().contains("limit=10&") { 10 } else { 200 };
+                                    let rows: Vec<_> = state.rows.lock().unwrap().iter().rev().take(limit).cloned().collect();
+                                    (200, Value::Array(rows))
+                                }
+                                _ => (404, Value::Null),
+                            };
+                            Ok::<_, std::convert::Infallible>(Response::builder().status(status)
+                                .body(Full::new(Bytes::from(json!({"data":body}).to_string()))).unwrap())
+                        }
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(tcp),service).await;
+                });
+            }
+        });
+        (state, port, http)
+    }
+
+    fn final_rows() -> Vec<Value> {
+        vec![json!({"type":"user","id":"msg_first"}),
+             json!({"type":"assistant","id":"last","time":{"completed":2},"content":[{"type":"text","text":"last words"}]}),
+             json!({"type":"idle","id":"end","outcome":"succeeded"})]
+    }
+
+    fn reading(home: &Path, port: u16) -> (Listener, Arc<Heard>) {
+        let (mut reader, sink) = replay_listener(home, port);
+        reader.sent.insert(reader.first.clone());
+        reader.delivered.insert(reader.first.clone());
+        reader.deliveries.hint();
+        (reader, sink)
+    }
+
+    #[tokio::test]
+    async fn one_look_finds_the_parent_behind_nine_assistant_steps_and_idle() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let (mut reader, _) = reading(scratch.path(), port);
+        let mut rows = final_rows();
+        rows.splice(1..1, (0..8).map(|n| json!({"type":"assistant","id":format!("step{n}"),"time":{"completed":1}})));
+        *state.rows.lock().unwrap() = rows;
+        assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)));
+        http.abort();
+    }
+
+    #[tokio::test]
+    async fn restoring_a_child_report_cannot_consume_the_owed_look() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let (mut reader, _) = reading(scratch.path(), port);
+        reader.children.insert("child".into(), Child { id:"child".into(), call:"call".into(), run:None });
+        let mut rows = final_rows();
+        rows.splice(1..1, [
+            json!({"type":"assistant","id":"task","time":{"completed":1},"content":[
+                {"id":"call","type":"tool","name":"subagent","state":{"status":"completed","metadata":{"sessionID":"child","status":"running"}}}]}),
+            json!({"type":"synthetic","id":"report","metadata":{"childID":"child","source":"subagent"}}),
+        ]);
+        *state.rows.lock().unwrap() = rows;
+        reader.deliveries.missed();
+        assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)));
+        assert!(reader.delivered.contains("report"));
+        http.abort();
+    }
+
+    #[tokio::test]
+    async fn slow_storage_after_a_failed_startup_snapshot_keeps_the_look() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let (mut reader, sink) = reading(scratch.path(), port);
+        *state.rows.lock().unwrap() = final_rows();
+        reader.deliveries.starting = Some((Under {
+            session: reader.session.clone(), turn:"turn".into(), native:reader.native.clone(),
+            directory: scratch.path().display().to_string(), held:false, first:reader.first.clone(),
+            sent:vec![reader.first.clone()], compact:false, children:vec![],
+        }, false));
+        state.fail.store(true, Ordering::SeqCst);
+        assert!(reader.settled().await.is_none());
+        sink.slow.store(true, Ordering::SeqCst);
+        let mut outcome = reader.settled().await;
+        if outcome.is_none() {
+            assert!(reader.deliveries.checking.is_some(), "the retry was cancelled without another look");
+            outcome = reader.settled().await;
+        }
+        assert!(matches!(outcome, Some(Outcome::Succeeded)));
+        assert_eq!(&*sink.text.lock().unwrap(), "last words");
+        http.abort();
+    }
+
+    #[tokio::test]
+    async fn child_end_cannot_skip_the_parents_queued_text() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let (mut reader, sink) = reading(scratch.path(), port);
+        *state.rows.lock().unwrap() = final_rows();
+        let (feed, mut events) = broadcast::channel(4);
+        feed.send(Arc::new(Event { kind:Kind::TextEnded, name:String::new(),
+            data:json!({"assistantMessageID":"last","sessionID":"ses_run","text":"last words"}) })).unwrap();
+        let mut end = reader.check_feed(&events).await;
+        if end.is_none() {
+            while let Ok(event) = events.try_recv() { reader.on(&event).await.unwrap(); }
+            end = reader.settled().await;
+        }
+        assert!(matches!(end, Some(Outcome::Succeeded)));
+        assert_eq!(&*sink.text.lock().unwrap(), "last words");
+        http.abort();
+    }
+
+    #[tokio::test]
+    async fn one_look_in_every_recovery_order() {
+        #[derive(Clone, Copy, Debug)]
+        enum Change { Reconnect, ChildEnd, Text, FailedRead, SlowRead }
+        use Change::*;
+        fn orders(steps: &mut [Change], at: usize, all: &mut Vec<Vec<Change>>) {
+            if at == steps.len() { all.push(steps.to_vec()); return; }
+            for next in at..steps.len() {
+                steps.swap(at, next);
+                orders(steps, at+1, all);
+                steps.swap(at, next);
+            }
+        }
+        let mut all = Vec::new();
+        orders(&mut [Reconnect, ChildEnd, Text, FailedRead, SlowRead], 0, &mut all);
+        assert_eq!(all.len(), 120);
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        for order in all {
+            let (mut reader, sink) = reading(scratch.path(), port);
+            reader.pending_children.insert("child".into(), PendingChild::New);
+            *state.rows.lock().unwrap() = final_rows()[..2].to_vec();
+            for change in &order {
+                let (kind, data) = match change {
+                    Reconnect => (Kind::Reconnected, Value::Null),
+                    ChildEnd => (Kind::Succeeded, json!({"sessionID":"child"})),
+                    Text => (Kind::TextEnded, json!({"sessionID":"ses_run","assistantMessageID":"last","text":"last words"})),
+                    FailedRead | SlowRead => {
+                        match change {
+                            FailedRead => state.fail.store(true, Ordering::SeqCst),
+                            _ => state.slow.store(true, Ordering::SeqCst),
+                        }
+                        assert!(reader.settled().await.is_none(), "{order:?}");
+                        continue;
+                    }
+                };
+                assert!(reader.on(&Event {kind, data, name:String::new()}).await.unwrap().is_none());
+                if matches!(change, Reconnect | ChildEnd) {
+                    assert!(reader.settled().await.is_none(), "{order:?}");
+                }
+            }
+            *state.rows.lock().unwrap() = final_rows();
+            assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)), "{order:?}");
+            assert_eq!(&*sink.text.lock().unwrap(), "last words", "{order:?}");
+        }
+        http.abort();
     }
 
     #[tokio::test]
