@@ -493,6 +493,67 @@ fn a_bots_job_on_b_saved_from_a_never_replaces_what_changed_there_since() {
     assert_eq!(job(), "Tell Kim.");
 }
 
+/// B's bot changed its job twice in one turn. The app on A has both with their marks, and is told of
+/// each that the job was changed again since, also when that was by hand.
+#[test]
+fn each_change_of_a_bots_job_on_b_keeps_its_marks_on_a_and_says_when_its_changed_since() {
+    use kuvo_box::follow::Followed;
+    let two = TwoComputers::start();
+    let (id, session) = ("bot_vpsmanager1", "ses_botvpsmanager1");
+    a_bot_on_b(&two, id, session);
+    bot_words_on_b(&two);
+    let (remote, there) = (two.b_from_a(), two.on_b());
+    let texts = ["At most three sessions.", "At most one session.", "One session, on Fridays."];
+    // As its two calls left them: each on its own step, with its way back kept.
+    let (mut content, mut results) = (Vec::new(), serde_json::Map::new());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    for (at, tail) in ["one", "two"].into_iter().enumerate() {
+        let change = format!("prp_{tail}");
+        content.push(json!({ "type": "tool", "id": tail, "name": "kuvo_set_job", "state": { "status": "completed", "input": {}, "content": [{ "type": "text", "text": "Changed." }] } }));
+        results.insert(tail.into(), json!({ "changed": [{ "id": change, "kind": "bot", "title": "VPS Manager", "words": "Job changed", "undo": "Undo", "at": now, "open": format!("bot:{id}"),
+            "changes": [{ "key": "job", "title": "Job", "style": "diff", "marked": [{ "kind": "changed", "runs": [{ "t": "-", "text": texts[at] }, { "t": "+", "text": texts[at + 1] }] }] }] }] }));
+    }
+    content.push(json!({ "type": "text", "text": "Both are in." }));
+    two.agents("B", "agents.seed", json!([session, { "title": "VPS Manager", "directory": two.b.home.join("bots").join(id), "metadata": { "kuvo": { "bot": id } }, "messages": [
+        { "type": "user", "text": "One session at a time, on Fridays." },
+        { "type": "assistant", "content": content, "metadata": { "kuvo": { "toolResults": results } } },
+        { "type": "idle", "outcome": "succeeded" },
+    ] }]));
+    there.change_job(id, texts[2], None).expect("its job on B");
+    let line = there.bots_said().unwrap().bots.into_iter().find(|bot| bot.id == id).unwrap().job;
+    let job = |at: usize| json!({ "job": { "line": line, "details": texts[at] } });
+    let kept = two.b.home.join("run/proposals");
+    std::fs::create_dir_all(&kept).unwrap();
+    for (at, tail) in ["one", "two"].into_iter().enumerate() {
+        std::fs::write(kept.join(format!("und_{tail}.json")), json!({
+            "version": 1, "id": format!("prp_{tail}"), "revision": tail, "session": session, "at": now, "kind": "bot", "key": "", "title": "VPS Manager", "declined": "", "declinedWords": "",
+            "quiet": true, "payload": { "bot": id, "name": "VPS Manager", "session": session, "was": job(at), "now": job(at + 1) },
+        }).to_string()).unwrap();
+    }
+
+    let page = until("B's conversation, read from A", Duration::from_secs(30), || remote.open_conversation(session, 100).ok().filter(|opened| opened.page.data.len() >= 2)).page;
+    let marked: Vec<(String, Vec<(kuvo_box::asks::Mark, String)>)> = page.data.iter().filter_map(|message| match message { Message::Assistant(step) => Some(step), _ => None })
+        .flat_map(|step| &step.content).filter_map(|content| match content { Content::Tool { changed, .. } => Some(changed), _ => None }).flatten().map(|record| (record.id.clone(), record.job().expect("its job").marked.iter().flat_map(|line| line.runs()).map(|(mark, text)| (mark, text.to_owned())).collect())).collect();
+    use kuvo_box::asks::Mark::{Added, Removed};
+    let change = |of: &str, at: usize| (of.to_owned(), vec![(Removed, texts[at].to_owned()), (Added, texts[at + 1].to_owned())]);
+    assert_eq!(marked, [change("prp_one", 0), change("prp_two", 1)]);
+
+    let follow = remote.follow_asks(session);
+    let mut said = Vec::new();
+    let mut takes_back = |what: &str, wanted: [bool; 2]| until(what, SHOWS_WITHIN, || {
+        while let Ok(update) = follow.updates().try_recv() {
+            if let Followed::Now(asks) = update {
+                said = asks.undos;
+                said.sort_by(|a, b| a.id.cmp(&b.id));
+            }
+        }
+        (said.iter().map(|undo| undo.past.is_some()).collect::<Vec<_>>() == wanted).then_some(())
+    });
+    takes_back("A to hear that only the first was changed again", [true, false]);
+    there.change_job(id, "Only the backups.", None).expect("changed by hand on B");
+    takes_back("A to hear that the job was changed by hand since", [true, true]);
+}
+
 /// The relay carries less for a bot's page than it did when each note's words came with the page
 /// again, and next to nothing for one that hasn't changed.
 #[test]

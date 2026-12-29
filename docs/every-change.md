@@ -35,6 +35,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - After an update from beta 105 or 106, a Codex message that never started stops showing as working.
 - After a restart, Kuvo keeps each conversation’s questions and replies in order, even when another conversation takes longer to open.
 
+- Pressing “Job changed” in a bot’s chat always shows what that change did, also when the job was changed again since or the change was undone. The line at the top says so.
 - A bot’s scheduled jobs resume even if the computer that edited the bot goes offline.
 - A sandbox remembers when to wake for later jobs while it checks for bot edits.
 - If a sandbox wakes while a message is waiting for another try, Kuvo sends it as soon as the sandbox answers.

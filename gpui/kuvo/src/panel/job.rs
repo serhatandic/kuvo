@@ -1,7 +1,7 @@
-//! A bot's job in the side panel, whole, with what one change made of it marked in its words. Once
-//! that's undone, or the job changed again, it's the job as it is now.
+//! One change of a bot's job in the side panel: the whole job, with what it changed marked in its
+//! words, however the job stands now. (The job as it is now is on the bot's own page.)
 
-use gpui::{App, Context, Entity, HighlightStyle, InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, Subscription, WeakEntity, Window, div, prelude::FluentBuilder as _, px};
+use gpui::{App, Context, Entity, HighlightStyle, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, Subscription, WeakEntity, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::asks::{Mark, MarkedLine};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize, theme::space};
 
@@ -11,19 +11,24 @@ pub struct JobView {
     change: JobChange,
     conversation: WeakEntity<ConversationView>,
     bots: Option<Entity<AreaView>>,
-    /// The bot's job, once the bots here say it.
+    /// The bot's job now, where the bots here say it: only for whether it was changed again.
     job: Option<String>,
     /// Which of its changes it's at.
     at: usize,
     scroll: ScrollHandle,
+    /// Its bar has no room for the time beside how the change stands.
+    tight: bool,
     _watches: Vec<Subscription>,
 }
 
-/// What the view says of the change it was opened at.
+/// What "12 changes, 20:08 · Changed again since" takes: with less, the time goes.
+const ROOM: Pixels = px(256.);
+
+/// How the change stands now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stands {
-    /// It's the job now: its marks show.
-    Marked,
+    /// Nothing is known to have changed it since.
+    Current,
     Undone,
     /// The job was changed again since.
     Past,
@@ -38,7 +43,7 @@ impl JobView {
     pub fn new(change: JobChange, conversation: WeakEntity<ConversationView>, bots: Option<Entity<AreaView>>, cx: &mut Context<Self>) -> JobView {
         let mut watches: Vec<Subscription> = bots.iter().map(|bots| cx.observe(bots, |this: &mut JobView, _, cx| this.read(cx))).collect();
         watches.extend(conversation.upgrade().map(|conversation| cx.observe(&conversation, |this: &mut JobView, _, cx| this.read(cx))));
-        let mut view = JobView { change, conversation, bots, job: None, at: 0, scroll: ScrollHandle::new(), _watches: watches };
+        let mut view = JobView { change, conversation, bots, job: None, at: 0, scroll: ScrollHandle::new(), tight: false, _watches: watches };
         view.job = view.job_now(cx);
         view
     }
@@ -60,38 +65,25 @@ impl JobView {
     }
 
     /// The change's lines (one from before they were kept: the text it left).
-    fn lines(&self) -> Vec<MarkedLine> {
+    pub fn lines(&self) -> Vec<MarkedLine> {
         let Some(change) = self.change.record.job() else { return Vec::new() };
         if !change.marked.is_empty() { return change.marked.clone(); }
         change.now.as_deref().unwrap_or_default().lines().map(|line| MarkedLine::Same { text: line.to_owned() }).collect()
     }
 
-    /// Whether `job` is the text the change left.
-    fn is_left(&self, job: &str) -> bool {
-        job.trim() == self.lines().iter().filter_map(MarkedLine::after).collect::<Vec<_>>().join("\n").trim()
+    /// Whether `job` is the text without what's marked `mark`: what the change left, or found.
+    fn is_without(&self, mark: Mark, job: &str) -> bool {
+        job.trim() == self.lines().iter().filter_map(|line| line.without(mark)).collect::<Vec<_>>().join("\n").trim()
     }
 
     pub fn stands(&self) -> Stands {
         if self.change.record.undone { return Stands::Undone; }
-        let past = match &self.job {
-            Some(job) => !self.is_left(job),
-            None => self.change.past.is_some(),
-        };
-        if past { Stands::Past } else { Stands::Marked }
-    }
-
-    /// What it shows: the change's lines where they're the job now, else the job as it is.
-    pub fn shown(&self) -> Vec<MarkedLine> {
-        let whole = |text: &str| text.lines().map(|line| MarkedLine::Same { text: line.to_owned() }).collect();
-        match (self.stands(), &self.job) {
-            (Stands::Marked, _) => self.lines(),
-            (Stands::Past, Some(job)) => whole(job),
-            (Stands::Undone, Some(job)) if !self.is_left(job) => whole(job),
-            // (The bots here don't say its job, or not yet since it was undone: it's as it was before.)
-            (Stands::Undone, _) => self.lines().iter().filter(|line| !matches!(line, MarkedLine::Added { .. }))
-                .map(|line| MarkedLine::Same { text: line.runs().into_iter().filter(|(mark, _)| *mark != Mark::Added).map(|(_, text)| text).collect() }).collect(),
-            (Stands::Past, None) => Vec::new(),
-        }
+        if self.change.past.is_some() { return Stands::Past; }
+        if self.change.can_undo { return Stands::Current; }
+        // (Its box says nothing of an old one any more. As it was before is no other change: its
+        // Undo can be here before its box has said so.)
+        let past = self.job.as_ref().is_some_and(|job| !self.is_without(Mark::Removed, job) && !self.is_without(Mark::Added, job));
+        if past { Stands::Past } else { Stands::Current }
     }
 
     /// Where changes start: lines changed one after another are one place.
@@ -119,26 +111,32 @@ impl JobView {
         cx.notify();
     }
 
-    /// What its bar says.
-    pub fn says(&self) -> String {
-        let when = self.change.record.at.map(crate::time::clock);
+    /// What its bar says of the change itself.
+    fn says_what(&self) -> String {
         let count = match self.count() { 0 => "Changed".to_owned(), 1 => "1 change".to_owned(), count => format!("{count} changes") };
-        match (self.stands(), when) {
-            (Stands::Marked, Some(when)) => format!("{count}, {when}"),
-            (Stands::Marked, None) => count,
-            (Stands::Undone, Some(when)) => format!("{count} from {when}, undone"),
-            (Stands::Undone, None) => format!("{count}, undone"),
-            (Stands::Past, Some(when)) => format!("Changed again since {when}"),
-            (Stands::Past, None) => "Changed again since".to_owned(),
+        match self.change.record.at.filter(|_| !(self.tight && self.stands() == Stands::Past)).map(crate::time::clock) { Some(when) => format!("{count}, {when}"), None => count }
+    }
+
+    /// And of how it stands, unless that's as it left the job.
+    fn says_since(&self) -> Option<&'static str> {
+        match self.stands() {
+            Stands::Current => None,
+            Stands::Undone => Some("Undone"),
+            Stands::Past => Some("Changed again since"),
         }
+    }
+
+    /// All its bar says.
+    pub fn says(&self) -> String {
+        let what = self.says_what();
+        match self.says_since() { Some(since) => format!("{what} · {since}"), None => what }
     }
 }
 
 impl Render for JobView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
-        let marked = self.stands() == Stands::Marked;
-        let paragraphs = self.shown().into_iter().map(|line| {
+        let paragraphs = self.lines().into_iter().map(|line| {
             let (mut text, mut marks) = (String::new(), Vec::new());
             for (mark, words) in line.runs() {
                 let from = text.len();
@@ -153,19 +151,28 @@ impl Render for JobView {
             // Only blank lines take the minimum. The column scrolls past the full wrapped text.
             div().flex_none().min_h(space::S3).child(StyledText::new(text).with_highlights(marks))
         }).collect::<Vec<_>>();
-        let nothing = paragraphs.is_empty().then(|| div().text_color(c.text_muted).child(if self.job.is_some() { "It has no job." } else { "The job as it is now shows once its computer answers." }));
+        let nothing = paragraphs.is_empty().then(|| div().text_color(c.text_muted).child("This change left the job empty."));
         let stops = self.stops();
-        let first = stops.first().copied().filter(|_| marked && self.scroll.bounds().size.height == px(0.));
+        let first = stops.first().copied().filter(|_| self.scroll.bounds().size.height == px(0.));
         let (at, stops) = (self.at, stops.len());
         let step = |id: &'static str, icon, tip: &'static str, to: Option<usize>, cx: &mut Context<Self>| {
             div().debug_selector(move || id.into()).child(Button::icon_only(id, icon, tip).ghost().quiet().size(ButtonSize::Small).disabled(to.is_none())
                 .on_click(cx.listener(move |this, _, _, cx| if let Some(to) = to { this.go_to(to, cx) })))
         };
         let (before, next) = (at.checked_sub(1), Some(at + 1).filter(|next| *next < stops));
-        let bar = div().flex().flex_none().items_center().gap(space::S1).h(px(36.)).pl(space::S4).pr(space::S2).border_b_1().border_color(c.border)
-            .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text_muted).child(self.says()))
-            .when(marked && stops > 1, |d| d.child(step("job-before", IconName::ArrowUp, "Previous change", before, cx)).child(step("job-next", IconName::ArrowDown, "Next change", next, cx)))
-            .when(marked && self.change.can_undo, |d| d.child(div().debug_selector(|| "job-undo".into()).child(Button::new("job-undo", "Undo").ghost().size(ButtonSize::Small).loading(self.change.pressed)
+        let (view, tight) = (cx.entity().downgrade(), self.tight);
+        let bar = div().on_children_prepainted(move |parts, _, cx| {
+            let now = parts.first().is_some_and(|said| said.size.width < ROOM);
+            if now != tight {
+                let view = view.clone();
+                cx.defer(move |cx| { view.update(cx, |this, cx| { this.tight = now; cx.notify(); }).ok(); });
+            }
+        }).flex().flex_none().items_center().gap(space::S1).h(px(36.)).pl(space::S4).pr(space::S2).border_b_1().border_color(c.border)
+            .child(div().flex_1().min_w_0().flex().gap(space::S1).text_ui(TypeSize::Small).text_color(c.text_muted)
+                .child(div().min_w_0().truncate().child(self.says_what()))
+                .children(self.says_since().map(|since| div().debug_selector(|| "job-since".into()).flex_none().child(format!("· {since}")))))
+            .when(stops > 1, |d| d.child(step("job-before", IconName::ArrowUp, "Previous change", before, cx)).child(step("job-next", IconName::ArrowDown, "Next change", next, cx)))
+            .when(self.change.can_undo, |d| d.child(div().debug_selector(|| "job-undo".into()).child(Button::new("job-undo", "Undo").ghost().size(ButtonSize::Small).loading(self.change.pressed)
                 .on_click(cx.listener(|this, _, _, cx| {
                     let id = this.change.record.id.clone();
                     this.conversation.update(cx, |conversation, cx| conversation.undo_job_change(&id, cx)).ok();
