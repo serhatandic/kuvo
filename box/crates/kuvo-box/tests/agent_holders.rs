@@ -828,7 +828,7 @@ fn keeper_switch_holds_turn(resume_rollback: bool, gap: bool) {
             notice["text"]
                 .as_str()
                 .unwrap()
-                .contains("could not be replayed")
+                .contains("Part of this reply is missing")
         );
         let suffix = read("msg_keeper_fixture_3");
         assert_eq!(suffix["content"][0]["text"], " after");
