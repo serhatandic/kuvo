@@ -212,7 +212,7 @@ fn legacy_letters_are_sent_oldest_first_and_never_split_a_character() {
         .into_iter()
         .map(|pending| pending.id)
         .collect();
-    assert_eq!(ids, [first_id.clone(), second_id]);
+    assert_eq!(ids, [first_id.clone()]);
     // (Under the 32,000 characters a computer from before keeps, and in one mail: whole to it too.)
     let wire = mail(
         outbox
@@ -227,6 +227,10 @@ fn legacy_letters_are_sent_oldest_first_and_never_split_a_character() {
             .unwrap(),
         Settlement::WaitingForAnswer
     );
+    // Waiting for an answer is independent of sending the next letter.
+    let next = outbox.due(NOW + 1, true).unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].id, second_id);
     assert!(run.path().join("replies/ltr_first.wait").exists());
     assert!(!outbox.enqueue(&first_id, &first).unwrap());
 }
