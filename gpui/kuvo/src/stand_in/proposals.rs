@@ -741,17 +741,25 @@ impl StandIn {
     /// `bot` changed its own job, in a step after what's said in its chat: the change before it can't
     /// be undone any more.
     pub fn changed_job(&self, session: &str, bot: (&str, &str), id: &str, says: Option<&str>, lines: &[JobLine], at: f64) {
+        self.changed_job_in_steps(session, bot, &[(id, says, lines)], at);
+    }
+
+    /// The same several times in one turn, a step each.
+    pub fn changed_job_in_steps(&self, session: &str, bot: (&str, &str), changes: &[(&str, Option<&str>, &[JobLine])], at: f64) {
         let mut state = self.state();
-        state.jobs_before.insert(id.to_owned(), (bot.0.to_owned(), job_text(lines, true)));
-        state.bots.set_job(bot.0, &job_text(lines, false));
-        let undos = state.undos.entry(session.to_owned()).or_default();
-        for undo in undos.iter_mut() { undo["past"] = json!("Job was changed again since"); }
-        undos.push(json!({ "id": id }));
+        let mut content = Vec::new();
+        for (id, says, lines) in changes {
+            state.jobs_before.insert((*id).to_owned(), (bot.0.to_owned(), job_text(lines, true)));
+            state.bots.set_job(bot.0, &job_text(lines, false));
+            let undos = state.undos.entry(session.to_owned()).or_default();
+            for undo in undos.iter_mut() { undo["past"] = json!("Job was changed again since"); }
+            undos.push(json!({ "id": id }));
+            content.push(json!({ "type": "tool", "id": format!("call_{id}"), "name": "kuvo_set_job", "state": { "status": "completed", "input": {}, "content": [] }, "changed": [job_line(id, bot, "Job changed", *says, at, lines)] }));
+        }
+        content.push(json!({ "type": "text", "text": "From now on I keep to that." }));
+        let id = changes[0].0;
         state.messages.entry(session.to_owned()).or_default().extend([
-            json!({ "type": "assistant", "id": format!("msg_{id}_a"), "time": { "created": at, "completed": at + 1. }, "agent": "build", "finish": "stop", "content": [
-                { "type": "tool", "id": format!("call_{id}"), "name": "kuvo_set_job", "state": { "status": "completed", "input": {}, "content": [] }, "changed": [job_line(id, bot, "Job changed", says, at, lines)] },
-                { "type": "text", "text": "From now on I keep to that." },
-            ] }),
+            json!({ "type": "assistant", "id": format!("msg_{id}_a"), "time": { "created": at, "completed": at + 1. }, "agent": "build", "finish": "stop", "content": content }),
             json!({ "type": "idle", "id": format!("msg_{id}_i"), "time": { "created": at + 2. }, "outcome": "succeeded" }),
         ]);
         state.told(session, Followed::Asks);

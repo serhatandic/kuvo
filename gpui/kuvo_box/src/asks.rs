@@ -338,9 +338,11 @@ impl MarkedLine {
         }
     }
 
-    /// The line after the change; none where it went.
-    pub fn after(&self) -> Option<String> {
-        (!matches!(self, MarkedLine::Removed { .. })).then(|| self.runs().into_iter().filter(|(mark, _)| *mark != Mark::Removed).map(|(_, text)| text).collect())
+    /// The line without what's marked `gone` (`Removed`: after the change, `Added`: before it);
+    /// none where all of it is.
+    pub fn without(&self, gone: Mark) -> Option<String> {
+        let runs = self.runs();
+        (!runs.iter().all(|(mark, _)| *mark == gone)).then(|| runs.into_iter().filter(|(mark, _)| *mark != gone).map(|(_, text)| text).collect())
     }
 }
 

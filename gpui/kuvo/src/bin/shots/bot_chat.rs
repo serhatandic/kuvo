@@ -22,8 +22,8 @@ const CODE: &str = "The page is refused because `lastReply` isn't in its list of
 const REFUSED: &str = "This request was refused because it may break the provider's usage policy. If you think that's a mistake, change what you asked and try again, start a new session, or read how requests are checked before they reach the model: https://example.com/help/requests/how-requests-are-checked-before-they-reach-the-model/and-what-you-can-do-when-one-of-yours-was-refused-by-mistake?reference=a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
 /// Each state, and how wide its window is.
-const STATES: [(&str, f32); 55] = [
-    ("job", 1080.), ("job-panel", 1440.), ("job-undone", 1440.), ("job-since", 1440.), ("job-several", 1080.), ("job-narrow", 440.),
+const STATES: [(&str, f32); 56] = [
+    ("job", 1080.), ("job-panel", 1440.), ("job-undone", 1440.), ("job-since", 1440.), ("job-since-narrow", 1200.), ("job-several", 1080.), ("job-narrow", 440.),
     ("empty", 1080.), ("working", 1080.), ("working-said", 1080.), ("working-quiet", 1080.), ("own-turn", 1080.), ("own-turn-narrow", 720.), ("own-turn-asked", 1080.), ("own-turn-card", 1080.),
     ("own-turn-wide", 1280.), ("own-turn-wide-asked", 1280.), ("own-turn-wake", 1080.), ("own-turn-long", 1080.), ("own-turn-long-narrow", 440.), ("own-turn-only", 1080.), ("own-turn-group", 1080.), ("own-turn-empty", 1080.), ("short", 1080.), ("pointed", 1080.), ("keyboard", 1080.), ("long", 1080.), ("code", 1080.),
     ("morning", 1080.), ("morning-narrow", 440.), ("asks", 1080.), ("late", 1080.), ("nothing-new", 1080.), ("unread", 1080.),
@@ -85,6 +85,10 @@ fn job(state: &str) -> Vec<Value> {
             bot("bc_b", 5., vec![set_job("prp_later", Some("Writes only when something needs you")), set_job("prp_last", None), words("Both are in. You hear from me when something needs you.")]),
             over("bc_j", 4.8),
         ]);
+    }
+    if state == "job-since-narrow" {
+        // (A second place, so the arrows are there too.)
+        all[4]["content"][0]["changed"][0]["changes"][0]["marked"][22] = json!({ "kind": "changed", "runs": [{ "t": "-", "text": "Every evening" }, { "t": "+", "text": "Every Friday" }, { "t": " ", "text": ", say in a few lines what’s done, what’s next and what waits for Sam." }] });
     }
     if state == "job-undone" {
         all.push(json!({ "type": "synthetic", "id": "bc_o", "time": { "created": at(2.) }, "text": "You undid the change to Mira’s job.", "metadata": { "kuvo": { "notice": true,
@@ -385,7 +389,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 stand_in.list_group_chats(&chats.iter().map(|(id, name, said)| (id.as_str(), *name, said.clone())).collect::<Vec<_>>());
             }
             if state.starts_with("job") {
-                let job = match state { "job-undone" => job_now(true), "job-since" => job_now(false).replace("Every evening, say", "Every Friday, say"), _ => job_now(false) };
+                let job = match state { "job-undone" => job_now(true), "job-since" | "job-since-narrow" => job_now(false).replace("Every evening, say", "Every Friday, say"), _ => job_now(false) };
                 stand_in.write_job("ses_mira", "bot_mira", &job);
             }
             let in_session = state.contains("session");
@@ -418,7 +422,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 if state.starts_with("job") && state != "job-undone" {
                     let undos = match state {
                         "job-several" => json!([{ "id": "prp_job", "past": "Job was changed again since" }, { "id": "prp_later", "past": "Job was changed again since" }, { "id": "prp_last" }]),
-                        "job-since" => json!([{ "id": "prp_job", "past": "Job was changed again since" }]),
+                        "job-since" | "job-since-narrow" => json!([{ "id": "prp_job", "past": "Job was changed again since" }]),
                         _ => json!([{ "id": "prp_job" }]),
                     };
                     view.take_asks(serde_json::from_value(json!({ "asks": [], "undos": undos })).expect("asks"), cx);
@@ -432,8 +436,16 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 let composer = view.composer().clone();
                 window.focus(&gpui::Focusable::focus_handle(composer.read(cx), cx), cx);
             }))?;
-            if matches!(state, "job-panel" | "job-undone" | "job-since") {
+            if matches!(state, "job-panel" | "job-undone" | "job-since" | "job-since-narrow") {
                 cx.update_window(window, |_, _, cx| view.update(cx, |view, cx| view.open_job("prp_job", cx)))?;
+                if state == "job-since-narrow" {
+                    cx.run_until_parked();
+                    cx.update_window(window, |root, _, cx| root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| {
+                        workspace.start_resize(px(width - 480.), cx);
+                        workspace.resize_to(px(width - 100.), px(width), cx);
+                        workspace.end_resize(cx);
+                    }))?;
+                }
             }
             cx.run_until_parked();
             // (The line that says why it works by itself comes after two seconds.)

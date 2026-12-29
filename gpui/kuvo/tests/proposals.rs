@@ -420,6 +420,13 @@ fn a_long_job_scrolls_between_whole_paragraphs_and_both_changes(cx: &mut TestApp
             let y = row(i).top() + scroll.offset().y;
             assert!(y >= panel.top() && y <= panel.top() + px(16.), "{button} at {width}: {y:?}, {panel:?}");
         }
+        // Changed again since: that's never cut off, the time goes first.
+        desk.stand_in.write_job(CHAT, "bot_mira", "Only the blog.");
+        desk.read();
+        desk.cx.run_until_parked();
+        let says = job_shown(&mut desk).1;
+        assert_eq!(says == "2 changes · Changed again since", width == 320., "{says} at {width}");
+        assert!(says.ends_with(" · Changed again since") && desk.at("job-since").unwrap().right() <= desk.at("job-before").unwrap().left());
         desk.cx.simulate_event(gpui::ScrollWheelEvent {
             position: panel.center(),
             delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -scroll.max_offset().y)),
@@ -431,9 +438,28 @@ fn a_long_job_scrolls_between_whole_paragraphs_and_both_changes(cx: &mut TestApp
     }
 }
 
-/// What a bot changed of its job opens beside the chat, marked while it's the job: taken back from
-/// there or from its line, it says so in both; the one before it can then be taken back too. A job
-/// written by hand meanwhile shows at once, with nothing left to undo.
+/// The change showing beside the chat: how it stands, what its bar says and its lines, with what went
+/// in [-…-] and what came in {+…+}.
+fn job_shown(desk: &mut Desk) -> (Stands, String, String) {
+    use kuvo_box::asks::Mark;
+    desk.workspace.read_with(desk.cx, |workspace, cx| {
+        let view = workspace.panel().read(cx).job().expect("the change, beside the chat");
+        let view = view.read(cx);
+        let text: Vec<String> = view.lines().iter().map(|line| line.runs().into_iter().map(|(mark, words)| match mark {
+            Mark::Same => words.to_owned(),
+            Mark::Removed => format!("[-{words}-]"),
+            Mark::Added => format!("{{+{words}+}}"),
+        }).collect()).collect();
+        (view.stands(), view.says(), text.join("\n"))
+    })
+}
+
+const FIRST: &str = "Look after the website.\n\nAt most [-three sessions-]{+one session+} at once.\n\nWrite to me once a day.";
+const SECOND: &str = "Look after the website.\n\nAt most one session at once.\n\nWrite to me [-once a day-]{+when it matters+}.";
+
+/// What a bot changed of its job opens beside the chat with its marks, however it stands: the last
+/// one, changed again since by the bot or by hand, or taken back. Only what can go back has Undo, on
+/// its line and beside the chat alike.
 #[gpui::test]
 fn a_changed_job_opens_beside_the_chat_and_says_how_it_stands(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -446,41 +472,57 @@ fn a_changed_job_opens_beside_the_chat_and_says_how_it_stands(cx: &mut TestAppCo
         desk.workspace.update_in(desk.cx, |workspace, _, cx| workspace.read_bots_at_once(cx));
         desk.cx.run_until_parked();
     };
-    let job = |desk: &mut Desk| desk.workspace.read_with(desk.cx, |workspace, cx| {
-        let view = workspace.panel().read(cx).job().expect("the job, beside the chat");
-        let view = view.read(cx);
-        let text: Vec<String> = view.shown().iter().map(|line| line.runs().into_iter().map(|(_, words)| words).collect()).collect();
-        (view.stands(), view.says(), text.join("\n"))
-    });
     bots(&mut desk);
     assert!(!desk.shows("changed-prp_one-undo") && desk.shows("changed-prp_two-undo"), "only the last one can go back");
 
     desk.click("changed-prp_two");
-    let (stands, says, text) = job(&mut desk);
-    assert_eq!((stands, says.starts_with("1 change, ")), (Stands::Marked, true), "{says}");
-    assert!(text.contains("one session at once") && text.contains("once a daywhen it matters"), "{text}");
-    assert!(desk.shows("job-undo") && !desk.shows("job-next"));
+    let (stands, says, text) = job_shown(&mut desk);
+    assert_eq!((stands, text.as_str()), (Stands::Current, SECOND));
+    assert!(says.starts_with("1 change, ") && !says.contains('·'), "{says}");
+    assert!(desk.shows("job-undo") && !desk.shows("job-next") && !desk.shows("job-since"));
     desk.click("changed-prp_one");
-    let (stands, says, text) = job(&mut desk);
-    assert_eq!((stands, says.starts_with("Changed again since ")), (Stands::Past, true), "{says}");
-    assert!(text.ends_with("when it matters.") && !text.contains("three") && !desk.shows("job-undo"), "the job as it is: {text}");
+    let (stands, says, text) = job_shown(&mut desk);
+    assert_eq!((stands, text.as_str()), (Stands::Past, FIRST));
+    assert!(says.starts_with("1 change, ") && says.ends_with(" · Changed again since"), "{says}");
+    assert!(desk.shows("job-since") && !desk.shows("job-undo"));
 
     desk.click("changed-prp_two");
     desk.click("job-undo");
     bots(&mut desk);
-    let (stands, says, text) = job(&mut desk);
-    assert_eq!((stands, says.ends_with(", undone")), (Stands::Undone, true), "{says}");
-    assert!(text.ends_with("once a day.") && !desk.shows("job-undo"), "{text}");
+    let (stands, says, text) = job_shown(&mut desk);
+    assert_eq!((stands, text.as_str()), (Stands::Undone, SECOND));
+    assert!(says.starts_with("1 change, ") && says.ends_with(" · Undone") && !desk.shows("job-undo"), "{says}");
     assert!(desk.shows("changed-prp_two") && !desk.shows("changed-prp_two-undo"), "its line stays");
     assert!(desk.shows("changed-prp_one-undo"), "what it stood on is the job again");
     desk.click("changed-prp_one");
-    assert_eq!(job(&mut desk).0, Stands::Marked);
+    assert_eq!(job_shown(&mut desk).0, Stands::Current);
 
     desk.stand_in.write_job(CHAT, "bot_mira", "Only the blog.");
     bots(&mut desk);
-    let (stands, _, text) = job(&mut desk);
-    assert_eq!((stands, text.as_str()), (Stands::Past, "Only the blog."));
+    let (stands, _, text) = job_shown(&mut desk);
+    assert_eq!((stands, text.as_str()), (Stands::Past, FIRST), "changed by hand since");
     assert!(!desk.shows("job-undo") && !desk.shows("changed-prp_one-undo"));
+}
+
+/// Changed twice in one turn by a bot on another computer, whose job this window's bots don't say:
+/// each line opens its own change.
+#[gpui::test]
+fn each_of_two_changes_in_a_turn_opens_with_its_own_marks_for_a_bot_elsewhere(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.changed_job_in_steps(CHAT, ("bot_mira", "Mira"), &[("prp_one", Some("1 session at once"), &BEFORE), ("prp_two", None, &AFTER)], NOW - 30_000.);
+    stand_in.move_bot("bot_mira", "Studio");
+    let mut desk = desk(cx, &stand_in, 820.);
+    desk.workspace.update_in(desk.cx, |workspace, _, cx| workspace.read_bots_at_once(cx));
+    desk.cx.run_until_parked();
+    assert!(!desk.shows("changed-prp_one-undo") && desk.shows("changed-prp_two-undo"));
+    desk.click("changed-prp_one");
+    let (stands, says, text) = job_shown(&mut desk);
+    assert_eq!((stands, text.as_str()), (Stands::Past, FIRST), "{says}");
+    assert!(says.ends_with(" · Changed again since") && !desk.shows("job-undo"), "{says}");
+    desk.click("changed-prp_two");
+    let (stands, says, text) = job_shown(&mut desk);
+    assert_eq!((stands, text.as_str()), (Stands::Current, SECOND), "{says}");
+    assert!(desk.shows("job-undo"));
 }
 
 /// A suggested bot is a line under the answer: no card until it's asked for, and a no is said there
