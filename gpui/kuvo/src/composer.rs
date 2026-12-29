@@ -2479,6 +2479,11 @@ impl Composer {
         self.item_files_pending != 0
     }
 
+    /// A picture still being added, kept so (the shots).
+    pub fn adding_for_shot(&mut self) {
+        self.begin_files();
+    }
+
     /// Why a file couldn't be added since this was last asked, for what was to go with it.
     pub(crate) fn take_item_files_failed(&mut self) -> Option<String> {
         self.item_files_failed.take()
@@ -3654,7 +3659,7 @@ impl Render for Composer {
             let selector = self.item_selector;
             return div().id(selector).debug_selector(move || selector.into()).w_full().flex().flex_col().gap(space::S2)
                 .child(self.field.clone())
-                .children(self.note.as_ref().map(|note| div().child(note.text.clone())))
+                .children(self.note.as_ref().map(|note| kuvo_ui::Notice::said("item-note", if note.warning { kuvo_ui::Tone::Warning } else { kuvo_ui::Tone::Info }, note.text.clone())))
                 .when(self.item_attaching, |editor| editor.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_named(paths.paths().to_vec(), cx))))
                 .into_any_element();
         }

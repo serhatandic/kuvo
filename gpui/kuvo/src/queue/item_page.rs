@@ -911,6 +911,14 @@ impl QueueView {
         );
     }
 
+    /// The comment box of the item shown, and its Send pressed (the shots).
+    pub fn comment_for_shot(&self) -> Option<Entity<Composer>> {
+        self.page.comment.clone()
+    }
+    pub fn send_comment_for_shot(&mut self, cx: &mut Context<Self>) {
+        self.send_comment(None, cx);
+    }
+
     /// The item's comment as written, and what's said under it (for tests).
     pub fn comment_words(&self, cx: &gpui::App) -> Option<(String, Option<String>)> {
         let composer = self.page.comment.as_ref()?.read(cx);

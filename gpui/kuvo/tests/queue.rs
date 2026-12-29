@@ -2432,6 +2432,44 @@ mod live {
         assert!(sent[0]["body"].as_str().unwrap().starts_with("Evidence"));
     }
 
+    /// A picture that can't be taken in: the description isn't saved without it. It stays as
+    /// written, and says so; saved again, it goes without.
+    #[gpui::test]
+    fn a_description_whose_picture_cant_be_added_stays_and_says_so(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        let _folder = pasted_into(cx);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("Evidence");
+        copy_picture(cx, false);
+        keys_at_once(cx, &["secondary-v", "secondary-enter"]);
+        cx.run_until_parked();
+        let sent = || bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
+        assert!(sent().is_empty() && shown(cx, "queue-problem"));
+        assert_eq!(written(&page, cx).1, "Evidence");
+        click(cx, "item-composer");
+        keys(cx, "secondary-enter");
+        assert_eq!(sent().len(), 1);
+        assert!(sent()[0]["body"] == "Evidence" && sent()[0].get("files").is_none());
+    }
+
+    /// What's written in a comment's box while it's on its way isn't lost as it arrives.
+    #[gpui::test]
+    fn words_written_while_a_comment_is_on_its_way_stay(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "comment-box");
+        cx.simulate_input("First.");
+        keys_at_once(cx, &["secondary-enter", "x->x"]);
+        cx.run_until_parked();
+        let sent = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["comment"]["text"], "First.");
+        assert_eq!(page.read_with(cx, |page, cx| page.comment_words(cx)), Some(("x".to_owned(), None)));
+    }
+
     #[gpui::test]
     fn item_save_keeps_a_cleared_description_until_saved(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
@@ -3140,13 +3178,14 @@ fn copy_picture(cx: &mut VisualTestContext, readable: bool) {
 }
 
 /// `keys` pressed one after the other, before anything a paste started has had time to finish.
+/// (Each its own event, as from a keyboard; `keys` waits for everything after each.)
 fn keys_at_once(cx: &mut VisualTestContext, keys: &[&str]) {
-    cx.update(|window, cx| {
-        let os = cx.platform_info().os;
-        for key in keys {
-            window.dispatch_keystroke(gpui::Keystroke::parse_with_os(key, os).unwrap(), cx);
-        }
-    });
+    for key in keys {
+        cx.update(|window, cx| {
+            let key = gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
+            window.dispatch_keystroke(key, cx);
+        });
+    }
 }
 
 fn pasted_into(cx: &mut VisualTestContext) -> tempfile::TempDir {

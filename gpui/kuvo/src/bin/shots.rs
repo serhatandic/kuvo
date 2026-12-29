@@ -1532,6 +1532,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-missing-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_missing_starts) },
     Screen { slug: "queue-missing-started", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_missing_starts) },
     Screen { slug: "queue-missing-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_all) },
+    // Create or Send pressed while a picture is still being added; and one that can't be.
+    Screen { slug: "queue-paste-new-waits", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_new) },
+    Screen { slug: "queue-paste-new-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_new) },
+    Screen { slug: "queue-paste-comment-waits", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item) },
+    Screen { slug: "queue-paste-comment-failed", width: 1280., height: 1700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item) },
     Screen { slug: "queue-status", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_status) },
     Screen { slug: "queue-label", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_label) },
     Screen { slug: "queue-label-status", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_label_status) },
@@ -1946,12 +1951,12 @@ const SCREENS: &[Screen] = &[
     // agents wait for, its items, Pause and activity; an item's Edit and Who Can Use It sheets; Add
     // Item typed into; and the vault locked after a restart.
     // The Vault damaged (`stand_in::settings::vault::Vault::damage`): its card, and Rebuild's question.
-    Screen { slug: "settings-vault-damaged-none", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_damaged_asks) },
-    Screen { slug: "settings-vault-damaged-one", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_damaged_asks) },
-    Screen { slug: "settings-vault-damaged-several", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_damaged_asks) },
-    Screen { slug: "settings-vault-damaged-back", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_damaged_asks) },
-    Screen { slug: "settings-vault-damaged-back-asleep", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_damaged_asks) },
-    Screen { slug: "settings-vault-damaged-back-several", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_damaged_asks) },
+    Screen { slug: "settings-vault-damaged-none", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-damaged-one", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-damaged-several", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-damaged-back", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-damaged-back-asleep", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-damaged-back-several", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-damaged-waits", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-damaged-asleep", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-damaged-elsewhere", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
@@ -1959,8 +1964,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-vault-damaged-unchecked", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-damaged-never", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-damaged-card", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
-    Screen { slug: "settings-vault-damaged-failed", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_damaged_goes) },
-    Screen { slug: "settings-vault-damaged-narrow", width: 850., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_damaged_asks) },
+    Screen { slug: "settings-vault-damaged-failed", width: 1280., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "settings-vault-damaged-narrow", width: 850., height: 700., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-topic-first", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-topic-reopened", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "settings-vault-topic-slow", width: 1280., height: 910., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
@@ -4881,8 +4886,6 @@ fn vault_rebuild(w: &mut Workspace, asked: bool, window: &mut Window, cx: &mut C
     let act = kuvo::settings::Act::Do { at, action: action.id.clone(), confirm: action.confirm.clone(), asked };
     view.update(cx, |view, cx| view.act(act, cx));
 }
-fn vault_damaged_asks(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_rebuild(w, false, window, cx); }
-fn vault_damaged_goes(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) { vault_rebuild(w, true, window, cx); }
 /// One of the vault's items' sheets, by its action, for the item called `title`.
 fn vault_sheet(w: &mut Workspace, title: &str, action: &str, window: &mut Window, cx: &mut Context<Workspace>) -> Option<gpui::Entity<kuvo::settings::form::FormSheet>> {
     let view = settings(w, "vault", window, cx);
@@ -9267,6 +9270,29 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             // Started again after it was read: what it said before is kept, as last checked.
+            if let Some(state) = screen.slug.strip_prefix("queue-paste-") {
+                cx.update_window(any, |root, _, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| {
+                        let page = queue_page(workspace, cx);
+                        let comment = state.starts_with("comment");
+                        let composer = if comment { page.read(cx).comment_for_shot().expect("its comment") } else { page.read(cx).item_composer().clone() };
+                        composer.update(cx, |composer, cx| {
+                            if comment { composer.field().update(cx, |field, cx| field.set_text("This is what it looks like now.", cx)); }
+                            if state.ends_with("waits") { composer.adding_for_shot(); } else { composer.paste(kuvo_ui::Pasted::Picture(gpui::Image::from_bytes(gpui::ImageFormat::Bmp, b"no picture".to_vec())), cx); }
+                        });
+                        page.update(cx, |page, cx| if comment { page.send_comment_for_shot(cx) } else { page.save_sheet(cx) });
+                    });
+                })?;
+                cx.run_until_parked();
+            }
+            // Rebuild, pressed on the page as read.
+            let damaged = screen.slug.strip_prefix("settings-vault-damaged-");
+            if let Some(state) = damaged.filter(|state| matches!(*state, "none" | "one" | "several" | "back" | "back-asleep" | "back-several" | "narrow" | "failed")) {
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| vault_rebuild(workspace, state == "failed", window, cx));
+                })?;
+                cx.run_until_parked();
+            }
             if screen.slug == "queue-starting" {
                 agents.starting(true);
                 cx.update_window(any, |root, _, cx| {

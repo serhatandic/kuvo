@@ -2078,6 +2078,7 @@ fn a_damaged_vault_is_rebuilt_after_a_question(cx: &mut TestAppContext) {
     let (title, body, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("asked first");
     assert_eq!((title.as_str(), button.as_str()), ("Rebuild the Vault on this Mac?", "Rebuild"));
     assert_eq!(body, "Kuvo will set the damaged file aside and rebuild your Vault, leaving 2 items unavailable here.");
+    assert!(view.read_with(cx, |view, _| view.confirm_is_calm()), "nothing is deleted: not red");
     click(cx, "confirm-cancel");
     assert!(vault_sent(&stand_in).is_empty());
     click(cx, "row-vault-damaged-rebuild");

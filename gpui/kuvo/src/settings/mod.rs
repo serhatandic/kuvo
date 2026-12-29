@@ -1613,6 +1613,11 @@ impl SettingsView {
         self.copied.as_ref().map(|(text, _)| text.as_str())
     }
 
+    /// Whether the question asked takes nothing away (its button isn't red).
+    pub fn confirm_is_calm(&self) -> bool {
+        self.confirm.as_ref().is_some_and(|confirm| confirm.calm)
+    }
+
     /// The confirm open, as drawn: its question, what it comes to, and its button.
     pub fn confirm_words(&self) -> Option<(String, String, String)> {
         self.confirm.as_ref().map(|confirm| (confirm.title.clone(), confirm.body.clone(), confirm.button.clone()))
