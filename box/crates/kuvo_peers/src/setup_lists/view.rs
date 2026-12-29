@@ -72,6 +72,8 @@ pub struct View {
     pub(crate) notice_copies: BTreeMap<ComputerKey, Arc<Copy<History>>>,
     pub(super) local_archives: Option<Arc<Archives>>,
     /// The rented computers' plans, where this box holds the account (`RentalPlans`).
+    pub(super) plan_hint: Option<String>,
+    pub plan_hints: BTreeMap<ComputerKey, String>,
     pub(crate) rental_plans: Option<Arc<super::RentalPlans>>,
     pub(super) archive_copies: BTreeMap<ComputerKey, Arc<Copy<Archives>>>,
     pub(crate) notices: Arc<History>,
@@ -120,7 +122,7 @@ impl View {
                 && now.iter().zip(then).all(|((key, now), (other, then))| key == other && Arc::ptr_eq(now, then))
         }
         let Self {
-            roster, local, queue_waiting, local_lists, left, reach, announced, lists, models, earlier_accounts, notice_copies, local_archives, rental_plans,
+            roster, local, queue_waiting, local_lists, left, reach, announced, lists, models, earlier_accounts, notice_copies, local_archives, rental_plans, plan_hint, plan_hints,
             archive_copies, notices, bell_marks, live_requests, awaiting_live_requests, move_notices, move_waiting, activities, relay_connected, bridge,
             update, work_calls, transfers, agent_moves, submission_recovery, conversation_search, search_copies,
             served, endpoint, system, versions, legacy_macs, reaching,
@@ -133,6 +135,7 @@ impl View {
             && same_each(earlier_accounts, &before.earlier_accounts)
             && same_each(notice_copies, &before.notice_copies)
             && same_maybe(local_archives, &before.local_archives)
+            && plan_hint == &before.plan_hint && plan_hints == &before.plan_hints
             && same_maybe(rental_plans, &before.rental_plans)
             && same_each(archive_copies, &before.archive_copies) && same(notices, &before.notices)
             && same(bell_marks, &before.bell_marks)
@@ -797,6 +800,7 @@ impl View {
         features.push(delta::ROWS);
         features.push(delta::FIELDS);
         features.push(delta::CHAIN);
+        features.push("line.plan-hint");
         features.push(AGENTS_REVISION);
         features.push(AGENTS_DELTA);
         features.push(relay::still::FEATURE);

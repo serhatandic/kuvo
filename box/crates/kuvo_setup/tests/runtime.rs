@@ -257,12 +257,12 @@ async fn new_setups_use_the_new_relay_and_saved_old_defaults_move_to_it() {
             .unwrap()
             .relay_config()
             .unwrap()
-            .unwrap()
-            .url
+            .map(|c| c.url)
     };
+    // A test build saves the public relay's address and never connects to it.
     assert_eq!(
         prepare(fresh.clone(), kuvo_setup::DEFAULT_RELAY).await,
-        kuvo_setup::DEFAULT_RELAY
+        None
     );
     assert_eq!(
         json_file(&fresh, "run/link.json")["relay"],
@@ -282,12 +282,12 @@ async fn new_setups_use_the_new_relay_and_saved_old_defaults_move_to_it() {
     ] {
         assert_eq!(
             prepare(home.clone(), kuvo_setup::DEFAULT_RELAY).await,
-            kuvo_setup::DEFAULT_RELAY
+            None
         );
         rewrite_relay(home, &saved);
         assert_eq!(
             prepare(home.clone(), kuvo_setup::DEFAULT_RELAY).await,
-            kuvo_setup::DEFAULT_RELAY
+            None
         );
         assert_eq!(
             json_file(home, "run/link.json")["relay"],
@@ -296,14 +296,16 @@ async fn new_setups_use_the_new_relay_and_saved_old_defaults_move_to_it() {
     }
 
     assert_eq!(
-        prepare(custom.clone(), custom_relay).await,
-        custom_relay
+        prepare(custom.clone(), custom_relay).await.as_deref(),
+        Some(custom_relay)
     );
     rewrite_relay(&custom, custom_relay);
     let before = fs::read(custom.join("run/link.json")).unwrap();
     assert_eq!(
-        prepare(custom.clone(), kuvo_setup::DEFAULT_RELAY).await,
-        custom_relay
+        prepare(custom.clone(), kuvo_setup::DEFAULT_RELAY)
+            .await
+            .as_deref(),
+        Some(custom_relay)
     );
     assert_eq!(fs::read(custom.join("run/link.json")).unwrap(), before);
 }

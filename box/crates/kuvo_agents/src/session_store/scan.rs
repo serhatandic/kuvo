@@ -88,6 +88,10 @@ impl SessionStore {
     /// The user rows of this conversation that `takes` takes, `most` of them, newest first. It reads
     /// back from the newest row only until it has them, and never more than [`READ_BACK`].
     pub async fn last_user_rows(&self, id: &str, most: usize, takes: impl Fn(&Value) -> bool + Send + 'static) -> io::Result<Vec<Value>> {
+        self.user_rows(id, most, MessageOrder::NewestFirst, takes).await
+    }
+
+    pub(super) async fn user_rows(&self, id: &str, most: usize, order: MessageOrder, takes: impl Fn(&Value) -> bool + Send + 'static) -> io::Result<Vec<Value>> {
         if self.edit_pending(id) {
             return Err(settling());
         }
@@ -98,8 +102,14 @@ impl SessionStore {
                 return Ok(Vec::new());
             }
             let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1)).map_err(io::Error::other)?;
-            let mut newest_first = db.prepare("SELECT body FROM message ORDER BY position DESC").map_err(io::Error::other)?;
-            let mut rows = newest_first.query([]).map_err(io::Error::other)?;
+            let mut statement = db.prepare(match order {
+                MessageOrder::NewestFirst => "SELECT body FROM message ORDER BY position DESC",
+                // A long task's tool output mustn't exhaust the budget before
+                // the next message. Insight has the type without the output.
+                MessageOrder::OldestFirst => "SELECT body FROM message
+                    WHERE json_extract(coalesce(insight, body), '$.type') = 'user' ORDER BY position",
+            }).map_err(io::Error::other)?;
+            let mut rows = statement.query([]).map_err(io::Error::other)?;
             let (mut found, mut read) = (Vec::new(), 0);
             while found.len() < most && read < READ_BACK && let Some(row) = rows.next().map_err(io::Error::other)? {
                 let body = row.get_ref(0).and_then(|body| Ok(body.as_bytes()?)).map_err(io::Error::other)?;
@@ -112,6 +122,10 @@ impl SessionStore {
                 if row["type"] == "user" && row["metadata"]["kuvo"]["steerPending"] != true && takes(&row) {
                     found.push(row);
                 }
+            }
+            if matches!(order, MessageOrder::OldestFirst) && read >= READ_BACK && found.len() < most {
+                // An incomplete count can't place a message among the first few.
+                return Err(io::Error::other("Couldn't read the beginning of this conversation."));
             }
             Ok(found)
         }).await.map_err(io::Error::other)?
@@ -220,5 +234,7 @@ mod tests {
         store.write_messages(ID, steps).await.unwrap();
         store.write_messages(ID, vec![user(20)]).await.unwrap();
         assert_eq!(last(9).await, ["msg_20"], "what's further back isn't read");
+        let first = store.user_rows(ID, 5, super::MessageOrder::OldestFirst, |_| true).await.unwrap();
+        assert_eq!(first[4]["id"], "msg_20", "the long task doesn't hide an early job change");
     }
 }

@@ -30,17 +30,44 @@ const COMPUTER = [
 ];
 
 if (process.argv[2] === "--tools") serveTools(process.argv[3], process.argv[4]);
-else await measure();
+else if (path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await measure();
 
 /** The stand-in for Kuvo's tools: it writes down what's called, and says it's done. */
 function serveTools(offer, log) {
-  const { instructions, tools } = JSON.parse(fs.readFileSync(offer, "utf8"));
+  const { instructions, tools, bot } = JSON.parse(fs.readFileSync(offer, "utf8"));
   const answers = {
     shell: args => /\bls\b|find/.test(args.command ?? "") ? "README.md\npackage.json\nsrc\ntest" : "(no output)",
     read: args => /MEMORY/.test(args.path ?? "") ? "# Memory\n\nNothing yet." : "README.md\npackage.json\nsrc\ntest",
     start_session: () => "Started the session (address ses_standin). Its report comes to you as a message.",
     list_agents: () => "No other agents.", list_models: () => "opencode/big-pickle", queue_list: () => "No open items.", list_wake_ups: () => "None.",
-    set_job: () => "Changed your job. The user sees that here and can undo it.",
+    bot_read: args => {
+      if (!bot) return "Done.";
+      const { name, line, details } = JSON.parse(fs.readFileSync(bot));
+      return args.bot ? `name: ${name}\n\njob: ${details || line}` : `- ${name} (bot_a): ${line}`;
+    },
+    bot_change: args => {
+      if (!bot || !(args.job || args.passage || args.add)) return "Done.";
+      const { name } = JSON.parse(fs.readFileSync(bot));
+      if (args.bot && ![name, "bot_a"].includes(args.bot)) throw Error("No such bot.");
+      return answers.set_job(args.job ? { summary: args.job.split("\n")[0], details: args.job } : args);
+    },
+    set_job: args => {
+      if (bot) {
+        const now = JSON.parse(fs.readFileSync(bot));
+        const { passage, replacement, summary, details, add } = args;
+        if (passage || add) {
+          if (details || (passage && add)) throw Error("Give one of these: a line to add, a passage and its replacement, or the whole job.");
+          if (passage && (now.details.split(passage).length !== 2 || typeof replacement !== "string")) {
+            throw Error("Give a passage that appears exactly once and its replacement. Read the job with bot_read.");
+          }
+          now.details = passage ? now.details.replace(passage, () => replacement) : [now.details, add].filter(Boolean).join("\n\n");
+        } else if (summary && details) now.details = details;
+        else throw Error("Give summary and details for a whole job.");
+        now.line = summary || now.line || now.details.split("\n")[0];
+        fs.writeFileSync(bot, JSON.stringify(now));
+      }
+      return "Changed your job. The user sees that here and can undo it.";
+    },
   };
   const say = message => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
   readline.createInterface({ input: process.stdin }).on("line", line => {
@@ -48,14 +75,18 @@ function serveTools(offer, log) {
     if (method === "initialize") say({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "kuvo", version: "1" }, instructions } });
     else if (method === "tools/list") say({ id, result: { tools } });
     else if (method === "tools/call") {
-      fs.appendFileSync(log, JSON.stringify({ name: params.name, args: params.arguments ?? {} }) + "\n");
-      say({ id, result: { content: [{ type: "text", text: answers[params.name]?.(params.arguments ?? {}) ?? "Done." }] } });
+      const call = { name: params.name, args: params.arguments ?? {} };
+      let text;
+      try { text = answers[call.name]?.(call.args) ?? "Done."; }
+      catch (error) { call.refused = true; text = error.message; }
+      fs.appendFileSync(log, JSON.stringify(call) + "\n");
+      say({ id, result: { content: [{ type: "text", text }], isError: !!call.refused } });
     } else if (id !== undefined) say({ id, error: { code: -32601, message: "No such method" } });
   });
 }
 
 /** Kuvo's words in `ref` (none: as they are here), as a bot is told them. */
-function wordsOf(ref) {
+export function wordsOf(ref) {
   const file = name => ref ? execFileSync("git", ["show", `${ref}:${name}`], { cwd: root, encoding: "utf8", maxBuffer: 1 << 26 }) : fs.readFileSync(path.join(root, name), "utf8");
   const kit = JSON.parse(file("box/resources/shared/bot-words.json"));
   const config = JSON.parse(file("box/resources/browser/config.json"));
@@ -81,6 +112,7 @@ function wordsOf(ref) {
     return words;
   };
   return {
+    told, kit,
     offer: { instructions: config.instructions, tools: [...tools, ...COMPUTER] },
     bots: {
       chief: told("Chief", { line, details: role }),

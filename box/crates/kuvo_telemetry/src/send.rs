@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Where batches go: our own ingest, which holds OpenPanel's secret (docs/architecture/telemetry.md).
-pub(crate) const ENDPOINT: &str = "https://api.kuvo.run/analytics/v1/batch";
+pub const ENDPOINT: &str = "https://api.kuvo.run/analytics/v1/batch";
 /// How long events wait to go together.
 const BATCH: Duration = Duration::from_secs(180);
 const BATCH_EVENTS: usize = 100;
@@ -162,22 +162,26 @@ pub struct Config {
 }
 
 impl Config {
-    /// `DO_NOT_TRACK=1` and `CI` turn it off. A development build sends only to a test's own
-    /// capture server on this computer (`KUVO_TEST_ANALYTICS_URL`), and never to ours.
+    /// Without the resident's release decision only a local capture server is available.
     pub fn from_env(version: &str, var: impl Fn(&str) -> Option<String>) -> Self {
+        Self::for_resident(version, false, var)
+    }
+
+    /// The resident owns the stamp. DO_NOT_TRACK and CI win even on a release.
+    pub fn for_resident(version: &str, live: bool, var: impl Fn(&str) -> Option<String>) -> Self {
         let set = |name| var(name).is_some_and(|value| !value.is_empty());
         let capture = var("KUVO_TEST_ANALYTICS_URL").filter(|url| loopback(url));
         let endpoint = if var("DO_NOT_TRACK").is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes")) {
             Err(Why::DoNotTrack)
         } else if set("CI") {
             Err(Why::Ci)
-        } else if cfg!(debug_assertions) {
+        } else if !live {
             capture.ok_or(Why::Development)
         } else {
             Ok(ENDPOINT.into())
         };
         let batch = var("KUVO_TEST_ANALYTICS_BATCH_MS")
-            .filter(|_| cfg!(debug_assertions))
+            .filter(|_| !live)
             .and_then(|ms| ms.parse().ok())
             .map_or(BATCH, Duration::from_millis);
         Self { version: version.into(), commit: None, process_started: None, endpoint, batch }
@@ -211,12 +215,9 @@ pub fn phase() -> catalog::CrashPhase {
 }
 
 fn loopback(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
-        return false;
-    };
-    let host = rest.split(['/', '?']).next().unwrap_or_default();
-    let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
-    matches!(host, "127.0.0.1" | "localhost" | "[::1]")
+    reqwest::Url::parse(url).is_ok_and(|url| {
+        url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"))
+    })
 }
 
 pub use kuvo_store::now_ms_u64 as now_ms;

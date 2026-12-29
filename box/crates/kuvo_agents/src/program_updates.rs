@@ -46,6 +46,9 @@ pub(crate) use versions::{homebrew_keg, npm_global_prefix, version_in};
 
 /// How often what you have is read again, unless asked anew.
 pub(crate) const CHECKED_FOR: Duration = Duration::from_secs(4 * 60 * 60);
+/// How long until a program that didn't say its version is asked again (a busy computer, or one that
+/// just started), by how many times in a row it didn't; from then on as often as one that did.
+const UNSAID_FOR: [Duration; 4] = [Duration::from_secs(60), Duration::from_secs(5 * 60), Duration::from_secs(15 * 60), Duration::from_secs(60 * 60)];
 /// How long after a start the programs are first checked. Starting alone runs none of them and asks
 /// nobody: what the last check found counts until then, and until someone looks.
 const FIRST_CHECK: Duration = Duration::from_secs(5 * 60);
@@ -370,6 +373,22 @@ struct Checked {
     value: Maintenance,
     #[serde(default)]
     retry_probe: bool,
+    /// How many times in a row it was asked for its version and didn't say.
+    #[serde(default)]
+    unsaid: u32,
+}
+
+impl Checked {
+    /// How long it still counts. That it didn't answer isn't an answer, so that's asked again soon.
+    fn counts_for(&self) -> Duration {
+        let whole = match (&self.value.installed, self.unsaid) {
+            (Some(_), _) => CHECKED_FOR,
+            // (Kept by a box from before these were counted.)
+            (None, 0) => Duration::ZERO,
+            (None, times) => UNSAID_FOR.get(times as usize - 1).copied().unwrap_or(CHECKED_FOR),
+        };
+        whole.saturating_sub(Duration::from_millis(now_ms().saturating_sub(self.at)))
+    }
 }
 
 async fn stage_key(definition: &Definition) -> Option<String> {
@@ -437,7 +456,7 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
     if newest == Newest::Kept
         && let Some(before) = same
         && !before.value.unconfirmed
-        && now_ms().saturating_sub(before.at) < CHECKED_FOR.as_millis() as u64
+        && !before.counts_for().is_zero()
     {
         return as_used(definition, with_api_status(definition, folder, &stamp, before.value.clone())).await;
     }
@@ -498,6 +517,7 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
         early,
         ..Maintenance::default()
     };
+    let unsaid = if value.installed.is_some() { 0 } else { same.map_or(0, |before| before.unsaid).saturating_add(1) };
     // If an installer raced this check, a later request must read the new executable.
     if file_stamp(&definition.executable).as_ref() == Some(&stamp) && stage_key(definition).await == key {
         if let Ok(bytes) = serde_json::to_vec(&Checked {
@@ -507,6 +527,7 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
             at: now_ms(),
             value: value.clone(),
             retry_probe,
+            unsaid,
         }) {
             let _ = tokio::task::spawn_blocking(move || files::write_atomic(&file, &bytes)).await;
         }
@@ -1424,6 +1445,13 @@ impl ProgramUpdates {
         Some(self.for_here(definition, known_maintenance(definition, &self.checks()).await?))
     }
 
+    /// How long until `definition`'s program, which didn't say its version, is to be asked again.
+    pub(crate) fn again_in(&self, definition: &Definition) -> Duration {
+        file_stamp(&definition.executable)
+            .and_then(|stamp| kept_check(&check_file(&self.checks(), &definition.executable), &stamp))
+            .map_or(UNSAID_FOR[0], |kept| kept.counts_for())
+    }
+
     fn checks(&self) -> PathBuf {
         self.root.join("run/agents/program-cache")
     }
@@ -1683,7 +1711,7 @@ pub(crate) async fn prepare_opencode(home: &Path, cancel: &tokio_util::sync::Can
             let checked = Checked {
                 probe_revision: PROBE_REVISION,
                 stage_key: None,
-                file: stamp.clone(), at: now_ms(), retry_probe,
+                file: stamp.clone(), at: now_ms(), retry_probe, unsaid: 0,
                 value: Maintenance { installed: version.clone(), compatibility: compatibility.clone(), ..Default::default() },
             };
             if let Ok(bytes) = serde_json::to_vec(&checked) {

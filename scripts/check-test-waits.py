@@ -1,4 +1,7 @@
-"""Refuse new unexplained test sleeps in a merge (or tracked edits with no arguments)."""
+"""Refuse new unexplained test sleeps in a merge (or tracked edits with no arguments).
+
+With a second commit, the merge is judged as it stands there: a wait explained since is fine.
+"""
 import re
 import subprocess
 import sys
@@ -27,10 +30,12 @@ def test_line(path, lines, index):
     return False
 
 
-def check(commit=None):
+def check(commit=None, later=None):
     if commit:
         tip = git('rev-parse', '--verify', commit + '^{commit}').strip()
         parents = git('rev-list', '--parents', '-1', tip).split()
+        if later and len(parents) > 1:
+            tip = git('rev-parse', '--verify', later + '^{commit}').strip()
         diff = ['diff', parents[1], tip] if len(parents) > 1 else ['diff-tree', '--root', '-r', tip]
     else:
         diff = ['diff', 'HEAD']

@@ -1,6 +1,6 @@
 //! New Bot: a new bot is a new chat. Its face (pressed, its colors and shapes; shuffled beside it),
-//! its name if you want to give it one, and the message box, whose first message makes it: it's
-//! made with those words as its job, its chat opens, and it starts on them. Suggestions sit under
+//! its name if you want to give it one, and the message box, whose first message opens its chat.
+//! Only a picked suggestion supplies a starting job. Suggestions sit under
 //! the box until something's written.
 //! What it offers is its computer's to say (`kuvo/bots/templates`, the models), and the bot is made
 //! on the computer picked under the box.
@@ -36,7 +36,7 @@ const NAME_WIDTH: Pixels = px(480.);
 const UNDER: Pixels = px(88.);
 /// Suggestions go two in a row where the box is narrower than this, else three.
 const NARROW: Pixels = px(600.);
-/// The most of a first message that's kept as a bot's job, in characters: what its box takes.
+/// The most of an edited suggestion its box takes as a starting job, in characters.
 const LONGEST_JOB: usize = 8_000;
 
 /// A bot was made here, with what it's to be told first.
@@ -372,7 +372,6 @@ impl NewBotPage {
         let home = composer.home_delivery();
         let (client, computer, model) = (composer.client().clone(), composer.runs_on().map(str::to_owned), composer.model());
         let place = composer.runs_on_name(computer.as_deref());
-        let details: String = first.draft.text.trim().chars().take(LONGEST_JOB).collect();
         let template = self.picked_template();
         let new = NewBot {
             name: self.name.read(cx).text().trim().to_owned(),
@@ -384,8 +383,12 @@ impl NewBotPage {
             project: None,
             template: self.template.clone(),
             digest: self.picked.as_ref().filter(|picked| self.template.as_ref() == Some(&picked.id)).and_then(|picked| picked.digest.clone()),
-            // (A suggestion's words, untouched, keep its own short line.)
-            job: (template.is_some() || !details.is_empty()).then(|| (template.filter(|template| template.instructions.trim() == details).map(|template| template.job.clone()), details)),
+            first_words: template.is_none().then(|| kuvo_protocol::new_bot::name_from(&first.draft.text)),
+            job: template.map(|template| {
+                let details: String = first.draft.text.trim().chars().take(LONGEST_JOB).collect();
+                let line = (template.instructions.trim() == details).then(|| template.job.clone());
+                (line, details)
+            }),
             request: self.request.clone(),
         };
         self.making = true;

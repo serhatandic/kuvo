@@ -113,6 +113,9 @@ pub struct ShowShortcuts(pub String);
 /// The topic with your accounts on all your computers.
 pub const ACCOUNTS: &str = "yours/accounts";
 
+/// The topic with your Kuvo Account.
+pub(crate) const KUVO_ACCOUNT: &str = "yours/account";
+
 /// The key of one of your own settings' sections.
 pub(crate) fn yours_key(id: &str) -> String {
     format!("yours/{id}")
