@@ -281,7 +281,13 @@ box_hold() {
                  else if (load >= cores - 2) print "load"
              }')
     if [ -n "$reason" ]; then echo "$reason"; return; fi
-    if [ -f "$1/swapping" ] && read -r at < "$1/swapping" && [ "$(date +%s)" -lt "$((at + 3))" ]; then
+    # Old compilers still in line write "swapping" for a single page-in.
+    # Only a measured rate above the threshold should hold up new ones.
+    case "$1" in
+        */kuvo-code-heavy-rust-box-*.queue) marker=swap-rate ;;
+        *) marker=swapping ;;
+    esac
+    if [ -f "$1/$marker" ] && read -r at < "$1/$marker" && [ "$(date +%s)" -lt "$((at + 3))" ]; then
         echo "swap"
         return
     fi
@@ -304,12 +310,20 @@ rust_plan() {
     target=${CARGO_TARGET_DIR:-${CARGO_BUILD_TARGET_DIR:-}}
     build=${CARGO_BUILD_BUILD_DIR:-}
     case "$target$build" in *'{'*|*'}'*) return 0 ;; esac
+    custom=
     while [ "$#" -gt 0 ]; do
         case "$1" in
             --) break ;;
+            --manifest-path|--manifest-path=*)
+                case "$1" in --manifest-path) shift; manifest=${1-} ;; *) manifest=${1#*=} ;; esac
+                [ "$manifest" -ef Cargo.toml ] || return 0
+                custom=1 ;;
+            --config|--config=*)
+                case "$1" in --config) shift; setting=${1-} ;; *) setting=${1#*=} ;; esac
+                case "$setting" in net.offline=true|net.offline=false|build.jobs=[1-9]) custom=1 ;; *) return 0 ;; esac ;;
             --target-dir) shift; target=${1-} ;;
             --target-dir=*) target=${1#*=} ;;
-            --release|-r|--config*|--build-dir*|--target|--target=*|--profile*|--manifest-path*|--artifact-dir*|--out-dir*|-Z*) return 0 ;;
+            --release|-r|--build-dir*|--target|--target=*|--profile*|--artifact-dir*|--out-dir*|-Z*) return 0 ;;
         esac
         shift
     done
@@ -318,7 +332,7 @@ rust_plan() {
     if [ -z "$target" ]; then
         [ -n "$scripts" ] && [ "$(pwd -P)" = "${scripts%/*}/box" ] && [ -f Cargo.toml ] || return 0
         target=$PWD/target
-        if [ "${KUVO_SHARED_CARGO:-1}" != 0 ] && [ -z "$build" ]; then pool=shared; fi
+        if [ "${KUVO_SHARED_CARGO:-1}" != 0 ] && [ -z "$build$custom" ]; then pool=shared; fi
     fi
     # Resolve symlinked parents even when Cargo has yet to create the
     # final directory. Store opaque folder keys only.
@@ -346,12 +360,58 @@ if reserved.isdisjoint(outputs):
 PY
 }
 
+# COMPAT(2027-03-11): A waiting pre-upgrade shell knows only slot one.
+# It will re-open THIS helper under lockf. Reserve slot one for it, even
+# while letting other checkouts use separate warm caches. An unrecognized
+# command, a release or a different copy of the helper remains a barrier.
+old_compile_waiter() {
+    case "$1" in 1-*) ;; *) return 1 ;; esac
+    old=${1%-*}
+    command=$(ps -ww -p "${old##*-}" -o command= 2>/dev/null) || return 1
+    case "$command " in
+        *" --release "*|*" -r "*|*" --profile"*|*" --config"*|*" --target"*|*" --manifest-path"*|*" --build-dir"*) return 1 ;;
+        "/bin/sh $0 rust-box "*/cargo-worktree.sh" rust-box build "*|\
+        "/bin/sh $0 rust-box "*/cargo-worktree.sh" rust-box test "*|\
+        "/bin/sh $0 rust-box "*/cargo-worktree.sh" rust-box check "*|\
+        "/bin/sh $0 rust-box "*/cargo-worktree.sh" rust-box run "*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# An old waiter has finally taken slot one. Only now do we know the actual
+# target and environment. New requests cannot enter until writer-1 is
+# published. Resolve any conflict with an existing claim or a stopping
+# compiler first. Never cancel or requeue a job during the transition.
+old_compile_handoff() {
+    plan=$(rust_plan "$@" 2>/dev/null) || plan=
+    read -r pool target build <<EOF
+${plan:-exclusive - -}
+EOF
+    for other in 2 3; do
+        file="$prefix-$other-$uid.lock"
+        while :; do
+            if [ -s "$QUEUE/writer-$other" ] &&
+                read -r writer type key cache < "$QUEUE/writer-$other" &&
+                [ "$pool" != exclusive ] && [ "$type" != exclusive ] &&
+                [ "$target" != "$key" ] && [ "$target" != "$cache" ] &&
+                [ "$build" != "$key" ] && [ "$build" != "$cache" ]; then break; fi
+            if { [ ! -s "$QUEUE/claim-$other" ] || ! read -r claimant _ < "$QUEUE/claim-$other" || ! kill -0 "$claimant" 2>/dev/null; } &&
+                lockf -ks -t 0 "$file" true &&
+                { [ ! -f "$file.running" ] || lockf -ks -t 0 "$file.running" true; }; then break; fi
+            kill -0 "$PPID" 2>/dev/null || exit 143
+            sleep 1
+        done
+    done
+    echo "$PPID $pool $target $build" > "$QUEUE/writer-1.$$" && mv -f "$QUEUE/writer-1.$$" "$QUEUE/writer-1"
+}
+
 # Executed by TURN under the same guard as the original single-slot lane.
 # Each new waiter names both outputs. A missing record is an older writer.
 rust_pick() {
     free=$1 ticket=$2 now=$3
     [ -n "$free" ] || return 0
     busy_keys=" "
+    legacy=
     disk=$(df -Pk "$HOME" 2>/dev/null | awk 'END {print $4}')
     if [ "${disk:-0}" -lt $((41*1024*1024)) ]; then
         [ "$free" = 123 ] || return 0
@@ -369,8 +429,16 @@ rust_pick() {
     fi
     for entry in [01]-*; do
         [ -f "$entry" ] || continue
-        [ -s "outputs-$entry" ] || return 0
+        if [ ! -s "outputs-$entry" ]; then
+            # An old ticket cannot take either extra slot. Its place on
+            # slot one stays intact, with the final check at handoff.
+            case "$free" in *1*) return 0 ;; esac
+            old_compile_waiter "$entry" || return 0
+            legacy=1
+            continue
+        fi
         read -r pool target build since < "outputs-$entry" || return 0
+        if [ -n "$legacy" ] && [ "$pool" != shared ]; then return 0; fi
         if [ "$pool" = exclusive ]; then
             if [ "$entry" = "$ticket" ] && [ "$1" = 123 ]; then echo 1; fi
             return 0
@@ -1000,7 +1068,6 @@ look_at_memory() {
     seconds=$((at - swap_at))
     [ "$seconds" -gt 0 ] || seconds=1
     baseline_at=$swap_at baseline_pages=$swap_pages
-    swapped_pages=$((pages - swap_pages))
     swap_rate=$(((pages - swap_pages) * page_size / 1000000 / seconds))
     swap_pages=$pages
     swap_at=$at
@@ -1124,6 +1191,10 @@ if [ -n "$TAKEN" ]; then
     }
     say_holder 0
     extra_cache=
+    if [ "$kind" = rust-box ] && [ "$n" = 1 ] &&
+        { [ ! -s "$QUEUE/writer-1" ] || ! read -r writer _ < "$QUEUE/writer-1" || [ "$writer" != "$PPID" ]; }; then
+        old_compile_handoff "$@"
+    fi
     if [ "$kind" = rust-box ] && [ -s "$QUEUE/writer-$n" ] &&
         read -r writer pool _ < "$QUEUE/writer-$n" && [ "$writer" = "$PPID" ] && [ "$pool" = shared ]; then
         rust_cache "$n" "$1"
@@ -1198,7 +1269,13 @@ else
         if [ "$kind" = box ] || [ "$kind" = rust-box ]; then
             # The original memory check can be minutes old after a wait in line.
             if [ -n "$swap_pages" ] && [ "$ticket" != new ]; then look_at_memory; fi
-            if [ "$swap_rate" -gt "$SWAP_MB" ] || { [ "$kind" = rust-box ] && [ "${swapped_pages:-0}" -gt 0 ]; }; then echo "$swap_at" > "$QUEUE/swapping"; fi
+            # Reading a few old pages back (7-70 per six seconds on the Mini)
+            # is normal. Use the same swap rate threshold for both lanes.
+            if [ "$swap_rate" -gt "$SWAP_MB" ]; then
+                marker=swapping
+                [ "$kind" != rust-box ] || marker=swap-rate
+                echo "$swap_at" > "$QUEUE/$marker"
+            fi
         fi
         # Told not to wait, it waits at most a moment for the guard (lockf exits 75).
         looked=0
