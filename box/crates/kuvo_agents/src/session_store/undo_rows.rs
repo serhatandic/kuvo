@@ -431,7 +431,7 @@ impl Place {
 
     /// The conversation's database, with what an earlier Kuvo kept in `agent.json` taken in. None while
     /// that has to stay there.
-    fn opened(&self, folder: &Path) -> io::Result<Option<Connection>> {
+    pub(super) fn opened(&self, folder: &Path) -> io::Result<Option<Connection>> {
         self.end_move(folder)?;
         let file = folder.join(TRANSCRIPT);
         let there = file.try_exists()?;

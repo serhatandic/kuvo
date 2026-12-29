@@ -189,6 +189,24 @@ impl Vault {
         Ok(())
     }
 
+    /// With the writer lock already held. Recovery also needs to know which
+    /// revision is still waiting, without settling it or touching its file.
+    pub(super) fn waiting_change(&self, id: &str, key: &Key) -> Result<Option<Proposal>> {
+        check_id(id)?;
+        let Some(bytes) = files::read(&self.home.join(PENDING).join(id))
+            .map_err(|error| Error::disk("Couldn't read a kept vault change.", error))?
+        else {
+            return Ok(None);
+        };
+        let text = std::str::from_utf8(&bytes).map_err(|_| bad_intent())?;
+        let plain = crypto::open(key, text, &format!("{AAD}:{id}")).ok_or_else(bad_intent)?;
+        let proposal: Proposal = serde_json::from_slice(&plain).map_err(|_| bad_intent())?;
+        if proposal.id != id {
+            return Err(bad_intent());
+        }
+        Ok(Some(proposal))
+    }
+
     pub(in crate::vault) fn keep_fleet_pending(&mut self, proposal: &Proposal) -> Result<()> {
         check_id(&proposal.id)?;
         self.make_for_copy()?;
@@ -213,21 +231,14 @@ impl Vault {
         let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
         Activity::new(&self.home).check(&[])?;
         let key = self.require_file_key()?;
-        let path = self.home.join(PENDING).join(&proposal.id);
-        let preceding = files::read(&path)
-            .map_err(|error| Error::disk("Couldn't read the preceding vault change.", error))?;
+        let preceding = self.waiting_change(&proposal.id, &key)?;
         // The requesting computer sends once. There must be no intent
         // for reconnect to replay after a refusal or missing reply.
         // (One that replaces an item waits for its earlier change, whose only copy may be that intent.)
         if proposal.inline_key && proposal.before.as_ref() != Some(&proposal.revision) {
             return if preceding.is_some() { Err(Error::refused(409, STILL_WAITING)) } else { Ok(()) };
         }
-        if let Some(raw) = preceding {
-            let prior = std::str::from_utf8(&raw)
-                .ok()
-                .and_then(|text| crypto::open(&key, text, &format!("{AAD}:{}", proposal.id)))
-                .and_then(|plain| serde_json::from_slice::<Proposal>(&plain).ok())
-                .ok_or_else(bad_intent)?;
+        if let Some(prior) = preceding {
             if prior.revision != proposal.revision || prior.sender != proposal.sender {
                 return Err(Error::refused(409, STILL_WAITING));
             }
@@ -278,15 +289,7 @@ impl Vault {
                 continue;
             }
             let path = entry.path();
-            let bytes = files::read(&path)
-                .map_err(|error| Error::disk("Couldn't read a kept vault change.", error))?
-                .ok_or_else(bad_intent)?;
-            let text = std::str::from_utf8(&bytes).map_err(|_| bad_intent())?;
-            let plain = crypto::open(&key, text, &format!("{AAD}:{id}")).ok_or_else(bad_intent)?;
-            let proposal: Proposal = serde_json::from_slice(&plain).map_err(|_| bad_intent())?;
-            if proposal.id != id {
-                return Err(bad_intent());
-            }
+            let proposal = self.waiting_change(&id, &key)?.ok_or_else(bad_intent)?;
             files::seal_file(&path)
                 .map_err(|error| Error::disk("Couldn't seal a kept vault change.", error))?;
             out.push(proposal);
@@ -444,17 +447,19 @@ impl Vault {
         self.recover_when_due()?;
         let local_items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         let mut local: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
-        let managed: BTreeSet<&str> = local_items.iter().filter(|item| item.revision.is_some()).map(|item| item.id.as_str()).collect();
-        let managed = |id: &str| managed.contains(id);
+        // A retained revision can be waiting to go back to a restored main.
+        // It must not inherit the permissions of a different revision.
+        let listed = catalogue.by_id();
+        let managed: HashMap<_, _> = local_items.iter().filter(|item| item.revision.is_some()).map(|item| {
+            let matches = listed.get(item.id.as_str()).is_some_and(|current| {
+                current.fleet_setup == item.fleet_setup && current.revision == item.revision
+            });
+            (item.id.as_str(), matches)
+        }).collect();
         let before = serde_json::to_value(&local).map_err(|_| bad_intent())?;
-        local.retain(|grant| !managed(&grant.item));
-        local.extend(
-            catalogue
-                .grants
-                .iter()
-                .filter(|grant| managed(&grant.item))
-                .cloned(),
-        );
+        local.retain(|grant| !managed.contains_key(grant.item.as_str()));
+        local.extend(catalogue.grants.iter()
+            .filter(|grant| managed.get(grant.item.as_str()) == Some(&true)).cloned());
         if serde_json::to_value(&local).map_err(|_| bad_intent())? == before {
             return Ok(());
         }
@@ -776,6 +781,11 @@ impl Vault {
             return Ok(true);
         }
         let Some(_writer) = Writer::now(&self.home)? else { return Ok(false) };
+        if !kuvo_store::kuvo_updates::on_trial(&self.home)
+            && let Err(error) = self.signed.rows.retire_archives()
+        {
+            eprintln!("Vault: couldn't retire older damaged records: {error}");
+        }
         for (folder, age) in [("box/vault/values", Duration::ZERO), (BATCHES, Duration::ZERO), (PENDING, Duration::ZERO), ("box/vault", Duration::from_secs(60))] {
             files::sweep_drafts(&self.home.join(folder), age).map_err(|error| Error::disk("Couldn't clear what a stopped write left.", error))?;
         }
@@ -922,6 +932,26 @@ impl Vault {
             activity,
         };
         self.start_transaction(transaction)
+    }
+
+    /// A refused replacement is a separate, unlisted item. Only release the original
+    /// ID for edits once the typed value is durable. Its revision identifies a retry
+    /// after a stop between installation and retiring the intent.
+    pub(in crate::vault) fn keep_conflicting_key(&mut self, proposal: &Proposal, here: &str) -> Result<()> {
+        let mut item = proposal.item.clone().ok_or_else(bad_intent)?;
+        let values = proposal.values.as_ref().ok_or_else(bad_intent)?;
+        if !self.fleet_items()?.iter().any(|kept| kept.id != proposal.id
+            && kept.fleet_setup == item.fleet_setup && kept.revision == item.revision
+            && kept.only_on_computer.as_deref() == Some(here))
+        {
+            item.id = items::new_id("v_")?;
+            item.origin = Some(here.into());
+            item.only_on_computer = Some(here.into());
+            let values = values.iter().map(|(name, secret)| (name.clone(), Secret::new(secret.expose().into()))).collect();
+            self.install_fleet_copy(item, values, None, None, false, here)?;
+            super::super::cut("key kept")?;
+        }
+        self.drop_fleet_pending(&proposal.id)
     }
 
     /// Keeps a new item the main can't take, for the person to decide about.
@@ -1559,6 +1589,36 @@ mod scenarios {
             }
             assert_eq!(std::fs::read_to_string(home.path().join("box/vault/activity.jsonl")).unwrap().lines().count(), 40, "{step:?}");
         }
+    }
+
+    #[test]
+    fn a_conflicting_key_is_kept_once_before_the_original_can_be_removed() {
+        let fixture = tempfile::tempdir().unwrap();
+        let mut vault = Vault::open_fixture(fixture.path());
+        vault.make().unwrap();
+        let given = json!({"kind":"key","name":"Staging","values":{"value":"typed-fixture"}});
+        let mut waiting = vault.prepare_fleet_edit("setup-a", "here", &Catalogue::default(), "mac".into(),
+            Edit::Add(given.as_object().unwrap().clone(), Some(vec![]))).unwrap();
+        waiting.before = Some("previous".into());
+        waiting.item.as_mut().unwrap().integration_approvals.push("integration".into());
+        vault.keep_fleet_pending(&waiting).unwrap();
+        crate::vault::cut_at(Some("key kept"));
+        assert!(vault.keep_conflicting_key(&waiting, "here").is_err());
+        crate::vault::cut_at(None);
+        drop(vault);
+        let mut vault = Vault::open_fixture(fixture.path());
+        vault.prime().unwrap();
+        let waiting = vault.fleet_pending().unwrap().pop().unwrap();
+        vault.keep_conflicting_key(&waiting, "here").unwrap();
+        assert!(!vault.waits(&waiting.id));
+        let kept = vault.fleet_items().unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_ne!(kept[0].id, waiting.id);
+        assert_eq!(vault.backend_values(&kept[0].id).unwrap()["value"].expose(), "typed-fixture");
+        let removal = Proposal { item: None, values: None, ..waiting };
+        vault.keep_fleet_pending(&removal).unwrap();
+        vault.drop_fleet_pending(&removal.id).unwrap();
+        assert_eq!(vault.backend_values(&kept[0].id).unwrap()["value"].expose(), "typed-fixture");
     }
 
     #[test]

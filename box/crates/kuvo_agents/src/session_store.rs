@@ -44,6 +44,7 @@ mod replied;
 mod rewrites;
 mod scan;
 mod snapshot_notes;
+mod subagents;
 mod switching;
 mod told;
 pub(crate) mod titles;
@@ -922,6 +923,9 @@ impl SessionStore {
     ) -> io::Result<bool> {
         let session = id.to_owned();
         let provider = crate::accounts::Provider::slot(provider);
+        // An older box can be selected again until this update is confirmed.
+        let store_children = subagents::has_children(&state)
+            && !self.home().as_deref().is_some_and(kuvo_store::kuvo_updates::on_trial);
         let place = self.undo_place(id);
         self.mutate_existing(id, move |folder| {
             let header = read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?;
@@ -929,6 +933,9 @@ impl SessionStore {
             if kind == VendorSave::Fresh || kind == VendorSave::Imported {
                 place.forget_agent(folder, &provider)?;
             }
+            // Opening a transcript can take older Undo notes out of agent.json.
+            // Do that before reading the slot to be saved.
+            let mut db = if store_children { place.opened(folder)? } else { None };
             let mut agent = read_agent(folder)?;
             slots(folder, &header, &mut agent)?;
             let before = native_earlier::held(&agent);
@@ -939,6 +946,8 @@ impl SessionStore {
             let slot = slot.as_object_mut().ok_or_else(|| {
                 io::Error::new(ErrorKind::InvalidData, "The saved agent slot is not an object.")
             })?;
+            let mut state = state;
+            let changed = subagents::save(db.as_mut(), slot, &mut state, kind == VendorSave::Continued)?;
             slot.insert("state".into(), Value::Object(state));
             if kind == VendorSave::Fresh || kind == VendorSave::Imported {
                 slot.remove("seen");
@@ -950,7 +959,11 @@ impl SessionStore {
                 slot.insert("seen".into(), last.into());
             }
             native_earlier::keep(&mut agent, before);
-            files::write_atomic_confirmed(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
+            files::write_atomic_confirmed(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+            if changed {
+                subagents::retire(folder, &agent)?;
+            }
+            Ok(())
         })
         .await
     }
@@ -1627,7 +1640,12 @@ fn slot_state(
             .unwrap_or_default()
     };
     if let Some(threads) = agent.get("threads") {
-        return Ok(state(threads.get(provider)));
+        let slot = threads.get(provider);
+        let mut state = state(slot);
+        if let Some(rows) = slot.and_then(|slot| slot.get(subagents::ROWS)) {
+            subagents::restore(folder, rows, &mut state)?;
+        }
+        return Ok(state);
     }
     let legacy = legacy_state(agent);
     if legacy.is_empty() || legacy_owner(folder, header)?.as_deref() != Some(provider) {
@@ -1752,6 +1770,9 @@ fn cut_threads(
             }
             slot.remove("seenSteers");
         }
+        // Both agents discard their child sessions on a rewind. The old rows
+        // remain available to a rollback of this edit until the next state save.
+        slot.shift_remove(subagents::ROWS);
         slot.insert("state".into(), Value::Object(state));
         true
     });

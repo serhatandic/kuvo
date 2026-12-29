@@ -129,6 +129,9 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/keychain.json` | whole | 256 KB | Kuvo's folder: there's one |
 | `box/vault/activity.jsonl` | by lines | 1 MB | Its oldest half goes |
 | `box/vault/lists/*.db` | by rows | — | Its list is over |
+| `box/vault/rebuilding.db` | by rows | — | A confirmed Vault rebuild finishes |
+| `box/vault/damaged*/` | by others | — | A later start keeps the newest and any that could still hold a password |
+| `box/vault/setting-aside/` | by others | — | A confirmed Vault rebuild finishes |
 | `box/vault/**` | one each | 4 MB | Its item is deleted |
 | `box/keys/**` | one each | 64 KB | The computer leaves the setup |
 | `box/bot-keys/**` | one each | 64 KB | Its bot is deleted, and 30 days in the trash are over |
@@ -188,6 +191,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/{answers,asks,at-computer,homes,oversight,pages,permissions,started-elsewhere,stopped,unanswering,vault-asks,work-awake,usage-attribution,marketplace-waits,mcp-sign-ins,skill-updates,tool-limits,tray,browser-install,browser-tabs}.json` | whole | 1 MB | What it's about is over |
 | `run/browser-asks.json` | whole | 256 KB | It's answered |
 | `run/group-chats-away.json` | whole | 1 KB | No part of another computer's chat is here |
+| `run/bots-held/set-aside/` | by others | — | The person removes the unverified edits or clears Kuvo’s data |
 | `run/bots-held/*.json` | one each | 1 MB | Its computer has it, or refused it |
 | `run/{bots-held-taken,bots-left,bot-keys-left,edited}.json` | whole | 256 KB | Its bot is deleted, and 30 days in the trash are over |
 | `run/deleted-downloads-v1.json` | whole | 256 KB | 7 days |
@@ -384,6 +388,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/sessions/*/messages-v1.sqlite` | `insight_revision` | Its conversation is deleted |
 | `agents/sessions/*/messages-v1.sqlite` | `undo_note` | Its message is taken back or its conversation deleted; one of a bot’s memory after 7 days, and one of files keeps only its time after 8 |
 | `agents/sessions/*/messages-v1.sqlite` | `undo_memory_since` | Its conversation is deleted |
+| `agents/sessions/*/messages-v1.sqlite` | `subagent` | Its conversation is deleted |
 | `agents/sessions/*/messages-v1.sqlite` | `before_prompt` | Its conversation is deleted |
 | `agents/sessions/*/messages-v1.sqlite` | `undo_unread` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `message` | Its conversation is deleted |
@@ -395,6 +400,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `insight_revision` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `undo_note` | Its message is taken back or its conversation deleted; one of a bot’s memory after 7 days, and one of files keeps only its time after 8 |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `undo_memory_since` | Its conversation is deleted |
+| `agents/sessions/*/.tmp*/messages-v1.sqlite` | `subagent` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `before_prompt` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `undo_unread` | Its conversation is deleted |
 | `agents/usage/insights-2.sqlite` | `cursor_account` | 32 days |
@@ -427,6 +433,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/vault/vault.db` | `head` | Kuvo's folder: there's one |
 | `box/vault/vault.db` | `pending` | The change is made |
 | `box/vault/lists/*.db` | `*` | Its list is whole, or a newer one takes its place |
+| `box/vault/rebuilding.db` | `*` | The rebuild is published |
 | `data/opencode-migration/kept*.db` | `*` | Never: it's what today's database lacks |
 | `search-index/conversations.sqlite` | `*` | Its conversation is deleted |
 | `search-index/sandbox-*.sqlite` | `receipt` | Kuvo's folder: there's one |

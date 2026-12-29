@@ -122,12 +122,60 @@ fn taken_back(item: &Item, session: &str, bot: &str, words: &str) -> bool {
         _ => item.owner != session,
     };
     closed_by_person(item, words)
-        || elsewhere && persons_last(item, |e| e["kind"] == "handed" || edits(e, &["assignee"]))
+        || elsewhere && persons_last(item, ASSIGNEE)
 }
 
-/// Whether the person wrote the last change to `item` that `is` one of these.
-fn persons_last(item: &Item, is: impl Fn(&Value) -> bool) -> bool {
-    item.events().iter().rev().find(|event| is(event)).is_some_and(|event| event["by"]["user"] == true)
+const WORDS: &str = "wordsByUser";
+const ASSIGNEE: &str = "assigneeByUser";
+const STATUS: &str = "statusByUser";
+const DELETED: &str = "deletedByUser";
+
+fn affects(event: &Value, field: &str) -> bool {
+    match field {
+        DELETED => event["kind"] == "deleted",
+        STATUS => event["kind"] == "done" || event["kind"] == "moved" && event["from"] != event["to"],
+        ASSIGNEE => event["kind"] == "handed" || edits(event, &["assignee"]),
+        WORDS => edits(event, &["title", "body"]),
+        _ => false,
+    }
+}
+
+/// Time of the edit, positive for the person and negative for an agent.
+/// The sign breaks ties in favour of the person. The time of retirement can
+/// be much later and in the opposite order on two computers.
+fn decision(event: &Value, revisions: Option<&Value>) -> i64 {
+    let at = crate::queue::copies::reconcile::event_time(revisions, event).max(1);
+    if event["by"]["user"] == true { at } else { -at }
+}
+
+fn rank(value: i64) -> (u64, bool) {
+    (value.unsigned_abs(), value > 0)
+}
+
+pub(in crate::queue) fn later_author(field: &str, a: &Value, b: &Value) -> Option<bool> {
+    if !matches!(field, WORDS | ASSIGNEE | STATUS | DELETED) || a == b {
+        return None;
+    }
+    Some(rank(b.as_i64().unwrap_or_default()) > rank(a.as_i64().unwrap_or_default()))
+}
+
+pub(in crate::queue) fn retire(item: &mut Value, event: &Value) {
+    for field in [WORDS, ASSIGNEE, STATUS, DELETED] {
+        if affects(event, field) {
+            let edit = decision(event, item.get("revisions"));
+            if rank(edit) > rank(item[field].as_i64().unwrap_or_default()) {
+                item[field] = edit.into();
+            }
+        }
+    }
+}
+
+fn persons_last(item: &Item, field: &str) -> bool {
+    let saved = item.saved.get(field).and_then(Value::as_i64).unwrap_or_default();
+    let events = item.events();
+    let Some(event) = events.iter().rev().find(|event| affects(event, field)) else { return saved > 0 };
+    let visible = decision(event, item.saved.get("revisions"));
+    if rank(visible) > rank(saved) { visible > 0 } else { saved > 0 }
 }
 
 fn edits(event: &Value, names: &[&str]) -> bool {
@@ -137,10 +185,10 @@ fn edits(event: &Value, names: &[&str]) -> bool {
 
 /// Whether the person closed or deleted it, or worded it anew.
 fn closed_by_person(item: &Item, words: &str) -> bool {
-    item.removed.is_some() && persons_last(item, |e| e["kind"] == "deleted")
+    item.removed.is_some() && persons_last(item, DELETED)
         || status::closed(&item.status)
-            && persons_last(item, |e| e["kind"] == "done" || e["kind"] == "moved" && e["from"] != e["to"])
-        || !item.title.contains(words) && !item.body.contains(words) && persons_last(item, |e| edits(e, &["title", "body"]))
+            && persons_last(item, STATUS)
+        || !item.title.contains(words) && !item.body.contains(words) && persons_last(item, WORDS)
 }
 
 /// An item's title, an empty line and its text.
@@ -413,8 +461,18 @@ mod tests {
                 let mut event = event.clone();
                 event["at"] = json!(3);
                 event["by"] = who.clone();
-                append_event(&mut row, event);
+                append_event(&mut row, event.clone());
                 assert_eq!(read(&row), back, "{change} by {who}");
+                for at in 4..=103 {
+                    append_event(&mut row, json!({"kind":"edited","fields":["priority"],"by":agent,"at":at}));
+                }
+                assert_eq!(row["events"].as_array().unwrap().len(), 50);
+                assert_eq!(read(&row), back, "after the chat was paused, {change} by {who}");
+                let mut changed_again = event.clone();
+                changed_again["at"] = json!(104);
+                changed_again["by"] = agent.clone();
+                append_event(&mut row, changed_again);
+                assert!(!read(&row), "a later edit by the agent supersedes the older one");
             }
         }
     }
