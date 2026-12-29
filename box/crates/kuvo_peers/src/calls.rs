@@ -1530,40 +1530,6 @@ pub fn note_homes<'a>(
 mod tests {
     use super::*;
 
-    /// Replay the same day on the former and present demand rules. An explicit
-    /// remote bot read used to start the guest and renew the idle hour on every
-    /// call. Starts alone can therefore hide a guest running round the clock.
-    #[test]
-    fn an_ordinary_day_only_starts_for_bursts_of_work() {
-        let needs = |tool: Tool, action: &str| Request {
-            tool, args: Map::from_iter([("do".into(), json!(action))]),
-            lead: Lead { name: "Lee".into(), free: false, rules: vec![], bot: None, start: None },
-        }.needs_computer();
-        let day = |before: bool| {
-            let (mut starts, mut until, mut minutes) = (0, 0, 0);
-            let (mut waiting, mut delivered) = (0, 0);
-            for minute in 0..1440 {
-                let poll = minute % 5 == 0 && (before || needs(Tool::Bots, "read"));
-                let look = minute % 48 == 0 && needs(Tool::ListSessions, "");
-                // Ten edits to a bot's name use the existing held-edit lane.
-                if (0..10).any(|n| minute == 60 + 120 * n) { waiting += 1; }
-                let message = [480, 481, 482, 960, 961].contains(&minute);
-                let moving = minute == 980 && needs(Tool::Computers, "move");
-                if poll || look || message || moving {
-                    if minute >= until { starts += 1; }
-                    until = minute + 60;
-                }
-                if minute < until {
-                    minutes += 1;
-                    delivered += std::mem::take(&mut waiting);
-                }
-            }
-            (starts, minutes, delivered, waiting)
-        };
-        assert_eq!(day(true), (1, 1440, 10, 0));
-        assert_eq!(day(false), (2, 142, 9, 1));
-    }
-
     #[test]
     fn only_an_immediate_operation_needs_a_start() {
         use Tool::*;

@@ -128,25 +128,77 @@ test("a letter posted offline asks for its first wake on reconnect", { timeout: 
   assert.equal(leases.wakes, 1);
 });
 
-test("five messages in two bursts start a sleeping computer twice", { timeout: 240000 }, async t => {
-  const { desk, guest, sleep, leases, waking } = await pair(t, (desk, guest) => {
+test("an ordinary day with five messages in two bursts starts a sleeping computer twice", { timeout: 360000 }, async t => {
+  const bot = "bot_reporter1", chat = "ses_traveller";
+  const { desk, guest, sleep, leases, relay, waking } = await pair(t, (desk, guest) => {
     desk.agents.seed("ses_lead", { title: "Lead" });
+    const directory = path.join(desk.home, "chats");
+    write(path.join(directory, "note"), "Ready to move");
+    desk.agents.seed(chat, { directory, title: "Traveller" });
+    seedBot(guest, bot);
     guest.agents.seed("ses_docs", { title: "Docs", updated: Date.now() });
   });
-  await until(async () => (await tool(desk, "list_agents")).text.includes("address: ses_docs"),
-    "The guest never announced Docs", 30000, 100);
-  for (const burst of [["first", "second", "third"], ["fourth", "fifth"]]) {
-    await sleep();
-    const messages = burst.map(n => "Standby letter " + n);
-    const answers = await waking(() => Promise.all(messages.map(text =>
-      tool(desk, "send_message", { to: "ses_docs", text }))));
-    for (const answer of answers) assert.equal(answer.sendResult.outcome, "sent", answer.text);
-    await until(() => messages.every(text => guest.agents.prompts().some(prompt => prompt.includes(text))),
-      () => JSON.stringify(guest.agents.prompts()), 60000, 100);
-    for (const text of messages)
-      assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
+  await until(async () => (await tool(desk, "list_agents")).text.includes("address: ses_docs")
+    && (await desk.ask("GET", "kuvo/bots")).json.elsewhere?.some(row => row.id === bot),
+    "The guest never announced Docs and Reporter", 30000, 100);
+  const places = "kuvo/moves/places?kind=bot&id=" + bot + "&from=" + guest.key;
+  const name = () => readJSON(path.join(guest.home, "bots", bot, "bot.json")).name;
+  // Compress only the idle gaps. The two residents handle every request,
+  // and the broker records each start, including any unexpected one.
+  const edits = [60, 180, 300, 420, 550, 660, 780, 900, 950, 1140];
+  let starts = 0, looks = 0, reads = 0, renamed = 0;
+  for (let minute = 0; minute < 1440; minute++) {
+    if ([0, 542, 1040].includes(minute)) await sleep();
+    if (minute % 5 === 0) {
+      const seen = await tool(desk, "bot_read", { bot });
+      if (minute < 480 || minute >= 542 && minute < 960 || minute >= 1040) assert.match(seen.text, /on standby/);
+      reads++;
+    }
+    if (minute % 48 === 0) {
+      const menu = await desk.ask("GET", places);
+      assert.equal(menu.status, 200, menu.text);
+      looks++;
+    }
+    if (edits.includes(minute)) {
+      const held = await desk.ask("PATCH", "kuvo/bots/" + bot + "?on=" + guest.key, { name: "Reporter " + ++renamed });
+      assert.equal(held.status, 202, held.text);
+    }
+    assert.equal(leases.wakes, starts, "unexpected wake at minute " + minute);
+    if (minute === 480 || minute === 960) {
+      const burst = minute === 480 ? ["first", "second", "third"] : ["fourth", "fifth"];
+      const messages = burst.map(n => "Standby letter " + n);
+      const post = () => Promise.all(messages.map(text => tool(desk, "send_message", { to: "ses_docs", text })));
+      let answers;
+      if (minute === 480) {
+        answers = await waking(post);
+      } else {
+        // Both new messages are already in the outbox when the link returns.
+        const reconnect = await disconnectSender(t, relay, desk);
+        answers = await post();
+        assert.equal(leases.wakes, starts);
+        await waking(reconnect);
+      }
+      assert.equal(leases.wakes, ++starts);
+      for (const answer of answers) assert.equal(answer.sendResult.outcome, "sent", answer.text);
+      await until(() => name() === "Reporter " + renamed &&
+        messages.every(text => guest.agents.prompts().some(prompt => prompt.includes(text))),
+        () => JSON.stringify(guest.agents.prompts()), 60000, 100);
+      for (const text of messages)
+        assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
+    }
+    if (minute === 980) {
+      const begun = await desk.ask("POST", "kuvo/moves", { kind: "chat", id: chat, to: guest.key, receipt: true });
+      assert.equal(begun.status, 202, begun.text);
+      await until(async () => {
+        const receipt = await desk.ask("GET", "kuvo/moves/receipt?id=" + begun.json.move.id);
+        assert.notEqual(receipt.json?.state, "failed", receipt.text);
+        return receipt.json?.state === "done";
+      }, "The move never finished", 60000);
+    }
   }
-  assert.equal(leases.wakes, 2);
+  assert.deepEqual([looks, reads, renamed, leases.wakes], [30, 288, 10, 2]);
+  assert.equal(name(), "Reporter 9", "the last rename waits for actual work");
+  t.diagnostic("30 menus, 288 reads, 10 edits and the move added no starts. Five letters took two starts.");
 });
 
 test("a requested bot starts its sleeping owner once and is made there", { timeout: 180000 }, async t => {
