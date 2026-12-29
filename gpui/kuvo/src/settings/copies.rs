@@ -51,7 +51,8 @@ fn unfinished(said: &Value) -> bool {
     match said {
         Value::Object(fields) => fields.iter().any(|(name, value)| match name.as_str() {
             "busy" => !matches!(value, Value::Null | Value::Bool(false)),
-            "timedOut" => value == &Value::Bool(true),
+            "timedOut" | "measuring" => value == &Value::Bool(true),
+            "state" => value == "going",
             _ => unfinished(value),
         }),
         Value::Array(values) => values.iter().any(unfinished),
@@ -197,8 +198,11 @@ mod tests {
         #[cfg(unix)]
         assert_eq!(file(&path), before, "said again: not written again");
         // Still being read there, or too much: the page kept is never half a page.
-        copies.keep_tab("key_a", &tab(json!({ "id": "storage", "title": "Storage", "kind": "status", "busy": "Reading…" })));
-        assert_eq!(std::fs::read(&path).unwrap(), first);
+        for (field, value) in [("busy", json!("Reading…")), ("measuring", json!(true)), ("state", json!("going"))] {
+            let row = json!({ "id": "storage", "title": "Storage", "kind": "status", (field): value });
+            assert!(!copies.keep_tab("key_a", &tab(row)), "{field}");
+            assert_eq!(std::fs::read(&path).unwrap(), first);
+        }
         let copy = copies.read("key_a").unwrap();
         assert_eq!((copy.sections, copy.tabs[0].sections.len()), (sections, 1));
         assert!(copy.read_at > 0.);
