@@ -66,6 +66,7 @@ async function pair(t, seed, drain = false) {
   const connect = () => desk.ask("POST", "kuvo/computers/" + guest.key + "/connect?wait=work", {});
   // Wait for demand before resuming. No clock-dependent overlap is needed.
   const waking = async (action, limit = 10000, whileAsleep) => {
+    leases.nextWakeWindow();
     const before = leases.wakes;
     leases.acceptWakes = true;
     const answer = action();
@@ -124,7 +125,7 @@ async function sleepingDocs(t) {
 }
 
 async function sendDraft(desk, guest, id, text, message = {}) {
-  const sent = await desk.ask("POST", "kuvo/sessions/ses_docs/delivery?computer=" + guest.key, { id, text, message });
+  const sent = await desk.ask("POST", "kuvo/sessions/ses_docs/delivery?computer=" + guest.key, { id, text, message: { words: "", delivery: "steer", ...message } });
   assert.equal(sent.status, 202, sent.text.slice(0, 400));
   return sent.json.operation;
 }
@@ -134,6 +135,72 @@ async function committed(desk, operations) {
     (await desk.ask("GET", "kuvo/data/messages/" + id)).json?.status === "committed",
     "Guest never accepted " + id, 60000, 100);
 }
+
+test("a held draft reports the broker refusal and waits for the sender's next start", { timeout: 180000 }, async t => {
+  const { desk, guest, leases, waking } = await sleepingDocs(t);
+  const operation = await sendDraft(desk, guest, "msg_short", "A refused start");
+  await until(() => leases.holds === 1, "Missing hold", 15000);
+  await until(async () => {
+    const view = await desk.ask("GET", "kuvo/peer-session/" + guest.key + "/ses_docs/messages?limit=100&order=desc");
+    return view.json.away?.wake === "retry";
+  }, "Custody acceptance concealed the refused wake", 10000);
+  assert.equal(leases.starts, 0);
+  await waking(() => {}, 80000);
+  assert.equal(leases.wakes, 2);
+  assert.equal(leases.starts, 1);
+  assert.equal(leases.holds, 1);
+  assert.equal(leases.wakeRequests, 1);
+  assert.ok(leases.wakeTimes[1] >= leases.wakeTimes[0] + 59000);
+  await committed(desk, [operation]);
+});
+
+test("a direct draft waits for the socket even with HTTP up", { timeout: 120000 }, async t => {
+  const { desk, guest, leases, relay, waking } = await sleepingDocs(t);
+  const reconnect = await disconnectSender(t, relay, desk);
+  const operation = await sendDraft(desk, guest, "msg_paste", "a".repeat(30 * 1024));
+  // Let one normal retry pass while HTTP would still accept a wake request.
+  await delay(6000);
+  assert.equal(leases.wakeRequests, 0);
+  await waking(reconnect, 30000);
+  await committed(desk, [operation]);
+  assert.equal(leases.wakes, 1);
+});
+
+test("a slow bot check leaves unrelated jobs on time and accepts the late reply", { timeout: 120000 }, async t => {
+  const bot = "bot_reporter1";
+  const { desk, guest, relay, sleep, start } = await pair(t, (_, guest) => {
+    guest.agents.seed("ses_other", { title: "Another job" });
+    seedBot(guest, bot);
+  });
+  await sleep();
+  for (const id of [bot, "ses_other"]) setWakes(guest.home, id, { wakes: { "1700000000-Wake1": "Due" } });
+  const address = box => relayAddress(Buffer.from(readJSON(path.join(box.home, "run/link.json")).secret, "base64url"));
+  const held = [];
+  const release = relay.intercept(address(desk), address(guest), frame => { held.push(frame); return true; });
+  t.after(release);
+  await start(guest);
+  await until(() => held.length, "No mail to delay", 15000);
+  await until(() => wakesOf(guest.home, "ses_other").sent.length, "The unrelated job waited for bot checks", 8000);
+  // Keep the first answer beyond even the startup budget. No fresh answer
+  // can make this pass, only the delayed one from the original check.
+  await delay(4000);
+  assert.equal(wakesOf(guest.home, bot).sent.length, 0);
+  for (const frame of held.splice(0)) relay.replay(frame);
+  await until(() => wakesOf(guest.home, bot).sent.length, "The first check's late answer was ignored", 15000);
+  assert.equal(wakesOf(guest.home, "ses_other").sent.length, 1);
+});
+
+test("an expired letter tells the writer without starting the guest", { timeout: 90000 }, async t => {
+  const { desk, guest, leases, start } = await sleepingDocs(t);
+  await desk.process.stop();
+  write(path.join(desk.home, "run/outbox/sending", "ltr_" + "e".repeat(22) + ".json"),
+    JSON.stringify({ from: "ses_lead", to: "ses_docs", peer: guest.key, text: "Too late", at: Date.now() - 90000000, wait: false }));
+  await start(desk);
+  await until(() => leases.wakes || desk.agents.prompts().some(prompt => prompt.includes("24 hours")),
+    "The writer never got the delivery failure", 30000);
+  assert.equal(leases.wakes, 0);
+  assert.equal(desk.agents.prompts().filter(prompt => prompt.includes("24 hours")).length, 1);
+});
 
 test("an unbound answer for an unknown session never wakes a guest", { timeout: 90000 }, async t => {
   const { desk, leases } = await sleepingDocs(t);
@@ -213,6 +280,7 @@ test("a fourth draft behind a refused file starts the guest after a restart", { 
   const { desk, guest, leases, start, waking } = await sleepingDocs(t);
   const operations = [];
   for (let i = 1; i <= 3; i++) {
+    leases.nextWakeWindow();
     const files = [{ name: "notes.txt", uri: "data:text/plain;base64," + Buffer.alloc(160000, 88).toString("base64") }];
     operations.push(await sendDraft(desk, guest, "msg_file" + i, "Standby with file " + i, { files }));
     await until(() => leases.wakes >= i, "No attempt for new send " + i, 15000);
@@ -261,65 +329,132 @@ test("a letter posted offline asks for its first wake on reconnect", { timeout: 
   assert.equal(leases.wakes, 1);
 });
 
-test("an ordinary day with five messages in two bursts starts a sleeping computer twice", { timeout: 360000 }, async t => {
-  const bot = "bot_reporter1", chat = "ses_traveller";
-  const { desk, guest, sleep, leases, relay, waking } = await pair(t, (desk, guest) => {
+// A restart after the local clock moved back an hour leaves the saved
+// request and its deadline an hour ahead. Move only the isolated clock
+// record. The machines, both queues and their recovery run normally.
+function rollClockBack(desk, guest) {
+  const db = new DatabaseSync(path.join(desk.home, "run/peers", guest.key, "copies.db"));
+  try {
+    assert.equal(db.prepare("UPDATE line SET json = CAST(json AS INTEGER) + 3600000 WHERE name='wake-delay-v1' AND key IN ('through','not_before')").run().changes, 2);
+  } finally { db.close(); }
+}
+
+async function waitForSessionList(desk, matches) {
+  const line = await openLine(desk.listener, "", "kuvo/setup/sessions/list/events", app, 30000);
+  try {
+    for await (const row of line.frames()) {
+      if (row.sessions && matches(row.sessions)) return;
+    }
+    assert.fail("No matching merged list");
+  } finally { line.close(); }
+}
+
+async function followDelivery(desk, operation) {
+  const line = await openLine(desk.listener, "", "kuvo/data/messages/" + operation + "/events", app, 150000);
+  try {
+    for await (const row of line.frames()) {
+      if (row.status === "pending") continue;
+      assert.equal(row.status, "committed", JSON.stringify(row));
+      return;
+    }
+    assert.fail("No delivery receipt");
+  } finally { line.close(); }
+}
+
+for (const interrupted of [false, true])
+test("an ordinary day with five messages in two bursts" + (interrupted ? ", refusals, restart and clock rollback" : ""), { timeout: 360000 }, async t => {
+  const bot = "bot_reporter1";
+  const { desk, guest, sleep, leases, relay, waking, start } = await pair(t, (desk, guest) => {
     desk.agents.seed("ses_lead", { title: "Lead" });
-    const directory = path.join(desk.home, "chats");
-    write(path.join(directory, "note"), "Ready to move");
-    desk.agents.seed(chat, { directory, title: "Traveller" });
     seedBot(guest, bot);
     guest.agents.seed("ses_docs", { title: "Docs", updated: Date.now() });
   });
   await until(async () => (await tool(desk, "list_agents")).text.includes("address: ses_docs")
     && (await desk.ask("GET", "kuvo/bots")).json.elsewhere?.some(row => row.id === bot),
     "The guest never announced Docs and Reporter", 30000, 100);
-  const places = "kuvo/moves/places?kind=bot&id=" + bot + "&from=" + guest.key;
+  // The agent directory and app list arrive separately. Only the
+  // latter makes the conversation's menu available before standby.
+  await waitForSessionList(desk, sessions => sessions.ses_docs);
+  const menu = "kuvo/sessions/ses_docs/actions?from=" + guest.key;
   const name = () => readJSON(path.join(guest.home, "bots", bot, "bot.json")).name;
   // Compress only the idle gaps. The two residents handle every request,
   // and the broker records each start, including any unexpected one.
   const edits = [60, 180, 300, 420, 550, 660, 780, 900, 950, 1140];
-  let starts = 0, looks = 0, reads = 0, renamed = 0;
+  let requests = 0, looks = 0, reads = 0, renamed = 0;
   for (let minute = 0; minute < 1440; minute++) {
     if ([0, 542, 1040].includes(minute)) await sleep();
+    const asleep = minute <= 480 || minute >= 542 && minute <= 960 || minute >= 1040;
     if (minute % 5 === 0) {
       const seen = await tool(desk, "bot_read", { bot });
-      if (minute < 480 || minute >= 542 && minute < 960 || minute >= 1040) assert.match(seen.text, /on standby/);
+      if (asleep) assert.match(seen.text, /on standby/);
       reads++;
     }
     if (minute % 48 === 0) {
-      const menu = await desk.ask("GET", places);
-      assert.equal(menu.status, 200, menu.text);
+      const actions = asleep ? await desk.ask("GET", menu) : await guest.ask("GET", "kuvo/sessions/ses_docs/actions");
+      assert.equal(actions.status, 200, actions.text);
       looks++;
     }
     if (edits.includes(minute)) {
-      const held = await desk.ask("PATCH", "kuvo/bots/" + bot + "?on=" + guest.key, { name: "Reporter " + ++renamed });
+      const held = await desk.ask("PATCH", "kuvo/bots/" + bot, { name: "Reporter " + ++renamed });
       assert.equal(held.status, 202, held.text);
     }
-    assert.equal(leases.wakes, starts, "unexpected wake at minute " + minute);
+    assert.equal(leases.wakes, requests, "unexpected wake at minute " + minute);
     if (minute === 480 || minute === 960) {
       const burst = minute === 480 ? ["first", "second", "third"] : ["fourth", "fifth"];
       const messages = burst.map(n => "Standby letter " + n);
       const post = texts => Promise.all(texts.map(text => tool(desk, "send_message", { to: "ses_docs", text })));
       let answers;
       if (minute === 480) {
-        // A small desktop draft requests the start by going into custody.
-        // Keep the guest process stopped past the normal five-second
-        // retry. Two letters written meanwhile must share that start.
-        const operation = await waking(() => sendDraft(desk, guest, "msg_morning", messages[0]), 15000, async () => {
-          answers = await post(messages.slice(1));
-          await delay(6000);
-          assert.equal(leases.wakes, 1);
-        });
-        await committed(desk, [operation]);
+        // The app posts to its own box and follows the receipt. Two
+        // agent letters then join the same wake.
+        let receipt;
+        if (interrupted) {
+          const operation = await sendDraft(desk, guest, "msg_morning", messages[0]);
+          await until(() => leases.wakes === 1, "Missing refused hold", 15000);
+          requests++;
+          await desk.process.stop();
+          rollClockBack(desk, guest);
+          leases.nextWakeWindow();
+          await start(desk);
+          await until(async () => (await desk.ask("GET", "kuvo/computers")).json.computers.some(row =>
+            row.key === guest.key && row.sandbox?.standby), "Standby lost on restart", 30000);
+          receipt = followDelivery(desk, operation);
+          await delay(6500);
+          assert.equal(leases.holds, 1, "a restart and clock rollback must not renew custody");
+          assert.equal(leases.wakes, requests);
+          answers = await waking(() => post(messages.slice(1)), 20000);
+        } else {
+          await waking(async () => {
+            receipt = followDelivery(desk, await sendDraft(desk, guest, "msg_morning", messages[0]));
+          }, 15000, async () => {
+            answers = await post(messages.slice(1));
+            await delay(6000);
+            assert.equal(leases.wakes, 1);
+          });
+        }
+        await receipt;
       } else {
-        // Both new messages are already in the outbox when the link returns.
+        // HTTP is still up. Neither direct send can travel without the socket.
         const reconnect = await disconnectSender(t, relay, desk);
-        answers = await post(messages);
-        assert.equal(leases.wakes, starts);
-        await waking(reconnect);
+        const text = messages[0] + "x".repeat(30 * 1024);
+        const operation = await sendDraft(desk, guest, "msg_afternoon", text);
+        const receipt = followDelivery(desk, operation);
+        answers = await post(messages.slice(1));
+        await delay(6000);
+        assert.equal(leases.wakes, requests);
+        if (interrupted) {
+          leases.acceptWakes = false;
+          leases.nextWakeWindow();
+          reconnect();
+          await until(() => leases.wakes > requests, "Missing refused direct wake", 30000);
+          requests++;
+          await waking(() => {}, 85000);
+        } else {
+          await waking(reconnect, 30000);
+        }
+        await receipt;
       }
-      assert.equal(leases.wakes, ++starts);
+      assert.equal(leases.wakes, ++requests);
       for (const answer of answers) assert.equal(answer.sendResult.outcome, "sent", answer.text);
       await until(() => name() === "Reporter " + renamed &&
         messages.every(text => guest.agents.prompts().some(prompt => prompt.includes(text))),
@@ -327,20 +462,22 @@ test("an ordinary day with five messages in two bursts starts a sleeping compute
       for (const text of messages)
         assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
     }
-    if (minute === 980) {
-      const begun = await desk.ask("POST", "kuvo/moves", { kind: "chat", id: chat, to: guest.key, receipt: true });
-      assert.equal(begun.status, 202, begun.text);
-      await until(async () => {
-        const receipt = await desk.ask("GET", "kuvo/moves/receipt?id=" + begun.json.move.id);
-        assert.notEqual(receipt.json?.state, "failed", receipt.text);
-        return receipt.json?.state === "done";
-      }, "The move never finished", 60000);
-    }
   }
-  assert.deepEqual([looks, reads, renamed, leases.wakes], [30, 288, 10, 2]);
+  assert.deepEqual([looks, reads, renamed, leases.starts], [30, 288, 10, 2]);
   assert.equal(name(), "Reporter 9", "the last rename waits for actual work");
-  assert.equal(leases.holds, 1);
-  t.diagnostic("30 menus, 288 reads, 10 edits and the move added no starts. One desktop draft and four letters took two starts. Hold requests: " + leases.holds);
+  // A sender restart loses only the in-memory custody receipt. It may
+  // recover that same ID once when work resumes, with no new expiry or start.
+  const [original, recovered, ...extra] = leases.holdReceipts;
+  assert.equal(original.duplicate, false);
+  assert.deepEqual(extra, []);
+  if (recovered) {
+    assert.ok(interrupted, "the running sender uploaded a held message twice");
+    assert.deepEqual(recovered, { ...original, duplicate: true });
+  }
+  assert.equal(leases.wakes, interrupted ? 4 : 2);
+  assert.equal(leases.wakeRequests, leases.wakes - 1, "every direct request spent exactly one reservation");
+  if (interrupted) assert.ok(leases.wakeTimes[3] - leases.wakeTimes[2] >= 59000, JSON.stringify(leases.wakeTimes));
+  t.diagnostic(`30 menus, 288 reads, 10 edits, five messages. Broker requests ${leases.wakes}, starts ${leases.starts}, new holds 1, recovered receipts ${Number(!!recovered)}.`);
 });
 
 test("a requested bot starts its sleeping owner once and is made there", { timeout: 180000 }, async t => {
@@ -556,15 +693,8 @@ test("standby read marks survive a restart and never read a later turn", { timeo
       finish(box, id, time);
     }
   });
-  const merged = async expected => {
-    const line = await openLine(desk.listener, "", "kuvo/setup/sessions/list/events", app, 30000);
-    try {
-      for await (const row of line.frames()) {
-        if (ids.every((id, i) => row.sessions?.[id] && (row.sessions[id].unread ?? null) === expected[i])) return;
-      }
-      assert.fail("No matching merged list");
-    } finally { line.close(); }
-  };
+  const merged = expected => waitForSessionList(desk, sessions =>
+    ids.every((id, i) => sessions[id] && (sessions[id].unread ?? null) === expected[i]));
   await merged([time, time, time, time]);
   await sleep();
   const on = "?computer=" + guest.key;
