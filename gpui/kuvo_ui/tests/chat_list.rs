@@ -18,6 +18,8 @@ struct Conversation {
     list: ChatListState,
     /// The first message fills the room the others leave, and needs at least this much.
     fills: Option<f32>,
+    /// The room under the last message.
+    under: f32,
     /// Where each message was last painted, in window coordinates.
     painted: Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>,
 }
@@ -66,7 +68,7 @@ impl Render for Conversation {
                         .size_full(),
                 )
                 .into_any_element()
-        }))
+        }).bottom_space(px(self.under)))
     }
 }
 
@@ -77,7 +79,7 @@ fn conversation(cx: &mut TestAppContext, heights: Vec<f32>) -> (Entity<Conversat
     });
     let window = cx.add_window(move |_, cx| {
         let list = ChatListState::new(heights.len(), cx);
-        Conversation { heights, list, fills: None, painted: Default::default() }
+        Conversation { heights, list, fills: None, under: 0., painted: Default::default() }
     });
     let view = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
@@ -216,6 +218,34 @@ fn scrolling_back_down_to_the_bottom_follows_again(cx: &mut TestAppContext) {
     view.update(cx, |c, cx| c.grow_last(60., cx));
     cx.run_until_parked();
     assert_eq!(item_bottom(&view, 4, cx), Some(px(400.)));
+}
+
+/// Gone to at once as the room under it changes (another kind of row is the last now), the end is
+/// followed like any other time.
+#[gpui::test]
+fn the_end_is_followed_though_the_room_under_it_just_changed(cx: &mut TestAppContext) {
+    for (before, after) in [(26., 16.), (16., 26.)] {
+        let (view, cx) = conversation(cx, vec![100.; 20]);
+        view.update(cx, |view, cx| {
+            view.under = before;
+            view.list.scroll_by(px(-900.));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!view.read_with(cx, |view, _| view.list.is_following()));
+        view.update(cx, |view, cx| {
+            view.under = after;
+            view.list.request_reveal("last".into(), px(0.));
+            view.list.reveal_at(19);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.list.is_following()), "{before} to {after}");
+        view.update(cx, |view, cx| view.add(100., cx));
+        cx.run_until_parked();
+        assert_eq!(item_bottom(&view, 20, cx), Some(px(400. - after)), "and what comes is in view");
+        assert!(!view.read_with(cx, |view, _| view.list.has_unseen()));
+    }
 }
 
 #[gpui::test]
