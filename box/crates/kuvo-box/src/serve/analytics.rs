@@ -41,7 +41,8 @@ pub(super) fn start(home: &Path) -> Option<Analytics> {
         .and_then(|home| kuvo_keeper::update_status::version(&home).ok().flatten())
         .filter(|version| Version::new(version).is_some())
         .unwrap_or_else(|| "0.0.0-dev".into());
-    let mut config = Config::from_env(&version, |name| std::env::var(name).ok());
+    let live = kuvo_keeper::live_services::allows(kuvo_telemetry::send::ENDPOINT);
+    let mut config = Config::for_resident(&version, live, |name| std::env::var(name).ok());
     config.commit = build_stamp::commit().map(str::to_owned);
     config.process_started = crate::PROCESS_STARTED.get().copied();
     let (analytics, _ended) = Analytics::start(home.join("run/analytics"), config);

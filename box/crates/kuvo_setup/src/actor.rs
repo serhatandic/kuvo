@@ -728,6 +728,9 @@ struct Rotation {
 
 struct Owner {
     directory_expected: bool,
+    // Members whose first publication preceded the directory, and the
+    // Marketplace revision each requested, if any.
+    awaiting_directory: HashMap<[u8; 32], Option<u64>>,
     joining: installer::desktop::Desktop,
     handle: SetupHandle,
     files: Files,
@@ -1039,6 +1042,7 @@ impl Owner {
     }
 
     fn changed_setup(&mut self) {
+        self.awaiting_directory.clear();
         self.lease.forget_setup();
         *self.handle.lease_holder.lock().unwrap() = None;
         *self.handle.main_lapsed_elsewhere.lock().unwrap() = None;

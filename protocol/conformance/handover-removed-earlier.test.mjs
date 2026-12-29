@@ -20,12 +20,18 @@ test("a computer the relay refuses asks it less and less, and is neither removed
   await lab.process.stop();
   await attic.leads(2);
   await attic.removes(lab, true);
+  // A 200 can still mean "handing-over". If Lab comes back while listed,
+  // it can follow Attic and receive the approved wipe from its own main.
+  // Here the relay must refuse Lab from its very first request.
+  await until(() => leases.lease.roster?.[attic.key] && !leases.lease.roster[lab.key],
+    "The relay never received Attic's roster without Lab", 60_000, 250);
   const from = leases.calls.length;
   await lab.start();
   await until(() => removalMail(relay, attic, lab).messages >= 3, "Attic never told Lab", 60_000, 250);
   const asked = () => askedOf(leases, lab, from).length;
   await pause(60_000);
   const first = asked();
+  assert.ok(first > 0, "Lab never asked the relay");
   await pause(60_000);
   t.diagnostic(`asked ${first} times in the first minute, ${asked() - first} in the second`);
   assert.ok(first <= 16 && asked() - first <= 4, "it goes on asking");

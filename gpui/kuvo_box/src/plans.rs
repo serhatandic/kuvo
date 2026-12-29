@@ -356,6 +356,9 @@ pub struct CheckoutRead {
     pub state: CheckoutState,
     #[serde(default)]
     pub reservation: Option<Reservation>,
+    /// Paid, and an account's first purchase: whoever made it may be asked how they heard about Kuvo.
+    #[serde(default, rename = "askHeard")]
+    pub ask_heard: bool,
 }
 
 /// How a checkout stands (`GET kuvo/account/holds/:id`).
@@ -755,6 +758,16 @@ impl BoxClient {
 
     pub fn checkout_state(&self, id: &str) -> Result<CheckoutRead> {
         self.get(&format!("kuvo/account/holds/{id}"))
+    }
+
+    /// How whoever paid checkout `id` heard about Kuvo: one of the account service's answers, and
+    /// the `words` they typed for another. The box sends it on by itself.
+    pub fn heard(&self, id: &str, answer: &str, words: Option<&str>) -> Result<()> {
+        let mut body = json!({ "answer": answer });
+        if let Some(words) = words {
+            body["words"] = json!(words);
+        }
+        self.nothing(&Request::post(format!("kuvo/account/holds/{id}/heard"), body))
     }
 
     /// Lets a checkout go (not a subscription's cancellation).

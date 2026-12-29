@@ -150,7 +150,10 @@ function tiedLifetime() {
   return lifetime;
 }
 /** `env`, marked as this run's: what's started with it goes when this process does. */
-export const tied = (env) => tiedLifetime()?.env(env) ?? env;
+export function tied(env) {
+  const { KUVO_LIVE_SERVICES, ...isolated } = env;
+  return tiedLifetime()?.env(isolated) ?? isolated;
+}
 
 // A runner can select an area or pass the scenario file straight to node --test.
 const area = process.env.KUVO_CONFORMANCE_AREA;
@@ -295,6 +298,13 @@ async function kuvoMcpRequest(server, method, params) {
 
 // Only the child we started is ever signalled. Keep its exit promise even if it exits early.
 export function launch(command, args, env, cwd, stdout = "ignore") {
+  // A keeper can adopt an old payload by a new path. Isolate the keeper
+  // and unrecognised launchers too. Ordinary debug residents need no wrapper.
+  const program = programs.get(command);
+  if (process.platform === "darwin" && (program?.live || (env.KUVO_HOME && (!program || args[0] === "keep")))) {
+    args = ["-p", '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))', command, ...args];
+    command = "/usr/bin/sandbox-exec";
+  }
   const child = spawn(command, args, { env: tied(env), cwd, stdio: ["pipe", stdout, "pipe"] });
   let log = "";
   child.stderr.on("data", chunk => { log = (log + chunk).slice(-16000); });
@@ -381,6 +391,45 @@ export function windowsRuntimeFiles(binary) {
   };
 }
 
+// An older signed peer can ask about account ownership before anyone signs
+// in. Released programs contain the test URL names too. Only
+// debug programs support direct invitations. Inspect once, even if stripped.
+const programs = new Map();
+export function serviceSupport(file) {
+  const { dev, ino, size, mtimeMs } = fs.statSync(file);
+  const key = [dev, ino, size, mtimeMs].join("/");
+  const cached = programs.get(file);
+  if (cached?.key === key) return cached;
+  const found = new Set();
+  const blank = "kuvo-release-stamp-v1:::" + "-".repeat(48);
+  const markers = ["KUVO_TEST_INVITATIONS", "KUVO_TEST_SETUP_PORT", "https://link.kuvo.run/setup-code",
+    "https://api.kuvo.run", "/analytics/v1/batch", "KUVO_LIVE_SERVICES", blank];
+  const overlap = Math.max(...markers.map(s => s.length)) - 1;
+  const data = Buffer.allocUnsafe(1024 * 1024 + overlap);
+  const fd = fs.openSync(file, "r");
+  let tail = 0;
+  try {
+    for (;;) {
+      const read = fs.readSync(fd, data, tail, data.length - tail);
+      if (!read) break;
+      const chunk = data.subarray(0, tail + read);
+      for (const marker of markers) if (!found.has(marker) && chunk.includes(marker)) found.add(marker);
+      if (found.has("KUVO_TEST_INVITATIONS") && found.has("KUVO_TEST_SETUP_PORT")) break;
+      tail = Math.min(overlap, chunk.length);
+      chunk.copy(data, 0, chunk.length - tail);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  const debug = found.has("KUVO_TEST_INVITATIONS") && found.has("KUVO_TEST_SETUP_PORT");
+  const guarded = found.has("KUVO_LIVE_SERVICES") && found.has(blank);
+  const codes = debug ? "debug" : guarded ? "guarded" : found.has("https://link.kuvo.run/setup-code") ? "public" : "before codes";
+  const live = !debug && !guarded && (found.has("https://api.kuvo.run") || found.has("/analytics/v1/batch"));
+  const support = { key, codes, live };
+  programs.set(file, support);
+  return support;
+}
+
 /** The box a test runs: with no `value`, the one under test (`KUVO_BOX_BIN`, always the native
  * kuvo-box); given one, that program, which may be an older release's kuvo-link.js (`typescript`),
  * a computer still on a version before the Rust box. */
@@ -391,6 +440,16 @@ export function boxBinary(value) {
   const file = fs.realpathSync(value);
   const typescript = /\.m?js$/.test(file);
   assert.ok(!(tested && typescript), "KUVO_BOX_BIN is the native kuvo-box: a stored release's kuvo-link.js runs only as an older computer a test names.");
+  // Some update fixtures copy the previous executable into a release tree
+  // without running it directly. It must be safe before a keeper can adopt it.
+  const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+  if (tested && process.platform !== "darwin" && previous) boxBinary(previous);
+  if (!typescript && serviceSupport(file).live) {
+    // Historical pre-paired peers can still run inside the Mac sandbox below.
+    // A current binary must be safe on its own, including direct CLI calls.
+    assert.ok(!tested && process.platform === "darwin" && file !== fs.realpathSync(process.env.KUVO_BOX_BIN),
+      "This program uses Kuvo’s live services. Supply a debug build of the same version.");
+  }
   return { file, typescript };
 }
 
@@ -446,6 +505,8 @@ function assertOwnUserFolder(env) {
 export function boxCommand(binary, home, env, relay, args, extra = {}, stdout = "ignore") {
   assertOwnUserFolder({ ...env, ...extra });
   const ts = binary.typescript;
+  // Installed copies can come straight from a release tree without boxBinary().
+  if (!ts && process.platform !== "darwin") boxBinary(binary.file);
   if (process.platform === "win32" && !ts && args[0] !== "here"
       && !(args[0] === "install" && args.includes("--status"))) {
     prepareWindowsFixtureHome(extra.KUVO_HOME ?? home, env);

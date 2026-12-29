@@ -15,6 +15,7 @@ import { productFor } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError, parseErrorCode, type ErrorCode } from "./errors.ts";
+import { heardTotals, salesByDay, type DaySales, type HeardTotal } from "./heard.ts";
 import { listPauses, listProviderPauses, type PauseView, type ProviderPauseView } from "./pauses.ts";
 import { LICENCE, PLAN_IDS, PLANS, WITH_LICENCE, type Billing, type PlanId } from "./plans.ts";
 import { ERASE, EXPORT_WINDOW, MAIN_HOLD } from "./rental-term.ts";
@@ -439,6 +440,9 @@ export interface Overview extends SalesState {
   overCapacitySales: number;
   salesByPlan: Record<PlanId, Record<Billing, number>>;
   licences: Record<Billing, number>;
+  /** Purchases of the last 90 days, and how buyers said they heard about Kuvo: totals alone. */
+  salesByDay: DaySales[];
+  heardFrom: HeardTotal[];
   chargebacks: number;
   waitlist: { waiting: number; notified: number };
   releaseLists: ReleaseListCounts;
@@ -521,6 +525,8 @@ export function overview(deps: Deps): Overview {
     overCapacitySales,
     salesByPlan,
     licences,
+    salesByDay: salesByDay(deps),
+    heardFrom: heardTotals(deps),
     chargebacks: deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM disputes")?.n ?? 0,
     waitlist: waitlistCounts(deps),
     releaseLists: releaseListCounts(deps),

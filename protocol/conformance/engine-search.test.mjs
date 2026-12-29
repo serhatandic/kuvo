@@ -5,8 +5,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { boxBinary, request, until } from "./adapter.mjs";
-import { bench } from "./bench.mjs";
+import { request, until } from "./adapter.mjs";
+import { bench, namedBeta } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
 import { readSetup } from "./setup-store.mjs";
 import { savedChanges } from "./queue-store.mjs";
@@ -380,11 +380,12 @@ async function rentalSearch(t, { begin = true, holderBinary, guestBinary } = {})
   return { ...setup, awake, child };
 }
 
+const beta105 = namedBeta("KUVO_CONFORMANCE_BETA105_BOX_BIN", { debug: true });
 for (const older of ["holder", "sandbox"]) {
   test(`Search with beta 105 as the ${older} uses live answers only`, {
-    timeout: 90000, skip: !process.env.KUVO_LEAD_BIN && "Supply beta 105 as KUVO_LEAD_BIN",
+    timeout: 90000, skip: beta105.skip,
   }, async t => {
-    const previous = boxBinary(process.env.KUVO_LEAD_BIN);
+    const previous = await beta105.load();
     const { desk, guest, file, search, stop, leases } = await rentalSearch(t,
       older === "holder" ? { holderBinary: previous } : { guestBinary: previous });
     await stop();

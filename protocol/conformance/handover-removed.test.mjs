@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { until } from "./adapter.mjs";
+import { savedState } from "./queue-store.mjs";
 import { askedOf, fromMac, pause, removalMail, usedInTurn } from "./used-in-turn.mjs";
 
 test("the main that comes after one hears what a removed computer said to that one, and doesn't wait for it again", {
@@ -103,14 +104,41 @@ test("a removed computer never leads, though its main slept before it left word 
   assert.deepEqual(said, [[studio.key, [lab.key]], [spare.key, [lab.key]]]);
 });
 
+// Studio can renew before it has opened the Work Queue. Until it knows all
+// files are here, removal first answers "handing-over". Cut the relay only
+// when the first request can reach the step that saves the removal online.
+async function interruptRemoval(studio, leases) {
+  const { id, epoch } = studio.link().setup;
+  const queue = path.join(studio.box.home, "run", "work-queue");
+  await until(() => {
+    const main = savedState(queue, "main");
+    return main?.ready && main.setup === id && main.term === epoch &&
+      askedOf(leases, studio).some(call => call.action === "renew");
+  }, "Studio never led with its Work Queue ready", 60_000, 250);
+  leases.unheard.add("renew");
+}
+
+// After Lab stops leading, a computer that isn't always on must wait out
+// both Lab's minute and the relay's extra minute before it can claim. Let
+// those pass together, only once the removal has reached Lab.
+function afterLabStepsDown(leases, lab, remaining, check) {
+  let advanced = false;
+  return () => {
+    if (!advanced && !lab.follows(lab, 2)) {
+      leases.advance(125_000, remaining.map(each => each.box));
+      advanced = true;
+    }
+    return check();
+  };
+}
+
 test("a removal isn't done before the relay has it, and still wins where the removed one led meanwhile", { timeout: 420_000 }, async t => {
   const { studio, lab, leases, holder, id } = await usedInTurn(t, { names: ["Studio", "Lab"] });
   await studio.start();
   const operation = "r".repeat(21) + "A", route = `kuvo/computers/${lab.key}/unlink`;
   const asks = async () => (await studio.ask("POST", route, { operation }, fromMac, 40_000));
-  await until(() => askedOf(leases, studio).some(call => call.action === "renew"), "Studio never led", 60_000, 250);
   // The relay can't be reached as Lab is removed: that's said, and asking again says so too.
-  leases.unheard.add("renew");
+  await interruptRemoval(studio, leases);
   for (let n = 0; n < 2; n++) {
     const { status, json, text } = await asks();
     assert.deepEqual([status, json.removal?.state], [202, "saving"], text);
@@ -122,7 +150,8 @@ test("a removal isn't done before the relay has it, and still wins where the rem
   await lab.leads(2);
   assert.equal(holder(), lab.key);
   await studio.start();
-  await until(() => lab.link().setup.role === "primary" && lab.link().setup.id !== id && holder() === studio.key,
+  await until(afterLabStepsDown(leases, lab, [studio], () =>
+    lab.link().setup.role === "primary" && lab.link().setup.id !== id && holder() === studio.key),
     () => `Lab never let go: ${JSON.stringify([studio, lab].map(each => ({ setup: each.link().setup, untold: each.link().removalsUntold })))}`, 120_000, 250);
   await studio.writes("Saved from Studio");
   await studio.has("Saved from Studio");
@@ -134,8 +163,7 @@ test("a removal isn't done before the relay has it, and still wins where the rem
 test("one that followed a removed computer goes on from there, and neither loses what was saved since", { timeout: 420_000 }, async t => {
   const { studio, lab, spare, leases, holder, id } = await usedInTurn(t, { names: ["Studio", "Lab", "Spare"] });
   await studio.start();
-  await until(() => askedOf(leases, studio).some(call => call.action === "renew"), "Studio never led", 60_000, 250);
-  leases.unheard.add("renew");
+  await interruptRemoval(studio, leases);
   // It's to be erased, which can't be done where it is.
   const { status, json, text } = await studio.ask("POST", `kuvo/computers/${lab.key}/unlink-and-wipe`, { operation: "e".repeat(21) + "A" }, fromMac, 40_000);
   assert.deepEqual([status, json.removal?.state], [202, "saving"], text);
@@ -147,7 +175,8 @@ test("one that followed a removed computer goes on from there, and neither loses
   await lab.writes("Saved while Lab led");
   await spare.has("Saved while Lab led");
   await studio.start();
-  await until(() => studio.follows(spare, 3) && spare.follows(spare, 3) && holder() === spare.key,
+  await until(afterLabStepsDown(leases, lab, [studio, spare], () =>
+    studio.follows(spare, 3) && spare.follows(spare, 3) && holder() === spare.key),
     () => `Spare never led: ${JSON.stringify([studio, lab, spare].map(each => ({ setup: each.link().setup, untold: each.link().removalsUntold })))}`, 240_000, 250);
   for (const each of [studio, spare]) await each.has("Saved while Lab led");
   await until(() => spare.knowsOf(lab), "Spare never heard that Lab was removed", 120_000, 250);

@@ -22,6 +22,11 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - You can move a bot or session and remove a project while its sandbox is on standby. You can cancel a question or mark conversations read without waking it. Insights includes the last usage the sandbox sent before sleeping.
 - After an update, Kuvo keeps track of prompts and Claude Code task results sent to an older running agent, and keeps a subagent’s reply when its conversation takes longer to reopen.
 
+- Development builds stay disconnected from Kuvo’s public services unless you name the services to use.
+- Opening the list of computers a bot can move to no longer says this computer is offline when the bot finishes saving a file.
+- When the main computer updates first, the others hear about changes to app access as soon as it starts up again.
+- When you open a project through a folder link, Kuvo finds Claude Code’s conversation titles, transcripts and project memory in the same place as Claude Code.
+- When a coding agent doesn’t say its version because the computer is busy, Kuvo asks again after a minute instead of four hours, so its update shows up sooner.
 - A message you send just after a turn fails can start the next turn without waiting for you to resume the queue.
 - Kuvo passes a prompt and its turn number to the agent process together, so a crash between them can’t leave a turn marked as working.
 - Kuvo checks whether the agent read a message sent as a turn ended. An unconfirmed answer to a question offers only the option to send it again.
@@ -38,6 +43,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Searching Settings says when a computer is offline, on standby or needs an update, instead of that it didn’t answer.
 - Sign in to an agent right in the model picker. Agents not signed in on that computer stand dimmed below a line, and picking one shows Sign In above its models. The picker stays open, and the agent moves up once you’re signed in. A plan bought from a provider asks for its key at once there, at the message box and in Settings.
 - After you pay for a sandbox, “Payment received” stays until the sandbox is in your list, then its page opens. Sandboxes getting ready have the names they’ll keep, and each is listed once while it joins. When you switch to a plan without the work licence, Kuvo says when the licence ends.
+- After your first purchase, Kuvo asks once how you heard about it, in a small card in the window’s corner. Answering is optional, only totals are counted, and closing it or leaving it alone sends nothing.
+- After you buy the work licence, Kuvo Account opens and shows it.
 - When a sandbox’s plan has ended, its page shows only the plan, with Export Data and Resubscribe. Until your files are ready to export, it says they’re being saved.
 - On a new computer’s page, the agents you use on your other computers show by themselves as soon as it hears of them.
 - When a coding agent corrects its usage log, an old copy from another computer can no longer bring a removed call back on the original computer.
@@ -45,6 +52,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Bots with nothing to do use less of the processor and battery: they stand still while Kuvo is behind another window or they’re scrolled out of sight. They blink and look around as before when you can see them.
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
 - Export an ended sandbox to any of your own computers while the computer holding your Kuvo Account is online.
+- After you switch to another Kuvo Account, the plans of the one before never show under the new email. If the new account’s plans can’t be read, Kuvo says so, with Try Again.
 - An ended sandbox keeps its name and plan card while Kuvo saves its files.
 - Subscription emails say how to get your files back after a sandbox plan ends.
 - If you turn off a skill and then delete it, you can undo both changes in reverse order.

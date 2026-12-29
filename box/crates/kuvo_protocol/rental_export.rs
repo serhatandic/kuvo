@@ -129,6 +129,19 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         add(fields, &[("reservation", serde_json::json!({"object":{
             "state":{"oneOf":[{"literal":"held"},{"literal":"ended"},{"literal":"none"}]},"secondsLeft?":"number","room":"bool"}}))])?;
     }
+    // How they heard about Kuvo, which a first purchase may be asked: whether this one is, and the
+    // answer. The box takes it at once and sends it on by itself.
+    {
+        let (paid, gone) = ("GET kuvo/account/holds/:id", "DELETE kuvo/account/holds/:id");
+        let mismatch = || format!("{paid}: the checkout's shape has changed");
+        let route = answers.routes.iter_mut().find(|route| route.route == paid).ok_or_else(mismatch)?;
+        let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200) else { return Err(mismatch().into()) };
+        add(fields, &[("askHeard", serde_json::json!("bool"))])?;
+        let mut heard = answers.routes.iter().find(|route| route.route == gone).cloned().ok_or("no route lets a checkout go")?;
+        heard.route = "POST kuvo/account/holds/:id/heard".into();
+        heard.body = Some(serde_json::from_value(serde_json::json!({"object":{"answer":"string","words?":"string"}}))?);
+        answers.routes.push(heard);
+    }
     // A plan off sale only because sales are paused (not full), and the most of it one rent takes
     // now (said by the account service where a grant puts it on sale; the box adds the account's
     // room).

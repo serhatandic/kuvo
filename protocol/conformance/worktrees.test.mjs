@@ -776,7 +776,7 @@ test("new checkouts use the chosen folder and current commit, and a refused bran
   const ask = here.connect(await here.start().ready());
   const before = git(env, project, "worktree", "list", "--porcelain");
   const refused = await ask("POST", "kuvo/worktrees", { project });
-  assert.equal(refused.status, 502, refused.text);
+  assert.equal(refused.status, 400, refused.text);
   assert.equal(git(env, project, "worktree", "list", "--porcelain"), before);
   assert.deepEqual(fs.readdirSync(parent), ["existing"]);
   assert.deepEqual((await ask("GET", "kuvo/worktrees?records=1")).json.worktrees, []);
@@ -787,7 +787,7 @@ test("new checkouts use the chosen folder and current commit, and a refused bran
   const hook = path.join(project, ".git", "hooks", "post-checkout");
   write(hook, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const failedCheckout = await ask("POST", "kuvo/worktrees", { project });
-  assert.equal(failedCheckout.status, 502, failedCheckout.text);
+  assert.equal(failedCheckout.status, 400, failedCheckout.text);
   assert.equal(git(env, project, "worktree", "list", "--porcelain"), before);
   assert.deepEqual(fs.readdirSync(parent), ["existing"]);
   assert.deepEqual((await ask("GET", "kuvo/worktrees?records=1")).json.worktrees, []);

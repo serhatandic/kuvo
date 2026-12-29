@@ -980,7 +980,9 @@ older files stay retired.
 ### Work Queue history
 
 Optional fields `wordsByUser`, `assigneeByUser`, `statusByUser` and `deletedByUser`
-remember the logical time in milliseconds of the latest relevant retired event.
+remember the logical time in milliseconds of a decision that left the last 50
+events. An edit or merge updates each field only when that decision outranks
+both the saved one and the one still visible for that field.
 A positive time means the person, a negative one an agent. The greater absolute
 time wins against another retired or visible event, with ties going to the
 person. The ordinary field stamp still travels with the edit for older peers.

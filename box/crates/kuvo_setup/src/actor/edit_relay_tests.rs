@@ -355,3 +355,67 @@ async fn a_late_receipt_cannot_clear_a_saved_edit_after_the_main_changes() {
         .unwrap();
     assert!(edits::waiting(&pair.member.files).unwrap().is_empty());
 }
+
+// The resident starts the setup before attaching its peer directory. A
+// main can renew then and change which apps it accepts. No second lease,
+// inventory report or timer should be needed to publish that change.
+#[tokio::test]
+async fn a_publication_held_at_startup_resumes_once_when_the_directory_arrives() {
+    use kuvo_wire::documents::{self, Kind};
+    let root = tempfile::tempdir().unwrap();
+    let (main, member) = pair(root.path()).await;
+    let (relay, mut wire, _) = TestRelay::welcome(|config| {
+        *config = relay_config(
+            &main.link,
+            main.identity.as_ref().unwrap(),
+            &config.url,
+            main.kind,
+        )
+        .unwrap();
+    })
+    .await;
+    let peers = ResidentPeers::start(
+        &root.path().join("main"),
+        main.peer_roster().unwrap(),
+        Some(relay),
+        None,
+        Arc::new(|| 1_000_000),
+    )
+    .await
+    .unwrap();
+    let mut reader = peers.reader();
+    while !reader.view().relay_connected {
+        reader.changed().await.unwrap();
+    }
+    let (mut main, _) = main.owner(peers.relay_handle()).unwrap();
+    main.directory_expected = true;
+    main.lease.hold(&main.link);
+    let member = member.identity.as_ref().unwrap();
+    let sender = decode_exact(&main.own().unwrap().public).unwrap();
+    let shared = |packet: &Vec<u8>| {
+        let (frames::Kind::Mail, _, body) = frames::read_frame(packet.get(17..)?)? else {
+            return None;
+        };
+        let mail = Envelope::open(body, &member.key, &sender).ok()?;
+        let doc = mail.0.get("docs")?["give"].get(0)?.clone();
+        let doc = documents::verify(serde_json::from_value(doc).unwrap()).unwrap();
+        (doc.kind == Kind::SetupShared).then_some(packet.len())
+    };
+    main.publish(false).await.unwrap();
+    wire.heard().await;
+    assert_eq!(wire.1.iter().filter_map(shared).count(), 0);
+
+    let _handle = main.handle.clone().with_peers(reader);
+    let initial = tokio::time::timeout(Duration::from_secs(10), main.rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    main.request(initial).await;
+    wire.heard().await;
+    let bytes = wire.1.iter().filter_map(shared).collect::<Vec<_>>();
+    assert_eq!(bytes.len(), 1, "the member still lacks the signed setup");
+    assert!(bytes[0] < 8192);
+    main.peers_changed().await.unwrap();
+    wire.heard().await;
+    assert_eq!(wire.1.iter().filter_map(shared).count(), 1);
+}

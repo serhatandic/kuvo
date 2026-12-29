@@ -225,7 +225,9 @@ pub async fn run(
     }).map(|config| config.key);
     let relay = match relay_config {
         Some(config) => Some(Relay::start_resident(config, Some(messages.clone()))),
-        None => bootstrap.relay.map(|config| Relay::start_unmanaged(config, messages.clone())),
+        None => bootstrap.relay
+            .filter(|config| kuvo_setup::relay_allowed(&config.url))
+            .map(|config| Relay::start_unmanaged(config, messages.clone())),
     };
     let relay_numbers = relay.as_ref().map(Relay::handle);
     if !trying {

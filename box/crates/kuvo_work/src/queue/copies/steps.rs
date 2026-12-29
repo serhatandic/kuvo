@@ -547,30 +547,35 @@ mod tests {
     }
     #[test]
     fn keeping_a_persons_decision_costs_one_field_when_history_moves_on() {
+        use crate::queue::items::session_links::retire;
+
         let mut was = vec![item("a", 3000)];
         was.extend((0..3000).map(|n| {
             let mut other = item("b", 1);
             other["id"] = format!("wqi_{n:020}").into();
             other
         }));
-        let mut now = was.clone();
-        now[0]["updated"]["at"] = 5.into();
-        now[0]["priority"] = "high".into();
-        let size = |now: &[Value]| {
-            let diff = change(&was, now, &BTreeMap::new());
+        let size = |leaving: Option<&Value>, kept: &[Value]| {
+            let mut now = was.clone();
+            now[0]["updated"]["at"] = 5.into();
+            now[0]["priority"] = "high".into();
+            if let Some(event) = leaving {
+                retire(&mut now[0], event, kept);
+            }
+            super::super::reconcile::record(&was[0], &mut now[0], "12345678901", 1_800_000_000_000);
+            let diff = change(&was, &now, &BTreeMap::new());
             [true, false].map(|compact| for_peer(vec![json!(diff)], compact)[0].to_string().len())
         };
-        super::super::reconcile::record(&was[0], &mut now[0], "12345678901", 1_800_000_000_000);
-        let before = size(&now);
-        now[0]["assigneeByUser"] = 1_800_000_000_000i64.into();
-        super::super::reconcile::record(&was[0], &mut now[0], "12345678901", 1_800_000_000_000);
-        let after = size(&now);
+        let before = size(None, &[]);
+        let mut handoff = json!({"at":1_800_000_000_000i64,"by":{"user":true},"kind":"handed"});
+        let later = json!({"at":1_800_000_000_001i64,"by":{"session":"ses_a"},"kind":"handed"});
+        assert_eq!(size(Some(&handoff), &[later]), before, "a superseded handoff adds no bytes");
+        let after = size(Some(&handoff), &[]);
         eprintln!("Remembering the author: {before:?} -> {after:?} bytes");
         assert_eq!(after[0] - before[0], 31);
         assert_eq!(after[1] - before[1], 106);
-        now[0]["assigneeByUser"] = (-1_800_000_000_000i64).into();
-        super::super::reconcile::record(&was[0], &mut now[0], "12345678901", 1_800_000_000_000);
-        let agent = size(&now);
+        handoff["by"] = json!({"session":"ses_a"});
+        let agent = size(Some(&handoff), &[]);
         assert_eq!(agent[0] - before[0], 32);
         assert_eq!(agent[1] - before[1], 107);
     }

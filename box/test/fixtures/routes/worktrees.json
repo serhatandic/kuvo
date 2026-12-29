@@ -65,7 +65,7 @@
         { "send": "POST kuvo/worktrees", "body": { "project": "relative/folder" }, "expect": { "status": 400, "json": { "message": "<string>" } } },
         { "send": "POST kuvo/worktrees", "body": {}, "expect": { "status": 400, "json": { "message": "<string>" } } },
         { "send": "POST kuvo/worktrees", "body": { "project": "{{work}}/nowhere" }, "expect": { "status": 400, "json": { "message": "<string>" } } },
-        { "send": "POST kuvo/worktrees", "body": { "project": "{{work}}/plain" }, "expect": { "status": 409, "json": { "message": "<string>" } } },
+        { "send": "POST kuvo/worktrees", "body": { "project": "{{work}}/plain" }, "expect": { "status": 400, "json": { "message": "<string>" } } },
         { "send": "GET kuvo/worktrees", "expect": { "status": 200, "json": { "worktrees": [] } } },
         { "send": "DELETE kuvo/worktrees", "expect": { "status": 405 } }
       ]

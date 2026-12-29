@@ -80,6 +80,8 @@ mod every_account;
 mod first_minutes;
 #[path = "shots/sign_in_waits.rs"]
 mod sign_in_waits;
+#[path = "shots/heard.rs"]
+mod heard;
 #[path = "shots/sandbox_ends.rs"]
 mod sandbox_ends;
 #[path = "shots/everywhere.rs"]
@@ -10264,6 +10266,7 @@ fn main() -> anyhow::Result<()> {
     first_minutes::shots(&mut cx, &only, &out)?;
     sign_in_waits::shots(&mut cx, &only, &out)?;
     sandbox_ends::shots(&mut cx, &only, &out)?;
+    heard::shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
     computer_page_shots(&mut cx, &only, &out)?;
     everywhere::shots(&mut cx, &only, &out)?;
