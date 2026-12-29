@@ -1640,11 +1640,19 @@ async fn advance_batch(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(save_failed(error)),
     };
-    finish_advance(engine, session, id, sending, (now || begins) && how != Advance::AfterTurn).await?;
+    let release = (now || begins) && how != Advance::AfterTurn;
+    finish_advance(engine, session, id, sending, current.stopped_by, release).await?;
     Ok(true)
 }
 
-async fn finish_advance(engine: &Engine, session: &str, id: &str, sending: u64, release: bool) -> Result<(), Refusal> {
+async fn finish_advance(
+    engine: &Engine,
+    session: &str,
+    id: &str,
+    sending: u64,
+    before: Option<LastStop>,
+    release: bool,
+) -> Result<(), Refusal> {
     let id = id.to_owned();
     engine
         .queues
@@ -1652,9 +1660,9 @@ async fn finish_advance(engine: &Engine, session: &str, id: &str, sending: u64, 
             queue.held.retain(|held| *held != id);
             queue.order.retain(|ordered| *ordered != id);
             queue.came_held.retain(|held| *held != id);
-            // (Steered into a turn that goes on, the rest stays held. One a Stop is still ending
-            // counts as running too, but what's steered then begins the next: the rest follows.)
-            if release && !queue.stopped_send(&id) {
+            // This send can restart the very message Stop named. Only a
+            // change of Stop during the send supersedes that choice.
+            if release && queue.stopped_by == before {
                 queue.release_from(sending);
             }
         })
@@ -2529,13 +2537,14 @@ where
             // it never gives permission to interrupt a newer turn.
             let sending = disk::now();
             let offer_send = handoff::begin(&engine, &session, &id);
+            let current = engine.queues.get(&session).await.map_err(save_failed)?;
             if !engine.holds(&session)
-                && !engine.queues.get(&session).await.map_err(save_failed)?.hold.account()
+                && !current.hold.account()
                 && !saved_removal(&engine, &session, &id).await.map_err(save_failed)?.is_some_and(|r| !r.complete)
                 && !offer_send.held()
                 && lease.target().0.stop_and_send(&session, &id, offer).await.map_err(save_failed)?
             {
-                finish_advance(&engine, &session, &id, sending, true).await?;
+                finish_advance(&engine, &session, &id, sending, current.stopped_by, true).await?;
             }
         } else if !advance(&engine, lease.target(), &session, &id, how).await? {
             return Err(not_waiting());

@@ -429,6 +429,11 @@ impl AgentSessionSource for Ran {
         })
     }
 
+    fn stop_and_send<'a>(&'a self, id: &'a str, item: &'a str, offer: &'a str) -> AgentCall<'a, bool> {
+        assert_eq!(offer, "accepted");
+        self.advance_line(id, item, true, true)
+    }
+
     fn line_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         self.line_changed.as_ref().map(|watch| watch.subscribe())
     }
@@ -1033,12 +1038,56 @@ async fn starting_again_after_a_stop_leaves_nothing_of_it_whichever_way_its_done
             wrong.push(format!("{way}: only {went:?} went"));
         }
 
-        let at = crate::disk::now() + 5;
-        *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed", "time": { "created": at } })];
-        let error = json!({ "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider", "resetsAt": at + 3_600_000 } });
-        react(&engine, SESSION, QueueEvent::Failed(super::limit::classify(&error, at)), at).await.unwrap();
-        if !engine.queues.get(SESSION).await.unwrap().has_limit_stop() {
+        if !waits_at_next_limit(&engine, &agents).await {
             wrong.push(format!("{way}: its next limit isn't waited at"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+async fn waits_at_next_limit(engine: &Engine, agents: &Ran) -> bool {
+    let at = crate::disk::now() + 5;
+    *agents.rows.lock().unwrap() = vec![json!({ "type": "idle", "outcome": "failed", "time": { "created": at } })];
+    let error = json!({ "type": "limit", "message": "Usage limit reached.", "limit": { "scope": "provider", "resetsAt": at + 3_600_000 } });
+    super::react(engine, SESSION, super::QueueEvent::Failed(super::limit::classify(&error, at)), at).await.unwrap();
+    engine.queues.get(SESSION).await.unwrap().has_limit_stop()
+}
+
+#[tokio::test]
+async fn send_now_on_the_very_message_the_stop_named() {
+    use super::{QueueEvent, react};
+    let mut wrong = Vec::new();
+    // The client names a message still arriving during another turn, or
+    // the agent names it as the turn it was just starting.
+    for (turn, stop) in [("msg_work", json!({"items":["msg_first"]})), ("msg_first", json!({}))] {
+        for way in ["now", "steer", "now?stop=accepted"] {
+            let home = tempfile::tempdir().unwrap();
+            let agents = Arc::new(Ran { busy: true, ..Default::default() });
+            *agents.turns.lock().unwrap() = vec![turn];
+            *agents.waiting.lock().unwrap() = vec![
+                json!({"id":"msg_first","delivery":"steer"}),
+                json!({"id":"msg_next","delivery":"queue"}),
+            ];
+            let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+            let dispatcher = routes(&engine);
+            let session = format!("kuvo/sessions/{SESSION}");
+            let (status, answer) = call(&dispatcher, Method::POST, &format!("{session}/stop"), stop.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert!(engine.queues.get(SESSION).await.unwrap().stopped_send("msg_first"));
+            assert_eq!(agents.waiting.lock().unwrap()[0]["delivery"], "queue");
+
+            let (status, answer) = call(&dispatcher, Method::POST, &format!("{session}/queue/msg_first/{way}"), json!({})).await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(agents.waiting.lock().unwrap().remove(0)["delivery"], "steer");
+            agents.ended.store(true, std::sync::atomic::Ordering::SeqCst);
+            react(&engine, SESSION, QueueEvent::Drain, crate::disk::now()).await.unwrap();
+            if engine.queues.get(SESSION).await.unwrap().is_paused() || agents.waiting.lock().unwrap()[0]["delivery"] != "steer" {
+                wrong.push(format!("{turn} {way}: the next message stayed paused"));
+            }
+            agents.waiting.lock().unwrap().clear();
+            if !waits_at_next_limit(&engine, &agents).await {
+                wrong.push(format!("{turn} {way}: the next usage limit was ignored"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
