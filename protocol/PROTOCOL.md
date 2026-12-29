@@ -432,6 +432,12 @@ agents' versions, and tries a failed update again.
     `workQueue.ownerReply`, echoing the nonce and naming the sender. It includes the
     message ID and acceptance time or the refusal. A relay acknowledgment alone can
     never confirm delivery. An owner without this capability takes a same-ID request.
+    On release the owner may include `ack.receipt`, an unpadded base64url sealed Mail
+    frame up to 4,096 bytes, addressed to the original sender. Its `custodyReceipt`
+    contains `setup`, `sender`, `recipient`, `operation`, `digest` and the compact
+    owner `reply`. A signed `receipt` lookup by recipient and ID returns `missing`,
+    `held` with the original expiry, or `taken` with an optional sealed receipt.
+    Only a matching owner decision settles the send.
   - **Its files** (`delivery.files`). A draft's `files` may name files on that box's own computer
     (`file://`) or carry them (`data:`): at most 50 MB each and 100 MB together. The box keeps its
     own copy of each at once, and the owner gets the message with `kept: {id, size}` for each (`id`:
@@ -926,7 +932,11 @@ sent to the box that lists `to`.
   `delivered {id, ok, why?, retry?, answer?, lives?}`: `retry` is "not now" (OpenCode starting, an agent
   down, a move under way), `lives` where the conversation lives now.
 - **Sender.** It takes `delivered` only from the box it sent to, and retries ordinary letters for up to
-  24 hours from publication. Messages from the same sender to the same recipient stay in publication order. A letter that finally fails is told to its sender once, never sent again.
+  24 hours from publication. Messages from the same sender to the same recipient stay in publication order. A letter that never went out gives its sender one failure notice.
+  A letter already handed off remains unconfirmed until its recipient answers.
+  For up to 48 hours from publication the sender can ask that computer once
+  per connection with `{letterReceipt: id, at}`. A known receipt gives the
+  usual `delivered` reply. Older computers ignore the question.
 - `wait`: the receiver watches for ten minutes and sends the answer back as a letter with `answers`.
 - **Notes** (`note`) are the box's own word for a conversation that now lives elsewhere. A note is
   resent each minute for 30 days, and its id is remembered as long, so it's never delivered twice.

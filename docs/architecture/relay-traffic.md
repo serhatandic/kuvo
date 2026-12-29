@@ -39,6 +39,14 @@ held costs 318 bytes and carries no message. The test
 `a_hold_without_a_start_costs_only_the_flag` measures the serialized HTTP bodies.
 The queue number and retry schedule stay on the sending computer.
 
+The sender checks for a sealed decision before retrying a held start.
+For a 20,000-byte draft, the signed acknowledgment with an acceptance
+takes 966 bytes. A signed lookup takes 376 bytes and the answer 610 bytes.
+`only_the_owner_decision_for_this_request_can_finish_it` measures these
+HTTP bodies. For an agent letter among 12,001 receipts,
+`one_late_receipt_asks_only_for_its_id` measures 136 bytes for the
+question and 149 for the answer, including the sealed mail frames.
+
 The custody cases in `relay/test/rust-rental.test.mjs` use two debug residents, the
 local relay and ten 12 KiB drafts. Set `KUVO_TEST_CUSTODY_TEN_MINUTES=1` for
 the long run. Each request and response body counts once, plus addressed

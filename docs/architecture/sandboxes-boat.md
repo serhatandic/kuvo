@@ -61,8 +61,10 @@ account service coordinate different computers' demand for the same rental.
 A saved send remains a reason to start its computer until delivery is settled.
 The head of each letter or draft queue checks the same start reservation
 for its recipient. A later send behind it contributes its publication number.
-A direct delivery requires a connected socket. A small draft can travel
-through HTTP custody alone. A refusal to start leaves the draft held.
+Both direct delivery and a small draft sent through HTTP custody require
+a connected relay socket before asking for a start. A refusal leaves the draft held.
+On reconnect and before another start the head checks for the owner’s sealed decision.
+A duplicate hold requests no start.
 The sender asks again when due, without uploading a live hold again.
 After a refusal or expiry, attempts are spaced by 1, 2, 5, 10, 20 and 40 minutes,
 then an hour while work waits. A new send anywhere in the queue, an explicit
@@ -92,7 +94,7 @@ preserves the next attempt time. An empty queue has no retry timer.
 | Start or resume an agent session | Action | Wakes the chosen owner. Searching for an unknown owner never wakes every computer |
 | Agent session, model, project, bot, settings, computer and move status reads | Look | Never. Use known listings and say what is missing |
 | Agent stop, stop all, switch model, compact, answer by ask ID | Action | Waits where the call can be kept. An answer without an ID requires a live call. Only a known destination can wake |
-| Bot name, appearance, personality, job line, model, effort and deletion via nearest | Action | Waits in held edits. A guest checks pending bot IDs before running their jobs. A slow answer stays valid while unrelated conversations run |
+| Bot name, appearance, personality, job line, model, effort and deletion via nearest | Action | Waits in held edits. A guest checks pending bot IDs before running their jobs. The guest waits at most ten seconds for a check. A named bot and its conversation wait for their edit and do not keep the rental awake |
 | Create a bot, edit memory or job text with a base, agent changes with approval or Undo | Action | Wakes. These need live owner validation or revision checks |
 | Requested creation or job replacement and its Undo | Action | Wakes the owner for the change. Looking up the outcome of an earlier request never starts it |
 | Work Queue changes on main, shared settings, bot pins | Action | Waits through the existing queue or setup replication |
