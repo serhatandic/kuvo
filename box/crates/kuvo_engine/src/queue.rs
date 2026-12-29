@@ -1869,19 +1869,22 @@ pub(crate) async fn pack_move(
         }
         // Check ownership *before* adding any instruction to the snapshot.
         // The reservation owns the idle line too. Keep the turn check
-        // for older journals. Ordinary steers still belong to the agent.
+        // for older journals, where steers still belong to the agent.
         let reserved = next.and_then(|next| next.waiting).and_then(|lines| lines.get(session));
         let owns_line = reserved.is_some() || state.in_turn() || next.is_some_and(|next| {
             next.turns.is_some_and(|turns| turns[session].is_string())
         });
         if reserved.is_some() {
-            // The provider uses a steer to wake an idle agent. Once the
-            // move owns it, that result must queue behind the cut and
-            // the approved ranks, even when it arrived during the copy.
+            // A steer that never reached the turn belongs behind its
+            // continuation. Change delivery in the departing copy only.
+            // The handoff checks below still reject anything already taken.
             for entry in &mut entries {
-                if entry.is_routine() && entry.metadata().is_some_and(|m| m["kuvo"]["nativeCompletion"] == true) {
-                    entry.delivery = Delivery::Queue;
-                }
+                if entry.is_queued() { continue; }
+                let personal = entry.kind.as_deref() == Some("user")
+                    && message_origin::from_person(entry.text().unwrap_or_default(), entry.metadata());
+                let completion = entry.is_routine()
+                    && entry.metadata().is_some_and(|m| m["kuvo"]["nativeCompletion"] == true);
+                if personal || completion { entry.delivery = Delivery::Queue; }
             }
         }
         if !state.is_paused() && entries.iter().any(|entry| {

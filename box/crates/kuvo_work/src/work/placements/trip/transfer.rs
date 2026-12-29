@@ -584,14 +584,24 @@ fn check_received(home: &Path, id: &str, sent: Option<&str>) -> io::Result<()> {
         return home::verify_return(home, id);
     }
     let expected = read(&at.join("base.json"))?;
-    verify_work(&at, &expected, &expected, &revisions_at(&at, pass)?, &mut Revisions::new())
+    verify_work(&at, pass, &expected, &expected, &revisions_at(&at, pass)?, &mut Revisions::new())
 }
 
-fn verify_work(at: &Path, expected: &Snapshot, previous: &Snapshot, old: &Revisions, revisions: &mut Revisions) -> io::Result<()> {
+fn verify_work(
+    at: &Path, pass: u32, expected: &Snapshot, previous: &Snapshot,
+    old: &Revisions, revisions: &mut Revisions,
+) -> io::Result<()> {
     let work = at.join("work");
     let cache = at.join("base");
     let intact = if let Some(trees) = &expected.git {
-        git::received(&work, &cache, trees, previous.git.as_ref(), old, revisions)?
+        // A retry can replace the final pass. Check removals from every
+        // earlier copy, even at activation when the stamps are current.
+        let mut earlier = BTreeSet::new();
+        for n in 0..pass {
+            let prior: Snapshot = read(&at.join(format!("first-{n}.json")))?;
+            earlier.insert(prior.git.ok_or_else(damaged)?.work);
+        }
+        git::received(&work, &cache, trees, &earlier, previous.git.as_ref(), old, revisions)?
     } else {
         let actual = capture_pass(&work, &cache, &Disk::default(), Some((previous, old)), revisions)?;
         actual.git.is_none() && actual.files.len() == expected.files.len()
@@ -674,7 +684,7 @@ fn install_copy(at: &Path, offer: &Offer, archive: &Path, reuse: Option<(PathBuf
         write(&at.join("visitor"), &home::Point::Inherited(id.clone()))?;
     }
     let old = revisions_at(at, offer.pass - 1)?;
-    verify_work(at, &next, &prior, &old, revisions)?;
+    verify_work(at, offer.pass, &next, &prior, &old, revisions)?;
     write(&path, &next)?;
     Ok(record.identity)
 }
@@ -1090,6 +1100,45 @@ mod tests {
         assert_eq!(receive_copy(&at, &offer, &archive, None)?, stamp);
         assert_eq!(fs::read(folder.join("local"))?, b"mine");
         assert!(at.join("base.json").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_received_git_deletion_must_stay_deleted_through_activation() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let local = repo(tmp.path());
+        let t = sample_trip(&local);
+        let at = root(tmp.path(), &t.id)?;
+        let work = at.join("work");
+        let cache = tmp.path().join("cache");
+        files::create_private_dirs(&at)?;
+        let mut row = sample_record(&t, &work, false);
+        let mut previous = None;
+        for pass in 0..=1 {
+            if pass == 1 { fs::remove_file(local.join("delete"))?; }
+            let shot = capture(&local, &cache, &Disk::default())?;
+            let archive = tmp.path().join(format!("out{pass}"));
+            let pack = shot.pack_from(&local, &cache, previous.as_ref(), &archive, None)?;
+            let offer = Offer {
+                basis: None, pass, origin: None, seed: None, stays: None, id: t.id.clone(),
+                pack, last: pass == 1, sessions: t.sessions.clone(),
+            };
+            write(&at.with_extension("json"), &row)?;
+            row.identity = receive_copy(&at, &offer, &archive, None)?;
+            write(&at.join(format!("pass-{pass}.json")), &offer.pack)?;
+            previous = Some(shot);
+        }
+        write(&at.with_extension("json"), &row)?;
+        assert!(!work.join("delete").exists());
+        check_received(tmp.path(), &t.id, None)?;
+        // A stale leaf from the first copy must fail both the final
+        // pass and a later activation, even if Git would ignore it.
+        fs::write(work.join("delete"), "bye")?;
+        let prior = read(&at.join("first-0.json"))?;
+        let final_copy = previous.unwrap();
+        let copied = verify_work(&at, 1, &final_copy, &prior, &Revisions::new(), &mut Revisions::new());
+        let activated = check_received(tmp.path(), &t.id, None);
+        assert!(copied.is_err() && activated.is_err(), "copy {copied:?}, activation {activated:?}");
         Ok(())
     }
 

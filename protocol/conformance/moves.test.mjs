@@ -6018,7 +6018,11 @@ test("the previous debug build can reopen a project sent between two newer compu
   assert.deepEqual(readJSON(journal).trip, {id:trip});
 });
 
-test("a project pause ignores first words and cuts only after the tool finishes", {timeout: 60000}, async t => {
+for (const [mode, title] of [
+  ["step", "a project pause ignores first words and cuts only after the tool finishes"],
+  ["early", "a tool finishing between stepUntil and the move wait is remembered"],
+  ["steer", "a project move carries untaken personal steers once in order behind the cut"],
+]) test(title, {timeout: 60000}, async t => {
   const {computer, relay} = await agentBench(t);
   const here = await computer("step-source"), there = await computer("step-target");
   const {member} = seedPeerSetup(here.home, relay.url);
@@ -6026,6 +6030,7 @@ test("a project pause ignores first words and cuts only after the tool finishes"
   const id = "ses_stepTool", directory = path.join(here.env.HOME, "site");
   write(path.join(directory, "page"), "pending");
   here.agents.seed(id, {directory});
+  if (mode === "early") here.env.KUVO_TEST_SHORT_MOVE_STEP = "1";
   const from = here.start(), to = there.start(), log = () => from.log() + to.log();
   const [source, target] = await Promise.all([from.ready(), to.ready()]);
   await readyToMove(source, id, member);
@@ -6036,27 +6041,64 @@ test("a project pause ignores first words and cuts only after the tool finishes"
     { update: { sessionUpdate: "tool_call", toolCallId: "building", title: "Build", kind: "other", status: "in_progress", rawInput: {} } },
     { until: "finish-step" },
     { update: { sessionUpdate: "tool_call_update", toolCallId: "building", status: "completed", rawOutput: "Built." } },
+    ...(mode === "early" ? [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Build finished." } } }] : []),
     "hang",
   ]);
   const prompt = request(source,"POST","kuvo/agents/api/session/"+id+"/prompt",{id:"msg_observe",text},agentHeaders);
   await until(() => here.agents.inputs().some(input => input.includes(text)), log, 15000);
+  let hold;
+  const steers = ["Use the red cover", "Keep the green back"];
+  const startTool = async () => {
+    here.agents.go("first-words");
+    assert.equal((await prompt).status,200);
+    await until(async () => (await here.agents.rows(source,id)).some(row =>
+      row.content?.some(block => block.type === "tool" && block.state?.status === "running")), log, 15000);
+  };
+  if (mode === "steer") {
+    await startTool();
+    for (const [i, words] of steers.entries()) {
+      const sent = await request(source,"POST","kuvo/sessions/"+id+"/send",
+        {id:"msg_cover"+i,words,delivery:"steer"}, agentHeaders);
+      assert.equal(sent.status,200,sent.text);
+    }
+    assert.deepEqual(savedLine(here.home,id).map(m => [m.text,m.delivery]), steers.map(text => [text,"steer"]));
+  }
+  if (mode === "early") {
+    // The source writes the wake holds after saving stepUntil, before
+    // it waits for the running turn. Keep it at exactly that write.
+    setWakes(here.home,id,{hold:null});
+    hold = new DatabaseSync(path.join(here.home,"wakes/wakes.db"),{timeout:5000});
+    t.after(() => hold.close());
+    hold.exec("BEGIN IMMEDIATE");
+  }
   const start = await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,receipt:true});
   assert.equal(start.status,202,start.text);
   const journal = path.join(here.home, "run/moves", start.json.move.id+".json");
   // The move reserves the turn before copying. Only the pause starts its deadline.
   await until(() => readJSON(journal).stepUntil, log, 15000);
   assert.equal(readJSON(journal).turns[id], "msg_observe");
-  here.agents.go("first-words");
-  assert.equal((await prompt).status,200);
-  await until(async () => (await here.agents.rows(source,id)).some(row =>
-    row.content?.some(block => block.type === "tool" && block.state?.status === "running")), log, 15000);
+  if (mode !== "steer") await startTool();
   assert.equal(here.agents.sent("session/cancel").length,0);
   here.agents.go("finish-step");
+  if (hold) {
+    // A later update proves the runtime has processed the completion.
+    await until(async () => JSON.stringify(await here.agents.rows(source,id)).includes("Build finished."),log,4000);
+    assert.equal(here.agents.sent("session/cancel").length,0);
+    hold.exec("ROLLBACK");
+  }
   await moveRetired(here,start.json.move.id,log);
+  const receipt = await request(source,"GET","kuvo/moves/receipt?id="+start.json.move.id);
+  assert.equal(receipt.json.state,"done",receipt.text);
   const cuts = (await there.agents.rows(target,id)).map(row => row.metadata?.kuvo?.moveCut).filter(Boolean);
   assert.deepEqual(cuts,[{turn:"msg_observe",at:"step"}]);
   await until(() => there.agents.inputs().some(input => input.includes("Continue the work")),log,15000);
   assert.equal(there.agents.inputs().filter(input => input.includes("Continue the work")).length,1);
+  if (mode === "steer") {
+    await until(() => there.agents.inputs().length >= 3, () => JSON.stringify(there.agents.inputs()) + log(),15000);
+    const order = place => place.agents.inputs().flatMap(input => ["Continue the work",...steers].filter(words => input.includes(words)));
+    assert.deepEqual(order(here),[]);
+    assert.deepEqual(order(there),["Continue the work",...steers]);
+  }
 });
 
 test("one project move owns the whole family after restarts and Cancel in every phase", {timeout: 480000}, async t => {
