@@ -6,49 +6,34 @@
 # left out a pass: two of those on a 16 GB Mac swapped for 35 minutes without an end). One waiting
 # here holds up nothing it needs: Cargo starts a crate only when what it's built from is ready.
 #
-#   KUVO_BIG_TURNS   the folder of the turns' locks
-#   KUVO_MEMORY_GB   the memory to go by (this computer's unless set)
-#   KUVO_RUSTC_NEXT  a wrapper to compile through in turn (sccache), or nothing
+# Cargo takes the systems of one build forward together, so a first link would come late and all six
+# then run one after another with nothing beside them. So a link that waits goes before the crates
+# that do, and the crates of an earlier system before a later one's (scripts/rustc-turns.py).
+#
+#   KUVO_BIG_TURNS        the folder of the turns
+#   KUVO_BUILD_ORDER      the targets, in the order they should be finished in
+#   KUVO_FAILED_COMPILES  a file that gets the crate and target of each compile that failed. Those
+#                         that still wait then give up, and Cargo ends.
+#   KUVO_MEMORY_GB        the memory to go by (this computer's unless set)
+#   KUVO_RUSTC_NEXT       a wrapper to compile through in turn (sccache), or nothing
 set -eu
 # The compiler's strip (rust-objcopy) finds the toolchain's LLVM only with its lib folder named, and
-# macOS drops DYLD_ variables on the way through sh and lockf. Without it the programs keep their
+# macOS drops DYLD_ variables on the way through sh and python3. Without it the programs keep their
 # symbols, and Cargo only warns.
 [ -n "${KUVO_RUSTC_LIB:-}" ] || KUVO_RUSTC_LIB=$("$1" --print sysroot)/lib
 export KUVO_RUSTC_LIB
+: "${KUVO_BIG_TURNS:?}"
 [ -z "${KUVO_RUSTC_NEXT:-}" ] || set -- "$KUVO_RUSTC_NEXT" "$@"
-turns=${KUVO_BIG_TURNS:?}
-most=2
+turns=$(dirname "$0")/rustc-turns.py
 case " $* " in
-    *" --crate-name kuvo_box "*)
-        # (A final one's own turn first, then one like the others'.)
-        memory=${KUVO_MEMORY_GB:-$(($(/usr/sbin/sysctl -n hw.memsize) / 1073741824))}
-        # (10.5 GB measured for the arm64 Mac's and Linux x64's, and room for what else runs.)
-        links=$((memory / 14))
-        [ "$links" -ge 1 ] || links=1
-        [ "$links" -le "$most" ] || most=$links
-        link=1
-        while [ -z "${KUVO_FINAL_TURN:-}" ]; do
-            status=0
-            KUVO_FINAL_TURN=held KUVO_RUSTC_NEXT='' lockf -k -s -t 0 "$turns/final-$link" "$0" "$@" || status=$?
-            [ "$status" = 75 ] || exit "$status"
-            link=$((link % links + 1))
-            [ "$link" != 1 ] || sleep 0.2
-        done
-        ;;
+    *" --crate-name kuvo_box "*) exec python3 -I "$turns" link "$@" ;;
     *" --crate-name kuvo_protocol "* | *" --crate-name kuvo_engine "* | *" --crate-name kuvo_agents "* | \
         *" --crate-name kuvo_peers "* | *" --crate-name kuvo_setup "* | *" --crate-name kuvo_services "* | \
-        *" --crate-name kuvo_work "*) ;;
-    *) export DYLD_LIBRARY_PATH="$KUVO_RUSTC_LIB"; exec "$@" ;;
+        *" --crate-name kuvo_work "*) exec python3 -I "$turns" large "$@" ;;
 esac
-while :; do
-    turn=0
-    while [ "$turn" -lt "$most" ]; do
-        turn=$((turn + 1))
-        # (lockf answers 75 when another has the turn. rustc never does.)
-        status=0
-        lockf -k -s -t 0 "$turns/$turn" \
-            /bin/sh -c 'export DYLD_LIBRARY_PATH="$KUVO_RUSTC_LIB"; exec "$@"' sh "$@" || status=$?
-        [ "$status" = 75 ] || exit "$status"
-    done
-    sleep 0.2
-done
+export DYLD_LIBRARY_PATH="$KUVO_RUSTC_LIB"
+[ -n "${KUVO_FAILED_COMPILES:-}" ] || exec "$@"
+answer=0
+"$@" || answer=$?
+[ "$answer" = 0 ] || python3 -I "$turns" failed "$answer" "$@"
+exit "$answer"
