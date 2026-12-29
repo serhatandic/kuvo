@@ -440,6 +440,9 @@ impl Drop for ThreadUse {
 pub struct Caller {
     inner: Arc<Inner>,
     record: Record,
+    // Private to this caller and its clones. Interrupt the current GET
+    // when Stop arrives, then bound all verification reads by one deadline.
+    reads_until: watch::Sender<Option<tokio::time::Instant>>,
 }
 
 impl Caller {
@@ -459,10 +462,37 @@ impl Caller {
         self.inner.request(&self.record, method, path)
     }
 
+    pub(super) fn interrupt_reads(&self) {
+        self.reads_until.send_if_modified(|at| {
+            if at.is_some() { return false; }
+            *at = Some(tokio::time::Instant::now());
+            true
+        });
+    }
+
+    pub(super) fn verify_until(&self, until: tokio::time::Instant) {
+        self.reads_until.send_replace(Some(until));
+    }
+
+    pub(super) fn deadline(&self) -> Option<tokio::time::Instant> {
+        *self.reads_until.borrow()
+    }
+
     /// One transcript or activity request. Time spent writing the reply,
     /// paging through other requests or waiting on a child is never charged.
     pub(super) async fn read(&self, path: &str, directory: Option<&Path>) -> Result<Value, Failure> {
-        self.inner.call(&self.record, Method::GET, path, None, directory, Duration::from_secs(8)).await
+        let mut limit = self.reads_until.subscribe();
+        let mut wait = Duration::from_secs(8);
+        if let Some(at) = *limit.borrow_and_update() {
+            wait = wait.min(at.saturating_duration_since(tokio::time::Instant::now()));
+        }
+        if !wait.is_zero() {
+            tokio::select! {
+                result = self.inner.call(&self.record, Method::GET, path, None, directory, wait) => return result,
+                _ = limit.changed() => {}
+            }
+        }
+        Err(Failure { status: None, message: "Stopped reading OpenCode’s reply.".into() })
     }
 
     pub async fn call(
@@ -555,6 +585,7 @@ impl Use {
         Caller {
             inner: self.server.0.clone(),
             record: self.record.clone(),
+            reads_until: watch::Sender::new(None),
         }
     }
 

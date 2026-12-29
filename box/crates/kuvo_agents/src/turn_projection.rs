@@ -845,9 +845,7 @@ impl Projection {
         let at = self.step();
         let step = &mut self.steps[at];
         let matched = match &block {
-            Some(key) => step.parts.iter().position(|part| matches!(part,
-                Part::Text { kind: other, block: Some(other_key), .. } if kind == *other && key == other_key
-            )),
+            Some(key) => step.block(kind, key),
             None => step.parts.len().checked_sub(1).filter(|&last| matches!(&step.parts[last],
                 Part::Text { kind: other, block: None, .. } if kind == *other
             )),
@@ -1076,6 +1074,29 @@ impl Projection {
             TurnEvent::TextDelta { delta, .. } if delta.is_empty() => Vec::new(),
             TurnEvent::TextDelta { kind, block, delta } => {
                 vec![self.text(*kind, block.clone(), delta)]
+            }
+            TurnEvent::TextSnapshot { kind, block, text } => {
+                // A later step may already be open when the native read catches up.
+                for (index, step) in self.steps.iter_mut().enumerate().rev() {
+                    let Some(at) = step.block(*kind, block) else { continue };
+                    let ordinal = ordinal(&step.parts, at);
+                    let Part::Text { text: words, streamed, ended, .. } = &mut step.parts[at] else { unreachable!() };
+                    if words == text { return Vec::new(); }
+                    if self.current == Some(index) && let Some(rest) = text.strip_prefix(words.as_str()) {
+                        return vec![self.text(*kind, Some(block.clone()), rest)];
+                    }
+                    words.clone_from(text);
+                    *streamed = now();
+                    *ended = Some(*streamed);
+                    let shown = if self.bot && *kind == TextKind::Text {
+                        bot_note::read_words(text).text.into_owned()
+                    } else { text.clone() };
+                    self.told.push(Told::Block {
+                        step: step.id.clone(), kind: *kind, ordinal, change: Block::Ended { text: shown },
+                    });
+                    return vec![step.render(&self.agent)];
+                }
+                if text.is_empty() { Vec::new() } else { vec![self.text(*kind, Some(block.clone()), text)] }
             }
             TurnEvent::Questions { id, block, questions } => {
                 let at = self.step();
@@ -1347,6 +1368,9 @@ fn tool_finished(part: &Value) -> bool {
 // confirm a different answer, so carry that fact into the merge explicitly.
 #[derive(Clone, Copy)]
 enum Words {
+    /// The native transcript supplied this whole part, even if an earlier
+    /// resident had already closed the step after a stream gap.
+    WholeBlock(usize),
     Partial,
     Live,
     Final,
@@ -1378,6 +1402,7 @@ fn merge_replay(saved: &Value, row: &mut Value, words: Words) {
                     && !(old["state"]["status"] == "running" && part["state"]["status"] == "streaming"),
                 Some("text" | "reasoning") => old["text"].as_str().zip(part["text"].as_str())
                     .is_some_and(|(before, new)| {
+                        if matches!(words, Words::WholeBlock(at) if at == index) { return true; }
                         if new.starts_with(before) {
                             return before.len() < new.len() || old["time"]["completed"].is_null();
                         }
@@ -1385,7 +1410,7 @@ fn merge_replay(saved: &Value, row: &mut Value, words: Words) {
                         // can still be the start of the same saved answer.
                         saved["time"]["completed"].is_null() && old["time"]["completed"].is_null()
                             && !new.is_empty() && match words {
-                                Words::Partial => false,
+                                Words::Partial | Words::WholeBlock(_) => false,
                                 Words::Live => !before.starts_with(new),
                                 Words::Final => true,
                             }
@@ -1438,7 +1463,7 @@ impl TurnWriter for Projection {
                 snapshots.tool_runs();
             }
             let accepted = match &event.event {
-                TurnEvent::TextDelta { delta, .. } => !delta.is_empty(),
+                TurnEvent::TextDelta { delta, .. } | TurnEvent::TextSnapshot { text: delta, .. } => !delta.is_empty(),
                 TurnEvent::Tool { .. } | TurnEvent::PromptStarted => true,
                 TurnEvent::Finished(result) => result.took_prompt || matches!(result.outcome, Outcome::Succeeded),
                 _ => false,
@@ -1469,8 +1494,18 @@ impl TurnWriter for Projection {
                 ended = Some(self.finish_steers(result).await?);
             }
             let mut rows = self.rows(&event.event);
-            if !self.prior.is_empty() && matches!(event.event, TurnEvent::StepEnded { error: None, .. }) {
-                self.keep_unsaved(std::mem::take(&mut rows), Words::Final);
+            if !self.prior.is_empty() {
+                match &event.event {
+                    TurnEvent::StepEnded { error: None, .. } => self.keep_unsaved(std::mem::take(&mut rows), Words::Final),
+                    TurnEvent::TextSnapshot { kind, block, .. } if !rows.is_empty() => {
+                        if let Some(at) = self.steps.iter().rev().find(|step| rows[0]["id"] == step.id)
+                            .and_then(|step| step.block(*kind, block))
+                        {
+                            self.keep_unsaved(std::mem::take(&mut rows), Words::WholeBlock(at));
+                        }
+                    }
+                    _ => {}
+                }
             }
             let ended_at = finished.then(|| rows.last().and_then(|idle| idle["time"]["created"].as_u64())).flatten();
             let totals = if finished {
@@ -2173,6 +2208,12 @@ struct Step {
 }
 
 impl Step {
+    fn block(&self, kind: TextKind, key: &str) -> Option<usize> {
+        self.parts.iter().position(|part| matches!(part,
+            Part::Text { kind: other, block: Some(other_key), .. } if kind == *other && key == other_key
+        ))
+    }
+
     fn render(&self, agent: &str) -> Value {
         let mut body = json!({
             "type":"assistant", "id":self.id, "agent":agent, "model":model(&self.model),
@@ -2800,6 +2841,41 @@ mod tests {
             assert_eq!(header["outcome"], "succeeded");
             assert_eq!(header["contextWindow"], reported.unwrap_or(8192));
         }
+    }
+
+    #[tokio::test]
+    async fn a_whole_block_repairs_the_saved_step_even_after_the_next_started() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "ses_gap";
+        let (store, mut projection, _stop) = under_way(home.path(), id).await;
+        let full = TurnEvent::TextSnapshot { kind:TextKind::Text, block:"part".into(), text:"abcdefghi".into() };
+        for event in [
+            TurnEvent::TextDelta { kind:TextKind::Text, block:Some("part".into()), delta:"abcghi".into() },
+            TurnEvent::StepStarted { model:None }, full.clone(), full,
+        ] {
+            projection.apply(&live(event)).await.unwrap();
+        }
+        projection.save().await.unwrap();
+        let rows = store.message_page(id, None, 10, crate::session_store::MessageOrder::NewestFirst)
+            .await.unwrap().unwrap().messages;
+        let words: Vec<_> = rows.iter().flat_map(|r| r["content"].as_array().into_iter().flatten())
+            .filter_map(|part| part["text"].as_str()).collect();
+        assert_eq!(words, ["Before ", "abcdefghi"]);
+
+        let other = tempfile::tempdir().unwrap();
+        let start = TurnEvent::StepStarted { model: None };
+        let end = TurnEvent::StepEnded { usage: None, finish: Some("stop".into()), error: None };
+        let mut reopened = recover_steps(other.path(), &[start.clone(),
+            TurnEvent::TextDelta { kind: TextKind::Text, block: Some("part".into()), delta:"abcghi".into() },
+            end.clone(),
+        ]).await;
+        for event in [start,
+            TurnEvent::TextSnapshot { kind:TextKind::Text, block:"part".into(), text:"abcdefghi".into() },
+            end,
+        ] { reopened.apply(&replay(event)).await.unwrap(); }
+        reopened.save().await.unwrap();
+        let rows = reopened.store.turn_messages(&reopened.session, row_prefix(&reopened.turn)).await.unwrap();
+        assert_eq!(rows[0]["content"][0]["text"], "abcdefghi");
     }
 
     #[tokio::test]

@@ -49,6 +49,7 @@ const INSTRUCTIONS: &str = "opencodeInstructions";
 const HELD: &str = "opencodeHeld";
 /// Told to stop, it's taken as stopped if it doesn't say it has by then.
 const STOP: Duration = Duration::from_secs(10);
+const RECOVERY_LIMIT: Duration = Duration::from_secs(180);
 /// How long it's asked, as its turn ends, whether it has a message.
 const ASKS_ITS_INBOX: Duration = Duration::from_secs(3);
 const COLD_RECEIPT_TRIES: u8 = 3;
@@ -645,7 +646,6 @@ impl Inner {
         listener.compact = under.compact;
         listener.saved_children = under.children;
         listener.hint();
-        listener.asking.missed();
         tokio::spawn(listener.run(events, controls));
         Ok(turn)
     }
@@ -1047,6 +1047,9 @@ async fn replay_rows(
     let mut seen = HashSet::new();
     let mut gap = false;
     let mut queued = false;
+    let now = kuvo_store::now_ms();
+    let made = kuvo_store::age::made(first, now);
+    let mut exact = None;
     loop {
         let mut page = caller.read(&url, Some(directory)).await?;
         let batch = page["data"].as_array_mut().ok_or(io::ErrorKind::InvalidData)?;
@@ -1059,15 +1062,34 @@ async fn replay_rows(
         if !rows.is_empty() && batch.first().is_some_and(|row| rows[0]["id"] == row["id"]) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "OpenCode repeated a message page."));
         }
+        // Prompt IDs come from kuvo_engine::send::new_id_with. Only
+        // compare their timestamp bits (which wrap), never a random
+        // suffix, a compact ID or an older sender's arbitrary ID.
+        let older = exact.is_none() && made.is_some_and(|made| batch.iter().any(|row| {
+            row["id"].as_str().and_then(|id| kuvo_store::age::made(id, now)).is_some_and(|at| at < made)
+        }));
         rows.append(batch);
         if let Some(next) = page["cursor"]["next"].as_str().filter(|s| !s.is_empty()) {
+            // A queued input can be delivered out of creation order. If
+            // the exact row exists, keep paging to it even across clock skew.
+            if older {
+                match native_input(caller, directory, native, first, true).await? {
+                    Some(NativeInput::Delivered(row)) => exact = Some(row),
+                    Some(NativeInput::Queued) => { queued = true; break; }
+                    None => break,
+                }
+            }
             if !seen.insert(next.to_owned()) { return Err(io::ErrorKind::InvalidData.into()); }
             url = format!("{path}&cursor={}", server::encode(next));
             continue;
         }
         // Servers that only expose a suffix can still prove receipt.
         if !first.is_empty() {
-            match native_input(caller, directory, native, first, true).await? {
+            let input = match exact {
+                Some(row) => Some(NativeInput::Delivered(row)),
+                None => native_input(caller, directory, native, first, true).await?,
+            };
+            match input {
                 Some(NativeInput::Delivered(row)) => {
                     if let Some(at) = row["time"]["created"].as_u64() {
                         rows.retain(|r| r["time"]["created"].as_u64().is_none_or(|t| t >= at));
@@ -1189,6 +1211,7 @@ impl ActiveTurn for Live {
     fn abort_start(&self) -> AdapterCall<'_, ()> {
         Box::pin(async move {
             let (reply, stopped) = oneshot::channel();
+            self.caller.interrupt_reads();
             if self.control.send(Control::AbortStart(reply)).is_err() {
                 return Ok(());
             }
@@ -1201,6 +1224,7 @@ impl ActiveTurn for Live {
             // Only the listener knows which native children are still live,
             // including ones whose parent has already gone native-idle.
             let (reply, stopped) = oneshot::channel();
+            self.caller.interrupt_reads();
             if self.control.send(Control::StopRoot(reply)).is_err() {
                 return Ok(());
             }
@@ -1246,7 +1270,21 @@ async fn read_outcome(turn: &Live, native: &str, rows: &[Value], expected: Optio
             "user" | "synthetic" => row["id"].as_str(),
             _ => None,
         });
-        if parent != Some(expected) { return None; }
+        if parent != Some(expected) {
+            // Just as in own_runs, a shell report taken during a prompt
+            // continues it. Both must appear in this read, with no other
+            // prompt in between. An unseen newer steer still wins.
+            let start = rows[..=at].iter().rposition(|row| row["id"] == expected)?;
+            let mut report = None;
+            for row in &rows[start + 1..at + 1] {
+                match row["type"].as_str() {
+                    Some("synthetic") if row["metadata"]["source"] == "shell" => report = Some(row["id"].as_str()?),
+                    Some("user" | "synthetic") => return None,
+                    _ => {}
+                }
+            }
+            if report? != parent? { return None; }
+        }
     }
     if last["outcome"].is_string() { return Ended::read(last); }
     if at + 1 != rows.len() { return None; }
@@ -1362,7 +1400,7 @@ impl Listener {
     fn hint(&mut self) {
         let now = Instant::now();
         self.owed.get_or_insert_with(|| Readback {
-            until: now + Duration::from_secs(180), due: now, delay: Duration::from_secs(1),
+            until: now + RECOVERY_LIMIT, due: now, delay: Duration::from_secs(1),
         }).due = now;
     }
 
@@ -1401,6 +1439,7 @@ impl Listener {
         }
         let mut asked: Vec<(String, oneshot::Sender<bool>)> = Vec::new();
         let outcome = loop {
+            if let Some(outcome) = self.stop_expired() { break outcome; }
             // (Said once it heard the report taken, so after every event before it.)
             for at in (0..asked.len()).rev() {
                 if self.delivered.contains(&asked[at].0) {
@@ -1435,7 +1474,6 @@ impl Listener {
                     },
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         self.hint();
-                        self.asking.missed();
                     }
                     Err(broadcast::error::RecvError::Closed) => break self.exited().await,
                 },
@@ -1446,11 +1484,11 @@ impl Listener {
                     }
                 },
                 _ = recheck.tick(), if self.stopping || self.owed.is_some() || self.may_be_asked() => {
-                    if self.may_be_asked() && self.asking.due() {
+                    if self.owed.is_none() && self.may_be_asked() && self.asking.due() {
                         self.look().await;
                     }
                     if self.stopping {
-                        if self.stop_settled().await { break Outcome::Interrupted; }
+                        if let Some(end) = self.stop_outcome().await { break end; }
                         let _ = self.stop_root().await;
                     } else if self.owed.as_ref().is_some_and(|read| Instant::now() >= read.due)
                         && let Some(outcome) = self.check_feed(&mut events).await {
@@ -1497,9 +1535,7 @@ impl Listener {
                         } else { let _ = done.send(Ok(())); }
                     }
                     Some(Control::Stopped) if self.stopping && !self.children.is_empty() => {
-                        if self.stop_settled().await {
-                            break Outcome::Interrupted;
-                        }
+                        if let Some(end) = self.stop_outcome().await { break end; }
                         let _ = self.stop_root().await;
                     }
                     Some(Control::Stopped) | None => break Outcome::Interrupted,
@@ -1524,7 +1560,6 @@ impl Listener {
             Kind::Exited => return Ok(Some(self.exited().await)),
             Kind::Reconnected => {
                 self.hint();
-                self.asking.missed();
                 return Ok(None);
             }
             _ => {}
@@ -1592,6 +1627,11 @@ impl Listener {
             }
             _ => {}
         }
+        // A delta has no offset. After a gap only the whole native part
+        // can tell us what belongs before this piece.
+        if self.owed.is_some() && matches!(event.kind, Kind::TextDelta | Kind::ReasoningDelta) {
+            return Ok(None);
+        }
         if child {
             if self.stopping && event.kind == Kind::ExecutionStarted {
                 let _ = self.turn.interrupt_native(session).await;
@@ -1630,10 +1670,7 @@ impl Listener {
         }
         if matches!(event.kind, Kind::Succeeded | Kind::Failed | Kind::Interrupted) {
             if self.stopping {
-                if self.stop_settled().await {
-                    return Ok(Some(Outcome::Interrupted));
-                }
-                return Ok(None);
+                return Ok(self.stop_outcome().await);
             }
             self.hint();
             return Ok(None);
@@ -1707,7 +1744,7 @@ impl Listener {
     /// run before it holds it up, or a command it called hasn't started.
     fn may_be_asked(&self) -> bool {
         !self.stopping
-            && (self.asking.after_gap() || self.waiting_for_first()
+            && (self.waiting_for_first()
                 || self.projection.unstarted().next().is_some()
                 || self.children.values().filter_map(|child| child.run.as_ref())
                     .any(|run| run.projection.unstarted().next().is_some()))
@@ -1734,9 +1771,10 @@ impl Listener {
 
     /// Reads what OpenCode waits for from OpenCode itself: asks this turn wasn't told of are asked
     /// now, those closed meanwhile go, and commands it never started are known as that.
-    async fn look(&mut self) {
+    async fn look(&mut self) -> bool {
         let Some((permissions, forms)) = self.open_asks().await else {
-            return self.asking.looked(false);
+            self.asking.looked(false);
+            return false;
         };
         let open: HashSet<&str> = permissions.iter().chain(&forms).filter_map(|ask| ask["id"].as_str()).collect();
         for (id, session) in self.asking.closed(&open) {
@@ -1753,6 +1791,7 @@ impl Listener {
         }
         let whole = self.find_unstarted(&waiting).await;
         self.asking.looked(whole);
+        whole
     }
 
     /// The permissions and forms OpenCode waits for an answer to, in its session and its running
@@ -1764,9 +1803,8 @@ impl Listener {
         let (mut permissions, mut forms) = (Vec::new(), Vec::new());
         for session in sessions {
             for (path, found) in [("permission", &mut permissions), ("form", &mut forms)] {
-                let open = self.turn.caller.call(
-                    Method::GET, &format!("api/session/{}/{path}", server::encode(&session)),
-                    None, Some(&self.turn.directory),
+                let open = self.turn.caller.read(
+                    &format!("api/session/{}/{path}", server::encode(&session)), Some(&self.turn.directory),
                 ).await.ok()?;
                 found.extend(open["data"].as_array()?.iter().cloned());
             }
@@ -1793,9 +1831,8 @@ impl Listener {
                 .filter(|call| !waiting.contains(*call)).map(str::to_owned).collect();
             let mut never = HashSet::new();
             if !steps.is_empty() {
-                let read = self.turn.caller.call(
-                    Method::GET, &format!("api/session/{}/message?limit=10&order=desc", server::encode(&native)),
-                    None, Some(&self.turn.directory),
+                let read = self.turn.caller.read(
+                    &format!("api/session/{}/message?limit=10&order=desc", server::encode(&native)), Some(&self.turn.directory),
                 ).await;
                 let rows = read.ok().and_then(|read| read["data"].as_array().cloned());
                 whole &= rows.is_some();
@@ -1892,7 +1929,15 @@ impl Listener {
     }
 
     async fn stop_root(&mut self) -> io::Result<()> {
-        self.stopping = true;
+        if !self.stopping {
+            self.stopping = true;
+            self.turn.caller.verify_until(Instant::now() + RECOVERY_LIMIT);
+        }
+        let until = self.turn.caller.deadline().expect("Stop has a deadline");
+        tokio::time::timeout_at(until, self.interrupt_family()).await.map_err(io::Error::from)?
+    }
+
+    async fn interrupt_family(&mut self) -> io::Result<()> {
         let mut result = Ok(());
         for (native, child) in &self.children {
             if child.run.is_some() && let Err(error) = self.turn.interrupt_native(native).await {
@@ -1903,6 +1948,22 @@ impl Listener {
             result = Err(error);
         }
         result
+    }
+
+    fn stop_expired(&self) -> Option<Outcome> {
+        if !self.stopping || Instant::now() < self.turn.caller.deadline()? { return None; }
+        let message = if self.children.values().any(|child| child.run.is_some()) || !self.background_waiting.is_empty() {
+            "Kuvo stopped waiting but couldn’t check whether the OpenCode subagent stopped."
+        } else {
+            "Kuvo stopped waiting but couldn’t check whether OpenCode stopped."
+        };
+        Some(Outcome::Failed(TurnError { kind: "engine".into(), message: message.into(), status: None, limit: None }))
+    }
+
+    async fn stop_outcome(&mut self) -> Option<Outcome> {
+        if let Some(end) = self.stop_expired() { return Some(end); }
+        if self.stop_settled().await { return Some(Outcome::Interrupted); }
+        self.stop_expired()
     }
 
     async fn stop_settled(&mut self) -> bool {
@@ -1918,9 +1979,8 @@ impl Listener {
         // inbox. Ordinary accepted user inputs, unlike these automatic
         // reports, are not discarded merely because the user pressed Stop.
         if !self.background_reports.is_empty() {
-            let Ok(inbox) = self.turn.caller.call(
-                Method::GET, &format!("api/session/{}/inbox", self.native),
-                None, Some(&self.turn.directory),
+            let Ok(inbox) = self.turn.caller.read(
+                &format!("api/session/{}/inbox", self.native), Some(&self.turn.directory),
             ).await else { return false };
             let Some(rows) = inbox["data"].as_array() else { return false };
             let pending: Vec<_> = rows.iter().filter_map(|row| row["id"].as_str())
@@ -2169,7 +2229,6 @@ impl Listener {
                     }
                 }
                 Err(broadcast::error::TryRecvError::Lagged(_)) => {
-                    self.asking.missed();
                     self.hint();
                     break;
                 }
@@ -2304,9 +2363,12 @@ impl Listener {
             .any(|id| active_id(active, id) == Some(true));
         let settled = self.settle_children(active).await;
         if busy {
-            self.owed.as_mut()?.until = Instant::now() + Duration::from_secs(180);
+            self.owed.as_mut()?.until = Instant::now() + RECOVERY_LIMIT;
         }
         settled?;
+        // A gap may hide both a child and its permission. Only the complete
+        // family can account for what is still waiting for an answer.
+        if !self.stopping && !self.look().await { return None; }
         if busy { return Some(Progress::Working); }
         // The first POST may never have happened. The native inbox can
         // still own later steers, which finish() leaves for the next turn.
@@ -3589,7 +3651,7 @@ mod tests {
             assert!(!page.queued);
             let (events, end) = Projection::default().replay(&page.rows, "msg_first");
             assert!(matches!(end, Some(Ended::Succeeded)));
-            assert!(events.iter().any(|event| matches!(event, TurnEvent::TextDelta { delta, .. } if delta == "Last words")));
+            assert!(events.iter().any(|event| matches!(event, TurnEvent::TextSnapshot { text, .. } if text == "Last words")));
         }
         http.abort();
     }
@@ -3597,7 +3659,7 @@ mod tests {
     use std::sync::Mutex as Plain;
 
     #[derive(Default)]
-    struct Heard { text: Plain<String>, slow: std::sync::atomic::AtomicBool, read: Plain<Vec<String>>, kept: Plain<Vec<String>>, missed: Plain<Vec<String>> }
+    struct Heard { store: Option<crate::session_store::SessionStore>, text: Plain<String>, slow: std::sync::atomic::AtomicBool, read: Plain<Vec<String>>, kept: Plain<Vec<String>>, missed: Plain<Vec<String>> }
     impl AskSink for Heard {
         fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> { Box::pin(async { Ok(Preflight::NoOverride) }) }
         fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> { Box::pin(async { Ok(Decision::Once.into()) }) }
@@ -3605,6 +3667,10 @@ mod tests {
         fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> { Box::pin(async { Ok(()) }) }
     }
     impl TurnSink for Heard {
+        fn subagent(&self, task: Task) -> AdapterCall<'_, ChildTurn> {
+            let store = self.store.clone().unwrap();
+            Box::pin(async move { ChildTurn::start(store, None, "ses_run", "msg_first", task).await })
+        }
         fn event(&self, envelope: EventEnvelope) -> AdapterCall<'_, ()> {
             Box::pin(async move {
                 if self.slow.swap(false, Ordering::SeqCst) {
@@ -3615,6 +3681,7 @@ mod tests {
                 }
                 match envelope.event {
                     TurnEvent::TextDelta { delta, .. } => self.text.lock().unwrap().push_str(&delta),
+                    TurnEvent::TextSnapshot { text, .. } => *self.text.lock().unwrap() = text,
                     TurnEvent::Message { id, read: MessageRead::NextTurn } => self.kept.lock().unwrap().push(id),
                     TurnEvent::Message { id, read: MessageRead::Now } => self.read.lock().unwrap().push(id),
                     TurnEvent::Finished(result) => *self.missed.lock().unwrap() = result.missed,
@@ -3645,6 +3712,11 @@ mod tests {
 
     #[derive(Default)]
     struct Snapshot {
+        child: std::sync::atomic::AtomicBool,
+        paged: std::sync::atomic::AtomicBool,
+        older_page_read: std::sync::atomic::AtomicBool,
+        blocked: std::sync::atomic::AtomicBool,
+        reading: tokio::sync::Notify,
         rows: Plain<Vec<Value>>,
         fail: std::sync::atomic::AtomicBool,
         slow: std::sync::atomic::AtomicBool,
@@ -3671,7 +3743,25 @@ mod tests {
                                 tokio::time::resume();
                             }
                             let (status, body) = match request.uri().path() {
+                                "/api/session/active" if state.child.load(Ordering::SeqCst) => (200, json!(["ses_child"])),
+                                "/api/session/ses_child/message" if state.child.load(Ordering::SeqCst) =>
+                                    (200, json!([{"type":"user","id":"msg_child"}])),
+                                "/api/session/ses_child/permission" => (200, json!([{"id":"ask","sessionID":"ses_child","action":"shell"}])),
                                 "/api/session/active" | "/api/session/ses_run/inbox" => (200, json!([])),
+                                p if p.ends_with("/form") || p.ends_with("/permission") || p.ends_with("/interrupt") => (200, json!([])),
+                                "/api/session/ses_run/message" if state.blocked.load(Ordering::SeqCst) => {
+                                    state.reading.notify_one();
+                                    std::future::pending().await
+                                }
+                                "/api/session/ses_run/message" if state.paged.load(Ordering::SeqCst) => {
+                                    if request.uri().query().unwrap().contains("cursor=") {
+                                        state.older_page_read.store(true, Ordering::SeqCst);
+                                        return Ok(Response::new(Full::new(Bytes::from(r#"{"data":[]}"#))));
+                                    }
+                                    let page = json!({"data":[{"type":"user","id":"msg_012345678000ABCDEFGHIJKLMN","time":{"created":1}}],
+                                        "cursor":{"next":"older"}});
+                                    return Ok(Response::new(Full::new(Bytes::from(page.to_string()))));
+                                }
                                 "/api/session/ses_run/message" if state.fail.swap(false, Ordering::SeqCst) => (503, Value::Null),
                                 "/api/session/ses_run/message" => {
                                     let limit = if request.uri().query().unwrap_or_default().contains("limit=10&") { 10 } else { 200 };
@@ -3715,6 +3805,24 @@ mod tests {
         rows.splice(1..1, (0..8).map(|n| json!({"type":"assistant","id":format!("step{n}"),"time":{"completed":1}})));
         *state.rows.lock().unwrap() = rows;
         assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)));
+        http.abort();
+    }
+
+    #[tokio::test]
+    async fn a_shell_report_taken_during_the_turn_belongs_to_that_prompt_only() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let (mut reader, _) = reading(scratch.path(), port);
+        let mut rows = final_rows();
+        rows.splice(1..1, [
+            json!({"type":"assistant","id":"command","time":{"completed":1}}),
+            json!({"type":"synthetic","id":"report","metadata":{"source":"shell"}}),
+        ]);
+        *state.rows.lock().unwrap() = rows;
+        assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)));
+        reader.sent.push("newer".into());
+        reader.delivered.insert("newer".into());
+        assert!(reader.settled().await.is_none());
         http.abort();
     }
 
@@ -3773,6 +3881,110 @@ mod tests {
         }
         assert!(matches!(end, Some(Outcome::Succeeded)));
         assert_eq!(&*sink.text.lock().unwrap(), "last words");
+        http.abort();
+    }
+
+    #[tokio::test]
+    async fn text_after_a_gap_matches_the_whole_part_in_every_order() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let mut rows = final_rows();
+        rows[1]["content"][0]["text"] = json!("abcdefghi");
+        *state.rows.lock().unwrap() = rows;
+        let piece = |text: &str| Event { kind: Kind::TextDelta, name: String::new(),
+            data: json!({"sessionID":"ses_run","assistantMessageID":"last","ordinal":0,"delta":text}) };
+        for order in ["pgl", "plg", "gpl", "glp", "lpg", "lgp"] {
+            let (mut reader, sink) = replay_listener(scratch.path(), port);
+            reader.sent.push(reader.first.clone());
+            reader.delivered.insert(reader.first.clone());
+            reader.on(&piece("abc")).await.unwrap();
+            for step in order.bytes() {
+                match step {
+                    b'p' => { reader.on(&piece("ghi")).await.unwrap(); }
+                    b'g' => { reader.on(&Event { kind:Kind::Reconnected, name:String::new(), data:Value::Null }).await.unwrap(); }
+                    _ => { reader.settled().await; }
+                }
+            }
+            assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)));
+            assert_eq!(&*sink.text.lock().unwrap(), "abcdefghi", "{order}");
+        }
+        http.abort();
+    }
+
+    async fn with_child(home: &Path, port: u16) -> Listener {
+        let (mut reader, _) = reading(home, port);
+        let store = crate::session_store::SessionStore::new(home.join("sessions"));
+        store.create(json!({"id":"ses_run","location":{"directory":home}}).as_object().unwrap().clone()).await.unwrap();
+        reader.sink = Arc::new(Heard { store: Some(store), ..Heard::default() });
+        reader.saved_children.push(super::super::carried::ChildNote { native:"ses_child".into(), call:"call".into() });
+        reader
+    }
+
+    #[tokio::test]
+    async fn a_child_found_by_the_look_brings_its_own_permission() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let mut reader = with_child(scratch.path(), port).await;
+        state.child.store(true, Ordering::SeqCst);
+        *state.rows.lock().unwrap() = final_rows();
+        reader.on(&Event { kind: Kind::Reconnected, name:String::new(), data:Value::Null }).await.unwrap();
+        reader.look().await; // The early poll can only see the parent.
+        assert!(reader.settled().await.is_none());
+        assert!(reader.children["ses_child"].run.is_some());
+        assert_eq!(reader.asks.len(), 1);
+        assert!(reader.owed.is_none());
+        reader.detach_children().await.unwrap();
+        http.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_child_cannot_keep_stop_waiting() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let mut reader = with_child(scratch.path(), port).await;
+        *state.rows.lock().unwrap() = final_rows();
+        assert!(reader.settled().await.is_none());
+        assert!(reader.children["ses_child"].run.is_some());
+        reader.stop_root().await.unwrap();
+        // The child never answers another read, even past the recovery limit.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(181)).await;
+        tokio::time::resume();
+        let end = reader.on(&Event { kind:Kind::Interrupted, name:String::new(),
+            data:json!({"sessionID":"ses_run"}) }).await.unwrap();
+        assert!(matches!(end, Some(Outcome::Failed(error)) if error.message.contains("subagent")));
+        reader.detach_children().await.unwrap();
+        http.abort();
+    }
+
+    #[tokio::test]
+    async fn an_unsent_start_does_not_scan_older_pages() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let (mut reader, _) = replay_listener(scratch.path(), port);
+        reader.first = "msg_012345679000ABCDEFGHIJKLMN".into();
+        reader.sent.push(reader.first.clone());
+        state.paged.store(true, Ordering::SeqCst);
+        assert!(matches!(reader.settled().await, Some(Outcome::Interrupted)));
+        assert!(!state.older_page_read.load(Ordering::SeqCst), "read past the earlier message");
+        http.abort();
+    }
+
+    #[tokio::test]
+    async fn stop_can_interrupt_the_page_in_flight() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let (mut reader, _) = reading(scratch.path(), port);
+        let (control, controls) = mpsc::unbounded_channel();
+        Arc::get_mut(&mut reader.turn).unwrap().control = control;
+        let turn = reader.turn.clone();
+        let (_feed, events) = broadcast::channel(4);
+        state.blocked.store(true, Ordering::SeqCst);
+        let run = tokio::spawn(reader.run(events, controls));
+        state.reading.notified().await;
+        tokio::time::timeout(Duration::from_secs(2), turn.interrupt()).await
+            .expect("Stop waited behind history").unwrap();
+        run.abort();
         http.abort();
     }
 
@@ -3864,7 +4076,8 @@ mod tests {
                                 let body = match request.uri().path() {
                                     "/api/session/active" if after && case.ends_with("_retry") && running.swap(false, Ordering::SeqCst) => Value::Null,
                                     "/api/session/active" if after && running.load(Ordering::SeqCst) => json!(["ses_run"]),
-                                    "/api/session/active" | "/api/session/ses_run/inbox" => json!([]),
+                                    "/api/session/active" | "/api/session/ses_run/inbox"
+                                    | "/api/session/ses_run/permission" | "/api/session/ses_run/form" => json!([]),
                                     "/api/session/ses_run/message/msg_first" => json!({"id":"msg_first","type":"user"}),
                                     "/api/session/ses_run/message/msg_early" => {
                                         // Delivery races the exact lookup, after the initial idle page.
@@ -3973,6 +4186,7 @@ mod tests {
                     let service = service_fn(|request: Request<Incoming>| async move {
                         let body = match request.uri().path() {
                             "/api/session/active" => json!(["child"]),
+                            "/api/session/ses_run/permission" | "/api/session/ses_run/form" => json!([]),
                             "/api/session/ses_run/message" => json!([{"id":"end","type":"idle","outcome":"succeeded","parentID":"msg_first"},{"type":"user","id":"msg_first"}]),
                             path => panic!("unexpected lookup {path}"),
                         };
@@ -4013,7 +4227,7 @@ mod tests {
                     let service = service_fn(|request: Request<Incoming>| async move {
                         let inbox = json!({"data": [{"id": "msg_inbox", "type": "user", "sessionID": "ses_run"}]});
                         let (status, body) = match request.uri().path() {
-                            "/api/session/active" => (200, json!({"data":[]})),
+                            "/api/session/active" | "/api/session/ses_run/permission" | "/api/session/ses_run/form" => (200, json!({"data":[]})),
                             "/api/session/ses_run/message" => (200, json!({"data":[{"id":"last","type":"assistant"}]})),
                             "/api/session/ses_run/inbox" => (200, inbox),
                             "/api/session/ses_run/message/msg_early" =>

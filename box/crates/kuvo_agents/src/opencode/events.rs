@@ -19,18 +19,16 @@ pub(crate) struct Projection {
     step: Option<String>,
     /// The model OpenCode reported on the current step.
     step_model: Option<String>,
-    /// How much of each block of words or thinking was told already.
-    told: HashMap<String, usize>,
     /// On feeds without ordinals each block end advances to the next
     /// native part. Snapshot reads always supply an ordinal.
     next_block: HashMap<String, u64>,
     tools: HashMap<String, Tool>,
-    // Native IDs and byte counts, never the answer bodies. A transcript
+    // Native IDs only, never the answer bodies. A transcript
     // overlaps both the previous read and events queued during this read.
     ended_steps: std::collections::HashSet<String>,
     ended_tools: std::collections::HashSet<String>,
     /// Once a read and the feed overlap, the offset of a queued delta
-    /// isn't known. Use whole blocks from then on, appending their suffix.
+    /// isn't known. Use whole blocks from then on.
     whole: std::collections::HashSet<String>,
     /// A usage limit it met and is waiting out.
     pub limit: Option<Limit>,
@@ -94,19 +92,17 @@ impl Projection {
             Kind::TextDelta | Kind::ReasoningDelta => {
                 let block = self.block(kind, message, data);
                 let delta = data["delta"].as_str().unwrap_or("").to_owned();
-                *self.told.entry(block.clone()).or_default() += delta.len();
                 if !delta.is_empty() {
                     events.push(text(kind, block, delta));
                 }
             }
             Kind::TextEnded | Kind::ReasoningEnded => {
-                // (What it didn't stream, told at once.)
                 let block = self.block(kind, message, data);
-                let whole = data["text"].as_str().unwrap_or("");
-                let told = self.told.entry(block.clone()).or_default();
-                if let Some(rest) = whole.get(*told..).filter(|rest| !rest.is_empty()) {
-                    *told = whole.len();
-                    events.push(text(kind, block, rest.to_owned()));
+                if let Some(whole) = data["text"].as_str() {
+                    events.push(TurnEvent::TextSnapshot {
+                        kind: if kind == Kind::TextEnded { TextKind::Text } else { TextKind::Reasoning },
+                        block, text: whole.to_owned(),
+                    });
                 }
             }
             Kind::ToolInputStarted => {
@@ -581,6 +577,7 @@ mod tests {
                     ..
                 } => format!("text {delta}"),
                 TurnEvent::TextDelta { delta, .. } => format!("thinking {delta}"),
+                TurnEvent::TextSnapshot { text, .. } => format!("whole {text}"),
                 TurnEvent::Tool { name, state, .. } => format!(
                     "{name} {}",
                     match state {
@@ -629,7 +626,7 @@ mod tests {
             [
                 "step",
                 "text Hel",
-                "text lo.",
+                "whole Hello.",
                 "shell streaming",
                 "shell running",
                 "shell completed",
@@ -740,13 +737,13 @@ mod tests {
             names(&events),
             [
                 "step",
-                "text Running.",
+                "whole Running.",
                 "shell completed",
                 "context 110",
                 "ended tool-calls",
                 "step",
                 "shell running",
-                "text Half"
+                "whole Half"
             ]
         );
         // (Its message under way goes on: what streams isn't told twice, the block is told whole.)
@@ -767,7 +764,7 @@ mod tests {
             Kind::TextEnded,
             &json!({"ordinal": 0, "text": "Half done.", "assistantMessageID": "msg_a2"}),
         ));
-        assert_eq!(names(&later), ["shell completed", "text  done."]);
+        assert_eq!(names(&later), ["shell completed", "whole Half done."]);
         let _ = step;
         let idle = [
             rows.clone(),
