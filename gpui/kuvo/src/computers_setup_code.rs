@@ -184,6 +184,20 @@ impl ComputersView {
                 let name = request.name.clone();
                 return self.setup_code.end(name, CODE_ENDED.into());
             }
+            Stage::Request(request) if !request.deciding => {
+                let (ticket, id) = (request.ticket.clone(), request.id.clone());
+                return self.ask_setup(
+                    move |client| client.setup_pairing(&ticket, "poll", Some(&id)),
+                    |this, answer, _| {
+                        if matches!(answer, Ok(SetupPairing::Denied))
+                            || matches!(answer, Err(ref error) if error.status() == Some(409))
+                        {
+                            this.setup_code.reset();
+                        }
+                    },
+                    cx,
+                );
+            }
             Stage::Code => {}
             _ => return,
         }

@@ -116,22 +116,38 @@ impl JoinSetup {
     }
     pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
         self.clear(cx);
+        let action = if matches!(self.state, Some(State::Requesting | State::Waiting { .. } | State::Offline)) {
+            "withdraw"
+        } else {
+            "reset"
+        };
         if self.settings {
             self.open = false;
-            self.ask("reset", None, cx);
+            self.ask(action, None, cx);
         } else {
-            self.put_away(cx);
+            // Back is available even before the local request returns.
+            // Keep that submission ahead of its withdrawal.
+            let submitting = if matches!(self.state, Some(State::Requesting)) { self.task.take() } else { None };
+            self.dismiss(action, submitting, cx);
             cx.emit(JoinEvent::Back);
         }
     }
     /// How a request ended was read: the box needn't say it again. (One that goes on, goes on.)
     pub(crate) fn put_away(&self, cx: &mut Context<Self>) {
+        self.dismiss("reset", None, cx);
+    }
+    fn dismiss(&self, action: &'static str, submitting: Option<Task<()>>, cx: &mut Context<Self>) {
         let client = self.client.clone();
-        let reset = move || drop(client.desktop_join("reset", None));
+        let dismiss = move || drop(client.desktop_join(action, None));
         if self.live {
-            cx.background_executor().spawn(async move { reset() }).detach();
+            cx.spawn(async move |_, cx| {
+                if let Some(task) = submitting {
+                    task.await;
+                }
+                cx.background_executor().spawn(async move { dismiss() }).await;
+            }).detach();
         } else {
-            reset();
+            dismiss();
         }
     }
     /// Another code, after one that led nowhere.

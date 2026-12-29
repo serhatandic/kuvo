@@ -8,7 +8,7 @@ import { PerHour } from './limits.ts';
 const lifetime = 900_000;
 const token = (s: unknown): s is string => typeof s === 'string' && /^[\w-]{43}$/.test(s);
 const wrong = { state: 'wrong' }, used = { state: 'used' }, limited = { state: 'limited' };
-interface Applicant { key: string; proof: string; name: string; system: string; source: string }
+interface Applicant { key: string; proof: string; name: string; system: string; source: string; v?: 2 }
 interface Entry {
   expires: number;
   tries: number;
@@ -49,7 +49,7 @@ export class SetupCodes {
     }
     // Polling with either private token isn't a guess. Charge probes of the
     // other actions too, before disclosing whether a digest is registered.
-    const authenticated = action === 'collect'
+    const authenticated = action === 'collect' || action === 'cancel'
       ? token(reader) && reader === entry?.reader
       : action !== 'claim' && token(owner) && owner === entry?.owner;
     if (!authenticated && !this.guesses.take(source)) return limited;
@@ -61,11 +61,25 @@ export class SetupCodes {
         || typeof system !== 'string' || !/^[a-zA-Z]{1,20}$/.test(system)) return wrong;
       entry.request = { key, proof, name, system, source };
       entry.reader = reader;
+      // A desktop that supports withdrawal also accepts an empty success
+      // reply. This pays for the version on the claim and both owner reads.
+      if (body.v === 2) {
+        entry.request.v = 2;
+        return;
+      }
       return {state:'waiting'};
     }
-    if (action === 'collect') {
+    if (action === 'collect' || action === 'cancel') {
       if (!entry.reader) return used;
       if (reader !== entry.reader) return wrong;
+      if (action === 'cancel') {
+        // Leave a spent marker. A late approval cannot revive this claim.
+        delete entry.owner;
+        delete entry.request;
+        delete entry.reader;
+        delete entry.result;
+        return {state:'denied'};
+      }
       if (!entry.result) return {state:'waiting'};
       const result = entry.result;
       delete entry.reader;
@@ -74,6 +88,7 @@ export class SetupCodes {
     }
     if (!entry.owner) return used;
     if (owner !== entry.owner) return wrong;
+    if (action === 'check' && entry.request) return {state:'waiting'};
     if (action === 'poll') return entry.request ? {state:'request', ...entry.request} : {state:'waiting'};
     if (!entry.request || key !== entry.request.key) return wrong;
     if (action === 'deny') entry.result = {state:'denied'};
@@ -96,6 +111,10 @@ export class SetupCodes {
       if (!sent) { response.writeHead(413).end(); return; }
       const body = JSON.parse(sent.toString());
       const result = this.step(source, body);
+      if (!result) {
+        response.writeHead(204, {'cache-control':'no-store'}).end();
+        return;
+      }
       response.writeHead(200, {'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(result));
     } catch {
       if (!response.headersSent) response.writeHead(400).end();

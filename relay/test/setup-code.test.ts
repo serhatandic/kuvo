@@ -13,8 +13,12 @@ async function scenario(t: TestContext) {
   await new Promise<void>(resolve => relay.server.listen(0, '127.0.0.1', resolve));
   t.after(() => relay.close());
   const url = 'http://127.0.0.1:' + (relay.server.address() as AddressInfo).port + '/setup-code';
-  async function post(action: string, fields = {}) {
+  async function post(action: string, fields = {}): Promise<Record<string, unknown>> {
     const response = await fetch(url, {method: 'POST', headers: {'content-type':'application/json','x-forwarded-for':'192.0.2.1'}, body: JSON.stringify({action, id, ...fields})});
+    if (response.status === 204) {
+      assert.equal(await response.text(), '');
+      return {};
+    }
     assert.equal(response.status, 200);
     return response.json() as Promise<Record<string, unknown>>;
   }
@@ -84,4 +88,44 @@ test('two concurrent applicants cannot both receive the invite', async t => {
   await post('approve', {...decision, key:request.key});
   assert.equal((await post('collect', {reader:applicants[1-winner].reader})).state, 'wrong');
   assert.equal((await post('collect', {reader:applicants[winner].reader})).sealed, decision.sealed);
+});
+
+test('only the applicant can withdraw, spending the code and ending approval', async t => {
+  const {post} = await scenario(t);
+  await post('claim', {...claim, v:2});
+  assert.equal((await post('cancel', {reader:owner})).state, 'wrong');
+  assert.equal((await post('poll', {owner})).v, 2);
+  assert.deepEqual(await post('check', {owner}), {state:'waiting'});
+  assert.equal((await post('cancel', {reader})).state, 'denied');
+  assert.equal((await post('check', {owner})).state, 'used');
+  assert.equal((await post('poll', {owner})).state, 'used');
+  assert.equal((await post('approve', decision)).state, 'used');
+  assert.equal((await post('collect', {reader})).state, 'used');
+  assert.equal((await post('claim', claim)).state, 'used');
+});
+
+test('the two desktops share the former collection budget during a wait', async t => {
+  const {post} = await scenario(t);
+  const size = (body: unknown) => Buffer.byteLength(JSON.stringify(body));
+  async function exchange(action: string, fields: object, state: string) {
+    const reply = await post(action, fields);
+    assert.deepEqual(reply, {state});
+    return size({action, id, ...fields}) + size(reply);
+  }
+  const desktop = {...claim, v:2};
+  assert.deepEqual(await post('claim', desktop), {});
+  const {v, ...request} = await post('poll', {owner});
+  assert.equal(v, 2);
+  const marker = size({...request, v}) - size(request);
+  // The empty claim reply covers the version even for an immediate
+  // approval, including both owner reads (display and decision).
+  assert.ok(size(desktop) - size(claim) + 2 * marker <= size({state:'waiting'}));
+  const collect = await exchange('collect', {reader}, 'waiting');
+  const check = await exchange('check', {owner}, 'waiting');
+  const cancel = await exchange('cancel', {reader}, 'denied');
+  const ended = await exchange('check', {owner}, 'used');
+  // Twelve seconds used to mean six collections.
+  assert.equal(collect, 145);
+  assert.ok(3 * collect + 2 * check <= 6 * collect);
+  assert.ok(cancel <= collect && ended <= check);
 });
