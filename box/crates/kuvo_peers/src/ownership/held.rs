@@ -211,12 +211,12 @@ impl Handle {
     /// Only the head can resume a start. Check on a new connection and
     /// before spending a scheduled retry, never on ordinary queue reads.
     pub async fn resume_delivery(&self, peer: ComputerKey, request: Request, wait: Duration) -> Result<Reply, Failed> {
-        let Some(custody) = &self.custody else { return self.request(peer, request, wait).await };
+        request.validate().map_err(Failed::Unsent)?;
+        let Some(custody) = &self.custody else { return self.request_validated(peer, request, wait).await };
         if !self.is_rental(&peer) || self.answering(&peer) || request.needs_direct_delivery() {
-            return self.request(peer, request, wait).await;
+            return self.request_validated(peer, request, wait).await;
         }
         if !self.direct_route(&peer) { return Err(Failed::Unanswered(Error::Offline)); }
-        request.validate().map_err(Failed::Unsent)?;
         self.address(peer, &request.setup).map_err(Failed::Unsent)?;
         let known = self.held.known(peer, &request);
         let demand = Demand::Queued { newest: self.newest_send(&peer) };
@@ -237,7 +237,7 @@ impl Handle {
                 {
                     return Err(Failed::Unsent(Error::Unreachable));
                 }
-                return self.request(peer, request, wait).await;
+                return self.request_validated(peer, request, wait).await;
             }
             Some(CustodyStatus::Unknown) => return Err(Failed::Unanswered(Error::Unreachable)),
             None => None,
@@ -270,7 +270,7 @@ impl Handle {
             }
             CustodyReceipt::Unsupported => {}
         }
-        let result = self.request(peer, request.clone(), wait).await;
+        let result = self.request_validated(peer, request.clone(), wait).await;
         if matches!(result, Err(Failed::Unsent(_))) && !self.answering(&peer) {
             // A missing copy followed by no handoff is still missing.
             // An older relay cannot tell us, so keep that case uncertain.

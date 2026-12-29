@@ -64,6 +64,9 @@ pub enum ReleaseState {
 #[derive(Clone, Debug, Default)]
 pub struct Reach {
     away: BTreeMap<String, Number>,
+    // A departure witnessed on this connection, distinct from the answer
+    // to one earlier send (which may already be stale). Never saved.
+    departed: std::collections::BTreeSet<String>,
     checked: BTreeMap<String, Number>,
     /// How long each computer's last switch to a new release took, as heard here (ms).
     switches: BTreeMap<String, Number>,
@@ -77,7 +80,7 @@ type Read = (Option<FileStamp>, BTreeMap<String, Number>);
 /// The same facts, wherever they were read from.
 impl PartialEq for Reach {
     fn eq(&self, other: &Self) -> bool {
-        self.away == other.away && self.checked == other.checked && self.switches == other.switches
+        self.departed == other.departed && self.away == other.away && self.checked == other.checked && self.switches == other.switches
     }
 }
 
@@ -209,7 +212,20 @@ impl Reach {
         self.observation(run, checked, away)
     }
 
+    pub(crate) fn departed(&self, key: &str) -> bool {
+        self.departed.contains(key)
+    }
+
+    pub(crate) fn left(&mut self, key: String) {
+        self.departed.insert(key);
+    }
+
+    pub(crate) fn reconnected(&mut self) {
+        self.departed.clear();
+    }
+
     pub fn heard(&mut self, run: &Path, key: &str) -> io::Result<bool> {
+        self.departed.remove(key);
         self.refresh(run);
         let removed = |times: &BTreeMap<String, Number>| times.contains_key(key).then(|| {
             let mut next = times.clone();

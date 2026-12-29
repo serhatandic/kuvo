@@ -63,6 +63,10 @@ One WebSocket per device, binary messages, the first byte the kind (`relay/`).
 - The relay handles one connection's sends in order. What comes back for them (`unreachable`, and
   the `deliver` of a send to the connection's own address) comes back in that same order. A box
   relies on this to tell a start the relay dropped from one that got there.
+- An empty `send` between two self-addressed echoes checks an address whose current
+  presence is unknown. It carries no link frame. An `unreachable` between the echoes
+  defers a waiting draft. The echoes must come back on the original connection.
+  A departure already observed on that connection needs no check.
 - `gone` is sent once and never queued. It goes, before anything the new connection sends, to every
   device that this connection sent to or received from (up to 1,024 and 256). Each of them ends its
   sessions with that address. A handshake already on its way starts over under a new session number.

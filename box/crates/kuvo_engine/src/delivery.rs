@@ -625,15 +625,16 @@ fn awaiting(target: &Target) -> Refusal {
     }
 }
 
-/// A frozen ownership decision must wait. Reach is only an observation: a peer that
-/// was away can be reachable now without having published another list. Probe by
-/// delivering on the normal retry timer, not by waiting indefinitely on reach.
+/// Park before marking the draft tried. A change of membership, owner or reach
+/// wakes this lane. Unknown reach still goes to the transport for a small probe.
 fn waiting_for_owner(engine: &Engine, op: &Operation) -> bool {
-    engine
-        .ownership
-        .as_ref()
-        .and_then(|authority| authority.scope(&op.record, None).ok())
-        .is_some_and(|scope| scope.held)
+    let Some(authority) = &engine.ownership else { return false };
+    let Ok(scope) = authority.scope(&op.record, None) else { return false };
+    if scope.held { return true }
+    let Some(key) = decode_exact(&op.owner) else { return false };
+    scope.setup.as_deref() == Some(&op.setup)
+        && scope.owner.as_ref().and_then(|owner| owner.key).is_none_or(|owner| owner == key)
+        && authority.delivery_away(key)
 }
 
 async fn next_owner_change(owner: &mut Option<crate::ownership::OwnershipChanges>) {

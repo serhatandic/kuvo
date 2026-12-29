@@ -50,7 +50,11 @@ question and 149 for the answer, including the sealed mail frames.
 The custody cases in `relay/test/rust-rental.test.mjs` use two debug residents, the
 local relay and ten 12 KiB drafts. Set `KUVO_TEST_CUSTODY_TEN_MINUTES=1` for
 the long run. Each request and response body counts once, plus addressed
-custody notices. HTTP headers, TLS and ordinary mail are outside this count.
+custody notices. The count includes checks for an owner's sealed answer and
+requests to start the computer. It excludes HTTP headers, TLS and ordinary
+peer mail. The Mac run compares five-second resends with the shared wake
+schedule and an in-memory hold deadline.
+
 In the short restart case on relay `0d79e5252e` with signed receipt lookup, the ten drafts
 uploaded once each (173,555 bytes). Dropping a hold, a take and an
 acknowledgment reply and restarting both computers and the relay cost
@@ -62,21 +66,44 @@ restarted after expiry got HTTP 400 for its receipt lookup (376 bytes out,
 2 back). The sender offered the same operation again. That cost one extra
 start. The recipient kept one user message and returned its original decision.
 
-The Mac run below compares five-second resends with keeping the expiry in
-memory, before adding the broker outcome to the hold receipt.
-
 | Owner over ten minutes | Earlier frames | Earlier bytes | Frames | Bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Sleeping | 3,615 | 27,999,380 | 40 | 347,580 |
-| Absent | 3,606 | 27,929,672 | 40 | 347,580 |
-| Back halfway | 1,916 | 15,248,177 | 94 | 527,289 |
+| Sleeping | 3,615 | 27,999,380 | 68 | 353,734 |
+| Absent | 3,606 | 27,929,672 | 68 | 353,734 |
+| Back halfway | 1,916 | 15,248,177 | 125 | 539,880 |
 
 The first two runs each uploaded ten drafts twice, once per five-minute hold.
-On return the owner downloaded ten payloads, down from 46. The ten questions
-by ID and their replies were another 20 peer frames and 6,359 bytes. The short
+The uploads took 347,125 bytes and their replies 1,157. Twelve checks for a
+decision and two separate start requests, including replies, took 4,782 and
+670 bytes respectively. On return the owner downloaded ten payloads, down
+from 46. The ten questions by ID and their replies were another 20 peer
+frames and 6,373 bytes. The short
 run bounds those at 3,200 and 3,800 bytes respectively. An older owner still
 needs one same-ID request with the draft for each answer. No idle computer
 asks for a receipt.
+
+For the ten-minute restart case the owner comes back at 225 seconds so the
+interrupted take is within a live hold. Even with the three lost replies,
+the relay received just ten uploads and the owner took ten drafts in order.
+Custody cost 107 frames and 367,445 bytes. The interrupted owner exchange
+added 21 peer frames and 6,677 bytes.
+
+### Drafts for an ordinary computer
+
+In `protocol/conformance/relay-targets.test.mjs` the owner leaves the real
+local relay before ten 12 KiB drafts are queued. Over ten minutes the
+sender's outgoing WebSocket mail went from 137 frames and 1,610,241 bytes
+(including 125 large frames) to 11 frames and 1,744 bytes of other traffic.
+The test requires zero delivery requests and zero address checks while
+the departure is known, then all ten messages once in order on return.
+
+If reach is unknown, one check sends a 17-byte empty addressed frame between
+two 44-byte self echoes, 105 bytes before WebSocket framing. The relay returns
+both echoes and either delivers the 17 bytes or returns a 17-byte unreachable
+answer. A fresh unreachable answer starts the first five-second wait itself.
+After a failed empty check the interval grows from five seconds to five
+minutes per computer. The stale unreachable case in `engine-delivery.test.mjs` counts these checks
+even when the owner returns without a visible announcement.
 
 ### Account plans
 

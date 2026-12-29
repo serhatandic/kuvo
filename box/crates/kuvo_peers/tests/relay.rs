@@ -1825,7 +1825,8 @@ async fn owner_forwarding_carries_the_full_draft_in_each_direction() {
             // now brackets a request with those delivery fences.
             let addressed: keys::Address = frame[1..17].try_into().unwrap();
             assert!(addressed == to || addressed == from);
-            if capture.is_some() && addressed == to {
+            // The optional reference reads encrypted mail, not the address-only probe.
+            if capture.is_some() && addressed == to && frame.len() > 17 {
                 let origin = u8::from(from == peer_address);
                 recorded.send((origin, encode(&frame))).unwrap();
             }

@@ -202,6 +202,8 @@ pub trait SessionOwnership: Send + Sync {
     fn read_excluded(&self) -> BTreeSet<String> { BTreeSet::new() }
     /// A durable remote outbox has work waiting; reconnect promptly until it drains.
     fn delivery_pending(&self, _pending: bool) {}
+    /// An ordinary owner known to be away. The relay reports its return.
+    fn delivery_away(&self, _target: ComputerKey) -> bool { false }
     /// Local publication number of the newest draft per computer, including drafts
     /// waiting behind an earlier message in the same conversation.
     fn delivery_waiting(&self, _newest: BTreeMap<ComputerKey, u64>) {}
