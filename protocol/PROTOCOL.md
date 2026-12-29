@@ -1094,7 +1094,7 @@ another waits until that computer is updated.
 With `bots.paint`, a color older boxes and clients don't know is told as one they do, `graphite`, with its
 own name in `paint` beside it: a white bot's `look` is `color: "graphite", paint: "white"`. Draw `paint`
 where `color` is `graphite` and you know the word; otherwise draw `color`. `looks.colors` in
-`kuvo/bots/templates` has the names a person picks from, `white` among them. A changed `look` that says
+`kuvo/bots/templates` has the names a person picks from, `black` and `white` among them. A changed `look` that says
 `graphite` and no `paint` comes from a client that doesn't know the color, and keeps it; `paint: "graphite"`
 says graphite itself was picked, and any other `color` takes the paint away. A change to a bot on a computer
 without `bots.paint` that names one waits until that computer is updated.

@@ -1193,12 +1193,14 @@ mod tests {
     }
 
     #[test]
-    fn a_white_bot_is_told_as_graphite_with_its_paint_beside_it() {
+    fn a_black_or_white_bot_is_told_as_graphite_with_its_paint_beside_it() {
         let look = |color: &str| json!({ "color": color, "shape": "gem", "face": "wink" });
         let painted = |color: &str, paint: &str| json!({ "color": color, "shape": "gem", "face": "wink", "paint": paint });
         let of = |given: serde_json::Value| json!(Look::of(&given).unwrap());
         // (One a newer version has goes on too, and graphite itself costs no bytes.)
-        assert_eq!(of(look("white")), painted("graphite", "white"));
+        for color in ["black", "white"] {
+            assert_eq!(of(look(color)), painted("graphite", color));
+        }
         assert_eq!(of(painted("graphite", "teal")), painted("graphite", "teal"));
         assert_eq!(of(painted("graphite", "graphite")), look("graphite"));
         assert_eq!(of(painted("coral", "white")), look("coral"));

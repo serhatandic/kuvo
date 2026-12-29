@@ -5,19 +5,22 @@
 //! it doesn't know. `paint` counts only beside graphite, so another color picked there still wins.
 
 /// In the picker's order.
-pub const COLORS: &[&str] = &["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite", "white"];
+pub const COLORS: &[&str] = &["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite", "black", "white"];
+
+/// The ones the first versions with bots don't know. A bot has one only when a person picks it.
+const NEWER: &[&str] = &["black", "white"];
 
 /// What a newer color is told as.
 pub const STAND_IN: &str = "graphite";
 
 /// The colors the first versions with bots know, by which they check a look.
 fn known_to_all(color: &str) -> bool {
-    color != "white" && COLORS.contains(&color)
+    !NEWER.contains(&color) && COLORS.contains(&color)
 }
 
 /// Whether a bot can get this color without anyone picking it.
 pub fn given_by_itself(color: &str) -> bool {
-    color != "white"
+    !NEWER.contains(&color)
 }
 
 /// Whether `word` can be a color's name, also one only a newer version knows.
@@ -51,7 +54,10 @@ mod tests {
             assert!(known_to_all(told), "{color} is told as {told}");
             assert_eq!(meant(told, paint), color);
         }
-        assert_eq!(told("white"), ("graphite", Some("white")));
+        for color in ["black", "white"] {
+            assert_eq!(told(color), ("graphite", Some(color)));
+            assert!(!given_by_itself(color));
+        }
         // Another color picked by an older version wins over what's left beside it.
         assert_eq!(meant("coral", Some("white")), "coral");
         assert_eq!(meant("graphite", Some("Not a word")), "graphite");

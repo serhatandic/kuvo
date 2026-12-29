@@ -103,11 +103,11 @@ mod tests {
     #[test]
     fn another_look_is_never_the_one_shown_nor_one_a_bot_has() {
         let list = |all: &[&str]| all.iter().map(|each| (*each).to_owned()).collect::<Vec<_>>();
-        let (colors, shapes) = (list(&["mint", "sky", "pink", "white"]), list(&["round", "gem", "bloom"]));
+        let (colors, shapes) = (list(&["mint", "sky", "pink", "black", "white"]), list(&["round", "gem", "bloom"]));
         let taken = vec![("sky".to_owned(), "gem".to_owned())];
         for seed in 0..40 {
             let (color, shape) = another_look(&colors, &shapes, &taken, Some(("mint", "round")), seed).expect("one");
-            assert!(color != "white" && color != "mint" && shape != "round" && (color.as_str(), shape.as_str()) != ("sky", "gem"), "{color} {shape}");
+            assert!(color != "black" && color != "white" && color != "mint" && shape != "round" && (color.as_str(), shape.as_str()) != ("sky", "gem"), "{color} {shape}");
         }
         // Every pair is a bot's already: still another one.
         let every: Vec<_> = colors.iter().flat_map(|color| shapes.iter().map(move |shape| (color.clone(), shape.clone()))).collect();

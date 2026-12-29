@@ -5510,20 +5510,20 @@ for (const [version, peer] of [[105, beta105], [106, beta106]]) test("ordinary c
   }
 });
 
-// Beta 105 and 106 don't know white: they show such a bot in graphite, change what a person changes
+// Beta 105 and 106 don't know black and white: they show such a bot in graphite, change what a person changes
 // there, and leave the color with the bot, wherever it lives.
-for (const [version, peer] of [[105, beta105], [106, beta106]]) test("a white bot stays white through beta " + version + ", changed from there and moved there and back", {
+for (const color of ["black", "white"]) for (const [version, peer] of [[105, beta105], [106, beta106]]) test(`a ${color} bot stays ${color} through beta ${version}` + ", changed from there and moved there and back", {
   skip: peer.skip, timeout: 180000
 }, async t => {
   const {computer, relay} = await agentBench(t);
   const here = await computer("new"), there = await computer("old", await peer.load());
   const {main, member} = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
-  const bot = "bot_white1", session = "ses_white1", at = "2026-10-01T09:00:00Z", app = {"x-kuvo-from": "app"};
+  const bot = "bot_painted1", session = "ses_painted1", at = "2026-10-01T09:00:00Z", app = {"x-kuvo-from": "app"};
   const kit = JSON.parse(fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
   write(path.join(here.home, "bin", "bot-words.json"), JSON.stringify(kit));
-  // (That release's own words, which have no white.)
-  write(path.join(there.home, "bin", "bot-words.json"), JSON.stringify({...kit, looks: {...kit.looks, colors: kit.looks.colors.filter(color => color !== "white")}}));
+  // (That release's own words, which have no black or white.)
+  write(path.join(there.home, "bin", "bot-words.json"), JSON.stringify({...kit, looks: {...kit.looks, colors: kit.looks.colors.filter(each => each !== "black" && each !== "white")}}));
   const folder = path.join(here.home, "bots", bot);
   write(path.join(folder, "bot.json"), JSON.stringify({kuvo: 1, id: bot, name: "Snow", job: "", look: {color: "sky", shape: "gem", face: "wink"}, created: at, updated: at}));
   write(path.join(folder, "session"), session);
@@ -5540,10 +5540,10 @@ for (const [version, peer] of [[105, beta105], [106, beta106]]) test("a white bo
   const far = async listener => (await listed(listener)).elsewhere?.find(each => each.id === bot);
   const plain = {color: "graphite", shape: "gem", face: "wink"};
 
-  const painted = await request(current, "PATCH", "kuvo/bots/" + bot, {look: {...plain, color: "white"}}, app);
+  const painted = await request(current, "PATCH", "kuvo/bots/" + bot, {look: {...plain, color}}, app);
   assert.equal(painted.status, 200, painted.text);
-  assert.deepEqual(painted.json.bot.look, {...plain, paint: "white"});
-  assert.deepEqual(kept(here.home), {look: plain, paint: "white", name: "Snow"});
+  assert.deepEqual(painted.json.bot.look, {...plain, paint: color});
+  assert.deepEqual(kept(here.home), {look: plain, paint: color, name: "Snow"});
 
   // The older one lists it in graphite, and its app changes the name and, with the look it has, the shape.
   const seen = await until(async () => { const it = await far(old); return it?.look?.color === "graphite" && it; }, "The older computer never listed the bot in graphite", 60000, 250);
@@ -5554,8 +5554,8 @@ for (const [version, peer] of [[105, beta105], [106, beta106]]) test("a white bo
   const changed = await request(old, "PATCH", "kuvo/bots/" + bot, {name: "Snowy", look: {...plain, shape: "bloom"}}, app);
   assert.ok([200, 202].includes(changed.status), changed.text);
   await until(() => kept(here.home).name === "Snowy", "The change made there never arrived\n" + logs(), 60000, 250);
-  assert.deepEqual(kept(here.home), {look: {...plain, shape: "bloom"}, paint: "white", name: "Snowy"});
-  assert.deepEqual((await own(current)).look, {...plain, shape: "bloom", paint: "white"});
+  assert.deepEqual(kept(here.home), {look: {...plain, shape: "bloom"}, paint: color, name: "Snowy"});
+  assert.deepEqual((await own(current)).look, {...plain, shape: "bloom", paint: color});
 
   const move = async (listener, from, to) => {
     await until(async () => (await request(listener, "GET", `kuvo/moves/places?kind=bot&id=${bot}`)).json?.places?.some(place => place.key === to.key && place.ok), "The bot's move did not become available\n" + logs(), 60000);
@@ -5571,12 +5571,12 @@ for (const [version, peer] of [[105, beta105], [106, beta106]]) test("a white bo
   assert.equal(lives.look.color, "graphite");
   const there2 = await request(old, "PATCH", "kuvo/bots/" + bot, {name: "Snowdrop", look: {...plain, shape: "dome", face: "happy"}}, app);
   assert.equal(there2.status, 200, there2.text);
-  assert.deepEqual(kept(there.home), {look: {...plain, shape: "dome", face: "happy"}, paint: "white", name: "Snowdrop"});
+  assert.deepEqual(kept(there.home), {look: {...plain, shape: "dome", face: "happy"}, paint: color, name: "Snowdrop"});
   await until(async () => (await far(current))?.name === "Snowdrop", "The bot was never listed from there", 60000, 250);
 
   await move(old, there, main);
   const home = await until(() => own(current), "The bot never came back", 60000, 250);
-  assert.deepEqual([home.name, home.look], ["Snowdrop", {...plain, shape: "dome", face: "happy", paint: "white"}]);
+  assert.deepEqual([home.name, home.look], ["Snowdrop", {...plain, shape: "dome", face: "happy", paint: color}]);
   assert.equal(fs.readFileSync(path.join(here.home, "bots", bot, "MEMORY.md"), "utf8"), "Likes snow.\n");
 });
 

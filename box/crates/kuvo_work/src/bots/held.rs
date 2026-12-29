@@ -1652,15 +1652,19 @@ fn missing_feature(
     {
         return Some("a material");
     }
-    if change.get("look").is_some_and(painted) && !takes(PAINT_FEATURE) {
-        return Some("the color white");
+    if let Some(paint) = change.get("look").and_then(paint) && !takes(PAINT_FEATURE) {
+        return Some(match paint.as_str() {
+            "black" => "the color black",
+            "white" => "the color white",
+            _ => "a newer color",
+        });
     }
     None
 }
 
-/// Whether a look has a color not every version knows.
-fn painted(look: &Value) -> bool {
-    kuvo_peers::directory::Look::of(look).is_some_and(|look| look.paint.is_some())
+/// A look's color, when not every version knows it.
+fn paint(look: &Value) -> Option<String> {
+    kuvo_peers::directory::Look::of(look)?.paint
 }
 
 /// Who asked, as a held edit keeps it: this computer (its app, or a Mac over SSH), or a paired

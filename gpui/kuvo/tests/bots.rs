@@ -496,15 +496,15 @@ fn its_job_and_look_change_through_the_box(cx: &mut TestAppContext) {
     click(cx, "bot-avatar-pencil");
     assert!(shown(cx, "look-color-graphite") && shown(cx, "look-shape-bloom"), "the box's colours and shapes");
     let row: Vec<_> = kuvo_protocol::bot_look::COLORS.iter().map(|color| bounds(cx, &format!("look-color-{color}")).unwrap()).collect();
-    assert!(row.windows(2).all(|two| two[0].top() == two[1].top() && two[0].right() <= two[1].left()), "all in one row, white after graphite");
+    assert!(row.windows(2).all(|two| two[0].top() == two[1].top() && two[0].right() <= two[1].left()), "all in one row, black and white after graphite");
     click(cx, "look-color-amber");
     click(cx, "look-shape-gem");
     assert!(stand_in.seen_at("PATCH", "kuvo/bots/bot_release").len() == 2, "nothing is sent until Save");
     click(cx, "sheet-save");
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/bots/bot_release").last(), Some(&json!({ "look": { "color": "amber", "shape": "gem", "face": "calm" } })));
     assert_eq!(page.read_with(cx, |page, _| page.bot().map(|bot| bot.look.color.clone())), Some("amber".into()));
-    // White, which is told as an older Kuvo knows it with the colour itself beside; and back.
-    for (color, told, paint) in [("white", "graphite", Some("white")), ("graphite", "graphite", Some("graphite")), ("amber", "amber", None)] {
+    // Black and white, which are told as an older Kuvo knows them with the colour itself beside; and back.
+    for (color, told, paint) in [("black", "graphite", Some("black")), ("white", "graphite", Some("white")), ("graphite", "graphite", Some("graphite")), ("amber", "amber", None)] {
         click(cx, "bot-avatar-pencil");
         click(cx, &format!("look-color-{color}"));
         click(cx, "sheet-save");

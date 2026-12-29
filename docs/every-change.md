@@ -8,7 +8,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
-- Bots can be white: pick it beside graphite, in flat colour or any material. A computer that hasn’t been updated yet shows the bot in graphite and keeps its white.
+- Bots can be black or white: pick either beside graphite, in flat colour or any material. A computer that hasn’t been updated yet shows the bot in graphite and keeps its colour.
 
 - Your computers check for changes to sandbox plans without asking each other for the whole list every few seconds.
 - Paid sandboxes stay listed through a temporary outage after restarting. Opening Plans checks current prices and which upgrades are available.
