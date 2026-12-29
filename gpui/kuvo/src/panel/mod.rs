@@ -1589,7 +1589,7 @@ impl SidePanel {
             Some((_, Opening::Waking(_))) => Some(kuvo_ui::small::LoadingLabel::new(WAKE, format!("Waking {}…", computer.describe())).fill().into_any_element()),
             _ if !computer.asleep() => None,
             Some((_, Opening::Failed(why))) => Some(kuvo_ui::CouldntLoad::new(WAKE, why.trim_end_matches('.').to_owned()).on_retry(wake).quiet().into_any_element()),
-            None => Some(kuvo_ui::CouldntLoad::new("panel-asleep", format!("{} is on standby", computer.describe())).then(then).on_retry(wake).retry_label("Open").quiet().into_any_element()),
+            None => Some(kuvo_ui::CouldntLoad::new("panel-asleep", format!("{} Is on Standby", computer.describe())).then(then).on_retry(wake).retry_label("Open").quiet().into_any_element()),
         }
     }
 
