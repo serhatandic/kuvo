@@ -10,8 +10,8 @@ import { accountStandIn } from "./account-stand-in.mjs";
  */
 export async function rentedSandbox(t, id = "sbx_fixture") {
   const rental = { bound: undefined, key: undefined, joined: false, setup: undefined, claims: 0 };
-  const service = await accountStandIn(t, { id, answer: (method, url, body) => {
-    if (url === `/v1/rentals/${id}`) return { setupId: rental.setup, holdId: "checkout-1", computerKey: rental.key, paid: true, revoke: false,
+  const service = await accountStandIn(t, { id, connections: () => [rental.key, !!rental.revoked], answer: (method, url, body) => {
+    if (url === `/v1/rentals/${id}`) return { setupId: rental.setup, holdId: "checkout-1", computerKey: rental.key, paid: !rental.revoked, revoke: !!rental.revoked,
       joined: rental.joined, ...(rental.bound ? { invitationUntil: rental.bound.invitationUntil } : {}) };
     if (url === `/v1/rentals/${id}/bind`) return rental.bound = body;
     if (url === `/v1/rentals/${id}/joined`) return { joined: rental.joined = true };

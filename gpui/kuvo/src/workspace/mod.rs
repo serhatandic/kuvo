@@ -47,6 +47,7 @@ mod bots;
 mod column;
 mod computers;
 mod feedback;
+mod heard;
 mod help;
 mod start;
 mod navigation;
@@ -410,6 +411,8 @@ pub struct Workspace {
     panels: std::collections::BTreeMap<String, crate::yours::PanelPlace>,
     /// Another card is over the window ([`Workspace::set_noted`]).
     noted: bool,
+    /// "How did you hear about Kuvo?", after a first purchase in this window.
+    heard: Option<crate::heard_note::HeardNote>,
     /// What an agent showed in the side panel for a conversation not in view yet, by its session:
     /// opened as it comes into view.
     panel_shown_later: HashMap<String, (Kind, Option<String>)>,
@@ -712,6 +715,7 @@ impl Workspace {
                 Go::PairAgain => cx.emit(Switch::PairAgain),
                 Go::Reinstall => cx.emit(Switch::Reinstall),
                 Go::AddComputer => cx.emit(Switch::ShowComputer(None)),
+                Go::Bought(bought) => this.ask_heard(bought, window, cx),
                 // System Settings opened from Settings › This Mac: the permission is waited for,
                 // and Kuvo comes back to the front once it's allowed.
                 Go::Opened(what) => {
@@ -845,6 +849,7 @@ impl Workspace {
             panel_key: None,
             panels: Default::default(),
             noted: false,
+            heard: None,
             panel_shown_later: HashMap::new(),
             panel_width: panel::WIDTH,
             activity_open: false,

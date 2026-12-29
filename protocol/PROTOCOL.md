@@ -828,6 +828,10 @@ that isn't known: one at a time). A subscription's `sandboxes` lists every sandb
 cancelled by itself has `endsAt`. `cancel.only` says others go on: cancel it with
 `POST kuvo/account/subscriptions/:id/sandboxes/:sandbox/cancel`, else its subscription. A
 subscription's `changes` says which sizes it can change to now (none said: go by availability).
+A paid checkout with `askHeard: true` is the account's first purchase: a client may ask once how they
+heard about Kuvo and send `POST kuvo/account/holds/:id/heard {answer, words?}` (`assistant`, `search`,
+`x`, `youtube`, `github`, `friend` or `other`, only this one with `words`, up to 60 characters). The box
+answers 204 at once and sends it on by itself, for about 40 minutes while the service can't be reached.
 Settings › Kuvo Account draws a subscription's `paid` (the licence's) or its sandboxes' `paid` as it is: `words` (its
 cost and renewal, or what's wrong), `warning`, `billingLabel` where paying it needs doing (the billing
 action), and `cancel` (`label`, `title`, `message`). A cost or day the box doesn't know isn't said.
@@ -2478,7 +2482,10 @@ What a client must know that the routes don't say.
 - **A bot without a name** (`bots.make.unnamed`). `POST kuvo/bots` takes one with no `name`: a template's
   has the template's, any other is called after the start of its `job`, with a number where one of your
   bots is called that already, and is asked to name itself. An empty `name` is still refused (`400`).
-  Without `startJob`, a bot with a job is told nothing yet: send it its first message yourself.
+  An app sending the first chat message separately can pass `firstWords` in place of `job` for
+  free text. This gives a provisional name (empty if already named) and suppresses the greeting.
+  Older computers ignore it. The app sends the message once as usual.
+  Without `startJob`, a bot with a job is told nothing yet. Send it its first message yourself.
 - **Pinned** (`bots.pins`). `kuvo/bots` and its events say `pins`: the bots and group chats pinned on
   top of the sidebar, in `order`, by id, the same on every computer, and how many can be (`most`). Without it
   they couldn't be read: say that, not that nothing is pinned. An id a client doesn't know yet is of a

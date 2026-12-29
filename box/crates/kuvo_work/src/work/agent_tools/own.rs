@@ -230,6 +230,7 @@ impl Work {
         session: Option<&str>,
         caller: Option<&Caller>,
         requested: Option<&str>,
+        own_step: bool,
     ) -> Said {
         let Some(session) = session else {
             return refused("This needs a conversation of its own.");
@@ -256,7 +257,7 @@ impl Work {
             for (field, given) in [("add", args.get("add")), ("passage", args.get("passage")), ("replacement", args.get("replacement")), ("summary", args.get("summary").or(args.get("job")))] {
                 if let Some(given) = given { change.insert(field.into(), given.clone()); }
             }
-            return self.bot_change_tool(caller, &change, requested).await;
+            return self.bot_change_tool(caller, &change, requested, own_step.then_some("set_job")).await;
         }
         let job = match (clear, line, details) {
             (true, ..) => json!({ "line": "", "details": "" }),
@@ -265,11 +266,11 @@ impl Work {
             }
             _ => {
                 return refused(
-                    "Give a line to add to your job, or a passage of it and its replacement. For another job, a summary and details; to clear it, clear: true.",
+                    "Give a passage and its replacement, or a line to add. Give summary and details for a first or rewritten job. Use clear: true to clear it.",
                 );
             }
         };
         change.insert("job".into(), job);
-        self.bot_change_tool(caller, &change, requested).await
+        self.bot_change_tool(caller, &change, requested, own_step.then_some("set_job")).await
     }
 }

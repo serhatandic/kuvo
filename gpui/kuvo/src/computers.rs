@@ -91,6 +91,8 @@ pub enum ComputersEvent {
     /// this app carries.
     /// Add a Computer on the box that lists your computers.
     Add,
+    /// What was just bought is on screen, and whoever bought it may be asked how they heard about Kuvo.
+    Bought(crate::heard_note::Bought),
     /// The box wiped this computer's last setup and offers to set Kuvo up here again: the app
     /// asks this computer's installer, which says so, and draws its offer.
     Reinstall,
@@ -759,8 +761,9 @@ impl ComputersView {
             match event {
                 crate::plans::page::PlansEvent::Buying => this.sandboxes_before = this.sandboxes(),
                 // (A new sandbox shows among your computers, getting ready, and its page opens once it
-                // does; a licence, where it was.)
+                // does; a licence shows in Kuvo Account.)
                 crate::plans::page::PlansEvent::Paid => this.open_new_sandbox(cx),
+                crate::plans::page::PlansEvent::Licensed => this.open_new_licence(cx),
                 crate::plans::page::PlansEvent::Changed => {
                     let back = this.changing_key(cx);
                     cx.emit(ComputersEvent::Select(back));
@@ -805,8 +808,34 @@ impl ComputersView {
         let Some(new) = running.into_iter().find(|id| !before.contains(id)) else { return };
         let Some(computer) = self.paired(&format!("sandbox:{new}")) else { return };
         self.sandboxes_before = None;
-        plans.update(cx, |plans, cx| plans.arrived(cx));
+        let ask = plans.update(cx, |plans, cx| {
+            plans.arrived(cx);
+            plans.take_ask()
+        });
         cx.emit(ComputersEvent::Select(Some(format!("computer:{}", computer.key))));
+        if let Some(checkout) = ask {
+            cx.emit(ComputersEvent::Bought(crate::heard_note::Bought { checkout, sandbox: Some(new) }));
+        }
+    }
+
+    /// Kuvo Account, where the licence just paid for shows. Whoever went elsewhere meanwhile stays there.
+    fn open_new_licence(&mut self, cx: &mut Context<Self>) {
+        let ask = self.plans.clone().and_then(|plans| plans.update(cx, |plans, _| plans.take_ask()));
+        if !self.open || !matches!(self.shown, Shown::Plans(_)) {
+            return;
+        }
+        cx.emit(ComputersEvent::Select(Some(crate::settings::KUVO_ACCOUNT.into())));
+        if let Some(checkout) = ask {
+            cx.emit(ComputersEvent::Bought(crate::heard_note::Bought { checkout, sandbox: None }));
+        }
+    }
+
+    /// Whether the page shown is sandbox `id`'s, and it isn't known to have failed.
+    pub(crate) fn shows_sandbox(&self, id: &str) -> bool {
+        self.open
+            && matches!(self.shown, Shown::Computer(_))
+            && self.shown_sandbox.as_ref().is_some_and(|(_, shown)| shown == id)
+            && !self.paired(&format!("sandbox:{id}")).and_then(|computer| computer.sandbox).is_some_and(|sandbox| sandbox.state == "failed")
     }
 
     /// The page of the sandbox whose plan Plans is changing.

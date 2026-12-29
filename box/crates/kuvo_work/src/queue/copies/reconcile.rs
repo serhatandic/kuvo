@@ -668,8 +668,9 @@ impl Merge<'_> {
                 )
             });
             let skip = events.len().saturating_sub(HISTORY);
+            let kept: Vec<Value> = events[skip..].iter().map(|(_, event)| (*event).clone()).collect();
             for (_, event) in &events[..skip] {
-                crate::queue::items::session_links::retire(&mut self.result, event);
+                crate::queue::items::session_links::retire(&mut self.result, event, &kept);
             }
             if let Some(map) = self.result.get_mut(CLOCK).and_then(Value::as_object_mut) {
                 map.retain(|k, _| {
@@ -677,13 +678,7 @@ impl Merge<'_> {
                         .is_none_or(|id| events[skip..].iter().any(|(kept, _)| kept == id))
                 });
             }
-            self.result["events"] = json!(
-                events
-                    .into_iter()
-                    .skip(skip)
-                    .map(|(_, event)| event)
-                    .collect::<Vec<_>>()
-            );
+            self.result["events"] = kept.into();
             forget_lines(&mut self.result);
         }
     }

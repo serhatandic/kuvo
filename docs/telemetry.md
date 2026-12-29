@@ -507,3 +507,11 @@ WebSocket connections (`connections`) and the bytes in WebSocket messages receiv
 and sent (`bytes_out`) since the previous line, including relay protocol messages but excluding
 WebSocket framing and control frames. These server-wide totals have no breakdown by person,
 computer, account or address. They are independent of the app's usage switch and stay out of OpenPanel.
+
+## How buyers heard about Kuvo
+
+After an account's first purchase the app may ask how you heard about Kuvo. Only an answer you give
+is sent, to the account service, which adds one to a total for that answer (or for your own words, up
+to 60 characters) and keeps neither your account nor the time with it. Your purchase keeps only that
+it was answered. Closing the card or leaving it alone sends nothing. This has nothing to do with the
+app's usage switch and stays out of OpenPanel.

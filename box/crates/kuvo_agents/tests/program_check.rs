@@ -158,6 +158,98 @@ async fn resident_checks_and_retires_update_notices_without_accounts_page() {
     }
 }
 
+/// A program too busy to say its version (its computer just started, say) hasn't said that it's up to
+/// date: it's asked again soon, with nobody looking, less often each time it doesn't answer. Once it
+/// does, its update is offered, and that answer counts as long as any.
+#[tokio::test]
+async fn a_program_that_didnt_say_its_version_is_asked_again_soon_and_its_update_offered() {
+    const MINUTE: Duration = Duration::from_secs(60);
+    let temp = tempfile::tempdir().unwrap();
+    let prefix = temp.path().canonicalize().unwrap();
+    let home = kuvo_store::home::Home::new(prefix.join("box")).unwrap();
+    let exe = prefix.join("Cellar/codex/1/bin/codex");
+    let (busy, asked) = (prefix.join("busy"), prefix.join("asked"));
+    std::fs::write(&busy, "").unwrap();
+    script(&exe, &format!("echo asked >> '{}'; [ ! -e '{}' ] || exit 1; echo 1.0.0", asked.display(), busy.display()));
+    script(
+        &prefix.join("bin/brew"),
+        &format!(
+            "case \"$1\" in --prefix) echo '{}' ;; info) echo '{{\"formulae\":[{{\"versions\":{{\"stable\":\"2.0.0\"}}}}]}}' ;; *) exit 1 ;; esac",
+            prefix.display()
+        ),
+    );
+    let stand = Stand(Definition { name: "Codex".into(), executable: exe, npm_package: None, native: None, early: None });
+    let (agents, _) = ResidentAgents::start(Runtime::for_home(&home), HashMap::from([(AgentKind::Codex, Arc::new(stand) as Arc<dyn Factory>)]))
+        .await
+        .unwrap();
+    let rows = AccountRows::new(home.root().to_owned(), agents.with_feed(Feed::default()));
+    let notices = UpdateNotices::new(&home.root().join("agents"));
+    let times = || std::fs::read_to_string(&asked).unwrap_or_default().lines().count();
+    // What its last check found, `ago` longer ago: the time that passes here passes for it too.
+    let checked = |ago: Duration| {
+        let file = std::fs::read_dir(home.root().join("run/agents/program-cache")).ok()?.map(|file| file.unwrap().path()).find(|path| path.extension().is_some_and(|kind| kind == "json"))?;
+        let check: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
+        if !ago.is_zero() {
+            let mut check = check.clone();
+            check["at"] = (check["at"].as_u64().unwrap() - ago.as_millis() as u64).into();
+            let moved = prefix.join("moved");
+            std::fs::write(&moved, check.to_string()).unwrap();
+            std::fs::rename(moved, file).unwrap();
+        }
+        Some(check)
+    };
+    // When it's asked again, as time goes by ten seconds at a time, and the version that check found.
+    // `asks`: how often it's run for it (the first time also to see that it starts at all). Time
+    // stands still from then until the check is kept, so a slow computer changes nothing.
+    let asked_again = async |asks: usize| {
+        const STEP: Duration = Duration::from_secs(10);
+        let (before, began) = (times(), tokio::time::Instant::now());
+        while times() == before {
+            assert!(began.elapsed() < 60 * MINUTE, "it isn't asked again in {:?}", began.elapsed());
+            checked(STEP);
+            tokio::time::pause();
+            tokio::time::advance(STEP).await;
+            tokio::time::resume();
+            // (Real time for the asking to start, after each step of the clock.)
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let (at, since) = (tokio::time::Instant::now(), std::time::Instant::now());
+        loop {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+            // (The check before is a step older at least.)
+            if times() == before + asks
+                && let Some(check) = checked(Duration::ZERO)
+                && check["at"].as_u64().unwrap() + STEP.as_millis() as u64 > now
+            {
+                return (at, check["value"]["installed"].clone());
+            }
+            assert!(since.elapsed() < Duration::from_secs(20), "asked {} times: {:?}", times() - before, checked(Duration::ZERO));
+            // (Looked at again until the check is kept.)
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+
+    let (first, version) = asked_again(2).await;
+    assert!(version.is_null());
+    let (second, version) = asked_again(1).await;
+    assert!(version.is_null() && second - first >= MINUTE, "{version} after {:?}", second - first);
+    assert!(notices.bell_list().is_empty());
+    std::fs::remove_file(&busy).unwrap();
+    let (third, version) = asked_again(1).await;
+    assert!(version == "1.0.0" && third - second >= 5 * MINUTE, "{version} after {:?}", third - second);
+    let since = std::time::Instant::now();
+    while notices.bell_list().is_empty() {
+        assert!(since.elapsed() < Duration::from_secs(20), "{:?}", checked(Duration::ZERO));
+        // (Looked at again until the bell has it.)
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(serde_json::to_value(notices.bell_list()).unwrap()[0]["version"], "2.0.0");
+    // Its answer is kept: looking at the accounts doesn't ask it again.
+    let said = times();
+    assert_eq!(rows.list(false).await[0]["metadata"]["version"], "1.0.0");
+    assert_eq!(times(), said);
+}
+
 /// Started again, a program is what its last check found, however long ago: it isn't run for that.
 #[tokio::test]
 async fn a_start_lists_what_the_last_check_found_and_runs_nothing() {

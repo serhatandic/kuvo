@@ -29,9 +29,9 @@ Queued plan changes and cancellations check the requesting session immediately b
 each payment service call. A purchase is never replayed. A rented computer can neither recover nor accept a session.
 Deploy the account service migration and routes before enabling recovery on desktops.
 
-A release resident talks to the live service at `https://api.kuvo.run`. A debug resident talks to
-nothing, except a loopback service (`http://127.0.0.1` only) named by `KUVO_TEST_ACCOUNT_URL` from a
-scratch home. Sandboxes and the work licence are sold apart. While sandbox sales are paused (`sales: paused` in
+A stamped release talks to `https://api.kuvo.run`. Other builds stay disconnected by default.
+A scratch home can use a loopback service (`http://127.0.0.1` only) named by
+`KUVO_TEST_ACCOUNT_URL`. See [live service controls](../testing.md#isolate-each-run). Sandboxes and the work licence are sold apart. While sandbox sales are paused (`sales: paused` in
 availability), clients show their prices as not on sale yet and keep the waitlist. Whether the licence
 can be bought depends on `licence.onSale` alone. With older services, require open sandbox
 sales and treat an absent `licence.available` as true (`Availability::licence_available`).
@@ -61,8 +61,9 @@ still a 503.
 | GET sessions | — | 200: sessions[] {id,label,createdAt,lastUsedAt,current} |
 | DELETE sessions/:id | — | 204; revoking current session signs the setup out |
 | POST holds | plan, billing | 201: id, plan, billing, units, expiresAt, checkoutUrl, optional state, reservation {state (held / ended / none), secondsLeft?, room} |
-| GET holds/:id | sandbox hold id or licence requestId | 200: id, state (pending / paid / declined / cancelled / expired), optional reservation (as above; while pending). One that was charged is `paid` even while its sandbox waits for sales to reopen; unpaid ones, a licence's too, end after an hour. Count down from `secondsLeft` with a clock that only runs forward, never from `expiresAt`: the computer's date may be off |
+| GET holds/:id | sandbox hold id or licence requestId | 200: id, state (pending / paid / declined / cancelled / expired), optional reservation (as above; while pending). One that was charged is `paid` even while its sandbox waits for sales to reopen; unpaid ones, a licence's too, end after an hour. Count down from `secondsLeft` with a clock that only runs forward, never from `expiresAt`: the computer's date may be off. `askHeard: true` on a paid one: the account's first purchase, not answered for yet |
 | DELETE holds/:id | hold id or licence requestId | 204 |
+| POST holds/:id/heard | answer (assistant / search / x / youtube / github / friend / other), optional words (60 characters, with other) | 204 at once: how they heard about Kuvo. The box sends it on, again for about 40 minutes where the service can't be reached, then lets it go (kept nowhere). From a computer that doesn't hold the account it goes through the one that does, like every account call: one mail of under 1 KB there and one back. The service keeps totals alone (`account/src/heard.ts`) |
 | GET subscriptions | — | 200: subscriptions[] (see below) |
 | POST subscriptions/:id/change | billing and plan for a sandbox; omit plan for a licence; `sandboxes[]`, the ids of all that go on, where it bills several (an older main computer refuses the field) | 200: updated subscription. 409 `several_sandboxes` where several go on and not all are named |
 | POST subscriptions/:id/cancel | — | 200: updated subscription; a scheduled cancellation remains until period end. 409 `several_sandboxes` while several it bills still run, also ones cancelled by themselves: an older app offers it on those too, and would end the others |
@@ -100,7 +101,35 @@ both identify the scheduled target (even if only the billing period changes). Su
 sandbox's effective plan changes. The service is the authority; the box forwards its fields on
 the change response and subscription reads. The owner and requesting computer update any known
 Computers rental from the accepted change immediately, including if the next list read fails;
-other computers get the scheduled fields on their next successful subscription refresh.
+other computers ask for the current rows when the holder's fingerprint changes.
+
+The holder asks for `Kuvo-Plan-Revision` during its existing session check. It keeps
+the service answer in memory and reads the list when the revision differs or the
+answer is missing. Opening Plans reads the list and prices once each because the
+revision excludes room to upgrade. Computers refreshes prices on demand after ten
+minutes. A pending checkout or a rental getting ready uses the five-second check.
+At rest, including the wait for deletion after export, the check runs every five
+minutes and on reconnection or wake. Before answering a member from memory the
+holder revalidates a session last checked more than a minute ago. The check
+counts only when the account and revision match the saved answer or the new
+list arrives. A failed read leaves the rows visible and the check due.
+
+The installer keeps retrying invitations for starting rentals, including a replacement
+waiting for an old invitation to expire. Ready and sleeping rentals need no individual
+reads. After a plan ends and its export window closes, the holder checks for
+`revoke`. Provider acceptance changes the session revision even when the list looks
+the same. The holder records that final answer beside the checkout and retries local
+removal of an invited member without asking about that disk again.
+
+The holder advertises only `planHint` to peers supporting `line.plan-hint`.
+Signed out is `-`. Signed in is a fingerprint of the account ID and Computers rows.
+No clock or ownership generation orders the fingerprints. When it differs, a member
+requests the rows through the usual account call and stores the fingerprint from
+that answer with them. A failed lookup leaves the member looking for its holder.
+Replies from a replaced holder are discarded. Losing a sleep reading on restart
+invalidates the fingerprint. A session check alone cannot erase the saved rows.
+A computer with no app open still needs the rows to route work and
+recognize standby. Older holders still receive the existing periodic subscription calls.
 
 A licence included with a sandbox names that subscription by `subscriptionId`; find the sandbox
 name in the subscription list. A live Medium or Large includes the work licence; Small doesn't, except one

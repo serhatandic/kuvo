@@ -277,6 +277,14 @@ class Round(unittest.TestCase):
                 self.assertNotIn("watcher.rs:1", out)
                 self.assertNotIn("x.test.mjs:2", out)
         self.assertFalse((self.home / "builds").exists())
+        # Explained in a later commit, the merge can be tested there.
+        for path in (scenario, scenario.with_name("kısa ara.test.mjs"), production):
+            path.write_text(path.read_text().replace(pause, pause + " // Count a heartbeat.\n"))
+        self.git("add", ".")
+        third = self.commit()
+        judged = lambda *commits: subprocess.run(["python3", "-I", "scripts/check-test-waits.py", *commits],
+                                                 cwd=self.root, env=self.env, capture_output=True).returncode
+        self.assertEqual((judged(first), judged(first, second), judged(first, third)), (1, 1, 0))
 
     def test_wrong_commit_and_failed_merge_never_start(self):
         other = self.commit()

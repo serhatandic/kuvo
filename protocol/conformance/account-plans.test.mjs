@@ -67,7 +67,8 @@ for (const remote of [false, true]) test((remote ? "peer " : "") + "rental expor
       return {format: "chunks-v1", entries};
     },
   });
-  const { computer, leases } = await bench(t);
+  // A member with current plans learns the holder went away from the relay.
+  const { computer, leases } = await bench(t, { presenceEvents: remote });
   const a = await computer("A", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
   const resident = a.start();
   let ask = a.connect(await resident.ready());
@@ -118,16 +119,22 @@ for (const remote of [false, true]) test((remote ? "peer " : "") + "rental expor
     assert.equal((await ask("POST", route, {}, app)).status, 503);
     assert.deepEqual(requests, ["/1/0", "/1/1"]);
   }
-  reset();
-  revoked = true;
-  assert.equal((await ask("POST", route, {}, app)).status, 503);
-  assert.equal(revision, 1);
   reset(entries => { entries[0].chunks[1].url += "/tampered"; });
   assert.equal((await ask("POST", route, {}, app)).status, 503);
   assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1/tampered"]);
   reset(entries => { entries[0].chunks[1].url += "/denied"; });
   assert.equal((await ask("POST", route, {}, app)).status, 503);
   assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1/denied"]);
+  // Provider acceptance is final. Even another explicit attempt must not
+  // request the erased rental or renew a download.
+  reset();
+  revoked = true;
+  assert.equal((await ask("POST", route, {}, app)).status, 503);
+  assert.equal(revision, 1);
+  const views = () => service.requests.filter(r => r.route === "GET /v1/rentals/sbx_export").length;
+  const before = views();
+  assert.equal((await ask("POST", route, {}, app)).status, remote ? 503 : 409);
+  assert.equal(views(), before);
   assert.equal(fs.readdirSync(path.dirname(folder.json.path)).length, 1);
   if (remote) {
     assert.ok(folder.json.path.startsWith(laptop.home + path.sep));
@@ -184,7 +191,8 @@ test("an ended sandbox keeps its name and only its plan while its files are save
 test("one setup account buys, changes and cancels sandboxes and a licence", { timeout: 90000 }, async t => {
   const service = await accountStandIn(t);
   const { computer, leases } = await bench(t, { handover: true });
-  const config = () => ({ KUVO_TEST_ACCOUNT_URL: service.url });
+  // Run the five-minute credential check faster for renewals made outside Kuvo.
+  const config = () => ({ KUVO_TEST_ACCOUNT_URL: service.url, KUVO_TEST_ACCOUNT_SPEED: "120" });
   const a = await computer("A", undefined, config);
   const b = await computer("B", undefined, config);
   const resident = a.start();
@@ -216,7 +224,8 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal((await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "WRONG123" }, 400)).attemptsLeft, 2);
   await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "ABCD1234" });
   assert.equal((await call(ask, "GET", "me")).account.email, "test@example.invalid");
-  assert.equal((await call(other, "GET", "me")).account.email, "test@example.invalid");
+  // (Asked through A, which a busy computer may miss once.)
+  await until(async () => (await other("GET", "kuvo/account/me", undefined, { "x-kuvo-from": "mac" })).json?.account?.email === "test@example.invalid", "B doesn't show the account A holds.", 20000, 200);
   // Account sign-in survives a resident restart; the setup member has no separate service session.
   await resident.stop();
   ask = a.connect(await a.start().ready());
@@ -225,6 +234,15 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   const license = await call(ask, "POST", "licence/checkout", { billing: "monthly" }, 201);
   assert.equal(license.checkoutUrl, "https://checkout.creem.io/" + license.requestId);
   service.pay(license.requestId);
+  // A first purchase may be asked how they heard about Kuvo. The answer goes on by itself, once,
+  // through the computer that holds the account.
+  const paid = await call(other, "GET", "holds/" + license.requestId);
+  assert.equal(paid.state, "paid");
+  assert.equal(paid.askHeard, true);
+  await call(other, "POST", "holds/" + license.requestId + "/heard", { answer: "other", words: "A podcast" }, 204);
+  await until(() => service.heard.length === 1, "the answer arrives");
+  assert.deepEqual(service.heard, [{ id: license.requestId, answer: "other", words: "A podcast", bytes: 38 }]);
+  await call(other, "POST", "holds/" + license.requestId + "/heard", { words: "no answer" }, 400);
   assert.equal((await call(other, "GET", "licence")).via, "subscription");
   const hold = await call(other, "POST", "holds", { plan: "pro", billing: "monthly" }, 201);
   assert.equal(hold.checkoutUrl, "https://checkout.creem.io/" + hold.id);
@@ -237,7 +255,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   }
   assert.equal(service.reads, before);
   service.pay(hold.id);
-  assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "paid");
+  assert.deepEqual(await call(ask, "GET", "holds/" + hold.id).then(({ state, askHeard }) => [state, askHeard]), ["paid", undefined], "the second one isn't asked about");
   const computers = async client => (await client("GET", "kuvo/computers")).json.computers;
   const sandbox = async client => (await computers(client)).find(row => row.sandbox?.id === "sandbox-1");
   await until(async () => (await sandbox(ask))?.sandbox.state === "starting", "main sees getting ready");
@@ -273,8 +291,10 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.deepEqual(overview.setupUpdate.behind, []);
   assert.ok(!(await sandbox(ask)).actions.some(action => action.id === "remove"));
   service.unavailable(true);
+  service.setSleeping(true); // A changed revision requires the unavailable list.
   const reads = service.reads;
-  await until(async () => { await computers(other); return service.reads > reads; }, "a subscription refresh failed");
+  await call(other, "GET", "subscriptions", undefined, 503);
+  assert.equal(service.reads, reads + 1, "opening Plans checks with the service");
   assert.equal((await sandbox(other)).sandbox.state, "ready", "last paid row is not lost during an account outage");
   service.unavailable(false);
   assert.equal((await call(ask, "GET", "licence")).via, "plan");

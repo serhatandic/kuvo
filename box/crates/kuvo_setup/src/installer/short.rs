@@ -21,14 +21,17 @@ use crate::{
     seed::source::Selection,
 };
 
-fn endpoint() -> String {
-    #[cfg(debug_assertions)]
+fn endpoint() -> Result<String, Error> {
+    const LIVE: &str = "https://link.kuvo.run/setup-code";
+    if kuvo_keeper::live_services::allows(LIVE) {
+        return Ok(LIVE.into());
+    }
     if let Ok(value) = std::env::var("KUVO_TEST_SETUP_PORT")
         && let Ok(port) = value.parse::<u16>()
     {
-        return format!("http://127.0.0.1:{port}/setup-code");
+        return Ok(format!("http://127.0.0.1:{port}/setup-code"));
     }
-    "https://link.kuvo.run/setup-code".into()
+    Err(problem(OFFLINE))
 }
 
 const ALPHABET: &[u8; 31] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
@@ -200,7 +203,7 @@ impl Offers {
         let code = generate()?;
         let owner = encode(&random::<32>()?);
         let ticket = encode(&random::<32>()?);
-        let relay = Relay::new(&endpoint())?;
+        let relay = Relay::new(&endpoint()?)?;
         let result = relay
             .send(json!({"action":"register","id":index(&code),"owner":owner,"expires":expires}))
             .await?;
@@ -389,7 +392,7 @@ pub(crate) async fn request(
     local: [u8; 32],
     progress: Option<&tokio::sync::watch::Sender<Value>>,
 ) -> Result<ResolvedCode, Error> {
-    let relay = Relay::new(&endpoint())?;
+    let relay = Relay::new(&endpoint()?)?;
     let code = code.as_str();
     let name: String = name
         .chars()

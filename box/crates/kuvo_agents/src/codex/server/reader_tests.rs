@@ -330,3 +330,31 @@ async fn completed_tools_share_the_replay_budget() {
     assert!(events.next().is_none());
     agent.finish().await;
 }
+
+#[tokio::test]
+async fn a_login_refresh_cannot_block_the_conversation_reader() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = kuvo_store::home::Home::new(scratch.path().join("home")).unwrap();
+    let shared = Shared::new(Program::new(home, "unused".into(), "codex".into(), None)).unwrap();
+    let (wire, mut agent) = Wire::start().await;
+    let controller = wire.holders.adopt(&agent.record(), Replay::Idle).await.unwrap();
+    let server = shared.serve(controller, shared.program.compaction(), None, 100,
+        Default::default(), Default::default()).await;
+    let (events, mut read) = mpsc::unbounded_channel();
+    shared.routes().insert("a".into(), Route {
+        native: Some("a".into()), server: Some(server.id), events,
+        busy: Arc::new(AtomicBool::new(true)), background: tokio::sync::watch::Sender::new(None),
+    });
+    shared.account.pending_login(&shared, &server);
+    agent.say(r#"{"method":"account/login/completed","params":{"loginId":"test","success":true}}"#).await;
+    let list = agent.hear().await;
+    assert_eq!(list["method"], "model/list");
+    for _ in 0..80 {
+        agent.say(r#"{"method":"item/started","params":{"threadId":"a"}}"#).await;
+    }
+    tokio::time::timeout(Duration::from_secs(3), async {
+        for _ in 0..80 { assert!(matches!(read.recv().await, Some(Event::Notification { .. }))); }
+    }).await.expect("a model list stopped the conversation");
+    agent.say(&json!({"id":list["id"],"result":{"data":[]}}).to_string()).await;
+    agent.finish().await;
+}

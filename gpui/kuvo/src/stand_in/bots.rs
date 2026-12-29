@@ -638,7 +638,7 @@ impl Bots {
             Some(name) if !name.is_empty() => name,
             None if self.names_itself => {
                 let offered = all["templates"].as_array().and_then(|list| list.iter().find(|template| template["id"] == body["template"]));
-                offered.and_then(|template| template["name"].as_str()).map_or_else(|| kuvo_protocol::new_bot::name_from(body["job"]["details"].as_str().unwrap_or_default()), str::to_owned)
+                offered.and_then(|template| template["name"].as_str()).map_or_else(|| kuvo_protocol::new_bot::name_from(body["firstWords"].as_str().or(body["job"]["details"].as_str()).unwrap_or_default()), str::to_owned)
             }
             _ => return (400, explained(bot_words::NEEDS_NAME)),
         };

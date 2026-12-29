@@ -17,6 +17,7 @@ import { ApiError, type ErrorCode } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
 import { PLAN_IDS, PLANS, WITH_LICENCE, WITH_LICENCE_NEXT, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
+import { asksHeard } from "./heard.ts";
 import { CHECKOUT_WAIT, createHold, endSandbox, licenceOnSale, planFits, recordSale, renewingSandboxes, reservationOf, resumable, salesState, upgradeRoom, type HoldView, type ReservationView } from "./sales.ts";
 import { requireActiveSession, type Signedin } from "./sessions.ts";
 import { cancelGrantedSandbox, cancelGrantedSubscription, grantStands, isGranted, takeGrant } from "./grants.ts";
@@ -203,8 +204,9 @@ const HOLD_ROW = "SELECT state, units, created_at, expires_at FROM holds WHERE i
  * its owner reads it; anyone else's (or none) is not_found. One whose spot ran out is still pending:
  * it can be paid, and older apps go on waiting for it. `reservation` says how its spot stands.
  * One that was charged is never cancelled or expired, even while its sandbox waits for sales to reopen.
+ * `askHeard`: it's their first purchase, and the app may ask how they heard about Kuvo (`heard.ts`).
  */
-export function checkoutState(deps: Deps, who: Signedin, id: string): { id: string; state: CheckoutState; reservation?: ReservationView } {
+export function checkoutState(deps: Deps, who: Signedin, id: string): { id: string; state: CheckoutState; reservation?: ReservationView; askHeard?: true } {
   const held = deps.db.get<HoldRow>(HOLD_ROW, id, who.accountId);
   if (held) {
     const state: CheckoutState =
@@ -213,13 +215,16 @@ export function checkoutState(deps: Deps, who: Signedin, id: string): { id: stri
       : held.state === "released" ? "cancelled"
       : held.created_at + CHECKOUT_WAIT <= deps.clock.now() ? "expired"
       : "pending";
-    return { id, state, ...(state === "pending" ? { reservation: reservationOf(deps, held) } : {}) };
+    return { id, state, ...(state === "pending" ? { reservation: reservationOf(deps, held) } : {}), ...(state === "paid" ? mayAsk(deps, who, id) : {}) };
   }
   const licence = deps.db.get<{ created_at: number }>(
     "SELECT created_at FROM checkouts WHERE request_id = ?1 AND account_id = ?2 AND kind = 'licence'", id, who.accountId);
   if (!licence) throw new ApiError("not_found");
-  return { id, state: charged(deps, id) ? "paid" : licence.created_at + CHECKOUT_WAIT <= deps.clock.now() ? "expired" : "pending" };
+  if (charged(deps, id)) return { id, state: "paid", ...mayAsk(deps, who, id) };
+  return { id, state: licence.created_at + CHECKOUT_WAIT <= deps.clock.now() ? "expired" : "pending" };
 }
+
+const mayAsk = (deps: Deps, who: Signedin, id: string): { askHeard?: true } => asksHeard(deps, who, id) ? { askHeard: true } : {};
 
 /** Whether a checkout was ever paid, by its request id. */
 function charged(deps: Deps, requestId: string): boolean {

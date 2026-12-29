@@ -323,6 +323,7 @@ async fn go_on_from(url: &str, answers: Option<Duration>, place: &Place, pack: &
         }),
         failed: Some(error),
     };
+    crate::live_services::check_download(url)?;
     let mut asked = place.fetcher.client().await.get(url);
     if part.have > 0 {
         asked = asked.header(reqwest::header::RANGE, format!("bytes={}-", part.have));
@@ -590,8 +591,11 @@ mod tests {
         assert_eq!(fs::read_dir(&folder).unwrap().count(), PARTS.len());
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
-            assert_eq!(fs::metadata(folder.join(PROGRAM)).unwrap().permissions().mode() & 0o7777, 0o755, "the pack says nothing of how it's run");
+            use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+            // Compare under the same umask without changing it for other tests.
+            let reference = File::options().write(true).create_new(true).mode(0o755).open(scratch.path().join("program")).unwrap();
+            let expected = reference.metadata().unwrap().permissions().mode() & 0o7777;
+            assert_eq!(fs::metadata(folder.join(PROGRAM)).unwrap().permissions().mode() & 0o7777, expected, "the pack says nothing of how it's run");
         }
         for (name, kind) in [
             ("../evil", tar::EntryType::Regular),

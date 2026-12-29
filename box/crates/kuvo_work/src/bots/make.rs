@@ -323,13 +323,13 @@ impl Bots {
             Ok(typed) => typed.flatten(),
             Err(message) => return no(400, message),
         };
-        // (`bots.make.unnamed`: one made with no name is asked to name itself, and is called after
-        // its job until it does. A name sent empty is still refused.)
+        // New Bot sends the message itself separately, with its files. Only a short name comes here.
+        let first_words = given.get("firstWords").and_then(Value::as_str);
         let provisional = made_as.is_new() && given.get("name").is_none_or(Value::is_null);
         let mut named = given.clone();
         let mut naming = None;
         if provisional {
-            let name = self.name_for_now(typed.as_ref().map_or("", |(job, _)| &job.details)).await;
+            let name = self.name_for_now(typed.as_ref().map_or(first_words.unwrap_or_default(), |(job, _)| &job.details)).await;
             named.insert("name".into(), json!(name.name));
             naming = Some(name);
         }
@@ -480,7 +480,7 @@ impl Bots {
             if start_job && engine.start_job(&session, text).await {
                 first = None;
             }
-        } else if !made_for && primary.is_none() {
+        } else if !made_for && primary.is_none() && first_words.is_none() {
             // (Chief's conversation begins with its greeting.)
             kuvo_telemetry::origins::mark(&session, kuvo_telemetry::catalog::StartedBy::Bot);
             engine
@@ -650,6 +650,10 @@ impl Bots {
         let mut described = Map::new();
         described.insert("created".into(), json!(now));
         described.insert("id".into(), json!(id));
+        if primary.is_none() {
+            // COMPAT(2027-03-11): no mark on existing bots. They keep their settled job.
+            described.insert("startingJob".into(), json!(job.is_some()));
+        }
         if planned {
             described.insert("firstWork".into(), json!({}));
         }
