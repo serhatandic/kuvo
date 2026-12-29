@@ -1331,7 +1331,8 @@ pub async fn read(ctx: &Context) -> Value {
         let rebuild = if crate::vault::on_this_computer(&ctx.request) { rebuild } else { damaged::Rebuild::There };
         // (Named here also where the page is one of a tab's: it may be read from another computer.)
         let named = self::computer(ctx).await;
-        return page("vault", "Vault", vec![damaged::vault(&named, &rebuild)]);
+        // (With its revision, which holds what the question says: nobody agrees to other counts than they read.)
+        return stamped(page("vault", "Vault", vec![damaged::vault(&named, &rebuild)]));
     }
     if state.tampered {
         notes.push(json!({"words":"Its files were damaged or changed outside Kuvo, so it uses none of them, nothing can be added, and every agent’s use is paused. The files and the passwords are left as they are.","tone":"warning"}));
