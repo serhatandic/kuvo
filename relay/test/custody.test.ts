@@ -34,19 +34,19 @@ async function fixture(t: TestContext, limits: CustodyLimits = {}, wake?: WakeRe
     base = `http://127.0.0.1:${(relay.server.address() as {port:number}).port}`;
   }
   async function post(who: typeof sender, action: string, fields: object = {}, path = '/custody', plain = false) {
-    const body = Buffer.from(JSON.stringify({action, setup, computer:who.computer, sign:who.sign, at:now, ...fields}));
+    const body = Buffer.from(JSON.stringify({action, setup, computer:who.computer, sign:action === 'receipt' ? undefined : who.sign, at:now, ...fields}));
     const domain = path === '/custody' ? 'kuvo-link custody v1\0' : 'kuvo-link setup lease v1\0';
     const signature = sign(null, Buffer.concat([Buffer.from(domain), body]), who.privateKey).toString('base64url');
     const sent = JSON.stringify(plain ? {json:body.toString(),signature} : {data:body.toString('base64url'),signature});
     const res = await fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:sent});
     const received = await res.text();
-    const data = JSON.parse(received) as Record<string, any>;
+    const data = JSON.parse(received || '{}') as Record<string, any>;
     if (action === 'hold' && data.held) {
       const old = JSON.stringify({held:true,expires:data.expires});
       if (!plain) assert.equal(received, old);
       else assert.ok(Buffer.byteLength(received) <= Buffer.byteLength(old) + 21);
     }
-    return { status: res.status, ...data, bytes:Buffer.byteLength(sent) } as {status:number; messages:any[]; expires:number; bytes:number; held?:boolean; wake?:string};
+    return { status: res.status, ...data, received:Buffer.byteLength(received), bytes:Buffer.byteLength(sent) } as {status:number; messages:any[]; expires:number; bytes:number; held?:boolean; wake?:string; state?:string; receipt?:string; received:number};
   }
   await start();
   assert.equal((await post(sender,'claim',{term:0,bootstrap:true,high:0,roster},'/setup-lease')).status,200);
@@ -425,4 +425,128 @@ test('readmission retires old custody even if a restart interrupted removal', as
   assert.equal(take.status,200);
   assert.deepEqual(take.messages, []);
   assert.equal(calls, 1);
+});
+
+test('a sender can recover a sealed owner decision without another upload or wake', async t => {
+  let starts = 0;
+  const f = await fixture(t, {}, async () => { starts++; return true; });
+  const id = randomBytes(32).toString('base64url');
+  const receipt = sealed(4096).toString('base64url');
+  const read = () => f.post(f.sender, 'receipt', {recipient:f.receiver.computer, id}, '/custody', true);
+  const ack = (value:string) => f.post(f.receiver,'ack',{sender:f.sender.computer,id,receipt:value},'/custody',true);
+  assert.equal((await read()).state, 'missing');
+  const held = await f.plain(id);
+  const before = await read();
+  assert.equal(before.state, 'held');
+  assert.equal(before.expires, held.expires);
+  const release = await ack(receipt);
+  assert.equal(release.status, 200);
+  assert.deepEqual((await f.post(f.receiver,'take')).messages, []);
+  await ack(sealed(80).toString('base64url'));
+  const taken = await read();
+  assert.equal(taken.state, 'taken');
+  assert.equal(taken.receipt, receipt);
+  assert.equal(taken.expires, undefined);
+  t.diagnostic('signed receipt request '+taken.bytes+' bytes, held reply '+before.received+' bytes, maximum taken reply '+taken.received+' bytes');
+  assert.ok(taken.bytes < 390 && before.received < 60 && taken.received < 5500);
+  await f.start();
+  f.advance(300_000);
+  assert.equal((await f.hold(id, sealed(80))).status, 200);
+  assert.equal((await read()).receipt, receipt);
+  assert.equal(starts, 1);
+  f.advance(86_400_000-300_000);
+  assert.equal((await read()).state, 'missing');
+  assert.equal((await f.plain(id)).status, 201);
+  assert.equal(starts, 2);
+});
+
+test('an invalid owner decision cannot release a draft or manufacture a receipt', async t => {
+  const f = await fixture(t);
+  const id = 'message_1';
+  const fields = {sender:f.sender.computer,id};
+  const read = () => f.post(f.sender,'receipt',{recipient:f.receiver.computer,id});
+  const receipt = sealed(100).toString('base64url');
+  await f.post(f.receiver,'ack',{...fields,receipt});
+  assert.equal((await read()).state, 'missing');
+  await f.plain(id);
+  for (const [bad,status] of [[sealed(4097).toString('base64url'),413],['!',400],[sealed(52).toString('base64url'),400],[Buffer.alloc(80).toString('base64url'),400],[false,400]]) {
+    assert.equal((await f.post(f.receiver,'ack',{...fields,receipt:bad})).status,status);
+  }
+  assert.equal((await f.post(f.receiver,'take')).messages.length, 1);
+  await f.post(f.receiver,'ack',fields);
+  const bare = await read();
+  assert.equal(bare.state,'taken');
+  assert.equal(bare.receipt,undefined);
+  f.advance(300_000);
+  assert.equal((await read()).state, 'missing');
+});
+
+test('only the original pair can leave and recover the decision, until either leaves the setup', async t => {
+  const f = await fixture(t);
+  const id='message_1', receipt=sealed(96).toString('base64url');
+  const roster = {[f.sender.computer]:f.sender.sign,[f.receiver.computer]:f.receiver.sign,[f.stranger.computer]:f.stranger.sign};
+  const renew = async () => {
+    f.advance(1);
+    assert.equal((await f.post(f.sender,'renew',{roster,term:1,high:0},'/setup-lease')).status,200);
+  };
+  await renew();
+  const read = (who=f.sender,recipient=f.receiver.computer) => f.post(who,'receipt',{id,recipient});
+  await f.plain(id);
+  await f.post(f.stranger,'ack',{id,sender:f.sender.computer,receipt});
+  assert.equal((await read()).state,'held');
+  await f.post(f.receiver,'ack',{id,sender:f.sender.computer,receipt});
+  assert.equal((await read()).receipt,receipt);
+  assert.equal((await read(f.stranger)).state,'missing');
+  assert.equal((await read(f.sender,f.stranger.computer)).state,'missing');
+  assert.equal((await read(f.receiver,f.sender.computer)).state,'missing');
+  assert.equal((await f.post(f.sender,'hold',{recipient:f.stranger.computer,id,payload:sealed(80).toString('base64url')})).status,409);
+  delete roster[f.receiver.computer];
+  await renew();
+  assert.equal((await read()).status,403);
+  roster[f.receiver.computer]=f.receiver.sign;
+  await renew();
+  assert.equal((await read()).state,'missing');
+});
+
+test('only the newest decisions survive independently of the pending draft budget', async t => {
+  const f = await fixture(t,{setupCount:2,totalCount:3,ttlMs:100});
+  const setup2='set_'+randomBytes(16).toString('base64url');
+  const roster = {[f.sender.computer]:f.sender.sign,[f.receiver.computer]:f.receiver.sign};
+  assert.equal((await f.post(f.sender,'claim',{setup:setup2,term:0,bootstrap:true,high:0,roster},'/setup-lease')).status,200);
+  const read = async (id:string, setup=f.setup) => (await f.post(f.sender,'receipt',{setup,recipient:f.receiver.computer,id})).state;
+  const decide = async (id:string, setup=f.setup) => {
+    const msg = {setup,id,recipient:f.receiver.computer,payload:sealed(80).toString('base64url')};
+    assert.equal((await f.post(f.sender,'hold',msg)).status,201);
+    await f.post(f.receiver,'ack',{setup,id,sender:f.sender.computer,receipt:sealed(80).toString('base64url')});
+    f.advance(101);
+    assert.equal(await read(id,setup),'taken');
+  };
+  await decide('message_1');
+  await decide('message_2');
+  await decide('message_3');
+  assert.equal(await read('message_1'),'missing');
+  await decide('message_4',setup2);
+  await decide('message_5',setup2);
+  assert.equal(await read('message_2'),'missing');
+  assert.equal(await read('message_3'),'taken');
+  assert.equal(await read('message_4',setup2),'taken');
+  assert.equal((await f.plain('message_6')).status,201);
+  assert.equal((await f.plain('message_7')).status,201);
+});
+
+test('an interrupted decision write leaves the ciphertext available for another take', async t => {
+  const f = await fixture(t);
+  const id = 'message_1';
+  const receipt = sealed(80).toString('base64url');
+  await f.plain(id);
+  const db = new DatabaseSync(f.store);
+  try {
+    db.exec("CREATE TRIGGER full BEFORE INSERT ON decisions BEGIN SELECT RAISE(ABORT,'disk full'); END");
+    const ack = () => f.post(f.receiver,'ack',{id,sender:f.sender.computer,receipt});
+    assert.equal((await ack()).status,503);
+    assert.equal((await f.post(f.receiver,'take')).messages.length,1);
+    db.exec("DROP TRIGGER full");
+    assert.equal((await ack()).status,200);
+    assert.equal((await f.post(f.receiver,'take')).messages.length,0);
+  } finally { db.close(); }
 });

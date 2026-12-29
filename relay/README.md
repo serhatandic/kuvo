@@ -25,10 +25,21 @@ only the oldest. If the recipient still holds that message it can send
 payload. No read moves the queue. Only that recipient's signed `ack` releases the message before
 expiry while both computers remain members. After a failed commit or a restart, use `head: null`.
 
+The owner can attach a sealed Mail frame as `receipt` to its signed `ack` (base64url,
+at most 4 KiB decoded). Saving the first decision and removing the payload are
+one transaction. A sender recovering an answer before another start can sign
+`action: "receipt"` with `recipient` and `id`. The reply is `{state:"missing"}`,
+`{state:"held",expires}` or `{state:"taken",receipt?}`. Only a verified owner
+decision can settle a draft. An older owner's bare release has no decision.
+Decisions remain in a separate table in the same store for up to a day, at most
+32 per setup and 4,096 overall. They never take the space reserved for pending
+drafts. Removal retires both kinds of records.
+
 Only a new hold (HTTP 201) can start the computer. The relay commits the message before
 asking the broker once. The optional signed field `wake: false` stores a message without
 asking, for example when an earlier draft already started the computer. A duplicate
-(HTTP 200) returns the original expiry and wake outcome. It cannot replace the message,
+(HTTP 200) returns the original expiry and wake outcome while the hold lasts.
+If only a sealed decision remains it returns that record's expiry and no start. It cannot replace the message,
 extend custody or start the computer. A restart or expiry never starts anything.
 
 The `json` receipt adds `wake` to `held` and `expires`. The values are `accepted` for a
@@ -44,6 +55,9 @@ short window and preserves the per-hold result. Confirmed removal clears the
 member's pending mail and start. Before readmission the relay clears any
 leftover ciphertext from the previous membership. The relay expires old records even when idle. The existing custody volume,
 broker URL and secret suffice. Deploy this relay before sending `wake: false`.
+The internal broker call adds a boolean `held`. For an identified sandbox the
+account service logs only the UTC time, sandbox ID and either “held message”
+or “plain wake”. Both services accept an earlier counterpart.
 See the [Kuvo Link protocol](../protocol/PROTOCOL.md).
 
 ## Run it
