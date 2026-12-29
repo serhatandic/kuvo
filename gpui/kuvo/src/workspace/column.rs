@@ -12,12 +12,43 @@ use kuvo_ui::{
 
 use super::*;
 use crate::areas::{InColumn, Marked};
+use crate::bot_face::layer::FaceLayer;
 use crate::rings::Shape;
 
 /// The rings' room in the foot's row: what its two buttons and the gaps leave them, and what the
 /// way to computers from Kuvo takes of it, where that's offered.
 const BESIDE_RINGS: Pixels = px(92.);
 const BESIDE_RINGS_CLOUD: Pixels = px(34.);
+
+/// The column's list, as a view of its own: drawn again when the window's own state changes or
+/// something in the list does.
+pub(super) struct ListView {
+    workspace: gpui::WeakEntity<Workspace>,
+    faces: FaceLayer,
+}
+
+/// The list and the layer over it that its live faces are drawn on.
+pub(super) struct ColumnList {
+    view: Entity<ListView>,
+    pub(super) faces: FaceLayer,
+    _follows: Subscription,
+}
+
+impl ColumnList {
+    pub(super) fn new(cx: &mut Context<Workspace>) -> Self {
+        let (workspace, faces) = (cx.weak_entity(), FaceLayer::new(cx));
+        let view = cx.new(|_| ListView { workspace, faces: faces.clone() });
+        let _follows = cx.observe_self(|this, cx| this.list.view.update(cx, |_, cx| cx.notify()));
+        Self { view, faces, _follows }
+    }
+}
+
+impl Render for ListView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.faces.clear();
+        div().size_full().children(self.workspace.update(cx, |workspace, cx| workspace.list(window, cx)).ok())
+    }
+}
 
 impl Workspace {
     /// The column, `width` wide, under the title bar.
@@ -56,9 +87,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn list_column(&mut self, width: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The bots' rows and the sessions': what scrolls in the column.
+    fn list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.list_drawn += 1;
         let c = cx.theme().colors.clone();
-        let narrow = self.layout.compact;
+        let (narrow, width) = (self.layout.compact, self.layout.sidebar.unwrap_or_default());
         let beside = if narrow { space::S1 } else { space::S2 };
         // (Its own right edge is a line.)
         let wide = width - beside * 2. - px(1.);
@@ -85,7 +118,7 @@ impl Workspace {
             .w_full()
             .children(bots)
             .children(gap);
-        let list = div()
+        div()
             .id("column-list")
             .debug_selector(|| "sidebar-lists".into())
             .key_context(sidebar::CONTEXT)
@@ -101,7 +134,15 @@ impl Workspace {
             .pb(space::S3)
             .map(|list| Self::walks(list, cx))
             .child(head)
-            .children(sessions);
+            .children(sessions)
+            .into_any_element()
+    }
+
+    fn list_column(&mut self, width: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let narrow = self.layout.compact;
+        // (As it was last drawn while nothing in it changed: a face that moves over it, or the line of
+        // the chat beside it, doesn't lay it out again.)
+        let list = gpui::AnyView::from(self.list.view.clone()).cached(gpui::StyleRefinement::default().size_full());
         let buttons = narrow.then(|| {
             div().flex_none().flex().flex_col().items_center().gap(space::S1).pt(space::S2).children(self.column_buttons(true, cx))
         });
@@ -112,10 +153,24 @@ impl Workspace {
             .flex_col()
             .children(buttons)
             .children(if narrow { None } else { sidebar::action_error(self, false, cx) })
-            .child(div().relative().flex_1().min_h_0().w_full().child(list).children(toast))
+            .child(div().relative().flex_1().min_h_0().w_full().child(list).child(self.list.faces.over()).children(toast))
             .children(self.offer_card(narrow, cx))
             .child(self.column_foot(width, narrow, window, cx))
             .into_any_element()
+    }
+
+    /// The live faces over the list as they were last painted: whose, where, and what of the list
+    /// could be seen. For tests.
+    #[cfg(feature = "stand-in")]
+    #[doc(hidden)]
+    pub fn faces_painted(&self) -> Vec<(String, gpui::Bounds<Pixels>, gpui::Bounds<Pixels>)> {
+        self.list.faces.painted()
+    }
+
+    /// How often the list was laid out: for tests.
+    #[doc(hidden)]
+    pub fn list_drawn(&self) -> usize {
+        self.list_drawn
     }
 
     /// Search and +: at the column's end of the title bar, or on top of the narrow strip (`plain`).

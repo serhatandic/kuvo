@@ -4,10 +4,12 @@
 
 use std::cmp::Reverse;
 
-use kuvo_ui::row::{LONE_FACE_MOVES, NARROW_FACE, PinnedFace, PinnedFaces, narrow_face};
+use std::rc::Rc;
+use kuvo_ui::row::{LONE_FACE_MOVES, NARROW_FACE, NARROW_MARK_OUT, PinnedFace, PinnedFaces, face_mark, narrow_face, pinned_mark_out};
 use kuvo_ui::{LoadingRows, RowShape};
 
 use super::*;
+use crate::bot_face::layer::OverFace;
 use crate::group_chats::avatars::{self, Place};
 
 /// What a row shows as its face.
@@ -380,11 +382,15 @@ impl AreaView {
 
     // MARK: Drawing
 
-    fn draw_face(&self, entry: &Entry, size: Pixels, still: bool, cx: &App) -> AnyElement {
+    /// `over`: what lies over the face, where the face itself is drawn over its row.
+    fn draw_face(&self, entry: &Entry, size: Pixels, still: bool, over: Option<OverFace>, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         match &entry.face {
             Face::Bot(look) if still => crate::bot_face::still_bot_face(&entry.id, look, size),
-            Face::Bot(look) => bot_face(&entry.id, look, size),
+            Face::Bot(look) => match &self.faces {
+                Some(faces) => faces.room(&entry.id, look, size, over),
+                None => bot_face(&entry.id, look, size),
+            },
             Face::Unknown => kuvo_ui::AvatarFrame::blank(size).into_any_element(),
             Face::Chat(places) => {
                 let (rest, hovered) = if entry.selected { (c.selected, c.selected) } else { (c.sidebar, c.hover) };
@@ -418,7 +424,7 @@ impl AreaView {
         let behind = entry.selected.then(|| c.sidebar.blend(c.selected));
         let on = behind.unwrap_or(c.sidebar);
         let moving = self.moving_target(entry, cx).and_then(|target| self.moves.as_ref()?.read(cx).row_status(target, cx));
-        let face = self.draw_face(entry, px(BOT_FACE), moving.is_some(), cx);
+        let face = self.draw_face(entry, px(BOT_FACE), moving.is_some(), None, cx);
         let avatar = crate::bot_face::sidebar_avatar(&entry.id, &entry.name, face, entry.mark.as_ref());
         let trailing = entry.mark.as_ref().map(|mark| {
             let mark_selector = format!("{}-{}", entry.selector, mark.slug());
@@ -454,11 +460,13 @@ impl AreaView {
         let focus = crate::bot_face::focus_of(&entry.key, cx);
         let behind = entry.selected.then(|| c.sidebar.blend(c.selected));
         let still = self.is_moving(entry, cx);
+        let selector = format!("pin-{}", entry.id);
+        let (mark, over) = self.corner(entry, &selector, still, behind, pinned_mark_out(size));
         let cell = PinnedFace {
-            selector: format!("pin-{}", entry.id),
-            face: self.draw_face(entry, size, still, cx),
+            selector,
+            face: self.draw_face(entry, size, still, over, cx),
             size,
-            mark: self.corner(entry, behind, cx),
+            mark: mark.map(|draw| draw(cx)),
             name: entry.name.clone(),
             beside: entry.computer.clone().filter(|_| twin),
             selected: entry.selected,
@@ -478,21 +486,32 @@ impl AreaView {
             Marked::Picked => entry.selected,
         };
         let behind = selected.then(|| c.sidebar.blend(c.selected));
-        let face = self.draw_face(entry, NARROW_FACE, self.is_moving(entry, cx), cx);
+        let (still, selector) = (self.is_moving(entry, cx), format!("bot-avatar-{}", entry.key));
+        let (mark, over) = self.corner(entry, &selector, still, behind, NARROW_MARK_OUT);
+        let face = self.draw_face(entry, NARROW_FACE, still, over, cx);
         let (on, over) = (format!("bot-avatar-face-{}", entry.key), format!("bot-avatar-{}-selected", entry.key));
         let face = div().debug_selector(move || on).child(face);
         let face = div().when(selected, |d| d.debug_selector(move || over)).child(face).into_any_element();
-        let mark = self.corner(entry, behind, cx);
-        let face = narrow_face(format!("bot-avatar-{}", entry.key), face, mark, selected, &focus, self.row_said(entry, cx), cx).tooltip(self.tip(entry, cx));
+        let face = narrow_face(selector, face, mark.map(|draw| draw(cx)), selected, &focus, self.row_said(entry, cx), cx).tooltip(self.tip(entry, cx));
         self.alive(entry, face, focus, pinned, cx)
     }
 
-    fn corner(&self, entry: &Entry, behind: Option<Hsla>, cx: &App) -> Option<AnyElement> {
-        let selector = |mark: &SidebarMark| format!("{}-{}", entry.selector, mark.slug());
-        entry.mark.as_ref().map(|mark| {
-            let on = selector(mark);
-            div().debug_selector(move || on).child(mark.corner(behind, &cx.theme().colors, cx)).into_any_element()
-        })
+    /// The mark at a face's corner, `out` past it: for the row `on` to draw, or to lie over the face
+    /// where that's drawn over the row. `behind`: what a selected one is on.
+    #[allow(clippy::type_complexity)]
+    fn corner(&self, entry: &Entry, on: &str, still: bool, behind: Option<Hsla>, out: Pixels) -> (Option<Rc<dyn Fn(&App) -> AnyElement>>, Option<OverFace>) {
+        let Some(mark) = entry.mark.clone() else { return (None, None) };
+        let selector = format!("{}-{}", entry.selector, mark.slug());
+        let draw = move |cx: &App| {
+            let selector = selector.clone();
+            div().debug_selector(move || selector).child(mark.corner(behind, &cx.theme().colors, cx)).into_any_element()
+        };
+        if still || self.faces.is_none() || !matches!(entry.face, Face::Bot(_)) {
+            return (Some(Rc::new(draw)), None);
+        }
+        let group = SharedString::from(on.to_owned());
+        let disc = { let on = group.clone(); move |cx: &App| face_mark(draw(cx), &on, behind.is_some(), cx).into_any_element() };
+        (None, Some(OverFace { rows: self.row_bounds.clone(), row: entry.key.clone(), group, draw: Rc::new(disc), out }))
     }
 
     fn move_words(&self, entry: &Entry, cx: &App) -> Option<String> {

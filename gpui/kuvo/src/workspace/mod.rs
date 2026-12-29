@@ -398,6 +398,11 @@ pub struct Workspace {
     /// All of the column.
     column_focus: FocusHandle,
     list_scroll: ScrollHandle,
+    /// How often the sidebar's list was laid out: for tests.
+    list_drawn: usize,
+    list: column::ColumnList,
+    /// The face of the bot whose chat is open, in the title bar.
+    chat_face: crate::bot_face::layer::LoneFace,
     page_focus: FocusHandle,
     page_scroll: ScrollHandle,
     session_menu: SessionMenu,
@@ -729,6 +734,7 @@ impl Workspace {
                 Go::Computers(key) => this.show_in_computers(key, window, cx),
             })
         }));
+        let list = column::ColumnList::new(cx);
         // The Bots list as it's read again (a bot's conversation may be another session by then).
         if let Some((_, bots)) = areas.iter().find(|(area, _)| *area == Area::Bots) {
             // A group chat picked takes the keyboard in its composer.
@@ -739,6 +745,7 @@ impl Workspace {
                     window.focus(&group_chats.focus_handle(cx), cx);
                 }
             }));
+            bots.update(cx, |bots, _| bots.draws_faces_on(list.faces.clone()));
             area_subscriptions.push(cx.observe_in(bots, window, |this: &mut Workspace, _, window, cx| { this.bots_changed(window, cx); cx.notify(); }));
         }
         let rings = cx.new(|cx| Rings::new(client.clone(), live, cx));
@@ -842,6 +849,9 @@ impl Workspace {
             list_focus,
             column_focus: cx.focus_handle(),
             list_scroll: ScrollHandle::new(),
+            list_drawn: 0,
+            list,
+            chat_face: crate::bot_face::layer::LoneFace::new(cx),
             page_focus,
             page_scroll: ScrollHandle::new(),
             session_menu: SessionMenu::default(),

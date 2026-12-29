@@ -605,7 +605,7 @@ impl Workspace {
             Some(here) => here.look.clone(),
             None => bots.elsewhere.iter().find(|each| each.id == bot)?.look.clone()?,
         };
-        Some(if moving { crate::bot_face::still_bot_face(bot, &look, px(22.)) } else { areas::bot_face(bot, &look, px(22.)) })
+        Some(if moving { crate::bot_face::still_bot_face(bot, &look, px(22.)) } else { self.chat_face.draw(bot, &look, px(22.)) })
     }
 
     /// A bot's conversation in Bots, under the title bar, which says whose it is (as Sessions has
