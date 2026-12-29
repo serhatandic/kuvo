@@ -236,7 +236,7 @@ impl Request {
         let action = self.args.get("do").and_then(Value::as_str);
         match self.tool {
             Tool::ListSessions | Tool::ListModels | Tool::ListProjects | Tool::StopWork => false,
-            Tool::Computers => matches!(action, Some("place" | "move")),
+            Tool::Computers => action == Some("move"),
             Tool::Bots => matches!(action, Some("make" | "replace" | "change" | "delete" | "undo" | "requested")),
             Tool::Settings => matches!(action, Some("change" | "apply" | "undo")),
             Tool::StartSession | Tool::StopSession | Tool::CompactSession | Tool::SwitchModel
@@ -1555,7 +1555,7 @@ mod tests {
         use Tool::*;
         for (tool, action, wakes) in [
             (ListSessions, "", false), (ListProjects, "", false), (ListModels, "", false),
-            (Bots, "read", false), (Settings, "read", false), (Computers, "stands", false),
+            (Bots, "read", false), (Settings, "read", false), (Computers, "stands", false), (Computers, "place", false),
             (StartSession, "", true), (ResumeSession, "", true), (Computers, "move", true),
             (Bots, "delete", true), (Bots, "requested", true), (Settings, "apply", true),
         ] {

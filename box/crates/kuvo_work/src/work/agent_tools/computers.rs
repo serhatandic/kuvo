@@ -4,14 +4,14 @@
 //! Agent requests use the same places, folder choices and move journal as Runs on.
 //! A direct request and an answered card share the durable follow-up.
 //!
-//! Reading the list never wakes a computer. Checking a requested move can wake its sandbox.
+//! A look never wakes a computer. Only starting the move can wake its sandbox.
 
 use std::{sync::Arc, time::Duration};
 
 use http::{Method, StatusCode};
 use http_body_util::BodyExt as _;
 use kuvo_store::bot_turns::ON_A_CARD;
-use kuvo_peers::{calls::COMPUTERS_FEATURE, directory::Member, moves::{NEXT_BYTES, TOOL_MOVES, TURN_RUNS}};
+use kuvo_peers::{calls::COMPUTERS_FEATURE, directory::{AgentKind, Member}, lists::Kind as SessionKind, moves::{NEXT_BYTES, TOOL_MOVES, TURN_RUNS}};
 use kuvo_protocol::display_words::age;
 use kuvo_server::{Caller as Requester, DispatchRequest, Dispatcher, LocalOrigin, Refusal, Transport, WeakDispatcher};
 use kuvo_services::proposals::{Answer, Asker, Change, Done, Draft, Later, ProposalKind, Row, Style, Then, View};
@@ -348,6 +348,25 @@ impl Work {
         let older = format!("The conversation is on {name}, whose Kuvo is too old to move it from here, or hasn’t answered since this computer started. It updates by itself. Until then the user can move it in the app, from the conversation’s menu.");
         let view = self.peers.view();
         if !view.advertises(&peer.key, COMPUTERS_FEATURE) { return Err(older); }
+        if args.get("do").is_some_and(|action| action == "place") && view.on_standby(&peer.key, self.peers.now()) {
+            // Ask the very same kept-places route as the app. A missing fact
+            // must never turn this read into a request to start the sandbox.
+            let session = text(&args, "session").ok_or("Give a session.")?;
+            let from = encode(&peer.key);
+            let bot = view.announcement(&from).and_then(|entry| entry.list.iter()
+                .find(|a| a.session == session && a.kind == AgentKind::Bot)?.id.as_deref());
+            let facts = view.peer_sessions(&peer.key).and_then(|rows| rows.iter().find(|s| s.id == session)).map(|s| &s.facts);
+            let bot = bot.or_else(|| facts.filter(|f| f.kind == SessionKind::Bot)?.bot.as_deref());
+            let (kind, id) = bot.map_or(("chat", session), |id| ("bot", id));
+            let unknown = || format!("{name} is on standby. Kuvo can’t confirm what would move until it’s awake.");
+            if !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { return Err(unknown()); }
+            let title = view.peer_session_name(&peer.key, session).ok_or_else(unknown)?;
+            let path = format!("kuvo/moves/places?kind={kind}&id={id}&from={from}");
+            let places = self.own_route(Method::GET, path, None, None).await.map_err(|_| unknown())?;
+            let place = places["places"].as_array().into_iter().flatten().find(|p| p["key"] == args["to"])
+                .filter(|p| p["ok"] != true || p["confirm"].is_object()).ok_or_else(unknown)?;
+            return Ok(json!({"bot":bot.is_some(), "title":title, "from":name, "place":place}));
+        }
         if args.get("do").is_some_and(|action| action != "stands") && !view.advertises(&peer.key, TOOL_MOVES) {
             return Err(format!("{name} needs a newer version of Kuvo. It updates by itself."));
         }
@@ -393,7 +412,16 @@ impl Work {
             None => return refused(STARTING),
         };
         let from = if here { None } else {
-            match self.box_of(session, &view) {
+            // A sleeping bot can be listed by its bot id alone in the
+            // ownership index. Require one unambiguous saved conversation.
+            let kept = || {
+                let mut owners = view.roster.members.iter().filter(|peer| {
+                    view.on_standby(&peer.key, self.peers.now()) && view.peer_session_name(&peer.key, session).is_some()
+                });
+                let one = owners.next()?;
+                owners.next().is_none().then(|| one.clone())
+            };
+            match self.box_of(session, &view).or_else(kept) {
                 Some(peer) => Some(peer),
                 None => return refused(format!("There's no conversation {session} on this computer or on one it knows of. list_agents shows them.")),
             }
