@@ -992,7 +992,12 @@ async fn go_on_note(engine: &Engine, target: super::Target<'_>, session: &str, t
         engine.queues.keep(session, &prompt, None, None, None, true).await?;
         return Ok(());
     }
-    crate::send::post(engine, target, session, &prompt).await.map(drop).map_err(|_| io::Error::other("The agent didn't take the word to go on."))
+    // Stop may have covered this reset while we read the inbox, cap or model.
+    let _sending = target.prepare(engine, session, &prompt.id).await.map_err(io::Error::other)?;
+    if engine.queues.get(session).await?.is_paused() {
+        return Ok(());
+    }
+    target.prompt(session, &prompt).await.map(drop).map_err(io::Error::other)
 }
 
 pub(super) fn continuation(engine: &Engine, text: &str) -> io::Result<super::Prompt> {

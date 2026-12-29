@@ -38,6 +38,7 @@ pub(crate) struct QueueStore {
     limit_changes: watch::Sender<u64>,
     /// Conversations whose turn failed at a limit that their queue kept no stop for.
     pub(super) limits_unkept: broadcast::Sender<String>,
+    pub(super) handing: Arc<super::handoff::Sends>,
     pub(super) cap_checks: limit::CapChecks,
     pub(super) views: views::Views,
 }
@@ -102,6 +103,7 @@ impl QueueStore {
             changes: watch::channel(0).0,
             limit_changes: watch::channel(0).0,
             limits_unkept: broadcast::channel(256).0,
+            handing: Default::default(),
             cap_checks: Default::default(),
             views: views::Views::new(),
         }
@@ -207,8 +209,28 @@ impl QueueStore {
         Ok(waiting)
     }
 
-    pub(crate) async fn release_send_now(&self, session: &str) -> io::Result<()> {
-        self.put(session, Queue::resume).await.map(drop)
+    /// A late send's Stop check can be next in line, ahead of the inbox
+    /// notification for this newer steer. Only release the stop we saw.
+    pub(crate) async fn steered(&self, session: &str, before: &Queue, prompt: &Prompt, at: u64) -> io::Result<()> {
+        if prompt.delivery == Delivery::Steer
+            && message_origin::persons_mark(prompt.metadata.as_ref()) == Some(true)
+            && let Some(stop) = &before.stopped_by && !stop.over
+        {
+            let (id, stop) = (prompt.id.clone(), stop.clone());
+            self.put(session, move |queue| {
+                if queue.stopped_by.as_ref() == Some(&stop) {
+                    queue.reopen(&id, at);
+                }
+            }).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn release_send_now(&self, session: &str, id: &str) -> io::Result<()> {
+        let id = id.to_owned();
+        self.put(session, move |queue| {
+            if !queue.stopped_send(&id) { queue.resume(); }
+        }).await.map(drop)
     }
 
     pub(crate) async fn active_limits(&self) -> io::Result<BTreeMap<String, ActiveLimit>> {

@@ -1,6 +1,6 @@
 //! Stopping the work a bot runs, moving it to another model and resuming it, through the real engine, queue, limit watcher, stop routes and
-//! agents' tools in a scratch home, with stand-in coding agents. The clock crosses the limit's
-//! reset for real; one more session at a later reset, which nobody stopped, says when it has.
+//! agents' tools in a scratch home, with stand-in coding agents. Usage reports the reset only
+//! after Stop has answered. An unstopped session shows that the watcher acted on it.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -34,12 +34,13 @@ use tokio_util::sync::CancellationToken;
 
 const BOT: &str = "bot_mira";
 const LEAD: &str = "ses_mira";
-/// Waits at a later reset, and nobody stops it.
+/// Waits at the same limit, and nobody stops it.
 const LEFT: &str = "ses_left";
 
 struct Agent {
     sessions: Mutex<HashMap<String, Map<String, Value>>>,
     running: watch::Sender<Arc<BTreeSet<String>>>,
+    reset: watch::Sender<u64>,
     sent: watch::Sender<Vec<(String, String)>>,
     /// The ids of the messages it has.
     has: Mutex<BTreeSet<String>>,
@@ -70,6 +71,7 @@ impl Agent {
         Arc::new(Self {
             sessions: Mutex::new(sessions.collect()),
             running: watch::channel(Arc::default()).0,
+            reset: watch::channel(0).0,
             sent: watch::channel(Vec::new()).0,
             has: Mutex::default(),
             switched: Mutex::default(),
@@ -165,6 +167,15 @@ impl AgentSessionSource for Agent {
 }
 
 impl AgentModelSource for Agent {
+    fn plan_limit_changes(&self) -> Option<watch::Receiver<u64>> {
+        Some(self.reset.subscribe())
+    }
+
+    fn plan_limit_reset(&self, _: &str, _: &str, _: u64, _: bool) -> Option<u64> {
+        let at = *self.reset.borrow();
+        (at != 0).then_some(at)
+    }
+
     fn catalog(&self, _: bool) -> CatalogRead<'_, AgentCatalog> {
         let account = |provider: &str, kind: &str, signed_in| ModelAccount {
             provider: provider.into(), kind: kind.into(), id: provider.into(), name: provider.into(), short_name: provider.into(),
@@ -267,22 +278,25 @@ impl Fixture {
         rows.iter().map(|row| (row["session"].as_str().unwrap().to_owned(), row["state"].as_str().unwrap().to_owned())).collect()
     }
 
-    /// Waits until the later reset has set `LEFT` going: everything due before it has gone by then.
-    async fn past_the_reset(&self) {
+    async fn reset_limit(&self) {
         let mut sent = self.agent.sent.subscribe();
+        assert!(self.agent.sent_to(LEFT).is_empty());
+        self.agent.reset.send_replace(now_ms_u64());
         let went = sent.wait_for(|sent| sent.iter().any(|(to, _)| to == LEFT));
         tokio::time::timeout(Duration::from_secs(60), went).await.expect("the reset never came").unwrap();
     }
 }
 
-fn at_limit(reset: u64, waits: bool) -> Value {
+fn at_limit(waits: bool) -> Value {
+    // Old enough to trust a new Usage reading, with its advertised reset still ahead.
+    let now = now_ms_u64();
     let waiting = if waits {
         json!([{ "id": "msg_waits", "text": "Next", "words": "Next", "delivery": "queue", "at": now_ms_u64() }])
     } else {
         json!([])
     };
     json!({ "paused": true, "held": [], "waiting": waiting,
-        "limitStop": { "message": "Usage limit reached.", "provider": "claude-code", "model": "opus", "resetsAt": reset, "stoppedAt": reset - 60_000 } })
+        "limitStop": { "message": "Usage limit reached.", "provider": "claude-code", "model": "opus", "resetsAt": now + 3_600_000, "stoppedAt": now - 3_600_000 } })
 }
 
 // Sessions a bot runs wait at a usage limit, one with a message waiting and one with none. Whoever
@@ -293,8 +307,7 @@ async fn sessions_stopped_at_a_usage_limit_stay_stopped_past_its_reset() {
     let mut went_on = Vec::new();
     for by in ["Stop All", "Stop All elsewhere", "stop_session", "Stop"] {
         let agent = Agent::new(&[(LEAD, None), ("ses_quiet", Some(LEAD)), ("ses_waits", Some(LEAD)), (LEFT, None)]);
-        let reset = now_ms_u64() + 4_000;
-        let queues = json!({ "ses_quiet": at_limit(reset, false), "ses_waits": at_limit(reset, true), LEFT: at_limit(reset + 1_000, false) });
+        let queues = json!({ "ses_quiet": at_limit(false), "ses_waits": at_limit(true), LEFT: at_limit(false) });
         let fixture = fixture(agent, queues).await;
         let engine = fixture.engine.bot_engine().unwrap();
         assert_eq!(fixture.states().await["ses_quiet"], "limit");
@@ -317,12 +330,18 @@ async fn sessions_stopped_at_a_usage_limit_stay_stopped_past_its_reset() {
             },
         }
         let states = fixture.states().await;
-        fixture.past_the_reset().await;
+        assert!(fixture.agent.sent_to("ses_waits").is_empty(), "{by}: sent before the reset");
+        fixture.reset_limit().await;
         for session in ["ses_quiet", "ses_waits"] {
             if states[session] != "stopped" || !fixture.agent.sent_to(session).is_empty() {
                 went_on.push(format!("{by}: {session} said to be {}, then sent {:?}", states[session], fixture.agent.sent_to(session)));
             }
         }
+        let queue = fixture.queue("ses_waits");
+        assert_eq!(queue["paused"], true, "{by}");
+        assert_eq!(queue["waiting"][0]["text"], "Next", "{by}");
+        fixture.post("kuvo/sessions/ses_waits/queue/resume").await;
+        assert_eq!(fixture.agent.sent_to("ses_waits"), ["Next"], "{by}");
     }
     assert!(went_on.is_empty(), "{}", went_on.join("\n"));
 }
@@ -334,8 +353,7 @@ async fn a_stopped_bot_keeps_its_wake_ups_and_watches() {
     for by in ["Stop", "Stop All"] {
         let agent = Agent::new(&[(LEAD, None), ("ses_build", Some(LEAD)), (LEFT, None)]);
         agent.running.send_replace(Arc::new(["ses_build".to_owned()].into()));
-        let reset = now_ms_u64() + 4_000;
-        let fixture = fixture(agent, json!({ LEAD: at_limit(reset, false), LEFT: at_limit(reset + 1_000, false) })).await;
+        let fixture = fixture(agent, json!({ LEAD: at_limit(false), LEFT: at_limit(false) })).await;
         let database = kuvo_store::wakes::Database::of(fixture.home.path());
         let kept = Contents {
             place: Place { id: BOT.into(), ..Place::default() },
@@ -355,7 +373,7 @@ async fn a_stopped_bot_keeps_its_wake_ups_and_watches() {
         } else {
             fixture.post(&format!("kuvo/bots/{BOT}/stop-all")).await;
         }
-        fixture.past_the_reset().await;
+        fixture.reset_limit().await;
         assert_eq!(database.read(|tables| tables.all(BOT)).unwrap(), Some(kept), "{by}");
         let resumed = fixture.agent.sent_to(LEAD).into_iter().filter(|text| text.contains("reset")).count();
         assert_eq!(resumed, 0, "{by}: the bot went on by itself");
@@ -376,8 +394,7 @@ fn paused(by_user: bool, texts: &[&str]) -> Value {
 async fn a_bot_switches_the_model_of_a_session_it_started() {
     let agent = Agent::new(&[(LEAD, None), ("ses_rest", Some(LEAD)), ("ses_busy", Some(LEAD)), ("ses_limit", Some(LEAD)), ("ses_held", Some(LEAD))]);
     agent.running.send_replace(Arc::new(["ses_busy".to_owned()].into()));
-    let hour = now_ms_u64() + 3_600_000;
-    let fixture = fixture(agent, json!({ "ses_limit": at_limit(hour, true), "ses_held": paused(false, &["Later"]) })).await;
+    let fixture = fixture(agent, json!({ "ses_limit": at_limit(true), "ses_held": paused(false, &["Later"]) })).await;
 
     let (refused, said) = fixture.tool("switch_model", json!({ "session": "ses_rest", "model": "claude-code/sonnet", "effort": "low" })).await;
     assert!(!refused, "{said}");
@@ -452,10 +469,9 @@ async fn a_switch_that_cannot_be_made_says_why_and_changes_nothing() {
 #[tokio::test]
 async fn a_bot_resumes_a_session_it_stopped() {
     let agent = Agent::new(&[(LEAD, None), ("ses_held", Some(LEAD)), ("ses_user", Some(LEAD)), ("ses_limit", Some(LEAD)), ("ses_open", Some(LEAD)), ("ses_unsaid", Some(LEAD)), ("ses_yours", None)]);
-    let hour = now_ms_u64() + 3_600_000;
     let queues = json!({
         "ses_held": paused(false, &["First", "Second"]), "ses_user": paused(true, &["Mine"]),
-        "ses_limit": at_limit(hour, true), "ses_yours": paused(false, &["Yours"]),
+        "ses_limit": at_limit(true), "ses_yours": paused(false, &["Yours"]),
     });
     // (As an older version left it, not saying who paused it.)
     let mut queues = queues;
@@ -493,8 +509,7 @@ async fn a_list_of_sessions_reads_no_more_for_old_ones() {
     let agent = Agent::new(&sessions);
     agent.sessions.lock().unwrap().get_mut("ses_now").unwrap().insert("time".into(), json!({ "created": 1, "updated": now_ms_u64() }));
     agent.asking.lock().unwrap().insert("ses_old3".into());
-    let hour = now_ms_u64() + 3_600_000;
-    let fixture = fixture(agent, json!({ "ses_old5": at_limit(hour, true) })).await;
+    let fixture = fixture(agent, json!({ "ses_old5": at_limit(true) })).await;
     let before = fixture.agent.reads.load(Ordering::SeqCst);
     let (refused, said) = fixture.tool("list_sessions", json!({})).await;
     let reads = fixture.agent.reads.load(Ordering::SeqCst) - before;

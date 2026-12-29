@@ -356,19 +356,36 @@ pub(crate) async fn recompose(
     })
 }
 
+/// What to keep if Stop intervenes while choosing the model. A letter
+/// can have different words when queued.
+#[derive(Default)]
+pub(crate) struct IfHeld<'a> {
+    pub prompt: Option<&'a Prompt>,
+    pub words: Option<&'a str>,
+    pub from: Option<&'a str>,
+}
+
 pub(crate) async fn post(
     engine: &Engine,
     target: queue::Target<'_>,
     session: &str,
     prompt: &Prompt,
-) -> Result<Value, Refusal> {
-    target
-        .prompt(engine, session, prompt)
-        .await
-        .map_err(|error| match error {
-            api::Error::Status(status, message) => Refusal::json(status, json!({ "message": message })),
-            _ => engine_busy(),
-        })
+    held: IfHeld<'_>,
+) -> Result<crate::WakeDelivered, Refusal> {
+    let failed = |error| match error {
+        api::Error::Status(status, message) => Refusal::json(status, json!({ "message": message })),
+        _ => engine_busy(),
+    };
+    let sending = target.prepare(engine, session, &prompt.id).await.map_err(failed)?;
+    if sending.held() {
+        let mut waiting = held.prompt.unwrap_or(prompt).clone();
+        waiting.send_now = false;
+        engine.queues.keep(session, &waiting, held.words, held.from.map(str::to_owned), None, true)
+            .await.map_err(disk_failure)?;
+        return Ok(crate::WakeDelivered::Held);
+    }
+    target.prompt(session, prompt).await.map_err(failed)?;
+    Ok(crate::WakeDelivered::Sent)
 }
 
 /// Takes a message into its conversation. One the person wrote brings an archived conversation back
@@ -486,8 +503,14 @@ async fn take(
                 if arriving {
                     prompt.delivery = Delivery::Queue;
                 }
-                answer = post(engine, place.target(), session, &prompt).await?;
-                delivered = true;
+                let sending = disk::now();
+                let held = IfHeld { prompt: None, words: request.words.as_deref(), from: request.from.as_deref() };
+                let posted = post(engine, place.target(), session, &prompt, held).await?;
+                admitted = posted == crate::WakeDelivered::Held;
+                delivered = !admitted;
+                if delivered && !request.immediate {
+                    engine.queues.steered(session, &queue, &prompt, sending).await.map_err(disk_failure)?;
+                }
                 engine.queues.notify();
             } else if !force {
                 let queue = engine.queues.get(session).await.map_err(disk_failure)?;
@@ -503,7 +526,7 @@ async fn take(
         if delivered && request.immediate && !arriving
             && !engine.queues.get(session).await.map_err(disk_failure)?.arriving(id)
         {
-            engine.queues.release_send_now(session).await.map_err(disk_failure)?;
+            engine.queues.release_send_now(session, id).await.map_err(disk_failure)?;
         }
         if delivered
             && (arriving

@@ -140,14 +140,15 @@ impl Target<'_> {
         self.0.recent(session, limit).await.map_err(answered)
     }
 
-    /// Hand the conversation a message, put in its line. One that names no model (an older
-    /// record) takes this computer's starting model first, as a new conversation would.
-    pub(crate) async fn prompt(
+    /// A conversation with no model (an older record) takes this computer's
+    /// starting model first. Do this before the final check for a pause.
+    pub(crate) async fn prepare<'a>(
         self,
-        engine: &Engine,
-        session: &str,
-        prompt: &Prompt,
-    ) -> Result<Value, api::Error> {
+        engine: &'a Engine,
+        session: &'a str,
+        id: &str,
+    ) -> Result<super::handoff::Handoff<'a>, api::Error> {
+        let sending = super::handoff::begin(engine, session, id);
         let header = self.0.session(session).await.map_err(answered)?;
         let named = |header: &Map<String, Value>| header.get("model").is_some_and(|model| model["providerID"].is_string());
         if header.as_ref().is_some_and(|header| !named(header))
@@ -155,6 +156,10 @@ impl Target<'_> {
         {
             self.0.select_model(session, model).await.map_err(answered)?;
         }
+        Ok(sending)
+    }
+
+    pub(crate) async fn prompt(self, session: &str, prompt: &Prompt) -> Result<Value, api::Error> {
         self.0
             .put_in_line(
                 session,

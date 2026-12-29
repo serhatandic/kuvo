@@ -704,7 +704,7 @@ impl Engine {
                 session,
                 queued.as_ref().unwrap_or(&prompt),
                 Some(&letter.words),
-                Some(letter.from),
+                Some(letter.from.clone()),
                 None,
                 force,
             )
@@ -744,9 +744,14 @@ impl Engine {
         ) {
             prompt.delivery = queue::Delivery::Steer;
         }
-        crate::send::post(self, target, session, &prompt)
-            .await
-            .map_err(LetterDeliveryError::Uncertain)?;
+        let waiting = crate::send::IfHeld { prompt: queued.as_ref(), words: Some(&letter.words), from: Some(&letter.from) };
+        if crate::send::post(self, target, session, &prompt, waiting).await
+            .map_err(LetterDeliveryError::Uncertain)? == crate::WakeDelivered::Held
+        {
+            let saved = self.queues.get(session).await
+                .map_err(|error| LetterDeliveryError::Accepted(fence_failure(error)))?;
+            return Ok(LetterDelivery::Queued(saved.letter_wait_reason(&self.home)));
+        }
         self.queues.notify();
         if now {
             queue::advance(self, target, session, &prompt.id, queue::Advance::Now)

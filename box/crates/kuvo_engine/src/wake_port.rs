@@ -474,17 +474,16 @@ impl WakeEngine {
             )
             .await
             .map_err(|error| Unreachable(error.to_string()))?;
-        if !held {
-            crate::send::post(&self.engine, target, session, &prompt)
-                .await
-                .map_err(|_| Unreachable("The message couldn’t be sent.".into()))?;
-        }
-        queues.notify();
-        Ok(if held {
+        let result = if held {
             Delivered::Held
         } else {
-            Delivered::Sent
-        })
+            let waiting = crate::send::IfHeld { prompt: None, words: Some(words), from: Some(from) };
+            crate::send::post(&self.engine, target, session, &prompt, waiting)
+                .await
+                .map_err(|_| Unreachable("The message couldn’t be sent.".into()))?
+        };
+        queues.notify();
+        Ok(result)
     }
 }
 
