@@ -450,6 +450,11 @@ test("an earlier unreachable answer does not hold a message for a computer now a
   const owner = addressOf(two.owner.home);
   const listing = addressOf(two.listing.home);
   const stillQuiet = two.relay.intercept(owner, listing, () => true);
+  const probes = [];
+  const observe = two.relay.intercept(listing, owner, ({payload}) => {
+    if (!payload.length) probes.push({ connected: two.relay.has(owner), bytes: 17 + payload.length });
+    return false;
+  });
   const back = two.relay.disconnect(owner);
   let operation;
   try {
@@ -463,8 +468,13 @@ test("an earlier unreachable answer does not hold a message for a computer now a
       "A reachable computer didn't get its message without first sending a reach announcement.", 7000, 50);
   } finally {
     back();
+    observe();
     stillQuiet();
   }
+  // A probe can race the return. Once the owner is back one empty send
+  // suffices even when its replies and announcements are still blocked.
+  assert.ok(probes.length <= 2);
+  assert.deepEqual(probes.filter(p => p.connected), [{connected:true, bytes:17}]);
   await committed(two, operation, "The owner's lost answer did not settle after retry.", 30000);
   assert.equal(heard(two.owner.agents, "After a stale unreachable answer"), 1);
 });

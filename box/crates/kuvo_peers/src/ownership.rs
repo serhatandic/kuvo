@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod earlier;
+mod presence;
 mod held;
 pub(crate) use held::CHECK as CHECK_HELD;
 mod wake_delay;
@@ -99,6 +100,7 @@ pub struct Handle {
     rental_ended: Option<Arc<dyn Fn(&str, &ComputerKey) -> bool + Send + Sync>>,
     receive_custody: bool,
     held: Arc<held::Book>,
+    probes: Arc<presence::Probes>,
     newest: Arc<Mutex<BTreeMap<ComputerKey, u64>>>,
 }
 
@@ -506,6 +508,7 @@ impl Handle {
             rental_ended: None,
             receive_custody: false,
             held: Arc::default(),
+            probes: Arc::default(),
             newest: Arc::default(),
         }
     }
@@ -993,6 +996,7 @@ impl Handle {
     ) -> Result<Reply, Failed> {
         // If a rental is asleep, hand off the already-durable operation before waiting on
         // a websocket. Even after custody, keep the local operation as tried until owner ack.
+        request.validate().map_err(Failed::Unsent)?;
         let delivery = matches!(&request.action, Action::Deliver { .. } | Action::Submit { .. });
         // A plan ending (or a plan refresh) cannot undo a previous hold.
         // Only the decision to start a new one depends on the plan.
@@ -1015,6 +1019,9 @@ impl Handle {
             }
         } else { None };
         let rental = delivery && self.custody.is_some() && self.active_rental(&peer);
+        if delivery && !rental && checking.is_none() {
+            self.before_delivery(peer, &request.setup).await.map_err(Failed::Unsent)?;
+        }
         let away = rental && checking.is_none() && !self.answering(&peer);
         if away {
             match self.hold_if_rental(peer, &request).await {
@@ -1121,7 +1128,6 @@ impl Handle {
         ),
         Error,
     > {
-        request.validate()?;
         let relay = self.relay.as_ref().ok_or(Error::Offline)?;
         let events = relay.subscribe().ok_or(Error::Offline)?;
         let (here, host) = self.address(peer, &request.setup)?;

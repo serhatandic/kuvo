@@ -3,6 +3,7 @@
 // real amounts, is `relay-bill.mjs` (docs/architecture/relay-traffic.md). `npm ci` in `relay/` first.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -85,4 +86,54 @@ test("two computers stay within what they may say at rest and while one follows 
   await until(() => heard.includes("Part 10 looks"), "no word came", 20000);
   await within("an agent at work in it", 30, { messages: 80, requests: 1, bytes: 44_000 });
   line.close();
+});
+
+test("no queued draft is sent while the relay says its owner is away", { timeout: 780000, skip }, async t => {
+  const { computer, relay } = await own(t);
+  const listing = await computer("Listing"), owner = await computer("Owner");
+  const sender = listing.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
+  const requests = [];
+  createInterface({ input: sender.child.stderr }).on("line", line => {
+    if (line.startsWith("relay-frame workQueue.ownerRequest ")) requests.push(line);
+  });
+  const primary = listing.connect(await sender.ready());
+  const setup = (await primary("GET", "kuvo/setup")).json.setup;
+  const code = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(code.status, 201, code.text);
+  await until(() => relay.lease(setup), "the main claimed its lease", 30000);
+  const joined = await owner.join(code.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const session = "ses_away_relay";
+  owner.agents.seed(session, { directory: owner.home });
+  const run = owner.start(), ask = owner.connect(await run.ready());
+  const key = (await ask("GET", "kuvo/setup")).json.you.key;
+  const reach = async () => (await primary("GET", "kuvo/computers", undefined, app)).json?.computers?.find(row => row.key === key)?.reach;
+  await until(async () => (await primary("GET", "kuvo/sessions/"+session+"/submissions?scope=1", undefined, app)).json?.currentOwner === key,
+    "the sender learned the session's owner", 30000);
+  await run.stop();
+  await until(async () => await reach() === "away", "the owner left the real relay", 30000);
+  const from = relay.heard.length, started = performance.now();
+  const operations = [], ids = [];
+  for (let i = 0; i < 10; i++) {
+    const id = "msg_custody"+i;
+    const text = Array.from({length:192}, (_, n) => createHash("sha256").update([id,n].join("-")).digest("hex")).join(" ").slice(0,12*1024);
+    const saved = await primary("POST", "kuvo/sessions/"+session+"/delivery?computer="+key, { id, text, message:{} }, app);
+    assert.equal(saved.status, 202, saved.text);
+    operations.push(saved.json.operation);
+    ids.push(id);
+  }
+  const duration = process.env.KUVO_TEST_CUSTODY_TEN_MINUTES ? 600000 : 30000;
+  // Measure the delivery timer while the production relay reports the owner absent.
+  await delay(Math.max(0, duration - (performance.now() - started)));
+  const frames = relay.heard.slice(from).filter(row => row.up && row.what === "mail");
+  const large = frames.filter(row => row.bytes > 8192);
+  assert.equal(requests.length, 0, "no delivery attempts after a departure");
+  assert.ok(!frames.some(row => row.bytes === 23), "no empty 17-byte send plus six WebSocket bytes");
+  t.diagnostic("ordinary away "+JSON.stringify({duration, frames:frames.length, bytes:frames.reduce((n,f)=>n+f.bytes,0), large:large.length, sample:frames.slice(0,8).map(f=>f.bytes)}));
+  const record = await owner.start().ready();
+  await until(async () => (await Promise.all(operations.map(op => primary("GET", "kuvo/data/messages/"+op, undefined, app)))).every(reply => reply.json?.status === "committed"),
+    "the sender received the decisions on return", 90000, 200);
+  await until(async () => (await owner.agents.users(record, session)).length >= ids.length, "the ten messages arrived", 30000);
+  assert.deepEqual(await owner.agents.users(record, session), ids);
+  assert.equal(large.length, 0);
 });

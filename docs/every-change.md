@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Messages for a computer that went offline wait here and go in order when it comes back, saving data while it’s away.
 - Messages waiting for a sleeping sandbox use less data. Kuvo sends each message once while the relay holds it.
 
 - After a restart you can still answer Delete and Change Job for a bot on a sleeping sandbox. Only accepting the change wakes it.

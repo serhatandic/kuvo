@@ -52,6 +52,22 @@ run bounds those at 3,200 and 3,800 bytes respectively. An older owner still
 needs one same-ID request with the draft for each answer. No idle computer
 asks for a receipt.
 
+### Drafts for an ordinary computer
+
+In `protocol/conformance/relay-targets.test.mjs` the owner leaves the real
+local relay before ten 12 KiB drafts are queued. Over ten minutes the
+sender's outgoing WebSocket mail went from 137 frames and 1,610,241 bytes
+(including 125 large frames) to 11 frames and 1,744 bytes of other traffic.
+The test requires zero delivery requests and zero address checks while
+the departure is known, then all ten messages once in order on return.
+
+If reach is unknown, one check sends a 17-byte empty addressed frame between
+two 44-byte self echoes, 105 bytes before WebSocket framing. The relay returns
+both echoes and either delivers the 17 bytes or returns a 17-byte unreachable
+answer. The interval doubles from five seconds up to five minutes per computer.
+The stale unreachable case in `engine-delivery.test.mjs` counts these checks
+even when the owner returns without a visible announcement.
+
 ### Measuring idle traffic
 
 In the project session pack test, with 2,500 new files and 1,001 commits,

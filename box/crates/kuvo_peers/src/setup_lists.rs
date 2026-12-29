@@ -1209,6 +1209,7 @@ impl Resident {
                 () = paired.reap() => continue,
                 event = relay_event(&mut relay) => match event {
                     Some(relay::Event::Connected(address)) => {
+                        Arc::make_mut(&mut self.view.reach).reconnected();
                         if let Some(endpoint) = &mut self.view.endpoint
                             && endpoint.address != address
                         {
@@ -1395,7 +1396,12 @@ impl Resident {
                 if let Some(peer) = self.view.roster.at_address(address) {
                     let key = encode(&peer.key);
                     self.copies_asked.retain(|(asked, _), _| *asked != peer.key);
-                    change_reach(&mut self.view.reach, |reach| reach.unreachable(&self.run, &key, now))?;
+                    change_reach(&mut self.view.reach, |reach| {
+                        if matches!(event, relay::Event::Gone { .. }) {
+                            reach.left(key.clone());
+                        }
+                        reach.unreachable(&self.run, &key, now)
+                    })?;
                 }
             }
             relay::Event::Mail {
