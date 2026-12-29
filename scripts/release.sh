@@ -411,7 +411,7 @@ assemble() {
     mv "$dir" "$R/release"
 }
 
-# Recheck even on resume. release-check.mjs compares KuvoCode.dmg byte for byte with Kuvo.dmg.
+# Recheck even on resume. release-check.mjs compares both disk images, under the old and the new name, byte for byte.
 check_media() {
     python3 scripts/release-modes.py "$1" "$1"/*.tar.gz "$1"/*.zip || return 1
     check_dmg "$1/Kuvo.dmg"
