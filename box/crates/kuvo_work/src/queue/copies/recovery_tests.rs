@@ -922,8 +922,8 @@ fn two_mains(stamped: bool) {
     let (mark, rows) = whole(&second);
     replace_marked(&first, mark, rows).unwrap();
     assert_eq!(copy_rows(&first).unwrap()[0].item, kept.item);
-    for left in merges_for_main(&first, "lab").unwrap() {
-        assert_eq!(reconcile::join(&kept, &left).item, kept.item, "stamped: {stamped}");
+    if let Some(left) = merges_for_main(&first, "lab").unwrap().first() {
+        assert_eq!(reconcile::join(&kept, left).item, kept.item, "stamped: {stamped}");
         panic!("it stays to be given");
     }
 }
