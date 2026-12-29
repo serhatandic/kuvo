@@ -487,13 +487,39 @@ mod tests {
         assert_eq!(scheduled.count(), Some(2));
         kept("ses_scout", Some("ses_scout"));
         let held = HashSet::from(["bot_scout".to_owned()]);
-        assert_eq!(places.runnable(None, NOW).unwrap(), None);
-        assert_eq!(places.runnable(Some(&held), NOW).unwrap(), None);
-        assert!(places.runnable(Some(&HashSet::new()), NOW).unwrap().is_some());
+        let overdue = now() + 1200;
+        assert_eq!(places.runnable(None, overdue).unwrap(), None);
+        assert_eq!(places.runnable(Some(&held), overdue).unwrap(), None);
+        assert!(places.runnable(Some(&HashSet::new()), overdue).unwrap().is_some());
         kuvo_store::wakes::hold_archived(home.path(), "ses_scout", true).unwrap();
         places.database.write(|tables| tables.remove_wake("bot_scout", "Wk1")).unwrap();
         tokio::time::timeout(Duration::from_secs(5), scheduled.changed()).await.unwrap();
         assert_eq!(scheduled.count(), Some(1));
+    }
+
+    #[test]
+    fn a_check_of_due_bots_preserves_the_next_broker_deadline() {
+        let home = tempfile::tempdir().unwrap();
+        let places = Places::of(home.path());
+        let _taken = from_files::take_in(home.path(), 0).unwrap();
+        let at = now() + 120;
+        for (id, due) in [("bot_busy", at), ("bot_later", at + 600)] {
+            let folder = places.bots.join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("session"), format!("ses_{id}")).unwrap();
+            let wake = changes::new_wake(&jiff::tz::TimeZone::UTC, "Wk1".into(), due, None, None, "Go").unwrap();
+            let place = Place { id: id.into(), ..Place::default() };
+            places.database.write(|tables| tables.put_all(&Contents {
+                place, wakes: vec![wake], watches: vec![], sent: vec![], undo: vec![],
+            })).unwrap();
+        }
+        assert_eq!(places.runnable(None, at).unwrap(), Some(at + 600));
+        let later = changes::new_wake(&jiff::tz::TimeZone::UTC, "Wk2".into(), at + 300, None, None, "Again").unwrap();
+        places.database.write(|tables| tables.put_wake("bot_busy", &later)).unwrap();
+        assert_eq!(places.runnable(None, at).unwrap(), Some(at + 300));
+        let held = HashSet::from(["bot_busy".into()]);
+        assert_eq!(places.runnable(Some(&held), at).unwrap(), Some(at + 300));
+        assert_eq!(places.runnable(Some(&HashSet::new()), at).unwrap(), Some(at));
     }
 
     #[test]

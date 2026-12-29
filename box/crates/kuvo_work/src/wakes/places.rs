@@ -129,9 +129,16 @@ impl Places {
             let mut next = None;
             for (place, session) in active {
                 let bot = owners.get(&session).or_else(|| place.session.is_none().then_some(&place.id));
-                if bot.is_some_and(|id| checked.is_none_or(|held| held.contains(id))) { continue; }
-                let wake = tables.next_due(&place.id)?.map(|at| at.max(place.retry.map_or(0, |retry| retry.0)));
-                let watch = (tables.count(&place.id)?.1 > 0).then_some(now + 60);
+                let checking = bot.is_some_and(|id| checked.is_none_or(|held| held.contains(id)));
+                // This round only checks work already due. A heartbeat
+                // during the check must still tell the broker when to return.
+                let retry = place.retry.map_or(0, |retry| retry.0);
+                let wake = if checking && retry <= now {
+                    tables.next_due_after(&place.id, now)?
+                } else {
+                    tables.next_due(&place.id)?.map(|at| at.max(retry))
+                };
+                let watch = (!checking && tables.count(&place.id)?.1 > 0).then_some(now + 60);
                 next = next.into_iter().chain(wake).chain(watch).min();
             }
             Ok(next)
