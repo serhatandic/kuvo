@@ -25,7 +25,25 @@ only the oldest. If the recipient still holds that message it can send
 payload. No read moves the queue. Only that recipient's signed `ack` releases the message before
 expiry while both computers remain members. After a failed commit or a restart, use `head: null`.
 
-A signed wake-only action on the same route stores no message, coalesces demand for ten seconds, and is bounded per setup and globally. Expired custody and wake records are removed periodically, even when no new requests arrive. Deploy the revised relay with the existing private broker URL/secret and custody volume; no new public route is needed.
+Only a new hold (HTTP 201) can start the computer. The relay commits the message before
+asking the broker once. The optional signed field `wake: false` stores a message without
+asking, for example when an earlier draft already started the computer. A duplicate
+(HTTP 200) returns the original expiry and wake outcome. It cannot replace the message,
+extend custody or start the computer. A restart or expiry never starts anything.
+
+The `json` receipt adds `wake` to `held` and `expires`. The values are `accepted` for a
+broker 202, `refused` for a negative response, `pending` for no answer within the first
+500 ms, and `unavailable` when skipped or no outcome is known. A later duplicate
+can report the completed result. The field adds 17–21 bytes. A `data` sender still
+gets the original receipt immediately. Neither acceptance nor release confirms delivery.
+
+Only the sender decides when to try another signed `wake`, which stores no message.
+Holds and explicit starts share a broker request per setup and recipient for ten
+seconds in one relay process, even after refusal. A relay restart clears that
+short window and preserves the per-hold result. Confirmed removal clears the
+member's pending mail and start. Before readmission the relay clears any
+leftover ciphertext from the previous membership. The relay expires old records even when idle. The existing custody volume,
+broker URL and secret suffice. Deploy this relay before sending `wake: false`.
 See the [Kuvo Link protocol](../protocol/PROTOCOL.md).
 
 ## Run it

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { SetupLeases } from '../src/leases.ts';
@@ -38,14 +39,21 @@ async function fixture(t: TestContext, limits: CustodyLimits = {}, wake?: WakeRe
     const signature = sign(null, Buffer.concat([Buffer.from(domain), body]), who.privateKey).toString('base64url');
     const sent = JSON.stringify(plain ? {json:body.toString(),signature} : {data:body.toString('base64url'),signature});
     const res = await fetch(base+path,{method:'POST',headers:{'content-type':'application/json'},body:sent});
-    const data = await res.json() as Record<string, any>;
-    return { status: res.status, ...data, bytes:Buffer.byteLength(sent) } as {status:number; messages:any[]; expires:number; bytes:number};
+    const received = await res.text();
+    const data = JSON.parse(received) as Record<string, any>;
+    if (action === 'hold' && data.held) {
+      const old = JSON.stringify({held:true,expires:data.expires});
+      if (!plain) assert.equal(received, old);
+      else assert.ok(Buffer.byteLength(received) <= Buffer.byteLength(old) + 21);
+    }
+    return { status: res.status, ...data, bytes:Buffer.byteLength(sent) } as {status:number; messages:any[]; expires:number; bytes:number; held?:boolean; wake?:string};
   }
   await start();
   assert.equal((await post(sender,'claim',{term:0,bootstrap:true,high:0,roster},'/setup-lease')).status,200);
   t.after(async()=>{await relay?.close();rmSync(root,{recursive:true,force:true});});
   const hold = (id:string,payload:Buffer,who=sender) => post(who,'hold',{id,recipient:receiver.computer,payload:payload.toString('base64url')});
-  return {record:join(root,'setup-leases',setup+'.json'),sender,receiver,stranger,post,hold,start,wakePending:()=>custody.wakePending(),advance:(ms:number)=>{now+=ms;}};
+  const plain = (id:string) => post(sender,'hold',{id,recipient:receiver.computer,payload:sealed(80).toString('base64url')}, '/custody', true);
+  return {setup,plain,store:join(root,'custody.sqlite'),record:join(root,'setup-leases',setup+'.json'),sender,receiver,stranger,post,hold,start,wakePending:()=>custody.wakePending(),advance:(ms:number)=>{now+=ms;}};
 }
 
 test('a hold encodes ciphertext once and shares its limits, expiry and receipt with older senders', async t => {
@@ -173,31 +181,101 @@ test('a batch expires at the first pending cutoff, and re-encryption cannot exte
   assert.deepEqual((await f.post(f.receiver,'take')).messages,[]);
 });
 
-test('wake receipts cover only the rows in that attempt, and a lost wake retries after restart', async t => {
-  let calls=0;
-  let unblock!: (accepted: boolean)=>void;
-  let entered!: ()=>void;
-  const started = new Promise<void>(resolve=>{entered=resolve;});
-  const release = new Promise<boolean>(resolve=>{unblock=resolve;});
-  let available = false;
-  const f = await fixture(t,{},async()=>{
-    calls++;
-    if(calls===1){entered();return release;}
-    return available;
+for (const accepted of [false, true]) {
+  test('a broker that '+(accepted ? 'accepts but the computer stays away' : 'refuses')+' hears a hold only once', async t => {
+    let calls = 0;
+    const f = await fixture(t, {}, async () => { calls++; return accepted; });
+    const first = await f.plain('message_1');
+    assert.equal(first.status, 201);
+    assert.equal(first.held, true);
+    for (let round = 0; round < 12; round++) {
+      f.advance(5_000);
+      await f.wakePending();
+      const repeat = await f.hold('message_1', sealed(80));
+      assert.equal(repeat.status, 200);
+      assert.equal(repeat.expires, first.expires);
+      assert.equal(repeat.wake, undefined, 'no extra fields for an older box');
+    }
+    assert.equal(calls, 1, 'neither a relay sweep nor a duplicate may retry the wake');
+    assert.equal(first.wake, accepted ? 'accepted' : 'refused');
+    await f.start();
+    await f.wakePending();
+    const duplicate = await f.plain('message_1');
+    assert.equal(duplicate.status, 200);
+    assert.equal(duplicate.wake, first.wake);
+    assert.equal(duplicate.expires, first.expires);
+    assert.equal(calls, 1);
+    const wake = await f.post(f.sender, 'wake', {recipient:f.receiver.computer});
+    assert.equal(wake.status, accepted ? 202 : 503);
+    assert.equal(calls, 2, 'the sender can ask again explicitly');
+    assert.equal((await f.post(f.receiver, 'take')).messages.length, 1);
+    f.advance(240_000);
+    await f.wakePending();
+    assert.equal(calls, 2, 'expiry alone does nothing');
+    assert.equal((await f.hold('message_1', sealed(80))).status, 201);
+    await f.wakePending();
+    assert.equal(calls, 3, 'even an older sender gets a new wake after expiry');
   });
-  assert.equal((await f.hold('message_1',sealed(80))).status,201);
-  await started;
-  assert.equal((await f.hold('message_2',sealed(80))).status,201);
-  unblock(true);
-  await f.wakePending();
-  await f.wakePending(); // second row was not covered by first response, this wake fails
-  assert.equal(calls,2);
+}
+
+test('an older sender gets one wake even when its broker refuses and the relay restarts', async t => {
+  let calls = 0;
+  const f = await fixture(t, {}, async () => { calls++; return false; });
+  const first = await f.hold('message_1', sealed(80));
+  assert.equal(first.status, 201);
+  assert.equal(first.wake, undefined);
   await f.start();
-  available=true;
+  for (let i = 0; i < 3; i++) {
+    f.advance(5_000);
+    await f.wakePending();
+    assert.equal((await f.hold('message_1', sealed(80))).expires, first.expires);
+  }
+  assert.equal(calls, 1);
+  assert.equal((await f.plain('message_1')).wake, 'refused');
+});
+
+test('a slow broker cannot block custody, duplicate wakes or decide the next hold', {timeout: 4500}, async t => {
+  let calls = 0;
+  let release!: (answer:boolean)=>void;
+  const blocked = new Promise<boolean>(resolve => { release=resolve; });
+  const f = await fixture(t, {}, async () => ++calls === 1 ? blocked : false);
+  try {
+    const first = await f.plain('message_1');
+    assert.equal(first.status, 201);
+    assert.equal(first.wake, 'pending');
+    assert.equal((await f.plain('message_1')).wake, 'pending');
+    assert.equal((await f.plain('message_2')).wake, 'pending');
+    assert.equal((await f.post(f.receiver, 'take')).messages.length, 2);
+    assert.equal(calls, 1);
+    f.advance(300_000);
+    assert.equal((await f.plain('message_1')).wake, 'refused');
+  } finally { release(true); }
   await f.wakePending();
-  assert.equal(calls,3);
-  await f.wakePending();
-  assert.equal(calls,3,'successful wake confirmation is durable');
+  assert.equal(calls, 2);
+  assert.equal((await f.plain('message_1')).wake, 'refused');
+});
+
+test('ten holds and a direct start share the same wake for ten seconds', async t => {
+  let calls = 0;
+  const f = await fixture(t, {}, async () => { calls++; return true; });
+  const wake = () => f.post(f.sender, 'wake', {recipient:f.receiver.computer});
+  for (let i=0; i<10; i++) assert.equal((await f.plain('message_'+i)).wake, 'accepted');
+  f.advance(9_999);
+  assert.equal((await wake()).status, 202);
+  assert.equal(calls, 1);
+  f.advance(1);
+  assert.equal((await wake()).status, 202);
+  assert.equal((await f.plain('message_10')).wake, 'accepted');
+  assert.equal(calls, 2);
+  assert.equal((await f.post(f.receiver, 'take')).messages.length, 11);
+});
+
+test('a missing broker is distinct from a refused wake and does not refuse storage', async t => {
+  const f = await fixture(t);
+  const receipt = await f.plain('message_1');
+  assert.equal(receipt.status, 201);
+  assert.equal(receipt.wake, 'unavailable');
+  assert.equal((await f.post(f.receiver, 'take')).messages.length, 1);
 });
 
 test('the relay-wide limit cannot be bypassed by opening another setup', async t => {
@@ -232,7 +310,7 @@ test('explicit view wake is signed, coalesced and leaves no held message', async
   f.advance(10_000);assert.equal((await wake()).status,202);assert.equal(calls,2);
 });
 
-test('a temporarily unreadable roster delays wakes and delivery without losing custody', async t => {
+test('a temporarily unreadable roster delays delivery without losing custody or repeating a wake', async t => {
   let wakes = 0;
   const f = await fixture(t, {}, async () => { wakes++; return false; });
   const bytes = sealed(80);
@@ -246,22 +324,105 @@ test('a temporarily unreadable roster delays wakes and delivery without losing c
   const unavailable = await f.post(f.receiver, 'take');
   writeFileSync(f.record, record);
   await f.wakePending();
-  assert.equal(wakes, before + 1);
+  assert.equal(wakes, before);
   assert.equal(unavailable.status, 503);
   assert.deepEqual((await f.post(f.receiver, 'take')).messages, [
     { sender: f.sender.computer, id: 'message_1', payload: bytes.toString('base64url'), expires: receipt.expires },
   ]);
 });
 
-test('a wake round discards messages for a removed recipient even if it rejoins', async t => {
-  const f = await fixture(t, {}, async () => false);
+test('a removed recipient cannot recover held messages by rejoining between sweeps', async t => {
+  const f = await fixture(t, {}, async () => true);
   assert.equal((await f.hold('message_1', sealed(80))).status, 201);
   const roster = { [f.sender.computer]: f.sender.sign };
   f.advance(1);
   assert.equal((await f.post(f.sender, 'renew', {term:1, high:0, roster}, '/setup-lease')).status, 200);
-  await f.wakePending();
   f.advance(1);
   roster[f.receiver.computer] = f.receiver.sign;
   assert.equal((await f.post(f.sender, 'renew', {term:1, high:0, roster}, '/setup-lease')).status, 200);
   assert.deepEqual((await f.post(f.receiver, 'take')).messages, []);
+});
+
+test('a signed hold can join an earlier start after ten seconds without waking again', async t => {
+  let calls = 0;
+  const f = await fixture(t, {}, async () => { calls++; return true; });
+  const join = (id:string, wake:unknown) => f.post(f.sender,'hold',
+    {id, recipient:f.receiver.computer, payload:sealed(80).toString('base64url'), wake}, '/custody', true);
+  const first = await f.plain('message_1');
+  f.advance(11_000);
+  const second = await join('message_2', false);
+  assert.equal(second.status, 201);
+  assert.equal(second.expires, first.expires);
+  await f.wakePending();
+  assert.equal(calls, 1, 'the sender has not reserved a second start');
+  assert.equal(second.wake, 'unavailable');
+  assert.equal((await join('message_1', false)).wake, 'accepted', 'a lost answer still describes the first hold');
+  assert.equal((await join('message_3', 'false')).status, 400);
+  await f.start();
+  assert.equal((await f.plain('message_2')).wake, 'unavailable');
+  await f.wakePending();
+  assert.equal(calls, 1);
+  assert.deepEqual((await f.post(f.receiver, 'take')).messages.map(row => row.id), ['message_1','message_2']);
+  assert.equal((await join('message_3', true)).wake, 'accepted');
+  assert.equal(calls, 2);
+});
+
+test('existing held rows and an interrupted wake survive an upgrade without replaying the broker', async t => {
+  let calls = 0;
+  const f = await fixture(t, {}, async () => { calls++; return true; });
+  for (let i=0; i<3; i++) await f.hold('message_'+i, sealed(80));
+  await f.wakePending();
+  const db = new DatabaseSync(f.store);
+  try {
+    db.exec(`UPDATE held SET woken=0, attempts=7 WHERE id='message_0';
+             UPDATE held SET woken=1, attempts=1 WHERE id='message_1';
+             UPDATE held SET woken=3 WHERE id='message_2';`);
+  } finally { db.close(); }
+  const before = calls;
+  await f.start();
+  await f.wakePending();
+  for (const [i, expected] of ['unavailable', 'accepted', 'unavailable'].entries()) {
+    const reply = await f.plain('message_'+i);
+    assert.equal(reply.status, 200);
+    assert.equal(reply.wake, expected);
+  }
+  assert.equal(calls, before);
+  assert.equal((await f.post(f.receiver, 'take')).messages.length, 3);
+});
+
+test('losing the broker connection leaves a durable hold with no automatic retry', async t => {
+  let calls = 0;
+  const f = await fixture(t, {}, async () => { calls++; throw new Error('connection closed'); });
+  const receipt = await f.plain('message_1');
+  assert.equal(receipt.status, 201);
+  assert.equal(receipt.wake, 'unavailable');
+  f.advance(11_000);
+  await f.wakePending();
+  assert.equal((await f.plain('message_1')).wake, 'unavailable');
+  assert.equal(calls, 1);
+  assert.equal((await f.post(f.receiver, 'take')).messages.length, 1);
+});
+
+test('readmission retires old custody even if a restart interrupted removal', async t => {
+  let calls = 0;
+  const f = await fixture(t, {}, async () => { calls++; return true; });
+  const hold = await f.plain('message_1');
+  const roster = { [f.sender.computer]: f.sender.sign };
+  f.advance(1);
+  assert.equal((await f.post(f.sender,'renew',{term:1,high:0,roster},'/setup-lease')).status,200);
+  // The old relay saved the removal, then stopped before discarding the row.
+  const db = new DatabaseSync(f.store);
+  try {
+    db.prepare('INSERT OR REPLACE INTO held(setup,sender,recipient,id,payload,expires,woken) VALUES(?,?,?,?,?,?,1)')
+      .run(f.setup, f.sender.computer, f.receiver.computer, 'message_1', sealed(80), hold.expires);
+  } finally { db.close(); }
+  await f.start();
+  assert.equal((await f.post(f.receiver,'take')).status,403);
+  f.advance(1);
+  roster[f.receiver.computer] = f.receiver.sign;
+  assert.equal((await f.post(f.sender,'renew',{term:1,high:0,roster},'/setup-lease')).status,200);
+  const take = await f.post(f.receiver,'take');
+  assert.equal(take.status,200);
+  assert.deepEqual(take.messages, []);
+  assert.equal(calls, 1);
 });

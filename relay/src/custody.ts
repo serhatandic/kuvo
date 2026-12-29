@@ -13,13 +13,25 @@ export function wakeClient(endpoint: URL, secret: string): WakeRental {
   if (!(endpoint.protocol === 'https:' || (endpoint.protocol === 'http:' && ['127.0.0.1','localhost','kuvoaccount-custody'].includes(endpoint.hostname))) || endpoint.pathname !== "/v1/rentals/wake-from-relay" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash || secret.length < 32)
     throw new Error('Invalid custody wake endpoint or secret');
   return async (setupId, computerKey) => {
-    try {
-      const response = await fetch(endpoint, { method: 'POST', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
-        redirect: 'error', signal: AbortSignal.timeout(5000), body: JSON.stringify({setupId, computerKey}) });
-      return response.status === 202;
-    } catch { return false; }
+    const response = await fetch(endpoint, { method: 'POST', headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+      redirect: 'error', signal: AbortSignal.timeout(5000), body: JSON.stringify({setupId, computerKey}) });
+    return response.status === 202;
   };
 }
+// Older relays stored 1 on acceptance and retried only 0. All new rows
+// have a nonzero value from insertion, even if the relay stops mid-request.
+const wakeCode = { accepted: 1, refused: 2, pending: 3, unavailable: 4 } as const;
+type WakeState = keyof typeof wakeCode;
+function recorded(code: unknown): WakeState {
+  if (code === wakeCode.accepted) return 'accepted';
+  if (code === wakeCode.refused) return 'refused';
+  if (code === wakeCode.pending) return 'pending';
+  return 'unavailable';
+}
+const SHARE_MS = 10_000;
+const RECEIPT_WAIT_MS = 500;
+type Attempt = {setup: string; until: number; result: Promise<WakeState>};
+
 const DOMAIN = Buffer.from('kuvo-link custody v1\0');
 const ED_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 const ID = /^[A-Za-z0-9_-]{6,80}$/;
@@ -45,8 +57,11 @@ export class Custody {
   private readonly leases: SetupLeases;
   private readonly now: () => number;
   private readonly wake?: WakeRental;
-  private waking: Promise<void> | null = null;
-  private readonly wakeOnly = new Map<string,{ setup:string; until:number; result:Promise<boolean> }>();
+  private readonly starts = new Map<string, Attempt>();
+  private readonly pending = new Map<number | bigint, Promise<WakeState>>();
+  private starting = 0;
+  private readonly unsubscribe: () => void;
+
   constructor(folder: string, leases: SetupLeases, now: () => number = Date.now, limits: CustodyLimits = {}, wake?: WakeRental) {
     this.leases = leases;
     this.now = now;
@@ -65,49 +80,65 @@ export class Custody {
       CREATE INDEX IF NOT EXISTS held_expiry ON held(expires);
       CREATE INDEX IF NOT EXISTS held_recipient ON held(setup, recipient, sequence);`);
     this.expire();
+    // An interrupted attempt has no known outcome. Never start it again.
+    this.db.prepare('UPDATE held SET woken=? WHERE woken IN (0,?)').run(wakeCode.unavailable, wakeCode.pending);
+    this.unsubscribe = leases.onMembershipChange((setup, member) => {
+      this.starts.delete(`${setup}:${member}`);
+      this.db.prepare('DELETE FROM held WHERE setup=? AND payload IS NOT NULL AND (sender=? OR recipient=?)').run(setup, member, member);
+    });
   }
   expire() {
     const now=this.now();
     this.db.prepare('DELETE FROM held WHERE expires<=?').run(now);
-    for(const [key,value] of this.wakeOnly) if(value.until<=now) this.wakeOnly.delete(key);
+    for (const [key,value] of this.starts) if (value.until <= now) this.starts.delete(key);
   }
-  wakePending(): Promise<void> {
-    if (!this.wake) return Promise.resolve();
-    if (this.waking) return this.waking;
-    this.waking = this.wakeRound().finally(() => { this.waking = null; });
-    return this.waking;
+
+  // Only a fresh hold or a signed wake can get here. A burst for one
+  // computer shares the broker request, including a refusal or timeout.
+  private start(setup: string, recipient: string): Attempt | undefined {
+    const key = `${setup}:${recipient}`;
+    const prior = this.starts.get(key);
+    if (prior) return prior;
+    // The HTTP lane admits up to 64 requests. Keep this bound even when
+    // a hold returned before the broker answered.
+    if (!this.wake || this.starting >= 64 || this.starts.size >= this.limits.totalCount ||
+        [...this.starts.values()].filter(value => value.setup === setup).length >= this.limits.setupCount) return;
+    this.starting++;
+    const result = Promise.resolve().then(() => this.wake!(setup, recipient))
+      .then<WakeState, WakeState>(ok => ok ? 'accepted' : 'refused', () => 'unavailable')
+      .finally(() => { this.starting--; });
+    const attempt = {setup, until: this.now() + SHARE_MS, result};
+    this.starts.set(key, attempt);
+    return attempt;
   }
-  private async wakeRound() {
-    const wake = this.wake!;
-    const rows = this.db.prepare('SELECT sequence,expires,setup,sender,recipient,id FROM held WHERE payload IS NOT NULL AND woken=0 AND expires>? ORDER BY attempts,sequence LIMIT 32').all(this.now());
-    const targets = new Map<string, {setup:string; recipient:string; rows:{sequence:number;expires:number}[]}>();
-    for (const row of rows) {
-      const setup = String(row.setup), recipient = String(row.recipient), sender = String(row.sender);
-      const roster = this.leases.signingRoster(setup);
-      if (typeof roster !== 'string' && (!roster[sender] || !roster[recipient])) {
-        this.db.prepare('DELETE FROM held WHERE setup=? AND sender=? AND id=?').run(setup, sender, row.id!);
-        continue;
-      }
-      // Rotate unavailable setups past the batch limit so others can still wake.
-      this.db.prepare('UPDATE held SET attempts=attempts+1 WHERE sequence=?').run(row.sequence!);
-      if (typeof roster === 'string') continue;
-      const key = `${setup}:${recipient}`;
-      const target = targets.get(key) ?? {setup, recipient, rows: []};
-      target.rows.push({sequence:Number(row.sequence),expires:Number(row.expires)});
-      targets.set(key,target);
-    }
-    let next = 0;
-    const pending = [...targets.values()];
-    await Promise.all(Array.from({length:Math.min(8,pending.length)}, async () => {
-      while (next < pending.length) {
-        const {setup,recipient,rows} = pending[next++]!;
-        if (await wake(setup,recipient)) for (const row of rows) {
-          this.db.prepare('UPDATE held SET woken=1 WHERE sequence=? AND expires=?').run(row.sequence,row.expires);
-        }
-      }
-    }));
+
+  // The signed hold has already committed. Record the answer for a duplicate
+  // even if the HTTP sender leaves. A late answer cannot affect a new hold.
+  private async heldWake(setup: string, recipient: string, sequence: number | bigint, expires: number, modern: boolean) {
+    const start = this.start(setup, recipient);
+    const saved: Promise<WakeState> = (start?.result ?? Promise.resolve<WakeState>('unavailable')).then(state => {
+      // SQLite may reuse a deleted row's sequence, even in the same millisecond.
+      if (this.pending.get(sequence) !== saved) return state;
+      this.pending.delete(sequence);
+      this.db.prepare('UPDATE held SET woken=? WHERE sequence=? AND expires=? AND woken=?')
+        .run(wakeCode[state], sequence, expires, wakeCode.pending);
+      return state;
+    }).catch((): WakeState => 'unavailable');
+    this.pending.set(sequence, saved);
+    if (!modern) return undefined;
+    // Leave time for the receipt itself. Only the first half second of a
+    // shared start can delay a hold. A slow broker never blocks the batch.
+    if (!start) return saved;
+    const remaining = Math.min(RECEIPT_WAIT_MS, Math.max(0, start.until - SHARE_MS + RECEIPT_WAIT_MS - this.now()));
+    let timer: NodeJS.Timeout | undefined;
+    const pending = new Promise<WakeState>(resolve => { timer = setTimeout(() => resolve('pending'), remaining); });
+    try { return await Promise.race([saved, pending]); }
+    finally { clearTimeout(timer); }
   }
-  async close() { await this.waking?.catch(() => {}); this.db.close(); }
+
+  // Drain only work already in flight. Never scan the store for more wakes.
+  async wakePending() { await Promise.all(this.pending.values()); }
+  async close() { this.unsubscribe(); await this.wakePending(); this.db.close(); }
 
   async handle(request: IncomingMessage, response: ServerResponse) {
     const reply = (status: number, body: object = {}) => response.writeHead(status, {
@@ -149,18 +180,13 @@ export class Custody {
       if (!valid(recipient, KEY) || recipient === computer) return reply(400);
       if (!roster[recipient]) return reply(403);
       if (!this.wake) return reply(503);
-      const now = this.now();
-      const key = `${setup}:${recipient}`;
-      let existing = this.wakeOnly.get(key);
-      if (!existing) {
-        if (this.wakeOnly.size >= this.limits.totalCount || [...this.wakeOnly.values()].filter(value => value.setup === setup).length >= this.limits.setupCount) return reply(429);
-        existing = {setup, until: now + 10_000, result: this.wake(setup, recipient)};
-        this.wakeOnly.set(key, existing);
-      }
-      return (await existing.result.catch(() => false)) ? reply(202, {accepted:true}) : reply(503);
+      const start = this.start(setup, recipient);
+      if (!start) return reply(429);
+      return (await start.result) === 'accepted' ? reply(202, {accepted:true}) : reply(503);
     }
     if (action === 'hold') {
       const { id, recipient } = body;
+      if (body.wake !== undefined && typeof body.wake !== 'boolean') return reply(400);
       if (!valid(id, ID) || !valid(recipient, KEY) || recipient === computer) return reply(400);
       if (!roster[recipient]) return reply(403);
       const bytes = decode(body.payload, this.limits.messageBytes);
@@ -168,10 +194,13 @@ export class Custody {
       // Require enough bytes for a peer-encrypted Noise envelope and reject an empty buffer.
       // The authenticated sender is responsible for sealing it; the relay cannot decrypt it.
       if (bytes.length < 53 || bytes[0] !== 5 || bytes.readUInt32BE(1) !== 0) return reply(400);
-      const prior = this.db.prepare('SELECT recipient,expires FROM held WHERE setup=? AND sender=? AND id=?').get(setup, computer, id);
+      const modern = 'json' in envelope;
+      const prior = this.db.prepare('SELECT recipient,expires,woken FROM held WHERE setup=? AND sender=? AND id=?').get(setup, computer, id);
       // Each authenticated sender has its own stable operation IDs. First ciphertext wins;
       // re-encryption on retry must not replace it or extend the TTL.
-      if (prior) return prior.recipient === recipient ? reply(200, { held: true, expires: prior.expires }) : reply(409);
+      if (prior) return prior.recipient === recipient ? reply(200, {
+        held: true, expires: prior.expires, wake: modern ? recorded(prior.woken) : undefined,
+      }) : reply(409);
       const setupUse = this.db.prepare('SELECT count(*) AS count,coalesce(sum(length(payload)),0) AS bytes FROM held WHERE setup=?').get(setup)!;
       const total = this.db.prepare('SELECT count(*) AS count,coalesce(sum(length(payload)),0) AS bytes FROM held').get()!;
       if (Number(setupUse.count) >= this.limits.setupCount || Number(setupUse.bytes) + bytes.length > this.limits.setupBytes ||
@@ -180,9 +209,14 @@ export class Custody {
       // the wake fails, a later send cannot survive the earlier one merely by a few seconds.
       const older = this.db.prepare('SELECT min(expires) AS expires FROM held WHERE setup=? AND sender=? AND recipient=? AND payload IS NOT NULL').get(setup,computer,recipient);
       const expires = Math.min(this.now() + this.limits.ttlMs, Number(older?.expires ?? Infinity));
-      this.db.prepare('INSERT INTO held(setup,sender,recipient,id,payload,expires) VALUES(?,?,?,?,?,?)').run(setup, computer, recipient, id, bytes, expires);
-      void this.wakePending().catch(() => {});
-      return reply(201, { held: true, expires });
+      // A sender already starting this computer can add a draft without
+      // spending another wake, even after the shared ten-second interval.
+      const ask = body.wake !== false && this.wake !== undefined;
+      const row = this.db.prepare('INSERT INTO held(setup,sender,recipient,id,payload,expires,woken) VALUES(?,?,?,?,?,?,?)')
+        .run(setup, computer, recipient, id, bytes, expires, ask ? wakeCode.pending : wakeCode.unavailable);
+      const wake = ask ? await this.heldWake(setup, recipient, row.lastInsertRowid, expires, modern)
+        : modern ? 'unavailable' : undefined;
+      return reply(201, { held: true, expires, wake });
     }
     if (action === 'take') {
       // A marked take reads only the oldest live row. Suppress its payload if this
