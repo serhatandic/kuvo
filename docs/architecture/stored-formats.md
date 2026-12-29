@@ -412,6 +412,16 @@ Reading a model's context window for display does not publish a session header. 
 recent hints can wait for a turn's outcome. An agent's own measurement wins, and a different
 conversation or model cannot inherit the hint.
 
+### Bot originals
+
+An outgoing bot's v1 move journal and its cleanup row in `run/moves/left.json` can carry
+`botProof`, the local SHA-256 of the bot's ordered tar entries before compression. It travels
+with neither the manifest nor any notice. The sender compares the folder with that proof
+before switching and again before removing its original on return or expiry. A changed or
+unverifiable original stays in the trash. For these backups the saved transcript sits beside
+the original in the same trash entry, under `<bot>.conversation`, so the bot can have its own
+`conversation` folder. An older reader ignores the optional proof.
+
 ### Sessions taken with a bot
 
 The source stages `run/moves/<move>/companions.json` once, as a v1 additive object with

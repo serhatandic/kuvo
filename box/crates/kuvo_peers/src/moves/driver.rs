@@ -1907,7 +1907,7 @@ impl Driver {
                     if let Some(trip) = trip {
                         places.ok_or(io::ErrorKind::WouldBlock)?.trips().bundle(&trip, &carried)?;
                     }
-                    archive::write_chat(&path, &manifest, Some(&stage), wake.as_deref(), Some(&carried))
+                    let proof = archive::write_chat(&path, &manifest, Some(&stage), wake.as_deref(), Some(&carried))
                         .map_err(|error| match error {
                             archive::Error::TooLarge => io::ErrorKind::FileTooLarge.into(),
                             archive::Error::Archive(error) => {
@@ -1917,23 +1917,26 @@ impl Driver {
                             }
                             other => io::Error::other(other),
                         })?;
-                    Ok::<_, io::Error>(evidence.cut_off)
+                    Ok::<_, io::Error>((evidence.cut_off, proof))
                 })();
                 let cleaned = files::remove_tree_synced(&stage);
-                let cut_off = packed?;
+                let (cut_off, proof) = packed?;
                 cleaned?;
                 let (size, hash) = BundleSize::measure(&path)?;
-                Ok::<_, io::Error>((manifest, path, size, hash, cut_off))
+                Ok::<_, io::Error>((manifest, path, size, hash, cut_off, proof))
             })()
         })
         .await?;
-        let (manifest, path, size, hash, cut_off) = packed.map_err(|error| {
+        let (manifest, path, size, hash, cut_off, proof) = packed.map_err(|error| {
             if error.kind() == io::ErrorKind::FileTooLarge {
                 io::Error::new(error.kind(), too_large(row.display_name()))
             } else {
                 error
             }
         })?;
+        if let Some(proof) = proof {
+            row.extra.insert("botProof".into(), proof.into());
+        }
         let identity = row.bundle.generation.map_or(1, |generation| generation + 1);
         let bytes = BundleSize::new(size, &hash)?;
         let now = Instant::now();
@@ -2080,6 +2083,17 @@ impl Driver {
             if handoff::testing("sending") { return Ok(()); }
             row.check_waits(&agents, self.reader.view().advertises(&key, "sign-in.waits")).await?;
             self.trips()?.check_source(&serde_json::from_value(trip.clone())?)?;
+        }
+        if row.kind == Some(Kind::Bot) {
+            let folder = wake_folder::original(self.run_dir(), row)?.ok_or(io::ErrorKind::NotFound)?;
+            let name = row.thing.clone();
+            let proof = row.extra.get("botProof").and_then(Value::as_str).map(str::to_owned);
+            let unchanged = tokio::task::spawn_blocking(move || {
+                proof.is_some_and(|proof| archive::bot_matches(&folder, &name, &proof).unwrap_or(false))
+            }).await?;
+            if !unchanged {
+                return Err(io::Error::other("The bot’s folder changed while Kuvo was copying it. Check it and try again."));
+            }
         }
         let decision = try_file_lock(&self.run_dir().join("moves/.admission-edit.lock"))?;
         if row.cancelled(self.run_dir()) || row.extra.contains_key("trip") && self.reader.now() > resume_until(row) {
@@ -2249,7 +2263,8 @@ impl Driver {
         let backup = wake_folder::original(self.run_dir(), row)?
             .unwrap_or_else(|| home.join(format!("moved-{}", row.thing)));
         if row.extra.get("kept") != Some(&Value::Bool(true)) {
-            agents.carrying.keep(&row.sessions, &backup.join("conversation")).await?;
+            let conversation = left::conversation(self.run_dir(), row, &backup, self.reader.now())?;
+            agents.carrying.keep(&row.sessions, &conversation).await?;
         }
         left::mark_kept(self.run_dir(), row, &backup, self.reader.now())?;
         for id in row.sessions.iter().rev() {
