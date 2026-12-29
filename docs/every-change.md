@@ -19,6 +19,37 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - After an update from beta 105 or 106, a Codex message that never started stops showing as working.
 - After a restart, Kuvo keeps each conversation’s questions and replies in order, even when another conversation takes longer to open.
 
+- A bot’s scheduled jobs resume even if the computer that edited the bot goes offline.
+- A sandbox remembers when to wake for later jobs while it checks for bot edits.
+- If a sandbox wakes while a message is waiting for another try, Kuvo sends it as soon as the sandbox answers.
+- Messages for a computer that went offline wait here and go in order when it comes back, saving data while it’s away.
+- After a disconnect, Kuvo checks whether a sleeping sandbox received a message before asking it to start again. Messages stay in order even if the first one takes a long time to confirm.
+- If an agent’s message may have arrived, Kuvo says it couldn’t confirm delivery. It asks the recipient for the receipt when it reconnects.
+- A computer that stops answering checks for bot edits no longer stalls all scheduled bots or keeps a sandbox running.
+
+- A sleeping sandbox shares one start across waiting messages, even after a restart or clock change. Large messages wait for a connection before asking it to wake.
+- Messages to the same conversation keep their order. If one still hasn’t arrived after 24 hours, its sender hears why.
+- A slow check for bot edits no longer holds up scheduled work in other conversations.
+
+- Messages waiting for a sleeping sandbox use less data. Kuvo sends each message once while the relay holds it.
+
+- After a restart you can still answer Delete and Change Job for a bot on a sleeping sandbox. Only accepting the change wakes it.
+- Long pastes, attachments and messages sent offline reach a sleeping sandbox even after a failed start or a restart. Messages from one agent to another keep their order during retries.
+- Looking for the session that asked a question leaves sleeping sandboxes asleep.
+
+- A move keeps messages and background results that arrive as a turn ends. If the move stops, they continue on the original computer.
+- You can move a Git project even when the other computer ignores some of its files or uses different line endings.
+- A move keeps queued messages in order while the other computer wakes and the files copy. An interrupted job continues before those messages, even after a restart.
+- Kuvo takes along edits saved while a move is sending and checks the received project and bot files before switching computers.
+- If you edit the original copy of a bot’s folder after a move, Kuvo keeps those edits in the trash when the bot moves back.
+- Trying a move again starts a fresh attempt. Local settings go only with the files you chose for that attempt.
+- Previewing a chat or bot move leaves its sandbox asleep.
+- You can still move chats and bots between computers while an older version of Kuvo updates.
+- You can choose whether to take a bot’s sessions along before its sandbox wakes. During the move, Kuvo shows which session is moving, for example “Website header”, 2 of 3.
+- When you ask a bot to move, you can take the sessions it started on that computer too. Kuvo counts the sessions that can go, explains why others must stay and moves the bot last.
+- Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.
+- You can move a bot or session and remove a project while its sandbox is on standby. You can cancel a question or mark conversations read without waking it. Insights includes the last usage the sandbox sent before sleeping.
+- A delayed read mark no longer holds up work on a sandbox.
 - When a sandbox’s plan ends, its page shows the bots asleep on it and until when everything is kept, with one button to bring it all back at its price. Exporting your files is right under it.
 - Over a chat with a bot on a sandbox whose plan ended, Resubscribe is the main button. If its last payment failed, you can pay it from there.
 - Kuvo Account lists a sandbox whose plan ended and until when it’s kept.
@@ -104,6 +135,11 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - With thousands of conversations, Kuvo uses less processor time to keep an older computer’s list up to date.
 - When an update check finishes, Kuvo no longer briefly shows the previous check’s result.
 - Find in a chat stays where it is while you type, as long as the match is in view. A match elsewhere shows at once, without the chat jumping to another place first, and stays in view while the agent writes on. Escape takes you back to where you were, also from a very long message.
+- What you ask of a sleeping sandbox works, as if it were awake: move a bot or session off it, remove a project, archive or delete a session, open a file, start a terminal. It wakes only once you confirm: the button says “Waking Sandbox…”, and Kuvo goes on by itself. If the sandbox then has something to add, such as changes that would be lost, Kuvo asks once more. If it can’t be woken, Kuvo says so and offers Try Again. Opening the app, a page, a menu or a question never wakes it, and neither does Mark All as Read: its conversations count as read here at once, and the sandbox hears of it the next time it’s awake. Its group chats stay unread. Only a list of models Kuvo never read from it wakes it when opened. Insights keeps the last usage the sandbox sent before it slept.
+- Opening a conversation or a bot’s chat that this computer has never read wakes its sandbox once and shows it by itself, also right after Kuvo starts. Changing a bot’s name, avatar, job line or personality never wakes it, even in the moment it falls asleep: the change arrives when it’s next awake. Its avatar and personality can now be picked while it sleeps. The bot’s page no longer says that saving a change wakes it.
+- A terminal, file or anything else you open beside the chat while its sandbox wakes says so once, waits and opens by itself, instead of showing an error. It’s an error only if the sandbox couldn’t be woken, with Try Again. What was open there last time waits for Open, so starting Kuvo doesn’t wake a sandbox.
+- Kuvo shows a sandbox with a cloud everywhere you pick a computer, also in “Runs on”.
+- When only some of a bot’s sessions can move with it, the tick in Move to… says how many go, like “Also take 2 of its 3 sessions”, and which stay and why. A move that failed names what couldn’t be moved.
 - Search finds conversations on a sleeping sandbox without waking it. If Search can’t check one conversation, it still shows matches from the others. Opening a result wakes the sandbox.
 
 - When you bring bots over, each asks only for its own and shared keys. Daily schedules on the hour come over, and Kuvo tells you if a time zone would change a routine.

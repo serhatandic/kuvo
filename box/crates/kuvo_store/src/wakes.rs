@@ -467,6 +467,12 @@ impl Tables<'_> {
         Ok(self.0.prepare_cached("SELECT min(due) FROM wake WHERE place = ?1")?.query_row([place], |row| row.get(0))?)
     }
 
+    /// Earliest wake-up after the round checking the ones already due.
+    pub fn next_due_after(&self, place: &str, at: i64) -> Kept<Option<i64>> {
+        Ok(self.0.prepare_cached("SELECT min(due) FROM wake WHERE place = ?1 AND due > ?2")?
+            .query_row(params![place, at], |row| row.get(0))?)
+    }
+
     /// How many wake-ups and watches `place` has.
     pub fn count(&self, place: &str) -> Kept<(usize, usize)> {
         Ok(self.0.prepare_cached("SELECT (SELECT count(*) FROM wake WHERE place = ?1), (SELECT count(*) FROM watch WHERE place = ?1)")?

@@ -132,6 +132,9 @@ pub enum Sample {
     ComputersUpdating,
     /// The month, with these many of the other computers offline.
     ComputersAway(usize),
+    /// The month, a rented computer asleep before all it used was here: what it last sent is, or
+    /// nothing it used yet.
+    ComputerAsleep { heard: bool },
     /// The month of someone who spends far more, with long names.
     Large,
     Full,
@@ -235,6 +238,11 @@ pub fn answer(method: &str, route: &str, query: impl Fn(&str) -> Option<String>,
         }]);
         return Some((status, value));
     }
+    if let Sample::ComputerAsleep { heard } = sample {
+        let (status, mut value) = answer(method, route, query, now, Sample::Full)?;
+        value["data"]["computerNotes"] = json!([if heard { "devbox’s usage is from yesterday at 22:39" } else { "devbox hasn’t sent its usage yet" }]);
+        return Some((status, value));
+    }
     if sample == Sample::Large {
         let (status, mut value) = answer(method, route, query, now, Sample::Full)?;
         let grow = |measures: &mut Value| for key in ["cost", "tokens"] {
@@ -263,7 +271,7 @@ pub fn answer(method: &str, route: &str, query: impl Fn(&str) -> Option<String>,
         return Some((status, value));
     }
     let days = query("period").and_then(|days| days.parse::<usize>().ok()).unwrap_or(30);
-    let sessions = match sample { Sample::Full => FULL, Sample::Little => LITTLE, Sample::Nothing | Sample::Failing | Sample::Reading | Sample::Kept | Sample::Large | Sample::ComputersUpdating | Sample::ComputersAway(_) => &[] };
+    let sessions = match sample { Sample::Full => FULL, Sample::Little => LITTLE, Sample::Nothing | Sample::Failing | Sample::Reading | Sample::Kept | Sample::Large | Sample::ComputersUpdating | Sample::ComputersAway(_) | Sample::ComputerAsleep { .. } => &[] };
     // (A week is the month's last seven days; a quarter, this month's work and two more like it.)
     let (scale, first) = match days { 7 => (1., 23), 90 => (2.75, 0), _ => (1., 0) };
     let narrowed = |name: &str| query(name).filter(|value| !value.is_empty());

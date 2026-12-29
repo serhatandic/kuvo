@@ -148,6 +148,6 @@ pub fn cloud(state: &str) -> Cloud {
 pub fn conversation(client: &BoxClient, session: &str) -> kuvo_box::Conversation {
     let mut conversation = crate::conversation::read_now(client, session).expect("the conversation");
     conversation.running = false;
-    conversation.away = Some(Away { computer: AwayComputer { id: "key_sb_Sandbox".into(), name: "Sandbox".into() }, last_seen: None, updating: false, back_at: None, standby: false });
+    conversation.away = Some(Away { computer: AwayComputer { id: "key_sb_Sandbox".into(), name: "Sandbox".into() }, last_seen: None, updating: false, back_at: None, standby: false, missing: false });
     conversation
 }

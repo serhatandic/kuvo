@@ -37,6 +37,8 @@ pub struct BranchesView {
     place: Option<Place>,
     shown: bool,
     branches: Load<Branches>,
+    /// Its computer is being woken, as its panel says.
+    waking: bool,
     /// What's on its way: a branch switched to, a merge, a new branch.
     busy: Option<String>,
     said: Option<Said>,
@@ -64,6 +66,7 @@ impl BranchesView {
             place: None,
             shown: false,
             branches: Load::Loading,
+            waking: false,
             busy: None,
             said: None,
             naming: false,
@@ -72,6 +75,10 @@ impl BranchesView {
             focus: cx.focus_handle(),
             _name: subscription,
         }
+    }
+
+    pub(crate) fn set_waking(&mut self, waking: bool) {
+        self.waking = waking;
     }
 
     pub fn branches(&self) -> &Load<Branches> {
@@ -108,16 +115,34 @@ impl BranchesView {
     }
 
     pub fn read_again(&mut self, cx: &mut Context<Self>) {
+        self.read(false, cx);
+    }
+
+    /// Try Again: its computer is woken for it where it sleeps.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.branches = Load::Loading;
+        self.read(true, cx);
+        cx.notify();
+    }
+
+    fn read(&mut self, asked: bool, cx: &mut Context<Self>) {
         let Some(place) = self.place.clone() else { return };
         let client = self.client.clone();
         let directory = place.directory.clone();
-        let asked = directory.clone();
-        run(self, self.live, cx, move || client.branches(&asked), move |this, read, cx| {
+        let folder = directory.clone();
+        run(self, self.live, cx, move || {
+            if asked {
+                client.up()?;
+            }
+            client.branches(&folder)
+        }, move |this, read, cx| {
             if this.place.as_ref().map(|place| &place.directory) != Some(&directory) {
                 return;
             }
             this.branches = match read {
                 Ok(branches) => Load::Ready(branches),
+                // (Its computer sleeps: what showed stays.)
+                Err(_) if (this.waking || this.client.asleep()) && matches!(this.branches, Load::Ready(_)) => return,
                 Err(error) => Load::Failed(error.to_string()),
             };
             cx.notify();
@@ -422,8 +447,8 @@ impl Focusable for BranchesView {
 impl Render for BranchesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement = match &self.branches {
-            Load::Loading => kuvo_ui::small::LoadingLabel::new("branches-loading", "Reading branches…").fill().into_any_element(),
-            Load::Failed(why) => kuvo_ui::CouldntLoad::new("branches-failed", "Couldn’t Read the Branches").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.read_again(cx))).quiet().into_any_element(),
+            Load::Loading => kuvo_ui::small::LoadingLabel::new("branches-loading", crate::waking::words(&self.client).unwrap_or_else(|| "Reading branches…".into())).fill().into_any_element(),
+            Load::Failed(why) => kuvo_ui::CouldntLoad::new("branches-failed", "Couldn’t Read the Branches").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).quiet().into_any_element(),
             Load::Ready(branches) if !branches.repository => kuvo_ui::Empty::new("branches-no-repository", "Not a Git Repository").then("This folder isn’t in one, so it has no branches.").quiet().into_any_element(),
             Load::Ready(branches) => {
                 let branches = branches.clone();

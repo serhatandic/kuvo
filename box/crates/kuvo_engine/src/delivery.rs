@@ -2,7 +2,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     io,
     path::{Path, PathBuf},
     sync::{Arc, atomic::Ordering},
@@ -151,6 +151,8 @@ struct Saved {
     receipt: Receipt,
     #[serde(default)]
     at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    queue_number: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     draft: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -498,25 +500,26 @@ async fn finish(
     root: &Path,
     mut saved: Saved,
     op: Operation,
-    custody_only: bool,
+    first: bool,
+    behind: Option<Instant>,
 ) -> io::Result<Try> {
     let Some(id) = op.body["id"].as_str().map(str::to_owned) else {
         return Ok(Try::NotTaken);
     };
     let result = if op.owner == "here" {
-        if custody_only {
+        if behind.is_some() {
             return Ok(Try::NotTaken);
         }
         apply_delivery(engine, list, op, None)
             .await
             .map_err(Unanswered::Refused)
     } else {
-        contact_owner(engine, op, saved.at, custody_only).await
+        contact_owner(engine, op, saved.at, first, behind).await
     };
     let (status, response) = match result {
         Ok(response) => (StatusCode::OK, response),
         Err(Unanswered::Lost(_)) => return Ok(Try::MaybeThere),
-        Err(Unanswered::Custody) => return Ok(Try::Held),
+        Err(Unanswered::Custody(until)) => return Ok(Try::Held(until)),
         Err(Unanswered::Refused(error)) => {
             let response = error.reply();
             if response.status.is_server_error() {
@@ -585,7 +588,7 @@ enum Try {
     /// It went, and no answer came (or one that can't say): it may be there.
     MaybeThere,
     /// The relay holds this operation; later operations can join it in order, not send direct.
-    Held,
+    Held(Instant),
 }
 
 /// Whether its conversation here has the message, waiting in its queue or delivered. Unknown
@@ -622,15 +625,16 @@ fn awaiting(target: &Target) -> Refusal {
     }
 }
 
-/// A frozen ownership decision must wait. Reach is only an observation: a peer that
-/// was away can be reachable now without having published another list. Probe by
-/// delivering on the normal retry timer, not by waiting indefinitely on reach.
+/// Park before marking the draft tried. A change of membership, owner or reach
+/// wakes this lane. Unknown reach still goes to the transport for a small probe.
 fn waiting_for_owner(engine: &Engine, op: &Operation) -> bool {
-    engine
-        .ownership
-        .as_ref()
-        .and_then(|authority| authority.scope(&op.record, None).ok())
-        .is_some_and(|scope| scope.held)
+    let Some(authority) = &engine.ownership else { return false };
+    let Ok(scope) = authority.scope(&op.record, None) else { return false };
+    if scope.held { return true }
+    let Some(key) = decode_exact(&op.owner) else { return false };
+    scope.setup.as_deref() == Some(&op.setup)
+        && scope.owner.as_ref().and_then(|owner| owner.key).is_none_or(|owner| owner == key)
+        && authority.delivery_away(key)
 }
 
 async fn next_owner_change(owner: &mut Option<crate::ownership::OwnershipChanges>) {
@@ -656,7 +660,8 @@ async fn contact_owner(
     engine: &Engine,
     mut op: Operation,
     saved_at: u64,
-    custody_only: bool,
+    first: bool,
+    behind: Option<Instant>,
 ) -> Result<Value, Unanswered> {
     let unavailable = || {
         Refusal::new(
@@ -717,10 +722,14 @@ async fn contact_owner(
             }
         },
     };
-    let answer = if custody_only {
-        authority.hold(key, request).await?
-    } else {
+    let answer = if let Some(until) = behind {
+        // Reading the saved draft or its files can itself outlast custody.
+        if until <= Instant::now() { return Err(unavailable().into()); }
+        authority.hold(key, request, (!first).then_some(until)).await?
+    } else if first {
         authority.request(key, request, OWNER_WAIT).await?
+    } else {
+        authority.resume_delivery(key, request, OWNER_WAIT).await?
     };
     // (An answer that can't be read can't say whether it took it.)
     let status =
@@ -1084,8 +1093,16 @@ impl Lanes {
                             remote.update(pending_remote);
                         }
                         let mut each = HashMap::<String, Vec<String>>::new();
-                        for (_, op) in waiting {
+                        let mut newest = BTreeMap::new();
+                        for (saved, op) in waiting {
+                            if op.owner != "here" && let Some(peer) = decode_exact(&op.owner) {
+                                let number = newest.entry(peer).or_insert(0);
+                                *number = saved.queue_number.unwrap_or_default().max(*number);
+                            }
                             each.entry(op.record).or_default().push(op.operation);
+                        }
+                        if let Some(authority) = &self.engine.ownership {
+                            authority.delivery_waiting(newest);
                         }
                         lanes.hand(each, |work| {
                             running.spawn(self.clone().lane(work));
@@ -1131,25 +1148,33 @@ impl Lanes {
             reach.borrow_and_update();
             here.borrow_and_update();
             let (mut retry, mut waiting) = (None, false);
-            let mut custody_only = false;
             for key in keys {
-                match self.try_one(&key, custody_only).await {
+                // Only an unbroken lease on the prefix permits another upload.
+                // If a check crossed expiry or reach changed while we waited,
+                // return to the head with the current owner and queue.
+                if retry.is_some_and(|until| until <= Instant::now())
+                    || reach.has_changed().unwrap_or(true) || work.has_changed().unwrap_or(true)
+                {
+                    retry = Some(Instant::now());
+                    break;
+                }
+                match self.try_one(&key, retry).await {
                     Tried::Gone => {}
                     Tried::Sent => {
                         self.updates
                             .send_modify(|change| *change = change.wrapping_add(1));
                         self.settled.notify_one();
                     }
-                    Tried::Held => {
-                        custody_only = true;
-                        retry = Some(Instant::now() + AGAIN);
+                    Tried::Held(until) => {
+                        retry = Some(retry.map_or(until, |earlier: Instant| earlier.min(until)));
                     }
                     Tried::Waiting => {
                         waiting = true;
                         break;
                     }
                     Tried::Again => {
-                        retry = Some(Instant::now() + AGAIN);
+                        let again = Instant::now() + AGAIN;
+                        retry = Some(retry.map_or(again, |earlier| earlier.min(again)));
                         break;
                     }
                 }
@@ -1163,7 +1188,7 @@ impl Lanes {
         }
     }
 
-    async fn try_one(&self, key: &str, custody_only: bool) -> Tried {
+    async fn try_one(&self, key: &str, behind: Option<Instant>) -> Tried {
         let (saved, op, first, out) = {
             let _writer = self
                 .engine
@@ -1210,12 +1235,13 @@ impl Lanes {
             &self.root,
             saved,
             op,
-            custody_only,
+            first,
+            behind,
         )
         .await
         {
             Ok(Try::Settled) => Tried::Sent,
-            Ok(Try::Held) => Tried::Held,
+            Ok(Try::Held(until)) => Tried::Held(until),
             // (Known not there: it's here's again, to change or take back.)
             Ok(Try::NotTaken) if first => {
                 self.untried(key).await;
@@ -1260,7 +1286,7 @@ enum Tried {
     Waiting,
     /// It couldn't go now (no answer, or its record couldn't be read): tried again soon.
     Again,
-    Held,
+    Held(Instant),
 }
 
 impl Delivery {
@@ -1405,13 +1431,14 @@ impl Delivery {
             submitter: submitter.clone(),
             delivery_mode: None,
         };
-        let saved = Saved {
+        let mut saved = Saved {
             format_version: 1,
             record: session.to_owned(),
             setup,
             digest,
             receipt,
             at,
+            queue_number: None,
             draft: delivery || scoped,
             delivery,
             scoped,
@@ -1427,9 +1454,15 @@ impl Delivery {
             revision: 0,
             tried: false,
         };
-        disk::durable(file(&self.store, "outbox", &key), saved.clone())
-            .await
-            .map_err(store_error)?;
+        let run = engine.home.join("run");
+        let path = file(&self.store, "outbox", &key);
+        let saved = tokio::task::spawn_blocking(move || {
+            let publication = (saved.receipt.owner != "here")
+                .then(|| kuvo_store::send_order::begin(&run)).transpose()?;
+            saved.queue_number = publication.as_ref().map(|entry| entry.number);
+            disk::write(&path, &saved)?;
+            Ok::<_, io::Error>(saved)
+        }).await.map_err(|error| store_error(error.into()))?.map_err(store_error)?;
         self.changed();
         Ok(saved)
     }

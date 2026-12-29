@@ -9,7 +9,7 @@ import { accountStandIn } from "./account-stand-in.mjs";
  * in and pays. `rental`: what the service knows, and how often it was asked for a claim (`claims`).
  */
 export async function rentedSandbox(t, id = "sbx_fixture") {
-  const rental = { bound: undefined, key: undefined, joined: false, setup: undefined, claims: 0 };
+  const rental = { bound: undefined, key: undefined, joined: false, setup: undefined, claims: 0, drains: 0 };
   const service = await accountStandIn(t, { id, connections: () => [rental.key, !!rental.revoked], answer: (method, url, body) => {
     if (url === `/v1/rentals/${id}`) return { setupId: rental.setup, holdId: "checkout-1", computerKey: rental.key, paid: !rental.revoked, revoke: !!rental.revoked,
       joined: rental.joined, ...(rental.bound ? { invitationUntil: rental.bound.invitationUntil } : {}) };
@@ -25,6 +25,7 @@ export async function rentedSandbox(t, id = "sbx_fixture") {
       rental.key = body.computerKey;
       return response.end(JSON.stringify({ brokerKey: Buffer.alloc(32, 7).toString("base64url") }));
     }
+    if (body.drained === true) rental.drains++;
     response.end(JSON.stringify({ paid: true, mayWork: true, demandRevision: 1, serverAt: 1, paidUntil: 3600001,
       setupId: rental.setup, invitation: rental.bound?.invitation }));
   });

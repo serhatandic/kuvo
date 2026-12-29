@@ -240,7 +240,7 @@ impl StandIn {
                     there.model_states.insert((*id).to_owned(), agent_model(*agent));
                 }
             }
-            self.state().peers.insert(key.to_owned(), peer);
+            self.add_peer(key, peer);
         };
         machine(BUILD_SERVER, SERVER_ACORN, &[
             ("ses_pg17", "Postgres 17", 1.0 * MINUTE, true, Agent::Codex),

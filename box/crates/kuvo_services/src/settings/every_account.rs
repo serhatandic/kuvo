@@ -12,7 +12,10 @@ use super::*;
 const SETTLES: Duration = Duration::from_secs(5);
 
 pub(super) fn standing<'a>(told: &Told, was: Option<&'a str>) -> Standing<'a> {
-    standing_of(&told.origin.standing, told.older, told.checking || told.accounts.is_none(), was)
+    let reach = if told.origin.rental && told.origin.standing.away() {
+        &kuvo_peers::reach::Standing::Live
+    } else { &told.origin.standing };
+    standing_of(reach, told.older, told.checking || told.accounts.is_none(), was)
 }
 
 /// How a computer stands for what a page shows of all of them. `older`: its Kuvo doesn't tell it;
@@ -284,6 +287,7 @@ pub(super) async fn ask(ctx: &Context, at: &Told, area: &str, item: &str, body: 
     };
     let asked = ctx.settings.memory.request(peer, Read { area: Some(area.into()), item: item.into(), kind: Kind::SettingsChange, body }).await;
     let answer = asked.map_err(|error| match error {
+        Error::Wake(failed) => failed.into(),
         Error::Timeout => refused(StatusCode::GATEWAY_TIMEOUT, format!("{name} didn’t answer in time. Look here in a moment whether it was done.")),
         _ => silent(),
     })?;

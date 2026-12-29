@@ -228,7 +228,7 @@ impl AreaView {
             (self.bot_here(here, !bots.elsewhere.is_empty() || !bots.pending_computers.is_empty()), here.job.clone())
         } else {
             let there = bots.elsewhere.iter().find(|each| each.id == bot)?;
-            (self.bot_there(there), There::of(there).job)
+            (self.bot_there(there, bots), There::of(there).job)
         };
         Some(Titled { name: entry.0.name, computer: entry.0.computer, job: entry.1 })
     }
@@ -237,8 +237,10 @@ impl AreaView {
     fn entries(&self, bots: &Bots, cx: &App) -> Vec<Entry> {
         let several = !bots.elsewhere.is_empty() || !bots.pending_computers.is_empty();
         let mut entries: Vec<Entry> = bots.chief_first().map(|bot| self.bot_here(bot, several)).collect();
-        let there = bots.elsewhere_chief_first().filter(|there| !bots.bots.iter().any(|bot| bot.id == there.id));
-        entries.extend(there.map(|there| self.bot_there(there)));
+        // (Deleted while its computer sleeps, it's gone: that does it before its next work there.)
+        let goes = |there: &Elsewhere| self.sandbox_bots.contains_key(&there.id) && bots.held.iter().any(|held| held.bot == there.id && held.delete);
+        let there = bots.elsewhere_chief_first().filter(|there| !bots.bots.iter().any(|bot| bot.id == there.id) && !goes(there));
+        entries.extend(there.map(|there| self.bot_there(there, bots)));
         let place = |id: &str| bots.order.iter().position(|each| each == id).unwrap_or(usize::MAX);
         entries.sort_by_key(|entry| place(&entry.id));
         // The group chats, those made last on top. Those of an older computer, which doesn't say
@@ -275,10 +277,16 @@ impl AreaView {
     }
 
     /// A bot on another of your computers, as the box says its computer last told it.
-    fn bot_there(&self, listed: &Elsewhere) -> Entry {
-        let there = There::of(listed);
+    fn bot_there(&self, listed: &Elsewhere, bots: &Bots) -> Entry {
+        let mut there = There::of(listed);
         let key = format!("elsewhere:{}", there.id);
         let status = self.sandbox_bots.get(&listed.id);
+        // (What was changed while its computer sleeps counts at once, with nothing to wait for.)
+        if let Some(held) = bots.held.iter().find(|held| held.bot == there.id).filter(|_| status.is_some()) {
+            there.name = held.name().map_or(there.name, str::to_owned);
+            there.look = held.look().or(there.look);
+            there.waiting = false;
+        }
         let mark = SidebarMark::elsewhere(listed).filter(|_| status.is_none());
         let offline = mark.as_ref().filter(|_| listed.away && !there.waiting && !there.refused);
         let reply = listed.last_reply.clone().filter(|_| self.has_fresh_bots() && status.is_none());

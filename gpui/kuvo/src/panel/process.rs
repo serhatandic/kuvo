@@ -92,6 +92,24 @@ impl ProcessView {
         }));
     }
 
+    /// Whether it has something to show: what it printed, or that it printed nothing.
+    pub(crate) fn has_read(&self) -> bool {
+        self.printed.ready().is_some_and(|printed| printed.state != PrintedState::Unread || !printed.output.is_empty())
+    }
+
+    /// Read again where it couldn't be (its computer is back: woken).
+    pub(crate) fn retry_unread(&mut self, cx: &mut Context<Self>) {
+        if self.has_read() || !self.on_screen {
+            return;
+        }
+        self.printed = Load::Loading;
+        self._follow = None;
+        self._task = None;
+        self.on_screen = false;
+        self.set_shown(true, cx);
+        cx.notify();
+    }
+
     fn read_once(&mut self, cx: &mut Context<Self>) {
         let (client, session, id) = (self.client.clone(), self.session.clone(), self.id.clone());
         run(self, false, cx, move || client.printed(&session, &id), |this, read, cx| this.take(read.map_err(|error| error.to_string()), cx));

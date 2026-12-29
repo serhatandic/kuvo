@@ -55,6 +55,7 @@ const LEFT_AT_MOST: Millis = 30_000;
 
 #[derive(Clone)]
 pub struct View {
+    pub(crate) read_marks: Arc<read_marks::Marks>,
     pub roster: Arc<Roster>,
     pub local: Arc<Local>,
     pub(crate) queue_waiting: Option<Arc<lists::QueueWaiting>>,
@@ -122,12 +123,13 @@ impl View {
                 && now.iter().zip(then).all(|((key, now), (other, then))| key == other && Arc::ptr_eq(now, then))
         }
         let Self {
-            roster, local, queue_waiting, local_lists, left, reach, announced, lists, models, earlier_accounts, notice_copies, local_archives, rental_plans, plan_hint, plan_hints,
+            read_marks, roster, local, queue_waiting, local_lists, left, reach, announced, lists, models, earlier_accounts, notice_copies, local_archives, rental_plans, plan_hint, plan_hints,
             archive_copies, notices, bell_marks, live_requests, awaiting_live_requests, move_notices, move_waiting, activities, relay_connected, bridge,
             update, work_calls, transfers, agent_moves, submission_recovery, conversation_search, search_copies,
             served, endpoint, system, versions, legacy_macs, reaching,
         } = self;
-        same(roster, &before.roster) && same(local, &before.local)
+        same(read_marks, &before.read_marks)
+            && same(roster, &before.roster) && same(local, &before.local)
             && same_maybe(queue_waiting, &before.queue_waiting)
             && same_maybe(local_lists, &before.local_lists) && same(left, &before.left) && same(reach, &before.reach)
             && same(announced, &before.announced) && same_each(lists, &before.lists)
@@ -449,6 +451,14 @@ impl View {
     pub fn wakes_by_itself(&self, key: &ComputerKey) -> bool {
         self.advertises(key, crate::manage::RENTAL_GUEST_FEATURE)
             && self.rental_plans.as_ref().is_none_or(|plans| plans.get(key).is_some_and(|plan| plan.live()))
+    }
+
+    /// Ordinary background traffic waits for presence. Account sleep information may
+    /// lag a new connection, so a live announcement always wins.
+    pub fn on_standby(&self, key: &ComputerKey, now: crate::reach::Millis) -> bool {
+        self.wakes_by_itself(key)
+            && (self.away(key) || self.listed_away(key, now)
+                || self.rental_asleep(key) && self.announcement(&encode(key)).and_then(|a| a.heard).is_none())
     }
 
     pub fn rental_asleep(&self, key: &ComputerKey) -> bool {
@@ -815,6 +825,9 @@ impl View {
         features.push(kuvo_wire::mail::BYTES);
         features.push(kuvo_wire::mail::PACKED);
         features.push(crate::ownership::TELLS_HELD);
+        if self.submission_recovery {
+            features.push(crate::ownership::CHECK_HELD);
+        }
         features.push(lists::accounts::FEATURE);
         features.push(lists::asked::FEATURE);
         features.push(crate::outbox::LETTER_PARTS);

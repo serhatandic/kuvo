@@ -3500,6 +3500,9 @@ test("a restart restores legacy wake-up holds without releasing another move", {
   });
   const source = here.start();
   await source.ready();
+  // The resident can answer before it has imported the legacy wake files.
+  // This move must restore its own hold before retiring its journal.
+  await moveRetired(here, id, () => source.log(), 8000);
   await until(() => wakesOf(here.home, held).hold === "user-paused" && wakesOf(here.home, orphan).hold === null, () => "The resident left old wake-ups held\n" + source.log(), 8000);
   assert.equal(wakesOf(here.home, owned).hold, "moving:mov_otherMove");
 });
@@ -3872,17 +3875,16 @@ test("pending letters reach a peer in creation order", { timeout: 40000 }, async
       to: recipient, text: name, peer: member.key, wait: false, delivery: "queue", at: now - (index + 1) * 1000,
     }));
   }
-  const aged = now - 3 * 86400_000;
   const stale = path.join(folder, "ltr_expiredOrder.json");
   const waiting = path.join(here.home, "run/replies/ltr_expiredOrder");
   write(waiting + ".alive", "");
   write(stale, JSON.stringify({
-    to: recipient, text: "An ordinary letter that expired", peer: member.key, wait: true, at: aged,
+    to: recipient, text: "An ordinary letter that expired", peer: member.key, wait: true, at: now - 25 * 3600_000,
   }));
   const note = "A saved note after three days.";
   const noteFile = path.join(folder, "ltr_keptOrder.json");
   write(noteFile, JSON.stringify({
-    to: recipient, text: note, peer: member.key, wait: false, at: aged,
+    to: recipient, text: note, peer: member.key, wait: false, at: now - 3 * 86400_000,
     note: { from: "Your other computers", words: note, delivery: "queue" },
   }));
   const reconnect = relay.disconnect(Buffer.from(main.address, "base64url"));
@@ -3892,7 +3894,7 @@ test("pending letters reach a peer in creation order", { timeout: 40000 }, async
     fs.utimesSync(waiting + ".alive", new Date(), new Date());
     return !fs.existsSync(stale) && fs.existsSync(waiting + ".json") && readJSON(waiting + ".json");
   }, "The expired letter did not finish while the relay was down", 15000);
-  assert.deepEqual(expired, { failed: "It couldn't get there in two days of trying." });
+  assert.deepEqual(expired, { failed: "It couldn't get there within 24 hours." });
   assert.ok(fs.existsSync(noteFile));
   assert.deepEqual(await agentUsers(there, recipient), []);
   reconnect();
@@ -5900,7 +5902,9 @@ for (const mode of ["beta 105", "beta 106", "disk away", "later landing", "lost 
     assert.ok(hasAgentSession(here,side));
     assert.ok(!fs.existsSync(decided));
     if(second){
-      await until(()=>fs.readFileSync(page,"utf8")==="night",logs,15000);
+      const landing=path.join(here.home,"run/trips",move,"landing/state.json");
+      await until(()=>fs.existsSync(landing)&&readJSON(landing).phase==="Done",logs,15000);
+      assert.equal(fs.readFileSync(page,"utf8"),"night");
       write(path.join(visitor,"day"),"newer");
       await tripLeg(there,away,next,main,true);
       assert.equal(fs.readFileSync(path.join(directory,"day"),"utf8"),"newer");
@@ -6038,7 +6042,9 @@ test("a project pause ignores first words and cuts only after the tool finishes"
   const start = await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,receipt:true});
   assert.equal(start.status,202,start.text);
   const journal = path.join(here.home, "run/moves", start.json.move.id+".json");
-  await until(() => readJSON(journal).turns?.[id], log, 15000);
+  // The move reserves the turn before copying. Only the pause starts its deadline.
+  await until(() => readJSON(journal).stepUntil, log, 15000);
+  assert.equal(readJSON(journal).turns[id], "msg_observe");
   here.agents.go("first-words");
   assert.equal((await prompt).status,200);
   await until(async () => (await here.agents.rows(source,id)).some(row =>

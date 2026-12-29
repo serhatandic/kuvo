@@ -575,7 +575,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     assert.deepEqual(afterQueue, { ...paused, heldBy: "person" });
     assert.deepEqual([{ ...first, message: undefined }, notice], [{ ...kept, message: undefined }, {
       id: notice.id,
-      text: "[Not delivered] Your message to that chat on another computer wasn't delivered. It couldn't get there in two days of trying.",
+      text: "[Not delivered] Your message to that chat on another computer wasn't delivered. It couldn't get there within 24 hours.",
       from: "Your other computers", at: notice.at,
     }]);
     assert.ok(message.text.startsWith(notice.text), message.text);

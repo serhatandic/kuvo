@@ -495,11 +495,19 @@ impl Service {
         let query = self.summary_query(params)?;
         self.looked_at(now, Some(query.want()));
         let current = query.current.clone();
+        let times = self.screen_times(&query);
         let mut answer = self.summary_answer(query)?;
         let (mut updating, mut behind) = self.behind_computers(computer.as_deref(), &answer["data"]["pendingComputers"], now);
         let missing = |r: &Value| !r["id"].as_str().is_some_and(|id| current.contains(id));
         updating.retain(missing);
         behind.retain(missing);
+        for row in &mut behind {
+            if row["standby"] == true && let Some(at) = row["id"].as_str().and_then(|id| times.get(id))
+                && row["at"].as_i64().is_none_or(|old| old < *at)
+            {
+                row["at"] = json!(at);
+            }
+        }
         let listed = |rows: &[Value], id: &Value| rows.iter().any(|row| row["id"] == *id);
         let mut silent: Vec<Value> = answer["data"]["pendingComputers"].as_array().cloned().unwrap_or_default();
         silent.retain(|row| !listed(&updating, &row["id"]) && !listed(&behind, &row["id"]));

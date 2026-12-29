@@ -170,6 +170,10 @@ impl Service {
                 .retain(|sender, _| scope.peers.contains_key(sender));
             self.peer_whole.lock().expect("whole peer usage").retain(|sender, _| scope.peers.contains_key(sender));
         }
+        self.last_pages.lock().expect("last pages").retain(|id| {
+            old.setup == scope.setup && !scope.cut_off && scope.rentals.contains(id)
+                && (!scope.connected.contains(id) || old.connected.contains(id))
+        });
         *old = scope;
         drop(old);
         if roster.is_some() {
@@ -401,6 +405,14 @@ impl Service {
             let mut row = json!({"id":id,"name":name});
             if let Some(at) = at {
                 row["at"] = json!(at);
+            }
+            if !connected && scope.rentals.contains(id) {
+                if at.is_none() || !self.last_pages.lock().expect("last pages").contains(id) {
+                    row["standby"] = json!(true);
+                    row["away"] = json!(false);
+                    behind.push(row);
+                }
+                continue;
             }
             let older = scope.unsupported.contains(id);
             // (Nothing can come: only what came just now is its latest.)
@@ -641,6 +653,16 @@ impl Service {
     }
     /// A daily continuation and the cursor it needs survive a restart together.
     pub fn take_page_for_copy(&self, sender: &str, mail: Mail, continue_at: Option<i64>) -> Result<Option<Cursor>> {
+        self.commit_page(sender, mail, continue_at, false)
+    }
+
+    /// Acknowledge a drain only after a complete, valid page commits at the expected
+    /// cursor. An empty tail can prove completeness without replaying the last record.
+    pub fn take_last_page(&self, sender: &str, mail: Mail) -> Result<bool> {
+        Ok(self.commit_page(sender, mail, None, true)?.is_some())
+    }
+
+    fn commit_page(&self, sender: &str, mail: Mail, continue_at: Option<i64>, closing: bool) -> Result<Option<Cursor>> {
         let scope = self.scope();
         let Mail::Page {
             after,
@@ -681,9 +703,20 @@ impl Service {
         let before = tx.total_changes();
         let mut seq = integer(&tx, "sequence")?;
         let origins = scope.eligible();
+        if closing && (more || !scope.rentals.contains(sender) || scope.cut_off
+            || !scope.connected.contains(sender))
+        {
+            return Ok(None);
+        }
+        // Keep the new records even if a recount couldn't finish before sleep.
+        // Only a clean scan may suppress the partial-coverage note.
+        let complete = closing && issues.is_empty()
+            && scanned.is_some_and(|at| at > 0 && at <= now + DAY);
         for mut record in records {
             if record.validate(now, &origins) {
                 self.take_record(&tx, &mut seq, sender, record, now, &scope, &pricing)?;
+            } else if closing {
+                return Ok(None);
             }
         }
         set(&tx, "sequence", &json!(seq))?;
@@ -758,12 +791,20 @@ impl Service {
                 .expect("peer usage observations")
                 .remove(sender);
         }
-        if changed {
+        let proof_changed = {
+            let mut last = self.last_pages.lock().expect("last pages");
+            if complete {
+                last.insert(sender.to_owned())
+            } else if closing || more || reset || next > after {
+                last.remove(sender)
+            } else { false }
+        };
+        if changed || proof_changed {
             self.changed_summary();
         }
         // Return progress independently of whether the reader needs more.
         // The next request starts from this committed cursor.
-        Ok((reset || next > after).then_some(Cursor {
+        Ok((if closing { complete } else { reset || next > after }).then_some(Cursor {
             after: next,
             epoch: Some(epoch),
         }))

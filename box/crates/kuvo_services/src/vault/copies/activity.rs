@@ -119,6 +119,10 @@ impl Fleet {
                 if let Some(mut rows) = answer {
                     label(&mut rows, &name, &key);
                     entries.extend(rows);
+                } else if kuvo_wire::keys::decode_exact::<32>(&key).is_some_and(|key|
+                    view.on_standby(&key, self.peers.now()))
+                {
+                    notes.push(format!("{name} is on standby. Its uses aren’t listed."));
                 } else {
                     notes.push(format!(
                         "{name} isn't answering, so its uses aren't listed."
@@ -296,6 +300,7 @@ pub(super) fn label(entries: &mut [Value], name: &str, key: &str) {
 /// Settings subscribes separately to each source. The ordinary one-shot
 /// activity API keeps its bounded network request for older clients.
 pub(crate) struct Source {
+    pub standby: bool,
     pub name: String,
     pub key: String,
     pub read:
@@ -320,6 +325,7 @@ impl Resident {
         let mine = client.0.clone();
         let listed = filter.clone();
         let mut sources = vec![Source {
+            standby: false,
             name,
             key,
             read: Some(Box::pin(async move {
@@ -343,6 +349,8 @@ impl Resident {
         };
         for (name, key, host) in fleet.activity_hosts() {
             let mut source = Source {
+                standby: kuvo_wire::keys::decode_exact::<32>(&key).is_some_and(|peer|
+                    fleet.peers.view().on_standby(&peer, fleet.peers.now())),
                 name,
                 key,
                 read: None,

@@ -64,6 +64,8 @@ pub struct ChangesView {
     files: Load<GitFiles>,
     /// Reading again failed after a first read: what was read stays, with this.
     stale: Option<String>,
+    /// Its computer is being woken, as its panel says: what can't be read there is still coming.
+    waking: bool,
     /// Each file showing its diff, by its key.
     opened: HashMap<String, Opened>,
     /// Files folded or opened by hand (else the first few show open), by their keys.
@@ -105,6 +107,7 @@ impl ChangesView {
             shown: false,
             files: Load::Loading,
             stale: None,
+            waking: false,
             opened: HashMap::new(),
             chosen: HashMap::new(),
             confirming: None,
@@ -120,6 +123,28 @@ impl ChangesView {
             _follow_task: None,
             _message: subscription,
         }
+    }
+
+    pub(crate) fn set_waking(&mut self, waking: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.waking, waking) != waking {
+            cx.notify();
+        }
+    }
+
+    /// Reads what couldn't be read again (its computer is back: woken).
+    pub(crate) fn retry_unread(&mut self, cx: &mut Context<Self>) {
+        if !self.shown {
+            return;
+        }
+        if self.files.ready().is_none() {
+            self.files = Load::Loading;
+        }
+        let unread: Vec<ChangedFile> = self.opened.values().filter(|opened| matches!(opened.diff, Load::Failed(_))).map(|opened| opened.file.clone()).collect();
+        for file in unread {
+            self.load(file, false, cx);
+        }
+        self.read_again(cx);
+        cx.notify();
     }
 
     pub fn files(&self) -> &Load<GitFiles> {
@@ -191,11 +216,27 @@ impl ChangesView {
 
     /// Reads the folder's files again now (after an action, so it shows at once).
     pub fn read_again(&mut self, cx: &mut Context<Self>) {
+        self.read(false, cx);
+    }
+
+    /// Try Again: its computer is woken for it where it sleeps.
+    fn try_again(&mut self, cx: &mut Context<Self>) {
+        self.files = Load::Loading;
+        self.read(true, cx);
+        cx.notify();
+    }
+
+    fn read(&mut self, asked: bool, cx: &mut Context<Self>) {
         let Some(place) = self.place.clone() else { return };
         let client = self.client.clone();
         let directory = place.directory.clone();
-        let asked = directory.clone();
-        run(self, self.live, cx, move || client.git_files(&asked), move |this, read, cx| {
+        let folder = directory.clone();
+        run(self, self.live, cx, move || {
+            if asked {
+                client.up()?;
+            }
+            client.git_files(&folder)
+        }, move |this, read, cx| {
             if this.place.as_ref().map(|place| &place.directory) == Some(&directory) {
                 this.take(read, cx);
             }
@@ -248,7 +289,7 @@ impl ChangesView {
                 self.files = Load::Ready(files);
                 self.stale = None;
                 for file in wanted {
-                    self.load(file, cx);
+                    self.load(file, false, cx);
                 }
             }
             Err(error) => match self.files {
@@ -270,7 +311,7 @@ impl ChangesView {
             self.chosen.insert(file.key(), true);
         }
         if !self.opened.contains_key(&file.key()) {
-            self.load(file, cx);
+            self.load(file, true, cx);
         }
         cx.notify();
     }
@@ -288,8 +329,9 @@ impl ChangesView {
     }
 
     /// Reads `file`'s diff, as the box lists it now: what showed stays until it's in, and the
-    /// stretches opened stay open.
-    fn load(&mut self, file: ChangedFile, cx: &mut Context<Self>) {
+    /// stretches opened stay open. `asked`: the user opened it, so its computer is woken for it
+    /// where it sleeps.
+    fn load(&mut self, file: ChangedFile, asked: bool, cx: &mut Context<Self>) {
         let Some(root) = self.root() else { return };
         let key = file.key();
         match self.opened.get_mut(&key) {
@@ -299,7 +341,12 @@ impl ChangesView {
             }
         }
         let client = self.client.clone();
-        run(self, self.live, cx, move || client.file_diff(&root, &file), move |this, diff, cx| {
+        run(self, self.live, cx, move || {
+            if asked {
+                client.up()?;
+            }
+            client.file_diff(&root, &file)
+        }, move |this, diff, cx| {
             let Some(opened) = this.opened.get_mut(&key) else { return };
             match diff {
                 Ok(FileDiff { big: true, .. }) => {
@@ -319,6 +366,15 @@ impl ChangesView {
             }
             cx.notify();
         });
+    }
+
+    /// Try Again on a diff that couldn't be read.
+    fn load_again(&mut self, file: ChangedFile, cx: &mut Context<Self>) {
+        if let Some(opened) = self.opened.get_mut(&file.key()) {
+            opened.diff = Load::Loading;
+        }
+        self.load(file, true, cx);
+        cx.notify();
     }
 
     /// Opens an unchanged stretch of `key`'s diff.
@@ -552,16 +608,18 @@ impl ChangesView {
         let c = cx.theme().colors.clone();
         let key = file.key();
         let Some(opened) = self.opened.get(&key) else {
-            return kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("diff-loading-{key}")), "Reading its changes…").compact().into_any_element();
+            return kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("diff-loading-{key}")), crate::waking::words(&self.client).unwrap_or_else(|| "Reading its changes…".into())).compact().into_any_element();
         };
         let can_view_image = file.status != "deleted" && crate::image_viewer::is_image_path(&file.path);
         let body = match &opened.diff {
-            Load::Loading => div().px(space::S4).py(space::S2).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("diff-loading-{key}")), "Reading its changes…").compact()).into_any_element(),
+            Load::Loading => div().px(space::S4).py(space::S2).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("diff-loading-{key}")), crate::waking::words(&self.client).unwrap_or_else(|| "Reading its changes…".into())).compact()).into_any_element(),
+            // (That it wakes is said once, over the list.)
+            Load::Failed(_) if self.waking => div().px(space::S4).py(space::S2).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("diff-loading-{key}")), "Reading its changes…").compact()).into_any_element(),
             Load::Failed(why) => {
                 let again = file.clone();
                 note(
                     kuvo_ui::CouldntLoad::new(SharedString::from(format!("diff-failed-{key}")), format!("Its changes couldn’t be read: {why}"))
-                        .on_retry(cx.listener(move |this, _, _, cx| this.load(again.clone(), cx)))
+                        .on_retry(cx.listener(move |this, _, _, cx| this.load_again(again.clone(), cx)))
                         .dense(),
                 )
                 .into_any_element()
@@ -817,6 +875,7 @@ impl ChangesView {
                     source_tag: "Changes".into(),
                     local_path: here.then(|| std::path::PathBuf::from(&file_path)),
                     read: crate::pictures::Read::Reading,
+                    wakes: Some(self.client.clone()),
                     loader: Some(std::sync::Arc::new(move || crate::pictures::read(&client, &kuvo_box::pictures::Source::File(uri.clone())))),
                 }
             })
@@ -889,12 +948,12 @@ impl Focusable for ChangesView {
 impl Render for ChangesView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content: AnyElement = match &self.files {
-            Load::Loading => kuvo_ui::small::LoadingLabel::new("changes-loading", "Reading changes…").fill().into_any_element(),
-            Load::Failed(why) => kuvo_ui::CouldntLoad::new("changes-failed", "Couldn’t Read the Changes").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.read_again(cx))).quiet().into_any_element(),
+            Load::Loading => kuvo_ui::small::LoadingLabel::new("changes-loading", crate::waking::words(&self.client).unwrap_or_else(|| "Reading changes…".into())).fill().into_any_element(),
+            Load::Failed(why) => kuvo_ui::CouldntLoad::new("changes-failed", "Couldn’t Read the Changes").then(why.clone()).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).quiet().into_any_element(),
             Load::Ready(files) if !files.repository => kuvo_ui::Empty::new("changes-no-repository", "Not a Git Repository").then("This folder isn’t in one, so there are no changes to show.").quiet().into_any_element(),
             Load::Ready(files) => {
                 let files = files.clone();
-                let failed = self.failed.clone().or_else(|| self.stale.clone().map(|why| format!("The list couldn’t be read again: {why}")));
+                let failed = self.failed.clone().or_else(|| self.stale.clone().filter(|_| !self.waking).map(|why| format!("The list couldn’t be read again: {why}")));
                 let body = if files.files.is_empty() {
                     kuvo_ui::Empty::new("changes-none", "No Changes").then("Everything in this folder is committed.").quiet().into_any_element()
                 } else {

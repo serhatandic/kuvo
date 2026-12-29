@@ -328,7 +328,7 @@ fn a_box_that_answers_the_view_plainly_is_said_in_plain_words_and_tried_again(cx
     let stand_in = machine();
     stand_in.browser_refuses(Some((426, "Open this route as a WebSocket.")));
     let (view, cx) = open(cx, &stand_in);
-    let plainly = format!("{}’s browser can’t be shown here right now.", kuvo::stand_in::NAME);
+    let plainly = format!("{}’s browser can’t be shown here right now.", BoxClient::new(stand_in.clone()).describe());
     assert_eq!(state(&view, cx), BrowserState::Failed(plainly));
     assert!(cx.debug_bounds("browser-failed").is_some());
     assert!(cx.debug_bounds("browser-bar").is_none());

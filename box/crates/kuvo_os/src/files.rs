@@ -140,7 +140,7 @@ fn one_on_disk(one: &Path, other: &Path) -> bool {
 
 /// Native identity and revision of an input to a resumable local index.
 /// Replacing a file changes identity even when its size and mtime are kept.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FileStamp {
     pub device: u64,
     pub file: u128,

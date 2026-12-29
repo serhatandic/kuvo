@@ -40,6 +40,59 @@ impl StandIn {
     }
 }
 
+/// How a box says that a bot's sessions stay, and how where they can come.
+const STAY: &str = " Sessions it started";
+const UNLESS: &str = " Unless you take them too, sessions it started";
+const STAY_UNLESS: &str = " Unless you take them too, sessions it started stay on MacBook Pro. It can still reach them from Studio.";
+
+impl StandIn {
+    /// Mira's sessions there, which can go along (`companions`, as a place says them; null: none
+    /// any more).
+    pub fn set_move_sessions(&self, companions: Value) {
+        self.state().move_sessions = Some(companions).filter(|companions| !companions.is_null());
+    }
+
+    /// What others keep of them while it sleeps, to offer them from (`companions`).
+    pub fn keep_move_sessions(&self, companions: Value) {
+        self.state().move_sessions_kept = Some(companions);
+    }
+
+    /// It refuses a move, in these words.
+    pub fn refuse_moves(&self, words: &str) {
+        self.state().moves_refused = Some(words.to_owned());
+    }
+}
+
+/// What a box says from what it keeps of one that sleeps: the bot's sessions as they were when it
+/// last heard of them, or only that it has some.
+pub(super) fn kept(said: &mut Value, sessions: Option<&Value>) {
+    for place in said["places"].as_array_mut().into_iter().flatten() {
+        if let Some(sessions) = sessions.filter(|_| place["companions"].is_object()) {
+            place["companions"] = sessions.clone();
+            continue;
+        }
+        place.as_object_mut().map(|place| place.remove("companions"));
+        if let Some(message) = place["confirm"]["message"].as_str().map(|message| message.replace(UNLESS, STAY)) {
+            place["confirm"]["message"] = json!(message);
+        }
+    }
+}
+
+const RUNNING: &str = " A turn is running. The move waits up to a minute for it to finish.";
+
+/// The words as the computer itself says them: with its own name, and with nothing running there
+/// (one that slept a moment ago has no turn).
+fn named(state: &State, said: &mut Value) {
+    if !state.sleeping.has_home() {
+        return;
+    }
+    for place in said["places"].as_array_mut().into_iter().flatten() {
+        if let Some(message) = place["confirm"]["message"].as_str().map(|message| message.replace("MacBook Pro", &state.name()).replace(RUNNING, "")) {
+            place["confirm"]["message"] = json!(message);
+        }
+    }
+}
+
 fn moving(phase: &str, progress: &str) -> Value {
     json!({
         "id": "mov_mira", "kind": "bot", "thing": "bot_mira", "name": "Mira",
@@ -49,6 +102,47 @@ fn moving(phase: &str, progress: &str) -> Value {
 }
 
 pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value)> {
+    let route = (request.method.as_str(), request.route());
+    let body = request.body.as_ref().unwrap_or(&Value::Null);
+    if route == ("POST", "kuvo/moves") && state.move_scenario.is_some() {
+        if let Some(words) = &state.moves_refused {
+            return Some((409, json!({ "message": words })));
+        }
+        let sessions = state.move_sessions.as_ref();
+        if body["takeSessions"].is_string() && sessions.is_none_or(|sessions| sessions["revision"] != body["takeSessions"]) {
+            return Some((409, json!({ "message": "The bot’s sessions changed. Check which ones can go and try again." })));
+        }
+        state.moved_with = sessions.filter(|_| body["takeSessions"].is_string()).map(|sessions| {
+            let went = sessions["count"].as_u64().unwrap_or_default() - sessions["stayingCount"].as_u64().unwrap_or_default();
+            let went = if went == 1 { "One session moved with the bot.".to_owned() } else { format!("{went} sessions moved with the bot.") };
+            let stayed = sessions["staying"].as_array().into_iter().flatten().map(|one| format!(" “{}” stayed. {}", one["title"].as_str().unwrap_or_default(), one["why"].as_str().unwrap_or_default()));
+            std::iter::once(went).chain(stayed).collect()
+        });
+    }
+    let (status, mut said) = scenario(state, request)?;
+    match route {
+        ("GET", "kuvo/moves/places") => {
+            if let Some(sessions) = &state.move_sessions {
+                for place in said["places"].as_array_mut().into_iter().flatten().filter(|place| place["ok"] == json!(true)) {
+                    place["companions"] = sessions.clone();
+                    if let Some(message) = place["confirm"]["message"].as_str().map(|message| message.replace(" Vault items", &format!("{STAY_UNLESS} Vault items"))) {
+                        place["confirm"]["message"] = json!(message);
+                    }
+                }
+            }
+            named(state, &mut said);
+        }
+        ("GET", "kuvo/moves/receipt") if said["state"] == "done" => {
+            if let Some(words) = &state.moved_with {
+                said["note"] = json!(words);
+            }
+        }
+        _ => {}
+    }
+    Some((status, said))
+}
+
+fn scenario(state: &mut State, request: &Request) -> Option<(u16, Value)> {
     use Scenario::*;
     let scenario = state.move_scenario;
     Some(match (request.method.as_str(), request.route(), scenario) {
@@ -76,7 +170,7 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
             json!({ "places": [
                 { "key": "key_studio", "name": "Studio", "kind": "machine", "ok": true, "confirm": {
                     "title": "Move “Mira” to Studio?",
-                    "message": "Its memory, files, wake-ups and conversation move with it. Its 2 side chats move with it too and open beside it there. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on Studio Mac. The original goes to the Trash on Studio Mac.",
+                    "message": "Its memory, files, wake-ups and conversation move with it. Its 2 side chats move with it too and open beside it there. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on MacBook Pro. The original goes to the Trash on MacBook Pro.",
                     "label": "Move",
                 }},
                 { "key": "key_lab", "name": "lab", "kind": "machine", "ok": false,
@@ -87,7 +181,7 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
             200,
             json!({ "places": [{ "key": "key_studio", "name": "Studio", "kind": "machine", "ok": true, "needs": super::sign_in_waits::CLAUDE.needs(false), "confirm": {
                 "title": "Move “Mira” to Studio?",
-                "message": "Its memory, files, wake-ups and conversation move with it. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on Studio Mac. The original goes to the Trash on Studio Mac. Claude Code isn’t signed in on Studio yet, so Mira waits there until you sign in.",
+                "message": "Its memory, files, wake-ups and conversation move with it. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on MacBook Pro. The original goes to the Trash on MacBook Pro. Claude Code isn’t signed in on Studio yet, so Mira waits there until you sign in.",
                 "label": "Move",
             }}]}),
         ),
@@ -96,7 +190,7 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
             json!({ "places": [
                 { "key": "key_studio", "name": "Studio", "kind": "machine", "ok": true, "confirm": {
                     "title": "Move “Mira” to Studio?",
-                    "message": "Its memory, files, wake-ups and conversation move with it. A turn is running. The move waits up to a minute for it to finish. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on Studio Mac.",
+                    "message": "Its memory, files, wake-ups and conversation move with it. A turn is running. The move waits up to a minute for it to finish. New messages and wake-ups wait during the move. Vault items, integrations and browser sign-ins stay on MacBook Pro.",
                     "label": "Move",
                 }},
                 { "key": "key_macbook", "name": "MacBook Air", "kind": "mac", "ok": false,

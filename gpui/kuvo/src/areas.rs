@@ -976,6 +976,23 @@ impl AreaView {
         cx.notify();
     }
 
+    /// The same by itself, not as you picked it (as the window opens where it was, or what was
+    /// picked was deleted): a page that isn't kept here doesn't wake its computer for it.
+    pub fn select_kept(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        self.set_by_itself(true, cx);
+        self.select(key, cx);
+        self.set_by_itself(false, cx);
+    }
+
+    fn set_by_itself(&self, by_itself: bool, cx: &mut Context<Self>) {
+        if let Some(page) = &self.page {
+            page.update(cx, |page, _| page.set_by_itself(by_itself));
+        }
+        if let Some(settings) = &self.settings {
+            settings.update(cx, |settings, _| settings.set_by_itself(by_itself));
+        }
+    }
+
     /// A group chat picked by the id it had in 0.7.2: picked as it is now, once the list has it.
     fn pick_earlier(&mut self, cx: &mut Context<Self>) {
         let old = self.selected.as_deref().and_then(group_chats::earlier_id);
@@ -996,7 +1013,7 @@ impl AreaView {
             Some(at) => keys.get(at + 1).or_else(|| at.checked_sub(1).and_then(|above| keys.get(above))),
             None => keys.first(),
         };
-        self.select(next.cloned(), cx);
+        self.select_kept(next.cloned(), cx);
         cx.emit(PickedAfterDelete);
     }
 

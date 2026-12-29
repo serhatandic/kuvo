@@ -95,8 +95,9 @@ it's kept whole, and the settings page asks for less at the next change.
     the box doesn't list in `ROWS` isn't told to agents. Without a name, it's the app where the person
     is; at two computers the agent gets both names and asks.
 - **Computers for agents:** `computers_read` says how each computer stands from the Computers page's own
-  row (`kuvo/computers`), so it asks the others nothing; `move_session` asks to move an eligible chat or bot to another
-  one, always on a card the person answers, in every permission mode
+  row (`kuvo/computers`) and locally held account and project information. It asks the others nothing.
+  `move_session` uses Runs on for project sessions and the same move journals for bots and chats.
+  The shared Full Access check may let the person's own request go ahead without a card
   (`box/crates/kuvo_work/src/work/agent_tools/computers.rs`). One on another computer is moved by its
   own, through one peer call (`Tool::Computers`, `computers.by-agents`). No agent wakes, stops, adds or
   removes a computer.

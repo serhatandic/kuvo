@@ -212,7 +212,7 @@ fn legacy_letters_are_sent_oldest_first_and_never_split_a_character() {
         .into_iter()
         .map(|pending| pending.id)
         .collect();
-    assert_eq!(ids, [first_id.clone(), second_id]);
+    assert_eq!(ids, [first_id.clone()]);
     // (Under the 32,000 characters a computer from before keeps, and in one mail: whole to it too.)
     let wire = mail(
         outbox
@@ -227,6 +227,10 @@ fn legacy_letters_are_sent_oldest_first_and_never_split_a_character() {
             .unwrap(),
         Settlement::WaitingForAnswer
     );
+    // Waiting for an answer is independent of sending the next letter.
+    let next = outbox.due(NOW + 1, true).unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].id, second_id);
     assert!(run.path().join("replies/ltr_first.wait").exists());
     assert!(!outbox.enqueue(&first_id, &first).unwrap());
 }
@@ -492,4 +496,63 @@ fn past_what_parts_carry_a_letter_is_cut_and_the_cut_said() {
     assert!(got.ends_with("[Cut short here: 576000 more characters didn't fit in a message to this computer. Ask its sender for the rest.]"));
     // (This computer's own conversations get it whole.)
     assert_eq!(outgoing.letter().unwrap().letter.text, text);
+}
+
+#[test]
+fn letters_in_one_millisecond_keep_publication_order_across_restart() {
+    let run = tempfile::tempdir().unwrap();
+    let first = id("ltr_zzfirst");
+    let second = id("ltr_aalater");
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    outbox.enqueue(&first, &letter(NOW, "First")).unwrap();
+    outbox.enqueue(&second, &letter(NOW, "Second")).unwrap();
+    drop(outbox);
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    let heads = outbox.due(NOW + 1, true).unwrap();
+    assert_eq!(heads.len(), 1);
+    assert_eq!(heads[0].id, first);
+    outbox.attempt(&first, &DESTINATION, NOW + 1).unwrap().unwrap();
+    outbox.settle(&DESTINATION, &receipt(&first), NOW + 1).unwrap();
+    assert_eq!(outbox.due(NOW + 2, true).unwrap()[0].id, second);
+}
+
+#[test]
+fn an_unconfirmed_letter_releases_the_next_only_after_the_delivery_window() {
+    let run = tempfile::tempdir().unwrap();
+    let (first, next) = (id("ltr_first"), id("ltr_next"));
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    outbox.enqueue(&first, &letter(NOW, "First")).unwrap();
+    outbox.attempt(&first, &DESTINATION, NOW).unwrap().unwrap();
+    outbox.enqueue(&next, &letter(NOW + 1_000, "Second")).unwrap();
+    let last = NOW + 86_400_000;
+    let due = |outbox: &mut Outbox, at| outbox.due(at, true).unwrap()
+        .into_iter().map(|row| row.id).collect::<Vec<_>>();
+    assert_eq!(due(&mut outbox, last), [first.clone()]);
+    drop(outbox);
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    assert_eq!(due(&mut outbox, last + 1), [next]);
+    assert!(outbox.attempt(&first, &DESTINATION, last + 1).unwrap().is_none());
+    assert_eq!(outbox.settle(&DESTINATION, &receipt(&first), last + 2).unwrap(), Settlement::Delivered);
+}
+
+#[test]
+fn a_day_old_letter_leaves_one_notice_instead_of_demand() {
+    use kuvo_peers::outbox::FailureContext;
+    let run = tempfile::tempdir().unwrap();
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    let mut sent = letter(NOW, "Where are you?");
+    sent.from = Some("ses_sender".into());
+    outbox.enqueue(&id("ltr_expiring"), &sent).unwrap();
+    let last = NOW + 86_400_000;
+    assert_eq!(outbox.due(last, true).unwrap().len(), 1);
+    assert!(outbox.due(last + 1, true).unwrap().is_empty());
+    for now in [last + 1, last + 2] {
+        outbox.finish_failures(&[7; 32], now, |_, _| FailureContext {
+            conversation: "Chat".into(), computer: "Guest".into(), tool_waiting: false,
+        }).unwrap();
+    }
+    let pending = outbox.due(last + 2, true).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].letter.to, "ses_sender");
+    assert!(pending[0].letter.text.contains("24 hours"), "{}", pending[0].letter.text);
 }

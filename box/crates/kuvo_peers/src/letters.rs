@@ -78,6 +78,7 @@ pub fn start(
         answers: JoinSet::new(),
         active_answers: HashSet::new(),
         introductions: HashMap::new(),
+        asked: HashSet::new(),
         homes: Default::default(),
         incoming_lists: Incoming::default(),
         parts: PeerMailParts::default(),
@@ -134,6 +135,7 @@ struct Letters {
     answers: JoinSet<(Id, io::Result<AnswerProgress>)>,
     active_answers: HashSet<Id>,
     introductions: HashMap<Id, Introduction>,
+    asked: HashSet<Id>,
     homes: homes::Unsaved,
     incoming_lists: Incoming,
     /// Letters coming in parts, each computer's apart.
@@ -231,7 +233,7 @@ impl Letters {
                 event = events.recv() => match event {
                     Ok(event) => match event.as_ref() {
                         RelayEvent::Mail { key, envelope, .. } => self.receive(*key, envelope).await,
-                        RelayEvent::Connected(_) => { schedule_letters(&mut scheduled); Ok(()) },
+                        RelayEvent::Connected(_) => { self.asked.clear(); schedule_letters(&mut scheduled); Ok(()) },
                         _ => Ok(()),
                     },
                     Err(broadcast::error::RecvError::Lagged(_)) => { schedule_letters(&mut scheduled); Ok(()) },
@@ -372,15 +374,21 @@ impl Letters {
                 })
                 .map_err(io::Error::other)?;
         }
-        let pending = outbox.due(now, true).map_err(io::Error::other)?;
+        let pending = outbox.fronts(now, true).map_err(io::Error::other)?;
         let due: HashSet<_> = pending.iter().map(|each| &each.id).collect();
         self.introductions.retain(|id, _| due.contains(id));
+        self.asked.retain(|id| due.contains(id));
         let homes = if pending.iter().any(|each| each.letter.note.is_some()) {
             homes::read(&run)?
         } else {
             Default::default()
         };
+        let mut demanded = std::collections::BTreeMap::new();
         for each in pending {
+            if each.letter.confirming(now) {
+                self.check_receipt(&view, &each, now).await?;
+                continue;
+            }
             let Ok(scope) = self.ownership.scope(&each.letter.to, None) else {
                 continue;
             };
@@ -416,21 +424,25 @@ impl Letters {
             let host = (!here)
                 .then(|| view.roster.member(&key).and_then(|peer| peer.host()))
                 .flatten();
-            // A posted message needs its current owner, even if the sender restarted.
-            // Leave the original letter due until the guest returns. Sending while it
-            // sleeps would spend the first attempt and delay delivery by a minute.
-            if host.is_some() && view.relay_connected && view.wakes_by_itself(&key) && view.listed_away(&key, wall)
-                && each.letter.note.is_none() && each.letter.answers.is_none() && each.letter.read.is_none()
-            {
-                self.ownership.wake_rental(key, false).await;
+            // The pending message itself is the demand, including after a
+            // restart or an upgrade. A receipt, read or notice never is.
+            if !here && view.on_standby(&key, wall) {
+                if view.relay_connected && host.is_some() && let Some(at) = each.newest {
+                    let newest = demanded.entry(key).or_insert(0);
+                    *newest = at.max(*newest);
+                }
                 continue;
             }
             if !here
                 && (!view.relay_connected
                     || host.is_none()
+                    || view.wakes_by_itself(&key) && view.confirmed_announcement(&encode(&key)).is_none()
                     || !view.work_admitted(&encode(&key))
                     || !self.reader.work_announced_to(&key))
             {
+                continue;
+            }
+            if !self.outbox()?.can_try(&each.id, now) {
                 continue;
             }
             if !here && !self.introduced(&key, &each).await {
@@ -498,6 +510,37 @@ impl Letters {
                         .map_err(io::Error::other)?;
                 }
             }
+        }
+        for (key, newest) in demanded {
+            self.ownership.start_for_letter(key, newest);
+        }
+        Ok(())
+    }
+
+    /// A late receipt belongs to the computer that took the letter,
+    /// even after a move. Ask once per connection, without waking it.
+    async fn check_receipt(&mut self, view: &View, each: &Pending, now: u64) -> io::Result<()> {
+        let Some(here) = view.roster.here else { return Ok(()) };
+        let context = failure_context(view, &self.reader.run, here, &each.id, &each.letter, now);
+        if !self.outbox()?.unconfirmed(&here, now, each, context).map_err(io::Error::other)? {
+            return Ok(());
+        }
+        let Some(key) = each.letter.sent_to.as_deref().and_then(decode_exact) else { return Ok(()) };
+        if key == here {
+            if self.receipts()?.seen(&each.id, now).map_err(io::Error::other)? {
+                self.outbox()?.settle(&key, &delivered(each.id.clone()), now).map_err(io::Error::other)?;
+            }
+            return Ok(());
+        }
+        if !view.relay_connected || view.away(&key) || view.on_standby(&key, now as i64) {
+            self.asked.remove(&each.id);
+        } else if !self.asked.contains(&each.id)
+            && view.confirmed_announcement(&encode(&key)).is_some()
+            && view.work_admitted(&encode(&key))
+            && let Some(host) = view.roster.member(&key).and_then(|peer| peer.host())
+            && self.relay.sender.mail(host, receipt_question(&each.id, now)).await.is_ok()
+        {
+            self.asked.insert(each.id.clone());
         }
         Ok(())
     }
@@ -700,6 +743,16 @@ impl Letters {
                 .settle(&key, &delivered, now)
                 .map_err(io::Error::other)?;
         }
+        if let Some(id) = envelope_field::<Id>(envelope, "letterReceipt")
+            && view.work_admitted(&key_text)
+            && let Some(host) = view.roster.member(&key).and_then(|peer| peer.host())
+        {
+            let receipt = answers::receipt(&self.reader.run, &id, &key)?;
+            if let Some(answer) = receipt.or(self.receipts()?.seen(&id, now).map_err(io::Error::other)?.then(|| delivered(id))) {
+                let _ = self.relay.sender.mail(host, answer.envelope(now)).await;
+            }
+            return Ok(());
+        }
         let letter = if let Some(part) = envelope.0.get(LETTER_PART) {
             self.parts.retain(|sender| {
                 view.roster.members.iter().any(|member| encode(&member.key) == sender)
@@ -783,17 +836,17 @@ impl Letters {
         if note.is_none() {
             envelope.letter.note = None;
         }
-        if let Some(receipt) = envelope.refusal(now) {
+        // A delayed replay can be outside the delivery window even though
+        // its first copy was accepted in time.
+        let id = &envelope.id;
+        if let Some(receipt) = answers::receipt(&self.reader.run, id, &key)? {
+            self.receipts()?.accepted(id, note.is_some(), now).map_err(io::Error::other)?;
+            return Ok(Some(receipt));
+        }
+        if let Some(receipt) = prior_or_refused(self.receipts()?, &envelope, now)? {
             return Ok(Some(receipt));
         }
         let IncomingLetter { id, letter } = envelope;
-        if let Some(receipt) = answers::receipt(&self.reader.run, &id, &key)? {
-            self.receipts()?.accepted(&id, note.is_some(), now).map_err(io::Error::other)?;
-            return Ok(Some(receipt));
-        }
-        if self.receipts()?.seen(&id, now).map_err(io::Error::other)? {
-            return Ok(Some(delivered(id)));
-        }
         if let Some(answered) = &letter.answers
             && letter.read.as_ref().is_some_and(|read| read.get("askTurn") == Some(&Value::Bool(true)))
         {
@@ -1677,6 +1730,19 @@ fn failure_context(
     }
 }
 
+fn prior_or_refused(receipts: &Receipts, letter: &IncomingLetter, now: u64) -> io::Result<Option<Delivered>> {
+    if receipts.seen(&letter.id, now).map_err(io::Error::other)? {
+        return Ok(Some(delivered(letter.id.clone())));
+    }
+    Ok(letter.refusal(now))
+}
+
+fn receipt_question(id: &Id, now: u64) -> Envelope {
+    Envelope(serde_json::Map::from_iter([
+        ("at".into(), json!(now)), ("letterReceipt".into(), json!(id)),
+    ]))
+}
+
 fn delivered(id: Id) -> Delivered {
     Delivered {
         id,
@@ -1858,6 +1924,39 @@ mod answer_wait_tests {
 mod tests {
     use super::*;
     use crate::{directory::{Member, PreparedRelease, Roster}, session::ComputerKind, setup_lists::{BridgeAdmission, controlled_reader}};
+
+    #[test]
+    fn one_late_receipt_asks_only_for_its_id() {
+        let run = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000_000;
+        let id: Id = format!("ltr_{}", "z".repeat(22)).try_into().unwrap();
+        let mut seen = std::collections::BTreeMap::new();
+        for n in 0..12000 { seen.insert(format!("ltr_{n:022}"), now); }
+        seen.insert(id.as_str().to_owned(), now);
+        std::fs::write(run.path().join("letters-seen.json"), serde_json::to_vec(&seen).unwrap()).unwrap();
+        let receipts = Receipts::open(run.path()).unwrap();
+        assert!(receipts.seen(&id, now).unwrap());
+        let peer = kuvo_wire::keys::Identity::new().public();
+        let bytes = |mail: Envelope| mail.seal(&[5; 32], &peer).unwrap().len();
+        assert_eq!(bytes(receipt_question(&id, now)), 136);
+        assert_eq!(bytes(delivered(id).envelope(now)), 149);
+    }
+
+    #[test]
+    fn a_delayed_replay_returns_the_first_receipt_even_after_expiry() {
+        let run = tempfile::tempdir().unwrap();
+        let at = 1_800_000_000_000_u64;
+        let now = at + 86_400_001;
+        let letter: IncomingLetter = serde_json::from_value(json!({
+            "id":"ltr_replayed", "to":"ses_ada", "at":at, "text":"News"
+        })).unwrap();
+        let mut receipts = Receipts::open(run.path()).unwrap();
+        assert!(!prior_or_refused(&receipts, &letter, now).unwrap().unwrap().ok);
+        receipts.accepted(&letter.id, false, at).unwrap();
+        drop(receipts);
+        let receipts = Receipts::open(run.path()).unwrap();
+        assert_eq!(prior_or_refused(&receipts, &letter, now).unwrap(), Some(delivered(letter.id)));
+    }
 
     /// A letter behind an announcement waits for that one, also when only what changed in it came.
     #[tokio::test]

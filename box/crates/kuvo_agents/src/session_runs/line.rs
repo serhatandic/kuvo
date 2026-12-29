@@ -895,7 +895,7 @@ impl Service {
         };
         let conversation = state.conversation(session);
         if closing || conversation.retired || conversation.editing || conversation.own.is_some()
-            || conversation.decline_own
+            || conversation.decline_own || self.store.move_holds_line(session).await.unwrap_or(true)
         {
             return false;
         }
@@ -921,7 +921,11 @@ impl Service {
     /// what it does), its asks with it.
     async fn start_own(&self, state: &mut State, session: &str, own: OwnStart) {
         let provider = own.model.provider.clone();
-        if self.begin_own(state, session, own).await.is_none() {
+        // The provider may have offered this turn while the previous
+        // one was still running, before the move was approved.
+        if self.store.move_holds_line(session).await.unwrap_or(true)
+            || self.begin_own(state, session, own).await.is_none()
+        {
             self.discard_own(session, &provider).await;
         }
     }
@@ -1197,7 +1201,8 @@ impl Service {
             // A late arrival must follow the same order as the handover.
             let (line, held, in_turn) = self.store.admitted_line(session).await?
                 .ok_or_else(|| missing(session))?;
-            (line, held, handover && in_turn)
+            let keep_queued = handover && (in_turn || line.is_empty() && self.store.move_holds_line(session).await?);
+            (line, held, keep_queued)
         } else {
             (self.store.line(session).await?.ok_or_else(|| missing(session))?, Vec::new(), false)
         };

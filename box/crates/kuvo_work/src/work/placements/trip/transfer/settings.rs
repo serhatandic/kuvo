@@ -88,8 +88,21 @@ pub(super) fn freeze(home: &Path, t: &ProjectTrip, names: Option<&[String]>, exp
     let at = root(home, &t.id)?;
     let folder = &t.folder;
     let identity = home::stamp(home, folder)?;
+    if expected.is_some_and(|stamp| stamp != identity) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput,
+            "The project folder changed since you chose it."));
+    }
+    files::create_private_dirs(&at)?;
+    let _lock = try_file_lock(&at.join(".transfer"))?;
+    if at.join("choice.json").try_exists()? {
+        // The source may have stopped after publishing the approved bytes
+        // but before advancing the move. Never read a later .env on replay.
+        let saved = Choice::check(&at, folder)?;
+        let approved = if t.env == Some(true) { names.ok_or_else(changed)? } else { &[] };
+        return if saved.files == approved { Ok(()) } else { Err(changed()) };
+    }
     let mut remember = Vec::new();
-    let choice = if t.home || t.env == Some(false) {
+    let choice = if t.home || t.env != Some(true) {
         // The app echoes the listed names. Agent approvals always
         // leave settings here, without changing the person's choice.
         if !t.home
@@ -102,26 +115,15 @@ pub(super) fn freeze(home: &Path, t: &ProjectTrip, names: Option<&[String]>, exp
         Vec::new()
     } else {
         let listed = list(folder)?;
-        if t.env == Some(true) {
-            if expected != Some(identity.as_str()) || listed.is_empty() || Some(listed.as_slice()) != names {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "The local settings files have changed since you chose them.",
-                ));
-            }
-            remember = listed.clone();
-            listed
-        } else if remembered(home, folder, &listed)? == Some(true) {
-            listed
-        } else {
-            Vec::new()
+        if expected != Some(identity.as_str()) || listed.is_empty() || Some(listed.as_slice()) != names {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The local settings files have changed since you chose them.",
+            ));
         }
+        remember = listed.clone();
+        listed
     };
-    files::create_private_dirs(&at)?;
-    let _lock = try_file_lock(&at.join(".transfer"))?;
-    if at.join("choice.json").try_exists()? {
-        return Err(changed());
-    }
     // choice.json publishes the whole private bundle under the transfer lock.
     let private = at.join("settings");
     files::remove_tree_synced(&private)?;

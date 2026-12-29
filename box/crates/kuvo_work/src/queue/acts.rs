@@ -292,7 +292,7 @@ impl Acts {
         let away = || {
             if view.wakes_by_itself(&peer) {
                 return failed(StatusCode::SERVICE_UNAVAILABLE,
-                    format!("Kuvo couldn't reach {display}, so nothing was changed there. Try again in a moment."));
+                    format!("{display} is on standby. Nothing was changed there."));
             }
             failed(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -312,14 +312,12 @@ impl Acts {
         // A direct edit (including a session's queue or wake-ups) needs the owner
         // even during the list's grace period. Background sync mustn't wake it.
         let direct = !released && feature != super::copies::FEATURE && !matches!(method, Method::Get);
-        let host = if direct && view.relay_connected && self.owners.sleeping_rental(&peer) {
-            if !self.owners.wake_and_wait(peer, &[feature], ownership::WakeStatus::WORK_WAITS).await {
-                return Err(away());
-            }
+        let host = if direct && view.relay_connected && self.owners.awaiting_work(&peer) {
+            self.owners.before_work(peer, &[feature]).await?;
             self.destination(peer, released).ok()
                 .filter(|(_, current, _)| *current == setup)
                 .map(|(_, _, host)| host).ok_or_else(away)?
-        } else if known_away {
+        } else if known_away || view.on_standby(&peer, kuvo_store::now_ms()) {
             return Err(away());
         } else { host };
         let relay = self.relay.as_ref().ok_or_else(away)?;

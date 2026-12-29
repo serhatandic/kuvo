@@ -274,7 +274,7 @@ fn next_morning(cx: &mut TestAppContext, others: Value) -> (StandIn, Entity<Work
     let devbox = stand_in.peer_box("key_devbox").unwrap();
     let client = BoxClient::new(stand_in.clone());
     client.connect().unwrap();
-    client.begin_move(&Target::new(Kind::Chat, SESSION), "key_devbox", Some(&Default::default())).unwrap();
+    client.begin_move(&Target::new(Kind::Chat, SESSION), "key_devbox", Some(&Default::default()), None).unwrap();
     stand_in.trip_ends(json!({ "state": "done", "message": "It’s there." }));
     devbox.set_trip_project(json!({ "name": "Website", "sessions": others, "stops": [] }));
     let away = json!({ "home": { "computer": "key_stand_in", "name": "Studio Mac", "trip": "trp_1" } });

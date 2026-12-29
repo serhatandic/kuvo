@@ -324,6 +324,7 @@ enum Command {
     RemovalCompletion(Address, Vec<u8>, Reply<()>),
     Mail(Host, Envelope, MailRoute, Reply<()>),
     FencedMail(Host, Vec<Envelope>, Option<oneshot::Sender<()>>, bool, Reply<()>),
+    Probe(Address, oneshot::Sender<()>, Reply<()>),
     Installer(Host, Vec<u8>, Reply<()>),
     Start(Host, ClientHello, Reply<Id>),
     Send(Id, session::Message, Reply<()>),
@@ -343,6 +344,7 @@ impl Command {
             Self::Mail(_, _, _, reply)
             | Self::RemovalCompletion(_, _, reply)
             | Self::FencedMail(_, _, _, _, reply)
+            | Self::Probe(_, _, reply)
             | Self::Installer(_, _, reply)
             | Self::Send(_, _, reply)
             | Self::Close(_, reply) => {
@@ -443,6 +445,12 @@ impl Sender {
     ) -> Result<(), Error> {
         self.request(|reply| Command::FencedMail(to, envelopes, Some(failed), false, reply))
             .await
+    }
+
+    /// A zero-length send between the same echoes as a durable request.
+    /// A peer receives no message. A missing peer yields an unreachable.
+    pub(crate) async fn probe(&self, to: Address, failed: oneshot::Sender<()>) -> Result<(), Error> {
+        self.request(|reply| Command::Probe(to, failed, reply)).await
     }
 
     pub async fn removal(&self, to: Host, envelope: Envelope) -> Result<(), Error> {
@@ -1158,6 +1166,14 @@ impl Owner {
                         return Ok(());
                     }
                 }
+                let _ = reply.send(Ok(()));
+            }
+            Command::Probe(to, failure, reply) => {
+                let (before, after) = self.quiet.pair(to, Some(failure), false);
+                let own = address_of(&self.config.secret);
+                write(socket, relay_send(&own, &before)).await?;
+                write(socket, relay_send(&to, &[])).await?;
+                write(socket, relay_send(&own, &after)).await?;
                 let _ = reply.send(Ok(()));
             }
             Command::FencedMail(host, envelopes, failure, quiet, reply) => {

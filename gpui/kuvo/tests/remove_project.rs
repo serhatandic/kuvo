@@ -142,7 +142,7 @@ fn another_computers_project_is_removed_there_in_its_words(cx: &mut TestAppConte
     let folder = "/home/sam/billing";
     let asked = stand_in.seen_at("GET", "kuvo/projects/remove");
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].path, format!("kuvo/projects/remove?directory={}&computer=key_devbox", kuvo_box::paths::query_value(folder)));
+    assert_eq!(asked[0].path, format!("kuvo/projects/remove?directory={}&computer=key_devbox&confirm=live", kuvo_box::paths::query_value(folder)));
     let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
     assert_eq!(words, ("Remove Billing on devbox?".to_owned(), format!("Its sessions are archived. The folder {folder} on devbox and its files stay on disk."), "Remove".to_owned()));
     assert!(shown(cx, "remove-project-delete-folder"), "devbox offers its folder too");
@@ -242,7 +242,7 @@ fn a_project_known_only_by_its_sessions_is_still_its_computers(cx: &mut TestAppC
     ask_to_remove(cx, "billing");
     let asked = stand_in.seen_at("GET", "kuvo/projects/remove");
     assert_eq!(asked.len(), 1);
-    assert!(asked[0].path.ends_with("&computer=key_devbox"), "{}", asked[0].path);
+    assert!(asked[0].path.ends_with("&computer=key_devbox&confirm=live"), "{}", asked[0].path);
     let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
     assert_eq!(words.0, "Remove Billing on devbox?");
 }
@@ -302,7 +302,7 @@ fn a_windows_computers_project_is_asked_of_it_with_its_whole_folder(cx: &mut Tes
     cx.run_until_parked();
     let asked = stand_in.seen_at("GET", "kuvo/projects/remove");
     assert_eq!(asked.len(), 1, "its project is listed");
-    assert_eq!(asked[0].path, format!("kuvo/projects/remove?directory={}&computer=key_devbox", kuvo_box::paths::query_value(folder)));
+    assert_eq!(asked[0].path, format!("kuvo/projects/remove?directory={}&computer=key_devbox&confirm=live", kuvo_box::paths::query_value(folder)));
     let words = workspace.read_with(cx, |workspace, _| workspace.remove_project_words()).expect("its confirm");
     assert!(words.1.contains(&format!("The folder {folder} on devbox")), "{}", words.1);
 }

@@ -508,6 +508,7 @@ pub(super) enum Edit {
 }
 
 pub(super) struct Fleet {
+    owners: kuvo_peers::ownership::Handle,
     setup: SetupHandle,
     peers: Reader,
     relay: RelayHandle,
@@ -536,9 +537,11 @@ impl Fleet {
         setup: SetupHandle,
         peers: Reader,
         relay: RelayHandle,
+        owners: kuvo_peers::ownership::Handle,
     ) -> Option<Arc<Self>> {
         let events = relay.subscribe()?;
         let fleet = Arc::new(Self {
+            owners,
             setup,
             peers,
             relay,
@@ -639,6 +642,8 @@ impl Fleet {
     /// it has kept the token (or why it didn't).
     pub async fn send_token(&self, to: &str, app: &str, name: &str, secret: &str) -> Result<()> {
         let key = decode_exact::<32>(to).ok_or_else(offline)?;
+        self.owners.before_work(key, &["marketplace.token-copies"]).await
+            .map_err(|error| Error::refused(503, error.to_string()))?;
         let host = self.host(&key).ok_or_else(offline)?;
         let request = token()?;
         // (Sent as the vault's copies are: sealed to that computer in its encrypted mail, in parts
@@ -675,6 +680,9 @@ impl Fleet {
         if view.lacks(&key, HOLDER_CHANGES) || conditional && view.lacks(&key, HOLDER_CONDITIONAL) {
             return Err(Error::refused(409, format!("{name} can take this change once Kuvo updates, which it does by itself.")));
         }
+        self.owners.before_work(key, &[HOLDER_CHANGES]).await
+            .map_err(|error| Error::refused(503, error.to_string()))?;
+        let view = self.peers.view();
         let host = self.host(&key).ok_or_else(away)?;
         if conditional && !view.advertises(&key, HOLDER_CONDITIONAL) {
             return Err(away());

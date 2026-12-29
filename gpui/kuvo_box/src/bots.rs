@@ -63,6 +63,38 @@ impl Held {
         serde_json::from_value(self.change.as_ref()?.get("look")?.clone()).ok()
     }
 
+    /// `bot` as it will be once what's held has gone to its computer, for one that sleeps.
+    pub fn show_on(&self, bot: &mut Bot) {
+        let Some(change) = &self.change else { return };
+        let words = |key: &str| change.get(key).and_then(Value::as_str).map(str::to_owned);
+        if let Some(name) = self.name() {
+            bot.name = name.to_owned();
+        }
+        if let Some(look) = self.look() {
+            bot.look = look;
+        }
+        if let Some(line) = words("jobLine").or_else(|| words("job")) {
+            bot.job = line;
+        }
+        if let Some(details) = words("jobDetails") {
+            bot.job_details = details;
+        }
+        if change.contains_key("personality") {
+            bot.personality = words("personality");
+        }
+        let model = change.get("model").and_then(|model| serde_json::from_value::<ModelRef>(model.clone()).ok());
+        if model.is_some() || change.contains_key("effort") {
+            // (Its model and effort in words are its computer's to say: they come once it has them.)
+            bot.model_words = None;
+        }
+        if let Some(model) = model {
+            bot.model = Some(model);
+        }
+        if let (true, Some(model)) = (change.contains_key("effort"), &mut bot.model) {
+            model.variant = words("effort");
+        }
+    }
+
     /// The fields what's held changes, in Edit Bot's order (others a newer box names, after).
     pub fn fields(&self) -> Vec<String> {
         let Some(change) = &self.change else { return Vec::new() };
@@ -854,6 +886,8 @@ impl BoxClient {
     /// Saves a bot's job, on the computer the bot is on. `base`: the job it was written from, so
     /// that what changed in it since is never written over (none: it isn't known).
     pub fn change_job(&self, bot: &str, details: &str, base: Option<&str>) -> Result<JobSaved> {
+        // (Before anything of it is read there.)
+        self.up()?;
         let mut change = BotChange { job_details: Some(details.to_owned()), ..BotChange::default() };
         if let Some(base) = base {
             if self.has_feature(JOB_BASE)? {

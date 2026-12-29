@@ -302,7 +302,7 @@ impl SessionStore {
         changed.push(json!({
             "type":"idle", "id":SessionStore::make_id("msg")?, "time":{"created":at},
             "outcome":"interrupted", "reason":"restart",
-            "metadata":{"kuvo":{"usageThrough":totals}},
+            "metadata":{"kuvo":{"usageThrough":totals, "interruptedTurn":open.start["id"]}},
         }));
         self.edit_line(id, |line| {
             let before = line.inputs.len();
@@ -366,6 +366,11 @@ fn tail(folder: &Path, find: Find) -> io::Result<Tail> {
         Some(Tail::Open(OpenTurn { start, rows: std::mem::take(rows) }))
     };
     let mut visit = |row: Value| -> Option<Tail> {
+        // A card answer can be appended after crash repair. Like other
+        // notices it neither opens a turn nor hides the last turn's end.
+        if row["type"] == "synthetic" && row["metadata"]["kuvo"]["notice"] == true {
+            return None;
+        }
         if row["type"] == "idle" {
             return interrupted(&mut after).or(Some(Tail::Idle(row)));
         }

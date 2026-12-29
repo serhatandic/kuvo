@@ -86,6 +86,11 @@ pub const AGENT_TOOLS: &[&str] = &[
     "bot_delete",
 ];
 
+fn accepts_user_request(name: &str) -> bool {
+    matches!(name, "move_session" | "bot_propose" | "bot_change" | "set_job"
+        | "skill_propose" | "skill_change" | "service_change" | "settings_change")
+}
+
 pub(super) fn said(text: impl Into<String>) -> Said {
     Said {
         text: text.into(),
@@ -246,7 +251,7 @@ impl Work {
                 let rewrites_job = matches!(name, "set_job" | "bot_change")
                     && ["job", "details", "passage"].iter().any(|key| given["arguments"][*key].is_string());
                 let whole = rewrites_job || matches!(name, "schedule_wake_up" | "watch_for_change" | "cancel_wake_up" | "user_at_computer")
-                    || given["arguments"]["user_request"].is_string() && matches!(name, "bot_propose" | "bot_change" | "set_job" | "skill_propose" | "skill_change" | "service_change" | "settings_change")
+                    || given["arguments"]["user_request"].is_string() && accepts_user_request(name)
                     || name == "start_session" && given["arguments"]["worktree"] == true;
                 let headers = call.request.headers;
                 let cancel = call.cancel;
@@ -609,9 +614,10 @@ impl Work {
         // No permission bit comes from tool arguments. Only the verified message
         // id reaches a reversible operation, and its quote never goes to a peer.
         let request = match (&caller, args.get("user_request").and_then(Value::as_str)) {
-            (Some(caller), Some(quote)) if matches!(name, "bot_propose" | "bot_change" | "set_job" | "skill_propose" | "skill_change" | "service_change" | "settings_change") => {
+            // A move must respect Never Allow even when there is no quote.
+            (Some(caller), quote) if accepts_user_request(name) && (quote.is_some() || name == "move_session") => {
                 match kuvo_services::direct::request(self.list.engine(), &self.home, self.settings.is_mac(),
-                    &caller.session, &caller.data, name, Some(quote), args.get("page").and_then(Value::as_str)).await {
+                    &caller.session, &caller.data, name, quote, args.get("page").and_then(Value::as_str)).await {
                     Ok(id) => id,
                     Err(why) => return Ok(refused(why)),
                 }
@@ -628,8 +634,8 @@ impl Work {
             "settings_change" => self.settings_change_tool(caller.as_ref(), args, requested).await,
             "plan_limits" => self.usage_tool(engine.as_ref(), caller.as_ref(), args).await,
             "report_problem" => self.report_problem_tool(caller.as_ref(), args).await,
-            "computers_read" => self.computers_read_tool(args).await,
-            "move_session" => self.move_session_tool(caller.as_ref(), args).await,
+            "computers_read" => self.computers_read_tool(caller.as_ref(), args).await,
+            "move_session" => self.move_session_tool(caller.as_ref(), args, request.as_deref()).await,
             "use_limit_reset" => self.use_reset(caller.as_ref(), args).await,
             "list_models" | "list_projects" => match self.computer_of(args.get("computer")) {
                 Err(why) => refused(why),

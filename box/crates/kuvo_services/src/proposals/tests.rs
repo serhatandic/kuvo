@@ -452,6 +452,19 @@ async fn what_goes_on_after_its_answer_is_kept_until_its_over() {
 }
 
 #[test]
+fn an_answer_without_picks_never_consents_to_optional_files() {
+    let view = View {
+        rows: vec![
+            Row { id: "session".into(), picked: Some(true), ..Row::default() },
+            Row { id: "env".into(), picked: Some(false), ..Row::default() },
+        ],
+        ..View::default()
+    };
+    assert_eq!(picked(&view, &Value::Null).ok(), Some(vec!["session".to_owned()]));
+    assert_eq!(picked(&view, &json!(["session","env"])).ok().unwrap().len(), 2);
+}
+
+#[test]
 fn a_plan_survives_a_stop_before_the_answer_and_stays_in_its_conversation() {
     let desk = Desk::new();
     let planned = |ids: [&str; 2]| AtOnce {

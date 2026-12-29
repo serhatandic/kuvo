@@ -619,3 +619,32 @@ fn a_computer_with_git_reports_it_in_the_disk_probe() {
     let scratch = tempdir().unwrap();
     assert!(Disk::here(scratch.path()).unwrap().git);
 }
+
+#[test]
+fn a_revision_inside_the_scan_cannot_lend_a_file_digest() -> std::io::Result<()> {
+    use std::time::{Duration, SystemTime};
+    for tracked in [false, true] {
+        let temp = tempdir()?;
+        let folder = if tracked {
+            repo(temp.path())
+        } else {
+            let folder = temp.path().join("site");
+            fs::create_dir(&folder)?;
+            folder
+        };
+        let page = folder.join("page");
+        fs::write(&page, "one")?;
+        // A clock tick that hasn't ended yet can also stamp a later write.
+        fs::File::options().write(true).open(&page)?
+            .set_modified(SystemTime::now() + Duration::from_secs(60))?;
+        let mut revisions = super::Revisions::new();
+        let cache = temp.path().join("cache");
+        let first = super::capture_pass(&folder, &cache, &Disk::default(), None, &mut revisions)?;
+        assert!(!revisions.contains_key("page"));
+        fs::write(&page, "two")?;
+        let next = super::capture_pass(&folder, &cache, &Disk::default(),
+            Some((&first, &revisions)), &mut super::Revisions::new())?;
+        assert_ne!(first, next);
+    }
+    Ok(())
+}

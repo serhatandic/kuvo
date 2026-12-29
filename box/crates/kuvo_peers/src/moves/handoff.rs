@@ -45,14 +45,14 @@ pub(super) async fn prepare(
             return Err(stayed());
         }
         if row.cancelled(run) { return Err(stayed()); }
-        // This single write fences local prompts, forwarded work, Stop and Hold together.
+        // Finish settling any Stop and Hold admitted before the reservation.
         row.extra.insert("queueSettled".into(), true.into());
         row.extra.insert("progressAt".into(), reader.now().into());
         row.set_phase(run, "step")?;
     }
     if row.extra["phase"] == "step" {
         sessions.settle_writes(&row.sessions).await?;
-        // Copying left the family writable. An account may have signed out while
+        // An account may have signed out while
         // the folder travelled. Check under the fence before pausing even one turn.
         let accepts = kuvo_wire::keys::decode_exact(&trip.peer)
             .is_some_and(|peer| reader.view().advertises(&peer, "sign-in.waits"));
@@ -66,26 +66,12 @@ pub(super) async fn prepare(
         for id in &row.sessions {
             runs.ready_to_move(id).await.map_err(|error| row.session_error(id, error))?;
         }
-        if !row.extra.contains_key("turns") {
-            let current = runs.turns();
-            let turns: BTreeMap<_, _> = row.sessions.iter()
-                .filter_map(|id| current.get(id).map(|turn| (id, turn))).collect();
-            let limit = if cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_SHORT_MOVE_STEP").is_some() {
-                1_000
-            } else {
-                120_000
-            };
-            row.extra.insert("turns".into(), json!(turns));
-            row.extra.insert("stepUntil".into(), (reader.now() + limit).into());
-            row.save(run)?;
-        }
+        note_turns(reader, agents, row, 120_000)?;
         wake_folder::hold_trip(run, row)?;
         if testing("step") {
             let _ = cancel.changed().await;
             return Err(stayed());
         }
-        let until = row.extra["stepUntil"].as_i64().ok_or(io::ErrorKind::InvalidData)?;
-        let deadline = Instant::now() + Duration::from_millis((until - reader.now()).clamp(0, 120_000) as u64);
         let now = row.extra["progressAt"].as_i64().ok_or(io::ErrorKind::InvalidData)?;
         let check = || {
             let view = reader.view();
@@ -98,15 +84,7 @@ pub(super) async fn prepare(
             }
             Ok(())
         };
-        let turns = intents(row)?;
-        // Drain even the losing siblings. A first error must never abandon an in-flight cut.
-        let results = futures_util::future::join_all(turns.iter().map(|(id, turn)| {
-            runs.pause_for_move(id, turn, deadline, cancel.clone(), check)
-        })).await;
-        check()?;
-        for (id, result) in turns.keys().zip(results) {
-            result.map_err(|error| row.session_error(id, error))?;
-        }
+        pause(agents, row, reader.now(), &cancel, check).await?;
         if testing("cut") {
             let _ = cancel.changed().await;
             return Err(stayed());
@@ -131,8 +109,76 @@ pub(super) async fn prepare(
         _ = cancel.changed() => return Err(stayed()),
         result = send(true) => result?,
     };
+    row.extra.insert("projectPass".into(), places.trips().sent_pass(&trip.id)?.into());
     row.extra.insert("left".into(), json!(left));
     row.extra.insert("progressAt".into(), reader.now().into());
+    row.save(run)
+}
+
+/// The turn was captured on admission. Drain any writer already admitted
+/// when that happened, then start the pause deadline only at the step.
+fn note_turns(reader: &Reader, agents: &AgentMoves, row: &mut Journal, limit: i64) -> io::Result<()> {
+    let mut turns = intents(row)?;
+    let current = agents.carrying.runs().turns();
+    let mut changed = false;
+    for id in &row.sessions {
+        // An already admitted start can overtake the approval snapshot.
+        // Keep a missing turn for crash repair, but pause the live one.
+        if let Some(turn) = current.get(id) && turns.get(id) != Some(turn) {
+            turns.insert(id.clone(), turn.clone());
+            changed = true;
+        }
+    }
+    if row.extra.contains_key("stepUntil") && !changed { return Ok(()); }
+    let limit = if cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_SHORT_MOVE_STEP").is_some() {
+        1_000
+    } else { limit };
+    row.extra.insert("turns".into(), json!(turns));
+    row.extra.entry("stepUntil").or_insert_with(|| (reader.now() + limit).into());
+    row.save(reader.run.as_ref())
+}
+
+async fn pause(
+    agents: &AgentMoves, row: &Journal, now: Millis, cancel: &watch::Receiver<bool>,
+    check: impl Fn() -> io::Result<()> + Copy,
+) -> io::Result<()> {
+    let runs = agents.carrying.runs();
+    let until = row.extra["stepUntil"].as_i64().ok_or(io::ErrorKind::InvalidData)?;
+    let deadline = Instant::now() + Duration::from_millis((until - now).clamp(0, 120_000) as u64);
+    let turns = intents(row)?;
+    // Drain even the losing siblings. Never abandon an in-flight cut.
+    let results = futures_util::future::join_all(turns.iter().map(|(id, turn)| {
+        runs.pause_for_move(id, turn, deadline, cancel.clone(), check)
+    })).await;
+    check()?;
+    for (id, result) in turns.keys().zip(results) {
+        result.map_err(|error| row.session_error(id, error))?;
+    }
+    Ok(())
+}
+
+/// A chat or bot being moved by another conversation cannot be told to
+/// finish its turn. Use the same interruption and recovery as a project.
+pub(super) async fn pause_conversation(
+    reader: &Reader, agents: &AgentMoves, row: &mut Journal, cancel: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let run = reader.run.as_ref();
+    row.extra.insert("queueSettled".into(), true.into());
+    row.save(run)?;
+    agents.sessions.settle_writes(&row.sessions).await?;
+    for id in &row.sessions {
+        agents.carrying.runs().ready_to_move(id).await?;
+    }
+    note_turns(reader, agents, row, 60_000)?;
+    let check = || {
+        if *cancel.borrow() || reader.view().peer_is_away(&row.peer, reader.now()) {
+            return Err(stayed());
+        }
+        Ok(())
+    };
+    pause(agents, row, reader.now(), &cancel, check).await?;
+    reconcile(agents, row).await?;
+    row.extra.insert("pausedForMove".into(), true.into());
     row.save(run)
 }
 
@@ -149,11 +195,13 @@ fn intents(row: &Journal) -> io::Result<BTreeMap<String, String>> {
     Ok(row.extra.get("turns").cloned().map(serde_json::from_value).transpose()?.unwrap_or_default())
 }
 
-/// Replay only a cut the turn writer actually committed, still under the whole family's fence.
+/// Only the recorded turn can continue. A successful turn, an older
+/// interruption and a later turn are all left alone.
 pub(super) async fn reconcile(agents: &AgentMoves, row: &Journal) -> io::Result<()> {
     for (id, turn) in intents(row)? {
         if agents.carrying.runs().cut_for_move(&id, &turn).await? {
-            agents.sessions.continue_cut(&id, &turn).await?;
+            let waiting = row.reservation.as_ref().and_then(|r| r.waiting.get(&id));
+            agents.sessions.continue_cut(&id, &turn, waiting.map(Vec::as_slice)).await?;
         }
     }
     Ok(())
@@ -174,6 +222,11 @@ pub(super) fn begin_activation(
         return Ok(false);
     }
     if record.activation.is_none() {
+        if record.extra.contains_key("botProof")
+            || record.extra.get("trip").is_some_and(|trip| trip["home"] != true)
+        {
+            record.step = Some("verify".into());
+        }
         record.activation = Some(Activation { at, last });
         record.save(run)?;
     }
@@ -191,7 +244,7 @@ pub(super) fn claim_destination(run: &Path, record: &Journal, here: &str) -> io:
             .any(|other| {
                 other.id != record.id
                     && other.live()
-                    && other.step.as_deref() != Some("check")
+                    && (other.reservation.is_some() || other.step.as_deref() != Some("check"))
                     && (record.covers(&other.thing)
                         || other.sessions.iter().any(|session| record.covers(session)))
             })

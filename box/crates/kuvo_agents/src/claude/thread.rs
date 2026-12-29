@@ -1549,6 +1549,10 @@ impl Actor {
             Command::DiscardOwn(reply) => {
                 let had = self.own.is_some() || !self.pending_completions.is_empty();
                 if self.own.is_none() {
+                    if let Err(error) = self.keep_move_results().await {
+                        let _ = reply.send(Err(error));
+                        return Ok(());
+                    }
                     let pending = std::mem::take(&mut self.pending_completions);
                     self.fallback_at = None;
                     for completion in pending {
@@ -1557,8 +1561,9 @@ impl Actor {
                         }
                     }
                     self.note_tasks().await?;
+                } else {
+                    self.turn_away().await?;
                 }
-                self.turn_away().await?;
                 let _ = reply.send(Ok(had));
             }
             Command::RetireIfQuiet(reply) => {
@@ -2292,21 +2297,8 @@ impl Actor {
             {
                 continue;
             }
-            let id = completion.receipt_id(&holder);
-            let mut input = crate::inbox::Input::new(
-                id.clone(),
-                notification_text(std::slice::from_ref(&completion.message)),
-                Vec::new(),
-                crate::inbox::Delivery::Steer,
-            );
-            input.metadata = Some(serde_json::Map::from_iter([(
-                "kuvo".into(),
-                json!({
-                    "routineAt": kuvo_store::message_origin::routine_at(),
-                    "nativeCompletion": true,
-                    "note": { "from": "Kuvo", "line": completion.text },
-                }),
-            )]));
+            let input = completion_input(&completion, &holder);
+            let id = input.id.clone();
             if let Err(error) = store.admit_completion(&self.session, input).await {
                 // Keep the holder's exact completion, not merely another attempt at a prompt.
                 eprintln!("Could not keep Claude's background completion: {error}");
@@ -2522,9 +2514,39 @@ impl Actor {
         pipe.say(&frame, turn_note(Some(&turn.note))?, NoteOrder::After).await
     }
 
+    /// A move declines native offers and stops helpers, but it does not
+    /// cancel a completed task's result. Transfer pending results to the
+    /// fenced inbox before retiring their holder. Already routed results
+    /// have a durable receipt there, including after a resident restart.
+    async fn keep_move_results(&mut self) -> io::Result<()> {
+        if self.running.is_some() || self.recovery.is_some() { return Ok(()); }
+        let Some(store) = &self.completion_inbox else { return Ok(()) };
+        let results = self.tasks.completing();
+        if results.is_empty() && !self.tasks.has_routed() || !store.move_holds_line(&self.session).await? {
+            return Ok(());
+        }
+        for completion in results {
+            let holder = &self.pipe.as_ref().ok_or(io::ErrorKind::NotConnected)?.holder_id;
+            store.admit_completion(&self.session, completion_input(&completion, holder)).await?;
+        }
+        self.tasks.finish_completions();
+        self.pending_completions.clear();
+        self.fallback_at = None;
+        self.note_tasks().await
+    }
+
     /// A turn it began on its own that isn't taken: it stops (nothing would show what it does),
     /// and what it asked goes by the last turn's rules.
     async fn turn_away(&mut self) -> io::Result<()> {
+        if let Err(error) = self.keep_move_results().await {
+            // Retain the holder checkpoint on a failed admission, just as
+            // for an ordinary fallback. A move cannot cut a busy holder.
+            eprintln!("Could not keep Claude's background completion: {error}");
+            if let Some(own) = &mut self.own {
+                own.forget_at = Some(Instant::now() + Duration::from_secs(1));
+            }
+            return Ok(());
+        }
         // Stopped, not left to the next resident: a late task_notification must not begin
         // again what it was handling.
         if !self.own_turns.handing_over() && self.own.as_ref().is_some_and(|own| !own.turned_away) {
@@ -4777,6 +4799,28 @@ fn remember_notification(tasks: &mut Vec<Value>, message: &Value) {
     } else {
         tasks.push(message.clone());
     }
+}
+
+fn completion_input(completion: &tasks::Completion, holder: &str) -> crate::inbox::Input {
+    let due = match tasks::completion_outcome(&completion.message) {
+        CompletionOutcome::Success => kuvo_store::message_origin::routine_at(),
+        _ => kuvo_store::now_ms_u64(),
+    };
+    let mut input = crate::inbox::Input::new(
+        completion.receipt_id(holder),
+        notification_text(std::slice::from_ref(&completion.message)),
+        Vec::new(),
+        crate::inbox::Delivery::Steer,
+    );
+    input.metadata = Some(serde_json::Map::from_iter([(
+        "kuvo".into(),
+        json!({
+            "routineAt": due,
+            "nativeCompletion": true,
+            "note": { "from": "Kuvo", "line": completion.text },
+        }),
+    )]));
+    input
 }
 
 fn notification_text(tasks: &[Value]) -> String {

@@ -129,6 +129,29 @@ fn source(
     Ok(resolved)
 }
 
+fn question(name: Option<&str>, folder: &str, computer: &str, where_to: &str) -> Value {
+    let name = kuvo_store::projects::project_name(name, folder).unwrap_or(folder);
+    let choice = json!({
+        "directory": folder,
+        "label": "Also delete the source folder",
+        "button": "Remove and Delete Folder",
+        "body": format!("Its sessions are archived. The source folder {folder} on {computer} and its files are moved to {where_to}."),
+        "can": true,
+    });
+    let body = format!(
+        "Its sessions are archived. The folder {folder} on {computer} and its files stay on disk."
+    );
+    json!({
+        "confirm": {
+            "title": format!("Remove {name} on {computer}?"),
+            "body": body,
+            "button": "Remove",
+        },
+        "deleteFolder": choice,
+        "computer": computer,
+    })
+}
+
 pub(super) async fn preview(
     home: &Path,
     account: &Path,
@@ -143,15 +166,8 @@ pub(super) async fn preview(
     let name = selected(&projects, folder)
         .and_then(|project| project.get("name"))
         .and_then(Value::as_str);
-    let name = kuvo_store::projects::project_name(name, folder).unwrap_or(folder);
-    let where_to = trash_name();
-    let mut choice = json!({
-        "directory": folder,
-        "label": "Also delete the source folder",
-        "button": "Remove and Delete Folder",
-        "body": format!("Its sessions are archived. The source folder {folder} on {computer} and its files are moved to {where_to}."),
-        "can": true,
-    });
+    let mut answer = question(name, folder, computer, trash_name());
+    let choice = &mut answer["deleteFolder"];
     let can = if authorized {
         match source(home, account, &projects, folder) {
             Ok(path) => idle(engine, &path).await,
@@ -160,9 +176,6 @@ pub(super) async fn preview(
     } else {
         Err("Only the app can confirm deleting the source folder.")
     };
-    let mut body = format!(
-        "Its sessions are archived. The folder {folder} on {computer} and its files stay on disk."
-    );
     if can.is_ok() {
         // (A saved worktree still needs its project to come back.)
         let inside = Path::new(folder).canonicalize().unwrap_or_else(|_| folder.into());
@@ -177,17 +190,9 @@ pub(super) async fn preview(
     if let Err(message) = can {
         choice["can"] = json!(false);
         choice["message"] = json!(message);
-        body = format!("Its sessions are archived. {message}");
+        answer["confirm"]["body"] = json!(format!("Its sessions are archived. {message}"));
     }
-    Ok(json!({
-        "confirm": {
-            "title": format!("Remove {name} on {computer}?"),
-            "body": body,
-            "button": "Remove",
-        },
-        "deleteFolder": choice,
-        "computer": computer,
-    }))
+    Ok(answer)
 }
 
 /// Validate the explicit selection before archiving, and again before removing the folder.
@@ -237,7 +242,11 @@ async fn idle(engine: &kuvo_engine::Engine, path: &Path) -> Result<(), &'static 
 }
 
 fn trash_name() -> &'static str {
-    if cfg!(target_os = "macos") {
+    trash_on(cfg!(target_os = "macos"))
+}
+
+fn trash_on(mac: bool) -> &'static str {
+    if mac {
         "the Trash"
     } else {
         "Kuvo’s trash folder"
@@ -469,6 +478,33 @@ impl Removal {
             .filter(|id| id != "here" && id != &self.peers.view().roster.local().id)
     }
 
+    /// Looking at the question mustn't touch the owner's disk or start it.
+    /// A client requesting the live check may never get the provisional one.
+    fn standby_question(&self, computer: &str, folder: &str, mode: Option<&str>) -> Result<Option<Value>, Refusal> {
+        let Some(key) = decode_exact::<32>(computer) else { return Ok(None) };
+        let view = self.peers.view();
+        let now = self.peers.now();
+        if !view.on_standby(&key, now) && !self.calls.sleeping_rental(&key) { return Ok(None); }
+        let Some(member) = view.roster.member(&key) else { return Ok(None) };
+        if mode == Some("live") {
+            return Err(Refusal::json(StatusCode::SERVICE_UNAVAILABLE, json!({
+                "reason":"wakeFailed","message":format!("Couldn’t wake {}.", member.name)
+            })));
+        }
+        let project = view.list_origins(now).find(|(_, origin)| origin.computer.id == computer)
+            .and_then(|(lists, _)| lists.projects.iter().find(|p| p.directory == folder));
+        let name = project.and_then(|p| p.facts.name.as_deref());
+        // Use the owner's destination, even when this computer runs another OS.
+        let mac = view.announcement(computer).and_then(|said| said.computer.as_ref())
+            .and_then(|row| row.system.as_deref()).is_some_and(|system| system.starts_with("macOS"));
+        let mut answer = question(name, folder, &member.name, trash_on(mac));
+        if mode != Some("kept") {
+            // Older apps do not recheck the owner’s warning before deleting files.
+            answer["deleteFolder"]["can"] = json!(false);
+        }
+        Ok(Some(answer))
+    }
+
     async fn forward(
         &self,
         computer: &str,
@@ -492,23 +528,22 @@ impl Removal {
                 format!("{name} isn't answering; try again when it's back."),
             )
         };
-        if !view.relay_connected
-            || view.away(&key)
-            || view.standing(key, self.peers.now()).away()
-            || member.address.is_none()
+        let sleeping = self.calls.awaiting_work(&key);
+        if member.address.is_none() || (!sleeping && (!view.relay_connected
+            || view.away(&key) || view.standing(key, self.peers.now()).away()))
         {
             return Err(away());
         }
-        if !view.has_announcement(&key) {
+        if !sleeping && !view.has_announcement(&key) {
             return Err(away());
         }
-        if !view.advertises(&key, FEATURE) && view.conversations_starting(&key) {
+        if !sleeping && !view.advertises(&key, FEATURE) && view.conversations_starting(&key) {
             return Err(Refusal::new(
                 StatusCode::SERVICE_UNAVAILABLE,
                 format!("{name} is still starting. Try again in a moment."),
             ));
         }
-        if !view.advertises(&key, FEATURE) {
+        if !view.advertises(&key, FEATURE) && (!sleeping || (view.lacks(&key, FEATURE) && !view.conversations_starting(&key))) {
             return Err(Refusal::new(
                 StatusCode::NOT_IMPLEMENTED,
                 format!("{name} needs a newer version of Kuvo to remove projects from here. Try again after Kuvo updates automatically."),
@@ -532,6 +567,7 @@ impl Removal {
             )
             .await
             .map_err(|error| match error {
+                PeerError::Wake(failed) => failed.into(),
                 PeerError::Relay(kuvo_peers::relay::Error::Offline) => away(),
                 PeerError::Timeout | PeerError::SetupChanged | PeerError::Relay(_)
                     if removing => Refusal::new(
@@ -559,14 +595,12 @@ impl Removal {
                 let authorized = Access::DesktopOrPaired.admits(&call.request.caller);
                 let mut answer = if let Some(computer) = service.elsewhere(&call.request.path) {
                     require_remote_app(authorized)?;
-                    service
-                        .forward(
-                            &computer,
-                            folder.ok_or_else(no_folder)?,
-                            Kind::Record,
-                            Value::Null,
-                        )
-                        .await?
+                    let folder = folder.filter(|name| !name.is_empty()).ok_or_else(no_folder)?;
+                    let mode = query(&call.request.path, "confirm");
+                    match service.standby_question(&computer, &folder, mode.as_deref())? {
+                        Some(cached) => cached,
+                        None => service.forward(&computer, folder, Kind::Record, Value::Null).await?,
+                    }
                 } else {
                     preview(
                         &service.home,

@@ -406,6 +406,12 @@ impl Work {
                 Ok(found) => found,
                 Err(why) => return refused(why),
             };
+            if let Some(peer) = &found.there && let Some(note) = self.standby_copy(peer) {
+                let row = self.all_bots().into_iter().find(|row| row["id"] == found.id);
+                let job = row.as_ref().and_then(|row| row["job"].as_str()).unwrap_or_default();
+                return said(format!("{} ({}) on {} ({note}). {job} Only the last listing is kept here.",
+                    found.name, found.id, name_of(peer)));
+            }
             let given = Map::from_iter([("bot".to_owned(), json!(found.id))]);
             return match self.bots_do(found.there.as_ref(), caller, "read", given).await {
                 Ok(read) => said(read["text"].as_str().unwrap_or_default()),
@@ -1178,7 +1184,7 @@ impl Work {
                 Some(format!("{on} is updating. Try again when it’s back."))
             } else if offline(&view, peer, standing) {
                 Some(format!("{} is on {on}, which is offline. Try again when it’s back.", found.name))
-            } else if view.confirmed_announcement(key).is_none() {
+            } else if !view.wakes_by_itself(&peer.key) && view.confirmed_announcement(key).is_none() {
                 Some(format!("Waiting for {on} to answer."))
             } else if !view.advertises(&peer.key, feature) {
                 if feature == JOB_ASKS { return Some(format!("Update Kuvo on {on} to change this bot’s job.")); }

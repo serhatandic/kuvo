@@ -409,6 +409,8 @@ impl PeerAdapter {
                 let computer = PeerComputer { key: key_str.clone(), name: member.name.clone(), here: false };
                 let ready = if !view.advertises(&member.key, LIBRARY_FEATURE) {
                     Err(Asked { state: PartState::Older(older_message(&member.name)), computer: computer.clone(), part: None, seen: None })
+                } else if view.on_standby(&member.key, now) {
+                    Err(on_standby(computer.clone(), kept_part(&dir, &key_str, query)))
                 } else if !view.relay_connected || view.standing(member.key, now).away() {
                     Err(asked_with_kept(computer.clone(), kept_part(&dir, &key_str, query), true, away_hidden_message(&member.name)))
                 } else {
@@ -447,6 +449,16 @@ impl PeerAdapter {
         futures_util::future::join_all(asks).await
     }
 
+}
+
+fn on_standby(computer: PeerComputer, kept: Option<kuvo_services::library::peers::KeptEntry>) -> Asked {
+    let name = &computer.name;
+    match kept {
+        Some(k) => Asked { state: PartState::Away(format!("{name} is on standby. Showing its last Library here.")),
+            computer, part: Some(k.part), seen: Some(k.seen) },
+        None => Asked { state: PartState::Away(format!("{name} is on standby. Its Library hasn’t arrived here.")),
+            computer, part: None, seen: None },
+    }
 }
 
 fn asked_with_kept(computer: PeerComputer, kept: Option<kuvo_services::library::peers::KeptEntry>, away: bool, fallback: String) -> Asked {
@@ -518,7 +530,9 @@ impl OutputsPeers for PeerAdapter {
                     || view.peer_sessions(&key).into_iter().flatten().any(|row| shown.contains(row.id.as_str()))
                     || self.news.had(key, &shown);
                 let asked = OutputsAsk { computer: id.clone(), ..ask.clone() };
-                let outputs = if !view.relay_connected || view.standing(key, now).away() || !view.advertises(&key, "info") {
+                let outputs = if view.on_standby(&key, now) {
+                    Err(PeerOutputs::Away(format!("{name} is on standby.")))
+                } else if !view.relay_connected || view.standing(key, now).away() || !view.advertises(&key, "info") {
                     Err(PeerOutputs::Away(unanswered_message(&name)))
                 } else if !view.advertises(&key, OUTPUTS_PAGES_FEATURE) {
                     // (An older computer still sends its whole copy: its page is made from it.)
@@ -572,6 +586,7 @@ impl LibraryPeers for PeerAdapter {
                 return Some(Asked { state: PartState::Older(older_message(&member.name)), computer, part: None, seen: None });
             }
             let kept = kept_part(&dir, &key_str, query);
+            if view.on_standby(&member.key, now) { return Some(on_standby(computer, kept)); }
             if !view.relay_connected || view.standing(member.key, now).away() {
                 return Some(asked_with_kept(computer, kept, true, away_hidden_message(&member.name)));
             }
@@ -664,7 +679,10 @@ impl LibraryPeers for PeerAdapter {
                 let away = view.standing(member.key, now).away() || (seen.is_some() && (!view.relay_connected || aged));
                 let receiving = !away && self.news.receiving(member.key, now);
                 if copy.is_none() && legacy.is_none() {
-                    if away {
+                    if view.on_standby(&member.key, now) {
+                        known_keys.insert(member.key);
+                        known.push(on_standby(computer, None));
+                    } else if away {
                         known_keys.insert(member.key);
                         known.push(Asked { state: PartState::Away(away_hidden_message(&member.name)), computer, part: None, seen: None });
                     } else if receiving || view.advertises(&member.key, MERGED_LIBRARY_FEATURE) && self.news.first_copy_coming(member.key, now) {
@@ -683,7 +701,9 @@ impl LibraryPeers for PeerAdapter {
                 };
                 let Some(part) = part else { continue };
                 known_keys.insert(member.key);
-                let (state, out_seen) = if away {
+                let (state, out_seen) = if view.on_standby(&member.key, now) {
+                    (PartState::Away(format!("{} is on standby. Showing its last Library here.", member.name)), seen)
+                } else if away {
                     (PartState::Away(last_seen_message(&member.name)), seen)
                 } else if receiving {
                     (PartState::Receiving(receiving_message(&member.name)), None)

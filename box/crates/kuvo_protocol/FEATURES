@@ -222,6 +222,7 @@ moves.check
 moves.projects
 moves.refusal-reason
 moves.side-chats
+moves.tools
 moves.two-computers
 named
 names.titles
@@ -267,10 +268,12 @@ sandbox.asks
 sandbox.check
 sandbox.needsYou
 sandbox.opens
+sandbox.read-marks
 sandbox.report
 sandbox.reviews.settled
 sandbox.reviews.whole
 sandbox.words
+sandbox.work
 search
 search.names
 search.setup

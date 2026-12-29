@@ -276,6 +276,7 @@ pub struct Scope {
     pub peers: BTreeMap<String, String>,
     pub historical: BTreeMap<String, String>,
     pub connected: BTreeSet<String>,
+    pub rentals: BTreeSet<String>,
     /// Those in reach whose version doesn't send its usage.
     pub unsupported: BTreeSet<String>,
     /// Those that send it only when asked, and so say nothing new until then.

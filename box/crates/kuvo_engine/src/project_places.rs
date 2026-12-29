@@ -113,9 +113,15 @@ impl Engine {
     /// its coding agent can't be reached yet (it's tried again).
     /// A session that isn't here any more (deleted, or moved) has nothing to go: true.
     pub async fn release(&self, session: &str) -> io::Result<bool> {
+        self.release_waiting(session, false).await
+    }
+
+    /// A failed tool move can have held the agent's line even when the box
+    /// had no messages of its own. Give that line its missed idle event.
+    pub async fn release_waiting(&self, session: &str, include_line: bool) -> io::Result<bool> {
         if self.holds(session) { return Ok(false); }
         let _turn = self.turn(session).await;
-        if !self.queues.get(session).await?.has_waiting() { return Ok(true); }
+        if !include_line && !self.queues.get(session).await?.has_waiting() { return Ok(true); }
         let Ok(_admitted) = crate::session_move::admit(self, session, None).await else { return Ok(false) };
         if self.agent_source().is_none() { return Ok(false); }
         let place = match queue::Place::agents(self, session).await {
@@ -149,7 +155,12 @@ pub struct ProjectTrip {
 pub trait ProjectTrips: Send + Sync {
     /// The visiting sessions can run and the incoming journal is gone.
     fn activated(&self, _id: &str) {}
-    fn check_source(&self, trip: &ProjectTrip) -> io::Result<()>;
+    fn sent_pass(&self, id: &str) -> io::Result<String>;
+    /// False schedules another differential pass before any switch.
+    fn check_source<'a>(&'a self, trip: &'a ProjectTrip, sent: Option<&'a str>)
+        -> futures_util::future::BoxFuture<'a, io::Result<bool>>;
+    fn check_copy<'a>(&'a self, id: &'a str, sent: Option<&'a str>)
+        -> futures_util::future::BoxFuture<'a, io::Result<()>>;
     fn freeze(&self, trip: &ProjectTrip, names: Option<&[String]>, identity: Option<&str>) -> io::Result<()>;
     fn can_admit(&self, peer: &str, id: &str, carry: &std::path::Path) -> io::Result<()>;
     /// After the switch decision the files own their recovery, including every side chat.
@@ -186,6 +197,7 @@ pub struct TripPreview {
     pub env: Vec<String>,
     pub home: Option<String>,
     pub copying_settings: bool,
+    pub remembered_files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]

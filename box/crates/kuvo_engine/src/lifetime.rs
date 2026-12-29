@@ -49,6 +49,8 @@ pub struct Engine {
     pub(crate) folders: kuvo_store::folders::Folders,
     /// The sessions the app has open here, as it last said.
     pub(crate) open_sessions: crate::open_sessions::OpenSessions,
+    pub(crate) read_there: Option<crate::read::ReadThere>,
+    pub(crate) standby_menu: Option<crate::sessions::StandbyMenu>,
     pub(crate) other_models: Option<crate::models::elsewhere::Offers>,
     pub(crate) model_stars: Option<std::sync::Arc<dyn crate::ModelStarSource>>,
     pub(crate) opencode_server: Option<std::sync::Arc<dyn crate::OpenCodeServer>>,
@@ -164,6 +166,8 @@ impl Engine {
             worktree_git: None,
             folders: Default::default(),
             open_sessions: Default::default(),
+            read_there: None,
+            standby_menu: None,
             other_models: None,
             model_stars: None,
             opencode_server: None,
