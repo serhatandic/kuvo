@@ -1645,7 +1645,7 @@ mod stale_tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_refused_or_timed_out_start_waits_for_a_new_attempt() {
-        use crate::{directory::{ComputerKey, Member, Roster}, session::ComputerKind, setup_lists::ResidentPeers};
+        use crate::{directory::{ComputerKey, Member, Roster}, session::ComputerKind, setup_lists::{BridgeAdmission, controlled_reader}, directory::PreparedRelease};
         use crate::ownership::{Custody, CustodyFuture, CustodyStatus, Handle, Request, SetupState, WakeStatus};
         use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
         struct Relay(AtomicUsize);
@@ -1665,10 +1665,13 @@ mod stale_tests {
         let key = [7; 32];
         let member = Member { id: None, key, address: None, name: "Lab".into(), kind: ComputerKind::Machine };
         let roster = Roster { here: Some([1; 32]), name: "Here".into(), main: Some([1; 32]), members: vec![member] };
-        let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(|| 1_796_547_600_000)).await.unwrap();
+        let (reader, publish) = controlled_reader(home.path().to_owned(), roster, BridgeAdmission {
+            release: PreparedRelease { version: "0.8.0".into(), sha256: "same".into() }, local_trial: false,
+        }, 1_796_547_600_000);
+        publish.send_modify(|view| Arc::make_mut(view).relay_connected = true);
         let devices = Devices::load(home.path(), "Here".into(), ComputerKind::Machine).await.unwrap().devices;
         let relay = Arc::new(Relay(AtomicUsize::new(0)));
-        let handle = Handle::new(peers.reader(), None, devices, || SetupState {
+        let handle = Handle::new(reader, None, devices, || SetupState {
             id: Some(format!("set_{}", encode(&[1; 16]))), grants_current: true, ..Default::default()
         }).with_custody(Some(relay.clone()), false, move |_, peer| peer == &key);
         let first = handle.before_work(key, &["moves"]);
@@ -1694,7 +1697,7 @@ mod stale_tests {
         let now = 1_796_547_600_000;
         let key = [7; 32];
         let id = encode(&key);
-        let peer = Member { id: None, key, address: None, name: "Other".into(), kind: ComputerKind::Machine };
+        let peer = Member { id: None, key, address: Some([8; 16]), name: "Other".into(), kind: ComputerKind::Machine };
         let roster = Roster { here: Some([1; 32]), name: "Here".into(), main: Some([1; 32]), members: vec![peer] };
         let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(move || now)).await.unwrap();
         let wake = crate::session_follow::Follows::new(peers.reader(), None, peers.reach_again());
@@ -1738,7 +1741,7 @@ mod stale_tests {
             setup: setup.clone(), session: "ses_rented".into(), operation: encode(&[2; 32]),
             submitter: Submitter::Computer, action: Action::Submit { draft: json!({"id":"msg_held"}) },
         };
-        let handle = Handle::new(peers.reader(), None, devices, move || SetupState {
+        let handle = Handle::new(peers.reader().with_delivery_socket(true), None, devices, move || SetupState {
             id: Some(setup.clone()), grants_current: true, ..Default::default()
         }).with_custody(Some(Arc::new(Relay)), false, move |_, peer| peer == &key);
         assert!(matches!(handle.hold_if_rental(key, &message).await, CustodyStatus::Held(_)));

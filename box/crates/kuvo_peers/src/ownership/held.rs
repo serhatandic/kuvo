@@ -27,6 +27,7 @@ struct Sent {
     confirmed: bool,
     asked: bool,
     retried: bool,
+    recheck: bool,
 }
 
 pub(super) enum Plan {
@@ -36,6 +37,30 @@ pub(super) enum Plan {
 }
 
 impl Book {
+    pub(super) fn reconnected(&self) {
+        for row in self.sent.lock().unwrap().values_mut() {
+            row.recheck = true;
+            row.asked = false;
+        }
+    }
+
+    // None means the sender has no current knowledge of this operation.
+    // Ask after a restart, a reconnect or a wait that crossed expiry.
+    fn known(&self, peer: ComputerKey, request: &Request) -> Option<CustodyStatus> {
+        let sent = self.sent.lock().unwrap();
+        let row = sent.get(&key(peer, request))?;
+        if row.recheck || row.asked || row.until <= Instant::now() { return None; }
+        Some(if row.confirmed { CustodyStatus::Held(row.until) } else { CustodyStatus::Unknown })
+    }
+
+    fn defer(&self, peer: ComputerKey, request: &Request, delay: Duration) {
+        self.remember(peer, request, CustodyStatus::Unknown);
+        if let Some(row) = self.sent.lock().unwrap().get_mut(&key(peer, request)) {
+            row.until = Instant::now() + delay;
+            row.retried = true;
+        }
+    }
+
     /// Checked both before a direct request and before a hold, including the
     /// following rows in this conversation. No change of reach cancels a hold.
     pub(super) fn plan(
@@ -121,6 +146,7 @@ impl Book {
                 confirmed: matches!(status, CustodyStatus::Held(_)),
                 asked: false,
                 retried,
+                recheck: false,
             },
         );
     }
@@ -160,6 +186,24 @@ impl Question {
     }
 }
 
+pub(super) fn compact(reply: Reply) -> Reply {
+    // The outbox needs the stable message id, acceptance time or refusal.
+    // Never keep or echo a restored draft, attachments or an action's effect.
+    let mut body = json!({});
+    for field in ["message", "acceptedAt", "ambiguous"] {
+        if let Some(value) = reply.body.get(field) {
+            body[field] = value.clone();
+        }
+    }
+    if let Some(error) = reply.body.pointer("/answer/error").and_then(Value::as_str) {
+        body["answer"] = json!({"error":error});
+    }
+    Reply {
+        status: reply.status,
+        body,
+    }
+}
+
 struct Received {
     digest: String,
     until: Instant,
@@ -167,6 +211,67 @@ struct Received {
 }
 
 impl Handle {
+    /// Only the head can resume a start. Check on a new connection and
+    /// before spending a scheduled retry, never on ordinary queue reads.
+    pub async fn resume_delivery(&self, peer: ComputerKey, request: Request, wait: Duration) -> Result<Reply, Failed> {
+        let Some(custody) = &self.custody else { return self.request(peer, request, wait).await };
+        if !self.is_rental(&peer) || self.answering(&peer) || request.needs_direct_delivery() {
+            return self.request(peer, request, wait).await;
+        }
+        if !self.direct_route(&peer) { return Err(Failed::Unanswered(Error::Offline)); }
+        request.validate().map_err(Failed::Unsent)?;
+        self.address(peer, &request.setup).map_err(Failed::Unsent)?;
+        let known = self.held.known(peer, &request);
+        let demand = Demand::Queued { newest: self.newest_send(&peer) };
+        let reserved = match known {
+            Some(CustodyStatus::Held(until)) => {
+                let next = self.active_rental(&peer).then(|| self.schedule(peer, demand))
+                    .flatten().and_then(|(_, answer)| answer);
+                if next.is_none() {
+                    return Err(Failed::Custody(until.min(Instant::now() + Duration::from_secs(60))));
+                }
+                next
+            }
+            Some(_) => return Err(Failed::Unanswered(Error::Unreachable)),
+            None => None,
+        };
+        let receipt = custody.receipt(peer, &request).await;
+        if let Some(answer) = reserved {
+            let start = matches!(receipt, CustodyReceipt::Held(_) | CustodyReceipt::Unsupported)
+                && self.direct_route(&peer) && self.sleeping_rental(&peer);
+            let _ = answer.send(Some(start && custody.wake(peer).await));
+        }
+        match receipt {
+            CustodyReceipt::Taken(Some(reply)) => return Ok(reply),
+            CustodyReceipt::Taken(None) | CustodyReceipt::Unavailable => {
+                // A bare release is not a decision. Wait for a direct
+                // replay, or let the short-lived release marker expire.
+                let delay = if matches!(receipt, CustodyReceipt::Taken(_)) { LIFETIME } else { Duration::from_secs(60) };
+                self.held.defer(peer, &request, delay);
+                return Err(Failed::Unanswered(Error::Unreachable));
+            }
+            CustodyReceipt::Held(until) => {
+                self.held.remember(peer, &request, CustodyStatus::Held(until));
+                if known.is_none() && self.direct_route(&peer) && self.sleeping_rental(&peer) {
+                    let _ = self.attempt(peer, demand);
+                }
+            }
+            CustodyReceipt::Missing => {
+                if !self.held.recover(peer, &request) {
+                    self.held.sent.lock().unwrap().remove(&key(peer, &request));
+                }
+            }
+            CustodyReceipt::Unsupported => {}
+        }
+        let result = self.request(peer, request.clone(), wait).await;
+        if matches!(result, Err(Failed::Unsent(_))) && self.sleeping_rental(&peer) {
+            // A missing row and an outstanding pause don't justify an
+            // HTTP lookup every time the engine revisits its queue.
+            self.held.defer(peer, &request, Duration::from_secs(60));
+        }
+        result
+    }
+
     pub(super) async fn check_held(&self, peer: ComputerKey, check: Question) {
         if !self.receive_custody
             || self.address(peer, &check.setup).is_err()
@@ -210,21 +315,6 @@ impl Handle {
     pub(super) async fn decided(&self, incoming: &Incoming, reply: Reply) {
         let key = key(incoming.peer, &incoming.request);
         let digest = digest(&incoming.request);
-        // The outbox needs the stable message id, acceptance time or refusal.
-        // Never keep or echo a restored draft, attachments or an action's effect.
-        let mut body = json!({});
-        for field in ["message", "acceptedAt", "ambiguous"] {
-            if let Some(value) = reply.body.get(field) {
-                body[field] = value.clone();
-            }
-        }
-        if let Some(error) = reply.body.pointer("/answer/error").and_then(Value::as_str) {
-            body["answer"] = json!({"error":error});
-        }
-        let reply = Reply {
-            status: reply.status,
-            body,
-        };
         let previous = {
             let mut rows = self.held.received.lock().unwrap();
             trim(&mut rows);
@@ -349,7 +439,7 @@ mod tests {
             },
         };
         let holds = Arc::new(Holds(Mutex::default()));
-        let owner = Handle::new(peers.reader(), None, devices, || SetupState {
+        let owner = Handle::new(peers.reader().with_delivery_socket(true), None, devices, || SetupState {
             id: Some(format!("set_{}", encode(&[1; 16]))),
             grants_current: true,
             ..Default::default()

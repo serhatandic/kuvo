@@ -101,6 +101,15 @@ impl SessionOwnership for OwnerPort {
             })
         })
     }
+    fn resume_delivery(&self, target: ComputerKey, request: OwnedRequest, wait: Duration) -> PeerReply<'_> {
+        Box::pin(async move {
+            let request = serde_json::to_value(request).and_then(serde_json::from_value)
+                .map_err(|_| refusal(Error::Invalid))?;
+            let answer = self.0.resume_delivery(target, request, wait).await.map_err(unanswered)?;
+            Ok(OwnedReply { status: answer.status, body: answer.body })
+        })
+    }
+
     fn request(&self, target: ComputerKey, request: OwnedRequest, wait: Duration) -> PeerReply<'_> {
         Box::pin(async move {
             let request = serde_json::to_value(request)

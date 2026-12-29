@@ -154,6 +154,7 @@ test("a sender that missed the decision recovers it without a second start", { t
   await until(() => leases.holds === 1, "No hold", 15000);
   const reconnect = await disconnectSender(t, relay, desk);
   await desk.process.stop();
+  leases.loseFirstAck();
   await start(guest);
   await until(() => leases.taken, "The guest never acknowledged custody", 35000);
   await guest.process.stop();
@@ -164,6 +165,8 @@ test("a sender that missed the decision recovers it without a second start", { t
   assert.equal(leases.wakes, 1);
   assert.equal(leases.holds, 1);
   assert.equal(leases.receiptRequests, 1);
+  assert.ok(leases.acks[0]);
+  assert.deepEqual(leases.acks, [leases.acks[0], leases.acks[0]]);
 });
 
 test("a lost letter receipt after a day is checked without rejection or redelivery", { timeout: 150000 }, async t => {
@@ -535,19 +538,13 @@ test("an ordinary day with five messages in two bursts" + (interrupted ? ", refu
   }
   assert.deepEqual([looks, reads, renamed, leases.starts], [30, 288, 10, 2]);
   assert.equal(name(), "Reporter 9", "the last rename waits for actual work");
-  // A sender restart loses only the in-memory custody receipt. It may
-  // recover that same ID once when work resumes, with no new expiry or start.
-  const [original, recovered, ...extra] = leases.holdReceipts;
-  assert.equal(original.duplicate, false);
-  assert.deepEqual(extra, []);
-  if (recovered) {
-    assert.ok(interrupted, "the running sender uploaded a held message twice");
-    assert.deepEqual(recovered, { ...original, duplicate: true });
-  }
+  // A restarted sender recovers the receipt without uploading the body.
+  assert.equal(leases.holds, 1);
+  assert.equal(leases.holdReceipts[0].duplicate, false);
   assert.equal(leases.wakes, interrupted ? 4 : 2);
   assert.equal(leases.wakeRequests, leases.wakes - 1, "every direct request spent exactly one reservation");
   if (interrupted) assert.ok(leases.wakeTimes[3] - leases.wakeTimes[2] >= 59000, JSON.stringify(leases.wakeTimes));
-  t.diagnostic(`30 menus, 288 reads, 10 edits, five messages. Broker requests ${leases.wakes}, starts ${leases.starts}, new holds 1, recovered receipts ${Number(!!recovered)}.`);
+  t.diagnostic(`30 menus, 288 reads, 10 edits, five messages. Broker requests ${leases.wakes}, starts ${leases.starts}, new holds 1, receipt queries ${leases.receiptRequests}.`);
 });
 
 test("a requested bot starts its sleeping owner once and is made there", { timeout: 180000 }, async t => {
