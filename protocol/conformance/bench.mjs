@@ -9,9 +9,11 @@ import { agentsOn } from "./acp.mjs";
 import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { standInEngine } from "./engine.mjs";
 
+const botWords = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
+
 /** Both computers need the bundled words to bring a bot's memory along. */
 export function installBotWords(...boxes) {
-  const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
+  const words = fs.readFileSync(botWords);
   for (const box of boxes) write(path.join(box.home, "bin/bot-words.json"), words);
 }
 
@@ -106,7 +108,22 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
         bridge = await startClaudeBridge(runWith, home, env, { engine: settings });
         children.unshift(bridge);
       };
+      // A release brings its own words. Through beta 106 it picks a random color
+      // from the file and can't read black or white. Only swap the stock fixture.
+      const wordsFile = path.join(home, "bin", "bot-words.json");
+      let earlierWords = false;
       const launchBox = (runWith, overrides) => {
+        const earlier = runWith.file !== binary.file;
+        if (earlier !== earlierWords && fs.existsSync(wordsFile)) {
+          const current = fs.readFileSync(botWords);
+          const kit = JSON.parse(current);
+          kit.looks.colors = kit.looks.colors.filter(color => color !== "black" && color !== "white");
+          const previous = Buffer.from(JSON.stringify(kit));
+          if (fs.readFileSync(wordsFile).equals(earlier ? current : previous)) {
+            write(wordsFile, earlier ? previous : current);
+            earlierWords = earlier;
+          }
+        }
         // (The Rust box runs no engine: what a scenario gave the stand-in's catalog is OpenCode's
         // answers as the box keeps them from its last run, read without starting it.)
         if (!runWith.typescript && ((engine.providers.length && engine.models.length) || engine.integrations?.length)) {
