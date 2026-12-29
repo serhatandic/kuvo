@@ -3500,6 +3500,9 @@ test("a restart restores legacy wake-up holds without releasing another move", {
   });
   const source = here.start();
   await source.ready();
+  // The resident can answer before it has imported the legacy wake files.
+  // This move must restore its own hold before retiring its journal.
+  await moveRetired(here, id, () => source.log(), 8000);
   await until(() => wakesOf(here.home, held).hold === "user-paused" && wakesOf(here.home, orphan).hold === null, () => "The resident left old wake-ups held\n" + source.log(), 8000);
   assert.equal(wakesOf(here.home, owned).hold, "moving:mov_otherMove");
 });
