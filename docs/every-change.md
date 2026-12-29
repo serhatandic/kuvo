@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- When you uncover Kuvo after several minutes, an open Marketplace service checks again instead of staying on Checking.
 - When Git refuses an SSH key, bringing a project to another computer waits for access instead of failing with the last line of Git’s advice.
 - Kuvo leaves the Git index untouched when checking files for changes.
 - Add a Computer now points to Join It on first launch and Join Your Computers… in Settings.

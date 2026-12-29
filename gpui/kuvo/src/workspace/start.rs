@@ -354,6 +354,14 @@ impl Workspace {
         }
     }
 
+    /// Simulate the visibility observer and elapsed hide delay in a stand-in window.
+    #[cfg(feature = "stand-in")]
+    pub fn cover_window(&mut self, covered: bool, cx: &mut Context<Self>) {
+        self.window_visible = !covered;
+        self.pages_paused = covered;
+        self.page_feeds(cx);
+    }
+
     /// A covered window need not draw another frame. The timer and the next
     /// visible frame use the same conditions as moving to a different area.
     pub(super) fn page_feeds(&mut self, cx: &mut Context<Self>) {
