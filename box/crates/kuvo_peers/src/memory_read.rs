@@ -41,7 +41,7 @@ const MAX_RECENT: usize = 2_000;
 #[derive(Clone)]
 pub struct Handle {
     reader: Reader,
-    rentals: Option<crate::ownership::Handle>,
+    rentals: Option<Arc<crate::ownership::Handle>>,
     relay: Option<RelayHandle>,
     setup: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
@@ -173,7 +173,7 @@ impl Handle {
     }
 
     pub fn with_rentals(mut self, owners: crate::ownership::Handle) -> Self {
-        self.rentals = Some(owners);
+        self.rentals = Some(Arc::new(owners));
         self
     }
 
