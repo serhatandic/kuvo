@@ -886,11 +886,16 @@ impl Work {
                     // (Its ID first, so that one cut short is left again as the same letter.)
                     let kept = got["letter"].as_str().filter(|_| again);
                     let id = kept.map_or_else(letter_id, str::to_owned);
-                    if !again && self.peers.view().relay_connected
-                        && let Some(calls) = self.calls.get()
-                        && let Err(error) = calls.before_letter(peer.key).await
-                    {
-                        return not_sent(error.to_string());
+                    if !again {
+                        if !self.peers.view().relay_connected {
+                            // This explicit message has never asked for a start.
+                            // Only the local outbox sees this flag.
+                            letter["wakeOnConnect"] = json!(true);
+                        } else if let Some(calls) = self.calls.get()
+                            && let Err(error) = calls.before_letter(peer.key).await
+                        {
+                            return not_sent(error.to_string());
+                        }
                     }
                     if let Some(operation) = operation.filter(|_| kept.is_none())
                         && let Err(error) = operation.keep(json!({ "to": target.session, "letter": id })).await

@@ -661,6 +661,14 @@ impl Handle {
         Some(wake)
     }
 
+    /// The letter driver must stay free to receive mail while a guest
+    /// starts. Normal announcements resume delivery with the original id.
+    pub(crate) fn start_for_letter(&self, peer: ComputerKey) {
+        if self.sleeping_rental(&peer) {
+            let _ = self.attempt(peer, Demand::Direct);
+        }
+    }
+
     /// The original Connect route answers as soon as the broker accepts.
     pub(crate) async fn wake_rental(&self, peer: ComputerKey, retry: bool) -> bool {
         if !self.sleeping_rental(&peer) { return false; }

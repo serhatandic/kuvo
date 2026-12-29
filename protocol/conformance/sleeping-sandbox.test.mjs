@@ -6,7 +6,7 @@ import { createInterface } from "node:readline";
 import { used } from "./usage-fixture.mjs";
 import path from "node:path";
 import { test } from "node:test";
-import { openLine, until } from "./adapter.mjs";
+import { openLine, readJSON, relayAddress, until } from "./adapter.mjs";
 import { providers } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
@@ -20,7 +20,7 @@ const write = (file, value) => {
 
 async function pair(t, seed, drain = false) {
   const sandbox = await rentedSandbox(t);
-  const { computer, leases } = await bench(t, { agents: true, handover: true, presenceEvents: true });
+  const { computer, leases, relay } = await bench(t, { agents: true, handover: true, presenceEvents: true });
   const desk = await computer("Desk", undefined, () => sandbox.mainEnv);
   const guest = await computer("Guest", undefined, () => sandbox.guestEnv, { canonical: true });
   const traffic = [];
@@ -71,7 +71,7 @@ async function pair(t, seed, drain = false) {
     assert.equal(leases.wakes, before + 1);
     return result;
   };
-  return { desk, guest, leases, sleep, connect, waking, traffic, rental: sandbox.rental, start };
+  return { desk, guest, leases, relay, sleep, connect, waking, traffic, rental: sandbox.rental, start };
 }
 
 async function tool(desk, name, args = {}) {
@@ -94,6 +94,39 @@ function seedBot(box, id) {
   fs.mkdirSync(directory, { recursive: true });
   box.agents.seed(session, { directory, title: "Reporter", metadata: { kuvo: { bot: id } } });
 }
+
+async function disconnectSender(t, relay, desk) {
+  const address = relayAddress(Buffer.from(readJSON(path.join(desk.home, "run/link.json")).secret, "base64url"));
+  const reconnect = relay.disconnect(address);
+  t.after(reconnect);
+  await until(async () => {
+    const read = await desk.ask("POST", "kuvo/agent-tools", {
+      session: "ses_lead", name: "read_conversation", arguments: { of: "ses_docs" },
+    });
+    return read.json?.text?.includes("connected to the relay");
+  }, "The sender never saw its relay disconnect", 20000);
+  return reconnect;
+}
+
+test("a letter posted offline asks for its first wake on reconnect", { timeout: 180000 }, async t => {
+  const { desk, guest, sleep, leases, relay, waking } = await pair(t, (desk, guest) => {
+    desk.agents.seed("ses_lead", { title: "Lead" });
+    guest.agents.seed("ses_docs", { title: "Docs", updated: Date.now() });
+  });
+  await until(async () => (await tool(desk, "list_agents")).text.includes("address: ses_docs"),
+    "The guest never announced Docs", 30000, 100);
+  await sleep();
+  const reconnect = await disconnectSender(t, relay, desk);
+  const text = "Sent before reconnect";
+  const held = await tool(desk, "send_message", { to: "ses_docs", text });
+  assert.match(held.text, /relay now/);
+  assert.equal(leases.wakes, 0);
+  await waking(reconnect);
+  await until(() => guest.agents.prompts().some(prompt => prompt.includes(text)),
+    "The queued letter never reached the guest", 60000);
+  assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
+  assert.equal(leases.wakes, 1);
+});
 
 test("five messages in two bursts start a sleeping computer twice", { timeout: 240000 }, async t => {
   const { desk, guest, sleep, leases, waking } = await pair(t, (desk, guest) => {

@@ -8,6 +8,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - You can move a bot or session and remove a project while its sandbox is on standby. You can cancel a question or mark conversations read without waking it. Insights includes the last usage the sandbox sent before sleeping.
+- A delayed read mark no longer holds up work on a sandbox. Messages sent while disconnected can wake it when you reconnect, and messages with files get two more chances if the first start fails.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
 - Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.

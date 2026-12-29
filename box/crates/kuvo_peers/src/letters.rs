@@ -380,6 +380,7 @@ impl Letters {
         } else {
             Default::default()
         };
+        let mut demanded = HashSet::new();
         for each in pending {
             let Ok(scope) = self.ownership.scope(&each.letter.to, None) else {
                 continue;
@@ -416,9 +417,16 @@ impl Letters {
             let host = (!here)
                 .then(|| view.roster.member(&key).and_then(|peer| peer.host()))
                 .flatten();
-            // Demand belongs to the act of posting. Delivery, recovery and news
-            // never cause a second start or send mail into a stopped guest.
+            // Only letters posted without a relay still owe their first
+            // demand. Claim each id before starting the guest, even when
+            // several letters share this round and the broker refuses.
             if !here && view.on_standby(&key, wall) {
+                if view.relay_connected && host.is_some()
+                    && self.outbox()?.claim_wake(&each, now).map_err(io::Error::other)?
+                    && demanded.insert(key)
+                {
+                    self.ownership.start_for_letter(key);
+                }
                 continue;
             }
             if !here

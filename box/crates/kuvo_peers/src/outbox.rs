@@ -341,6 +341,23 @@ impl Outbox {
         Ok(due)
     }
 
+    /// Claim the single start owed to an explicit message posted offline.
+    /// The resident owns the writer lock. Keep the claim beside the letter
+    /// across restarts without rewriting its text or marking it sent.
+    pub(crate) fn claim_wake(&self, pending: &Pending, now: u64) -> Result<bool, Error> {
+        let letter = &pending.letter;
+        if letter.other.get("wakeOnConnect") != Some(&Value::Bool(true))
+            || letter.sent_to.is_some() || letter.read.is_some()
+            || letter.note.is_some() || letter.answers.is_some()
+        {
+            return Ok(false);
+        }
+        let claimed = self.pending(&pending.id).with_extension("woken");
+        if claimed.try_exists().map_err(|e| storage(&claimed, e))? { return Ok(false); }
+        write(&claimed, &now)?;
+        Ok(true)
+    }
+
     /// Records which peer a receipt may come from before returning the letter to send. The owner
     /// lookup picks the peer each round so a moved conversation can change destinations.
     pub fn attempt(
@@ -701,7 +718,9 @@ impl Outbox {
     fn forget_done(&self) -> Result<(), Error> {
         for file in fs::read_dir(&self.sending).map_err(|source| storage(&self.sending, source))? {
             let path = file.map_err(|source| storage(&self.sending, source))?.path();
-            if path.extension().is_none_or(|extension| extension != "done") || path.with_extension("json").exists() {
+            if !matches!(path.extension().and_then(|s| s.to_str()), Some("done" | "woken"))
+                || path.with_extension("json").exists()
+            {
                 continue;
             }
             // (A time that can't be read, or is still to come, isn't known to be old.)
@@ -1125,6 +1144,29 @@ fn remove(path: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_offline_letter_asks_once_even_across_a_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let now = 1_800_000_000_000;
+        let id = Id::try_from(format!("ltr_{}", "a".repeat(22))).unwrap();
+        let mut letter: Letter = serde_json::from_value(json!({
+            "at":now, "to":"ses_docs", "text":"A message", "wakeOnConnect":true
+        })).unwrap();
+        let mut out = Outbox::open(home.path()).unwrap();
+        out.enqueue(&id, &letter).unwrap();
+        let pending = out.due(now, true).unwrap().pop().unwrap();
+        assert!(out.claim_wake(&pending, now).unwrap());
+        drop(out);
+        let mut out = Outbox::open(home.path()).unwrap();
+        let again = out.due(now, true).unwrap().pop().unwrap();
+        assert!(!out.claim_wake(&again, now).unwrap());
+        let mail = out.attempt(&id, &[7; 32], now).unwrap().unwrap();
+        assert!(!mail.fields.contains_key("wakeOnConnect"));
+        letter.other.clear();
+        let id = Id::try_from(format!("ltr_{}", "b".repeat(22))).unwrap();
+        assert!(!out.claim_wake(&Pending { id, letter }, now).unwrap());
+    }
 
     #[test]
     fn ask_turn_mail_cost() {
