@@ -654,7 +654,7 @@ impl Handle {
 
     fn awaiting_guest(&self, peer: &ComputerKey) -> bool {
         let view = self.reader.view();
-        view.awaits_reads(peer) || (view.wakes_by_itself(peer) && view.confirmed_announcement(&encode(peer)).is_none())
+        view.wakes_by_itself(peer) && view.confirmed_announcement(&encode(peer)).is_none()
     }
 
     pub fn awaiting_work(&self, peer: &ComputerKey) -> bool {
@@ -716,7 +716,6 @@ impl Handle {
                 let told = current.confirmed_announcement(&id).and_then(|said| said.received_at);
                 if self.answering(&peer) && !current.away(&peer) && current.work_admitted(&id)
                     && reader.work_announced_to(&peer) && told.is_some_and(|at| at >= since)
-                    && !current.awaits_reads(&peer)
                     && needs.iter().all(|feature| current.advertises(&peer, feature))
                 {
                     return Ok(());

@@ -828,9 +828,9 @@ go with computer removal. Older releases leave this named copy alone.
 
 Peers advertising `sandbox.read-marks` accept a memory request for
 `POST sessions/read` containing at most 128 session IDs and their unread end
-times. Only a matching live unread turn is marked. A guest's scheduled check
-may receive `reads: true` in the ordinary bot deletion answer while those
-marks are pending. Older guests ignore the field and receive no new requests.
+times. Only a matching live unread turn is marked. A failed receipt retries
+independently while the guest is connected. No read state goes in the check
+for pending bot edits before scheduled work.
 
 ## Insights origins
 

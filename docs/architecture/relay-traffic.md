@@ -143,8 +143,9 @@ running this once with `renew` and once with `pass`.
   the sealed request and receipt took 521 bytes for one turn and 7,093 bytes for
   125 turns. The budget is 800 bytes plus 56 per selected turn
   (`a_read_receipt_only_needs_the_selected_turns_and_never_starts_a_guest`).
-  The capability adds 21 bytes to a full announcement. A pending read adds
-  13 bytes to an existing scheduled check reply before packing.
+  The capability adds 21 bytes to a full announcement. Pending reads add no
+  bytes to scheduled job checks. A transient failure retries only turns
+  still pending on a connected guest.
 - **One message keeps all that's followed on a computer**, every 30 seconds, and an agent's words go
   at most twice a second (`session_follow.rs`).
 - **Files as bytes**, a quarter less than as text (`kuvo_wire::mail`).

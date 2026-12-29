@@ -10,6 +10,7 @@ import { openLine, until } from "./adapter.mjs";
 import { providers } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
+import { setWakes, wakesOf } from "./wakes.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const write = (file, value) => {
@@ -78,6 +79,20 @@ async function tool(desk, name, args = {}) {
   assert.equal(answer.status, 200, answer.text);
   assert.equal(answer.json.isError, false, answer.text);
   return answer.json;
+}
+
+function seedBot(box, id) {
+  const folder = path.join(box.home, "bots", id), directory = path.join(folder, "workspace");
+  const session = "ses_" + id.replaceAll("_", "");
+  const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
+  write(path.join(box.home, "bin/bot-words.json"), words);
+  write(path.join(folder, "bot.json"), JSON.stringify({
+    kuvo: 1, id, name: "Reporter", model: { providerID: providers.agy, id: "acp-test" }, created: "2026-10-22T08:00:00Z",
+  }));
+  for (const [name, value] of [["directory", directory], ["session", session], ["via", "bridge"], ["MEMORY.md", "Remember"]])
+    write(path.join(folder, name), value);
+  fs.mkdirSync(directory, { recursive: true });
+  box.agents.seed(session, { directory, title: "Reporter", metadata: { kuvo: { bot: id } } });
 }
 
 test("five messages in two bursts start a sleeping computer twice", { timeout: 240000 }, async t => {
@@ -304,9 +319,10 @@ test("standby read marks survive a restart and never read a later turn", { timeo
       { id: "msg_" + id.slice(4), type: "idle", outcome: "succeeded", time: { created: idle } },
     ]));
   };
-  const ids = ["ses_apples", "ses_oranges", "ses_lemons"];
+  const ids = ["ses_apples", "ses_oranges", "ses_lemons", "ses_figs"];
   let folder;
   const { desk, guest, leases, sleep, start, connect, waking } = await pair(t, (_, box) => {
+    seedBot(box, "bot_reporter1");
     folder = path.join(box.env.HOME, "Orchard");
     fs.mkdirSync(folder);
     write(path.join(box.home, "box/projects.json"), JSON.stringify({ projects: [{ directory: folder, name: "Orchard" }] }));
@@ -324,24 +340,43 @@ test("standby read marks survive a restart and never read a later turn", { timeo
       assert.fail("No matching merged list");
     } finally { line.close(); }
   };
-  await merged([time, time, time]);
+  await merged([time, time, time, time]);
   await sleep();
   const on = "?computer=" + guest.key;
   const one = () => desk.ask("POST", "kuvo/sessions/" + ids[0] + "/read" + on, {});
   assert.deepEqual((await one()).json, { read: true });
   assert.deepEqual((await one()).json, { read: false });
-  await merged([null, time, time]);
+  await merged([null, time, time, time]);
   const project = "kuvo/sessions/read" + on + "&project=" + encodeURIComponent(folder);
-  assert.deepEqual((await desk.ask("POST", project, {})).json, { read: 1 });
-  await merged([null, null, time]);
+  assert.deepEqual((await desk.ask("POST", project, {})).json, { read: 2 });
+  await merged([null, null, time, null]);
   await desk.process.stop();
   await start(desk);
-  await merged([null, null, time]);
+  await merged([null, null, time, null]);
   assert.equal(leases.wakes, 0);
   finish(guest, ids[1], time + 2000);
-  assert.equal((await waking(connect)).status, 202);
+  setWakes(guest.home, "bot_reporter1", { wakes: { "1700000000-Wake1": "Due" } });
+  // Prevent the first receipt from being written without disconnecting
+  // the resident. The person must still get in, then the read must catch up.
+  const folderToRead = path.dirname(file(guest, ids[0]));
+  const protect = process.platform !== "win32" && process.getuid() !== 0;
+  if (protect) fs.chmodSync(folderToRead, 0o500);
+  try {
+    const connected = await waking(connect);
+    assert.equal(connected.status, 202, connected.text);
+    await until(() => JSON.parse(fs.readFileSync(file(guest, ids[3]))).time.viewed === time,
+      "the writable turn in the same batch never arrived", 30000);
+    if (protect) {
+      const denied = await guest.ask("POST", "kuvo/sessions/" + ids[0] + "/read", {});
+      assert.equal(denied.status, 503, denied.text);
+    }
+    await until(() => wakesOf(guest.home, "bot_reporter1").sent.length,
+      "A read receipt held up the scheduled job", 30000);
+  } finally {
+    if (protect) fs.chmodSync(folderToRead, 0o700);
+  }
   await until(() => JSON.parse(fs.readFileSync(file(guest, ids[0]))).time.viewed === time,
     "the guest never got the read mark", 30000);
-  await merged([null, time + 2000, time]);
+  await merged([null, time + 2000, time, null]);
   assert.equal(leases.wakes, 1);
 });

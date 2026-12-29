@@ -63,7 +63,7 @@ account service coordinate different computers' demand for the same rental.
 | Connect for work, direct desktop and paired requests | Action | Wakes before the direct call. Legacy Connect answers on acceptance |
 | Open a file, terminal or missing conversation explicitly | Action | Wakes through Connect for work when no copy can answer |
 | Conversation follow, location, queue and suggestions | Look | Never. The newest page uses its last copy, with a missing flag where needed |
-| Mark a conversation or all listed turns read, optionally in one project | Action | Waits. Save each unread turn’s end here, hide that mark immediately and deliver only those exact turns on the next connection |
+| Mark a conversation or all listed turns read, optionally in one project | Action | Waits. Save each unread turn’s end here and mark it read immediately. Deliver only those exact turns when connected. A failed receipt never delays an action or scheduled job |
 | Merged sessions and projects, session menu, hover actions | Look | Never. Offer Move to Project for an idle, unarchived standalone chat. Ask the first Delete question here |
 | Confirm Delete or choose a project for a chat | Action | Wakes. Check the owner’s live question, asking again if it changed, or let it validate the selected project |
 | Move destinations, move progress, receipts and notices | Look | Never. The nearest computer can list candidates for another source |
