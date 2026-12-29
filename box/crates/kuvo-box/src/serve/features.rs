@@ -292,6 +292,7 @@ pub(super) fn advertised(
         "work-queue.anywhere",
         "work-queue.counts",
         "work-queue.edit",
+        "work-queue.items",
         "work-queue.preferences",
         "work-queue.notes.edit",
         "work-queue.badge",

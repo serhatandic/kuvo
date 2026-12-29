@@ -1601,6 +1601,26 @@ fn a_letter_from_a_starter_or_chief_on_a_is_marked_so_on_b() {
     }
 }
 
+#[test]
+fn a_chat_on_a_reads_only_the_named_item_on_b() {
+    use kuvo_box::work_queue::{ItemChange, NewItem};
+    let two = TwoComputers::start();
+    let b = two.on_b();
+    let add = |title: &str| b.add_work_item(&NewItem { title: title.into(), ..Default::default() }).unwrap();
+    let item = add("Read the draft");
+    add("Unrelated");
+    let remote = two.b_from_a();
+    let read = || remote.work_queue_items("usr_you", &[item.number.unwrap()]).unwrap().items;
+    let first = read();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id, item.id);
+    assert_eq!(first[0].status, "todo");
+    b.change_work_item(&item.id, &ItemChange { status: Some("done".into()), ..Default::default() }).unwrap();
+    until("B to show the changed status on A", Duration::from_secs(30), || {
+        read().iter().any(|row| row.id == item.id && row.status == "done").then_some(())
+    });
+}
+
 // MARK: Nothing in another computer's Work Queue is cut (#5334)
 
 /// B kept 300 Done items labelled X and 2,000 open ones before the update. Once B has sent them to

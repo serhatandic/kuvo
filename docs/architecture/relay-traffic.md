@@ -366,6 +366,24 @@ Use the counts from this run. One extra heartbeat can change the totals in a sho
 The harness drops connections while residents keep running. Test a process restart separately.
 The saved base can survive a restart. If the bases disagree, expect a repair.
 
+## Work Queue references in chat
+
+`work-queue-traffic.test.mjs` measures the JSON body from Lab after it has taken
+Studio’s 3,000 items. The text names #1 and #3000. These are answer bytes before
+transport framing or compression. The app test
+`a_second_text_about_the_same_items_sends_nothing` counts all queue requests,
+including text parsing, as the next message grows and the first returns to view.
+
+| Reading | Before (bytes) | With `work-queue.items` (bytes) |
+|---|---:|---:|
+| Two chips | 1,563,344 | 1,940 |
+| Another message naming the same two | 1,563,344 plus parsing | 0 |
+
+A new text asks only for numbers never read or last read over a minute ago.
+Earlier chips of each number use that answer too. An older computer answers
+the usual owner view at most once a minute per conversation. No chat opens
+a Work Queue subscription.
+
 ## Work Queue edits and recovery
 
 `work-queue-traffic.test.mjs` counts packed relay frames with 3,000 items, 2,000 comments
