@@ -101,6 +101,7 @@ fn of_several_commands_the_most_telling_is_said() {
         ("rm -rf out && ./scripts/shots.sh", "Running shots.sh"),
         ("cat > /tmp/t.py <<'EOF'\nprint(1)\nEOF\npython3 /tmp/t.py", "Running t.py"),
         ("sed -i '' 's/a/b/' a.rs && python3 -c 'print(1)'", "Editing a.rs"),
+        // (Only read as words: nothing here waits.)
         ("npm run dev & sleep 2; curl localhost:3000", "Running a local server"),
         // Two reads are one, and a part it doesn't know is left out.
         ("cat a.rs; sed -n 1,5p b.rs", "Reading a.rs and b.rs"),
