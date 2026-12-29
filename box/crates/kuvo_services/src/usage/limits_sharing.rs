@@ -211,10 +211,10 @@ impl Service {
                     for w in &stale {
                         for g in given.iter().filter(|g| g.limit_key() == w.limit_key()) {
                             let span = w.minutes.unwrap_or(0);
-                            if g.read == w.read {
+                            if w.same_observation(g) {
                                 exact = exact.max((span, g.read));
                             }
-                            if g.resets_at == w.resets_at {
+                            if same_reset(g.resets_at, w.resets_at) {
                                 same_period = same_period.max((span, g.read));
                             }
                             latest = latest.max((g.resets_at.unwrap_or(0), g.read));

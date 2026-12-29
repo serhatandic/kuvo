@@ -539,7 +539,7 @@ impl Service {
                 {
                     let key = source.current.limit_key();
                     if let Some(chosen) = group.entry.trails.values().find(|t| {
-                        t.current.limit_key() == key && t.current.resets_at == fact.resets_at
+                        t.current.limit_key() == key && same_reset(t.current.resets_at, fact.resets_at)
                     }) {
                         fact.window = chosen.current.id.clone();
                     }
@@ -628,7 +628,7 @@ impl Service {
                 .and_then(|row| row["windows"].as_array())
                 .is_some_and(|windows| {
                     windows.iter().any(|w| {
-                        w["id"] == notice.window && w["resetsAt"].as_u64() == notice.resets_at
+                        w["id"] == notice.window && same_reset(w["resetsAt"].as_u64(), notice.resets_at)
                     })
                 })
         });
@@ -682,9 +682,6 @@ impl Service {
     }
 }
 
-/// How far two answers may set one reset apart.
-const GO_JITTER: u64 = 2_000;
-
 /// An OpenCode Go sign-in's month: when it starts over, and whether it's a key's.
 struct GoMonth {
     at: usize,
@@ -707,6 +704,9 @@ fn go_month(entry: &Entry) -> Option<u64> {
 /// Whether two sign-ins' months are one subscription's: the same month, or one read before it
 /// started over and the other after.
 fn same_go_month(a: u64, b: u64, now: u64) -> bool {
+    // Matching different credentials to a subscription needs tighter evidence than
+    // comparing readings of an account already known to be the same.
+    const GO_JITTER: u64 = 2_000;
     const DAY: u64 = 24 * 60 * 60_000;
     let (earlier, apart) = (a.min(b), a.abs_diff(b));
     apart <= GO_JITTER || earlier <= now && (28..=31).any(|days| apart.abs_diff(days * DAY) <= GO_JITTER)
@@ -760,11 +760,9 @@ pub(super) fn joined_trails<'a>(
     for trail in each.flat_map(BTreeMap::values).filter(|trail| trail.valid_kept()) {
         let same = candidates.entry(trail.current.limit_key()).or_default();
         let mut trail = trail.clone();
-        // (The same reset, told a moment apart, so a notice of it stays the row's.)
-        if let Some(first) = same.first().and_then(|first| first.current.resets_at)
-            && trail.current.resets_at.is_some_and(|at| at.abs_diff(first) <= GO_JITTER)
-        {
-            trail.current.resets_at = Some(first);
+        // Keep the lead sign-in's reset before sorting by which one read last.
+        if let Some(first) = same.first() {
+            trail.current.keep_reset(&first.current);
         }
         same.push(trail);
     }
@@ -845,14 +843,14 @@ fn reconcile_after_reset(
     agreed.retain(|id, _| candidates.contains_key(id));
     for (id, candidates) in candidates {
         candidates.sort_by_key(|t| t.current.read);
-        for candidate in candidates {
+        for candidate in candidates.drain(..) {
             if let Some(current) = agreed.get_mut(id) {
                 let before = current.current.clone();
                 current.know_reset(used);
                 current.merge_for(provider, candidate, now);
                 refilled |= before.refilled_early(&current.current, explained);
             } else {
-                agreed.insert(id.clone(), candidate.clone());
+                agreed.insert(id.clone(), candidate);
             }
         }
     }
@@ -871,7 +869,6 @@ pub(super) fn recover_empty_codex_week(
     now: u64,
 ) {
     use super::super::readings::Source;
-    const RESET_JITTER: u64 = 5 * 60_000;
     for (id, trail) in agreed {
         let empty = &trail.current;
         let Some(empty_reset) = empty.resets_at else {
@@ -901,12 +898,7 @@ pub(super) fn recover_empty_codex_week(
                 .collect::<Vec<_>>();
         let agrees_with_empty = evidence
             .iter()
-            .filter(|(_, _, candidate)| {
-                candidate
-                    .current
-                    .resets_at
-                    .is_some_and(|reset| reset.abs_diff(empty_reset) <= RESET_JITTER)
-            })
+            .filter(|(_, _, candidate)| same_reset(candidate.current.resets_at, empty.resets_at))
             .collect::<Vec<_>>();
         if agrees_with_empty
             .iter()
@@ -930,21 +922,18 @@ pub(super) fn recover_empty_codex_week(
                     && window.read > empty.read
                     && window.fresh(now)
                     && window.resets_at.is_some_and(|reset| {
-                        reset > now && reset.saturating_add(RESET_JITTER) < empty_reset
+                        reset > now && reset < empty_reset && !same_reset(window.resets_at, empty.resets_at)
                     })
             })
             .max_by_key(|(_, _, candidate)| candidate.current.read)
         else {
             continue;
         };
-        let reset = current.current.resets_at.expect("active reset");
         if evidence.iter().any(|(other, _, candidate)| {
             *other != *computer
                 && candidate.current.used > 0.
-                && candidate
-                    .current
-                    .resets_at
-                    .is_some_and(|at| at > now && at.abs_diff(reset) <= RESET_JITTER)
+                && !candidate.current.expired(now)
+                && same_reset(candidate.current.resets_at, current.current.resets_at)
         }) {
             *trail = (**current).clone();
         }
