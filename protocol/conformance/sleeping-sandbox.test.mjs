@@ -237,6 +237,38 @@ test("a lost letter receipt after a day is checked without rejection or redelive
   assert.equal(guest.agents.prompts().join(" ").split(text).length - 1, 1);
 });
 
+for (const applied of [true, false])
+test("a bot runs after the editing computer leaves " + (applied ? "after applying its edit" : "before handing over its edit"), { timeout: 120000 }, async t => {
+  const bot = "bot_reporter1", other = "bot_reporter2";
+  const { desk, guest, sleep, start } = await pair(t, (_, guest) => {
+    for (const id of [bot, other]) seedBot(guest, id);
+  });
+  await until(async () => (await desk.ask("GET", "kuvo/bots")).json.elsewhere?.some(row => row.id === bot),
+    "The bot never arrived", 30000);
+  await sleep();
+  const changed = await desk.ask("PATCH", "kuvo/bots/" + bot, { name: "Updated" });
+  assert.equal(changed.status, 202, changed.text);
+  // Make the first edit temporarily unavailable while leaving the bot
+  // itself readable. The sibling tells us the first round has run.
+  const file = path.join(guest.home, "run/bots-held-taken.json");
+  write(file, "{");
+  for (const id of [bot, other]) setWakes(guest.home, id, { wakes: { "1700000000-Wake1": "Due" } });
+  await start(guest);
+  await until(() => wakesOf(guest.home, other).sent.length, "The sibling never ran", 25000);
+  assert.equal(wakesOf(guest.home, bot).sent.length, 0, "The pending edit was ignored");
+  if (applied) {
+    write(file, "{}");
+    await until(() => readJSON(path.join(guest.home, "bots", bot, "bot.json")).name === "Updated",
+      "The edit was not applied", 30000);
+  }
+  await desk.process.stop();
+  // A settled edit releases the original job immediately. An edit that
+  // never arrives can defer it only until the next round.
+  await until(() => wakesOf(guest.home, bot).sent.length, "An old edit answer still blocked the bot",
+    applied ? 25000 : 80000);
+  assert.equal(wakesOf(guest.home, other).sent.length, 1);
+});
+
 test("a silent peer cannot strand scheduled bots or keep a rental running", { timeout: 120000 }, async t => {
   const bot = "bot_reporter1";
   const { desk, guest, relay, sleep, start, rental } = await pair(t, (_, guest) => seedBot(guest, bot), true);

@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A bot’s scheduled jobs resume even if the computer that edited the bot goes offline.
 - A sandbox remembers when to wake for later jobs while it checks for bot edits.
 - If a sandbox wakes while a message is waiting for another try, Kuvo sends it as soon as the sandbox answers.
 - After a disconnect, Kuvo checks whether a sleeping sandbox received a message before asking it to start again. Messages stay in order even if the first one takes a long time to confirm.

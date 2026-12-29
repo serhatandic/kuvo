@@ -67,6 +67,7 @@ struct Inner {
     // The rental's idle decision sees the same exclusions as the firing
     // round. None while awaiting answers, then just the named bots.
     checked: watch::Sender<Option<HashSet<String>>>,
+    edit_finished: tokio::sync::Notify,
     /// One that waits for the person was kept.
     waiting: watch::Sender<u64>,
     person: std::sync::OnceLock<watch::Receiver<Presence>>,
@@ -144,6 +145,7 @@ impl Wakes {
                 turn: Default::default(),
                 taken: watch::channel(taken).0,
                 checked: watch::channel(Some(HashSet::new())).0,
+                edit_finished: Default::default(),
                 waiting: watch::channel(0).0,
                 person: std::sync::OnceLock::new(),
             }),
@@ -167,6 +169,17 @@ impl Wakes {
         let checked = self.inner.checked.borrow().clone();
         let at = now();
         self.places().runnable(checked.as_ref(), at).unwrap_or(Some(at))
+    }
+
+    /// Release the heartbeat exclusion now. Recheck before firing because
+    /// another computer may still have a change for the same bot. A finish
+    /// that crosses an outstanding check must also get a fresh round.
+    pub(crate) fn bot_edit_finished(&self, bot: &str) {
+        self.inner.checked.send_modify(|checked| {
+            if checked.as_mut().is_none_or(|held| held.remove(bot)) {
+                self.inner.edit_finished.notify_one();
+            }
+        });
     }
 
     /// Whether the person is at one of their computers, for those that wait for them.
@@ -255,6 +268,9 @@ impl Wakes {
                 _ = stopping.changed() => break,
                 _ = changes.changed() => {},
                 _ = files.changed() => {},
+                _ = self.inner.edit_finished.notified(), if checking.is_none() => {
+                    scheduled.soon = Some(Instant::now());
+                }
                 Ok(()) = resumes.changed() => {
                     first = true;
                     checking = None;

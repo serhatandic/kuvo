@@ -140,8 +140,6 @@ fn remove_if_present(file: &Path) -> io::Result<()> {
 #[derive(Default)]
 pub(super) struct State {
     sent: Mutex<HashMap<String, (String, Instant)>>,
-    // A missed answer cannot clear a specific edit the sender already reported.
-    scheduled: Mutex<HashMap<[u8; 32], HashSet<String>>>,
     not_there: Mutex<HashMap<String, u32>>,
     taking: Mutex<HashSet<String>>,
     pending_receipts: Mutex<HashMap<String, Value>>,
@@ -978,6 +976,7 @@ impl Bots {
         self.state().not_there.lock().expect("not there").remove(&held.bot);
         self.state().sent.lock().expect("sent").remove(&held.bot);
         drop(_lock);
+        self.wakes().bot_edit_finished(&held.bot);
         self.changed();
     }
 
@@ -990,19 +989,16 @@ impl Bots {
     pub(crate) async fn scheduled_deletes(&self, first: bool) -> Option<HashSet<String>> {
         let guest = kuvo_os::rental::wake_stamp().is_some();
         let view = self.inner.peers.view();
-        let blocked = || {
-            let view = self.inner.peers.view();
-            let mut by_sender = self.state().scheduled.lock().expect("scheduled edits");
-            by_sender.retain(|key, _| view.roster.member(key).is_some());
-            by_sender.values().flatten().cloned().collect()
-        };
-        if !view.relay_connected && !first { return Some(blocked()); }
+        // A sender can leave before either the edit or its receipt arrives.
+        // Only a fresh answer can defer this round.
+        let mut blocked = HashSet::new();
+        if !view.relay_connected && !first { return Some(blocked); }
         let mut waiting: HashMap<_, _> = view.roster.members.iter()
             .filter(|peer| !view.on_standby(&peer.key, self.inner.peers.now()))
             .filter_map(Member::host).map(|host| (host.key, host.address)).collect();
-        if waiting.is_empty() { return Some(blocked()); }
+        if waiting.is_empty() { return Some(blocked); }
         let Some(mut events) = self.state().reach.get().and_then(|reach| reach.relay.subscribe())
-            else { return Some(blocked()) };
+            else { return Some(blocked) };
         let request = new_edit_id();
         // Older peers send the edit itself on reconnect instead of answering.
         let budget = if guest {
@@ -1025,7 +1021,7 @@ impl Bots {
                     () = async { while !reader.view().relay_connected && reader.changed().await.is_ok() {} } => {},
                 }
             }).await;
-            if joined.is_err() { return Some(blocked()); }
+            if joined.is_err() { return Some(blocked); }
         }
         for key in waiting.keys() {
             if tokio::time::timeout_at(deadline, self.mail(&encode(key), json!({"askBotDeletes": request}))).await.is_err() {
@@ -1047,14 +1043,13 @@ impl Bots {
                     let Some(answer) = envelope.0.get("botDeletes") else { continue };
                     if answer["request"] != request { continue; }
                     let Some(ids) = answer["ids"].as_array() else { continue };
-                    let bots = ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned).collect();
-                    self.state().scheduled.lock().expect("scheduled edits").insert(*key, bots);
+                    blocked.extend(ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned));
                     waiting.remove(key);
                 }
                 _ => {}
             }
         }
-        Some(blocked())
+        Some(blocked)
     }
 
     async fn take_mail(&self, sender: String, payload: &Map<String, Value>) {
@@ -1366,12 +1361,16 @@ impl Bots {
         {
             return;
         }
-        let answer = |status: u16, message: Option<String>| {
+        let settled = |status: u16| status != 409 && status < 500 && (status != 404 || given["delete"] == true);
+        let answer = async |status: u16, message: Option<String>| {
             let mut edited = json!({ "id": id, "bot": bot, "status": status });
             if let Some(message) = message {
                 edited["message"] = json!(message);
             }
-            json!({ "botEdited": edited })
+            self.mail(sender, json!({ "botEdited": edited })).await;
+            if settled(status) {
+                self.wakes().bot_edit_finished(bot);
+            }
         };
         let now = now_ms();
         let key = format!("{sender} {id}");
@@ -1382,32 +1381,31 @@ impl Bots {
             Ok(kept) => kept,
             Err(error) => {
                 eprintln!("Kuvo could not read the bot edit receipts: {error}");
-                return self.mail(sender, answer(503, Some("Couldn't read previous edit receipts. Try again.".into()))).await;
+                return answer(503, Some("Couldn't read previous edit receipts. Try again.".into())).await;
             }
         };
         let pending = self.state().pending_receipts.lock().expect("pending receipts").get(&key).cloned();
         if let Some(taken) = pending {
             let message = taken["message"].as_str().map(str::to_owned);
             let status = taken["status"].as_u64().unwrap_or(200) as u16;
-            let answer = match self.keep_taken(&key, taken, now) {
-                Ok(()) => answer(status, message),
+            return match self.keep_taken(&key, taken, now) {
+                Ok(()) => answer(status, message).await,
                 Err(error) => {
                     eprintln!("Kuvo could not keep a bot edit receipt: {error}");
-                    answer(503, Some("Couldn't keep the edit receipt. Try again.".into()))
+                    answer(503, Some("Couldn't keep the edit receipt. Try again.".into())).await
                 }
             };
-            return self.mail(sender, answer).await;
         }
         if let Some(kept) = kept.get(&key) {
             let message = kept["message"].as_str().map(str::to_owned);
             let status = kept["status"].as_u64().unwrap_or(200) as u16;
-            return self.mail(sender, answer(status, message)).await;
+            return answer(status, message).await;
         }
         // Bound unsaved receipts without dropping any; an existing receipt
         // must be saved before this computer can accept more at the limit.
         let full = self.state().pending_receipts.lock().expect("pending receipts").len() >= MOST_TAKEN;
         if full {
-            return self.mail(sender, answer(503, Some("Previous edit receipts couldn't be kept. Try again.".into()))).await;
+            return answer(503, Some("Previous edit receipts couldn't be kept. Try again.".into())).await;
         }
         let scope = given.get("scope").filter(|_| scoped);
         let Some(link) = self.link() else { return };
@@ -1450,14 +1448,10 @@ impl Bots {
             PairingState::Allowed => {}
             PairingState::Checking if scoped => return,
             PairingState::Checking => {
-                return self
-                    .mail(sender, answer(403, Some(SUBMITTER_UNKNOWN.into())))
-                    .await;
+                return answer(403, Some(SUBMITTER_UNKNOWN.into())).await;
             }
             PairingState::Revoked => {
-                return self
-                    .mail(sender, answer(403, Some(SUBMITTER_REVOKED.into())))
-                    .await;
+                return answer(403, Some(SUBMITTER_REVOKED.into())).await;
             }
         }
         let admit = || matches!(authority(), PairingState::Allowed);
@@ -1483,7 +1477,7 @@ impl Bots {
             Err((status, message)) => (status, Some(message)),
         };
         // (Not one it couldn't do now, nor a change for a bot not here yet.)
-        if status != 409 && status < 500 && !(status == 404 && given["delete"] != true) {
+        if settled(status) {
             let mut taken = json!({ "until": now + TAKEN_MEMORY, "status": status });
             if let Some(message) = &message {
                 taken["message"] = json!(message);
@@ -1494,7 +1488,7 @@ impl Bots {
                 message = Some("Couldn't keep the edit receipt. Try again.".into());
             }
         }
-        self.mail(sender, answer(status, message)).await;
+        answer(status, message).await;
     }
 
     /// Only what was given after it last changed here (a change made here meanwhile stays), and
