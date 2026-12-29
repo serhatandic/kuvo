@@ -19,6 +19,7 @@ use kuvo_box::transport::Closer;
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, ListRow, StyledType, TypeSize,
     button::{Button, ButtonSize},
+    small::spinner,
     theme::space,
 };
 
@@ -266,7 +267,7 @@ pub fn cancel(client: BoxClient, id: String, cx: &mut App) {
 impl ComputersView {
     /// The banner of a sandbox whose plan ended: when it deletes, said whole, then how its export
     /// stands (or Export Data), and Resubscribe where its box offers it.
-    pub(super) fn ended_card(&mut self, rental: String, banner: Banner, export: Option<Export>, here: bool, first: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn ended_card(&mut self, rental: String, banner: Banner, export: Option<Export>, here: bool, saving: bool, first: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let writing = Exports::running(&rental, cx);
         let client = self.client.clone();
@@ -326,7 +327,7 @@ impl ComputersView {
         let problem = (!writing && !matches!(state, Some("exporting" | "verifying"))).then(|| Exports::problem(&rental, cx)).flatten();
         let notice = ListRow::new("sandbox-ended", banner.title)
             .wrap_title()
-            .status_mark(Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning))
+            .status_mark(if saving { spinner("sandbox-saving", IconSize::Nav, c.icon).into_any_element() } else { Icon::new(IconName::Warning).size(IconSize::Nav).color(c.warning).into_any_element() })
             .in_card(first, true);
         let notice = match note {
             Some(note) => notice.below(div().debug_selector(|| "sandbox-export-note".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(note)),

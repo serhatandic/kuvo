@@ -2,13 +2,14 @@
 //! here, and every one of your computers' settings, each searched by that computer's own box
 //! (`kuvo/settings?q=`, PROTOCOL.md "A box's settings"), asked of every computer listed. What's
 //! found is one page of results grouped by where each lives ("General", "devbox › Agents"); a
-//! computer that couldn't be asked, or didn't answer in time, says so there. Picking one opens its
-//! page at its row.
+//! computer that couldn't be asked says why, quietly, and one that didn't answer in time says so.
+//! Picking one opens its page at its row.
 
 use std::time::Duration;
 
 use gpui::{Context, Task};
 use kuvo_box::BoxClient;
+use kuvo_box::areas::Computer;
 use kuvo_box::settings_pages::{Found, Searched};
 
 use super::rows::{Act, Block, Control, Row};
@@ -33,15 +34,35 @@ pub(super) struct Asked {
 enum Answer {
     Asking,
     Answered(Searched),
-    /// It couldn't be asked (away, on an older Kuvo, or not reached from here): asked once it is.
-    Unreached,
+    /// It couldn't be asked (away, on an older Kuvo, or not reached from here), and why: asked once
+    /// it is.
+    Unreached(String),
     /// It was asked, and didn't answer (it refused, or not in time).
     None,
 }
 
 impl Answer {
-    fn of(client: &Option<BoxClient>) -> Answer {
-        if client.is_some() { Answer::Asking } else { Answer::Unreached }
+    fn of(client: &Result<BoxClient, String>) -> Answer {
+        client.as_ref().map_or_else(|why| Answer::Unreached(why.clone()), |_| Answer::Asking)
+    }
+}
+
+/// Why `computer` can't be asked now, as the rest of the app says it. None of it is a fault: one
+/// that's offline is asked once it's back, and a sandbox on standby isn't woken for a search.
+fn unreached(computer: &Computer) -> String {
+    let name = &computer.name;
+    if computer.is_older() {
+        return crate::workspace::held_words(Some(name), false).1;
+    }
+    let missing = |why: &str| format!("{why}. Its settings aren’t in here.");
+    let standby = computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.standby.is_some());
+    match (computer.reach.as_str(), &computer.settings_notice) {
+        ("away", _) if standby => missing(&format!("{name} is on standby")),
+        ("away", Some(notice)) => missing(&notice.title),
+        ("away", None) => missing(&format!("{name} is offline")),
+        ("connecting", Some(notice)) => notice.title.clone(),
+        ("connecting", None) => format!("Connecting to {name}…"),
+        _ => missing(&format!("This app can’t reach {name} yet")),
     }
 }
 
@@ -93,21 +114,23 @@ impl SettingsView {
     }
 
     /// Your computers a search asks, each with its box where this app reaches it now: the
-    /// window's, and each other one. One away, on an older Kuvo, or not reached from here has none.
-    fn to_ask(&self) -> Vec<(String, String, Option<BoxClient>)> {
+    /// window's, and each other one. One away, on an older Kuvo, or not reached from here says why
+    /// instead. A sandbox still being made, or whose plan ended, has no settings to look through.
+    fn to_ask(&self) -> Vec<(String, String, Result<BoxClient, String>)> {
         let computers = match &self.computers {
             Reading::Ready(computers) if computers.iter().any(|computer| computer.here) => computers.clone(),
             // (Before your computers are read, the window's alone.)
-            _ => return vec![(String::new(), self.this_box.clone(), Some(self.home.clone()))],
+            _ => return vec![(String::new(), self.this_box.clone(), Ok(self.home.clone()))],
         };
         computers
             .iter()
+            .filter(|computer| computer.here || computer.sandbox.as_ref().is_none_or(|sandbox| sandbox.computer_key.is_some() && !sandbox.only_its_plan()))
             .map(|computer| {
                 if computer.here {
-                    return (String::new(), self.this_box.clone(), Some(self.home.clone()));
+                    return (String::new(), self.this_box.clone(), Ok(self.home.clone()));
                 }
                 let reached = !computer.is_older() && !matches!(computer.reach.as_str(), "away" | "connecting" | "unknown");
-                (computer.key.clone(), computer.name.clone(), reached.then(|| self.home.computer(computer)).flatten())
+                (computer.key.clone(), computer.name.clone(), reached.then(|| self.home.computer(computer)).flatten().ok_or_else(|| unreached(computer)))
             })
             .collect()
     }
@@ -119,27 +142,31 @@ impl SettingsView {
             return;
         }
         let query = self.query.clone();
-        for (key, name, client) in self.to_ask() {
+        let listed = self.to_ask();
+        // (One that couldn't be asked and has gone, or has no settings any more, is nothing to tell.)
+        self.searches.asked.retain(|each| !matches!(each.answer, Answer::Unreached(_)) || listed.iter().any(|(key, ..)| *key == each.key));
+        for (key, name, client) in listed {
             match self.searches.asked.iter_mut().find(|each| each.key == key) {
-                Some(each) if matches!(each.answer, Answer::Unreached) && client.is_some() => each.answer = Answer::Asking,
+                // (Or it can't be for another reason now.)
+                Some(each) if matches!(each.answer, Answer::Unreached(_)) => each.answer = Answer::of(&client),
                 Some(_) => continue,
                 None => self.searches.asked.push(Asked { key: key.clone(), name, answer: Answer::of(&client) }),
             }
-            if let Some(client) = client {
+            if let Ok(client) = client {
                 self.ask_one(key, client, &query, cx);
             }
         }
     }
 
-    /// Asks each of your computers' boxes what the search finds there; one that can't be asked is
-    /// said not to have answered.
+    /// Asks each of your computers' boxes what the search finds there; one that can't be asked says
+    /// why.
     pub(super) fn ask_everywhere(&mut self, cx: &mut Context<Self>) {
         let query = self.query.clone();
         let listed = self.to_ask();
         self.searches.tasks.clear();
         self.searches.asked = listed.iter().map(|(key, name, client)| Asked { key: key.clone(), name: name.clone(), answer: Answer::of(client) }).collect();
         for (key, _, client) in listed {
-            if let Some(client) = client {
+            if let Ok(client) = client {
                 self.ask_one(key, client, &query, cx);
             }
         }
@@ -189,7 +216,7 @@ impl SettingsView {
     }
 
     /// The page of results: what's found, grouped by where it lives, your own topics first, then
-    /// each computer's tabs; each computer that didn't answer, after them.
+    /// each computer's tabs; each computer that isn't in them, and why, after them.
     pub(super) fn found_items(&self) -> Vec<Item> {
         let words: Vec<&str> = self.query.split_whitespace().collect();
         let mut groups: Vec<(String, Vec<Row>)> = Vec::new();
@@ -242,9 +269,14 @@ impl SettingsView {
         if asking {
             items.push(Item::Note { key: "search-asking".into(), words: "Searching…".into(), busy: true, warning: false });
         }
-        for asked in self.searches.asked.iter().filter(|each| matches!(each.answer, Answer::None | Answer::Unreached)) {
+        for asked in &self.searches.asked {
             let key = if asked.key.is_empty() { "here" } else { asked.key.as_str() };
-            items.push(Item::Note { key: format!("search-no-answer-{key}"), words: format!("{} didn’t answer.", asked.name), busy: false, warning: true });
+            let (id, words, warning) = match &asked.answer {
+                Answer::None => ("no-answer", format!("{} didn’t answer.", asked.name), true),
+                Answer::Unreached(why) => ("unreached", why.clone(), false),
+                Answer::Asking | Answer::Answered(_) => continue,
+            };
+            items.push(Item::Note { key: format!("search-{id}-{key}"), words, busy: false, warning });
         }
         items
     }

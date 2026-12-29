@@ -300,6 +300,19 @@ impl BotsView {
     pub(super) fn model_opener(&self, current: Option<kuvo_box::typed::ModelRef>, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) -> gpui::Entity<ModelPicker> + 'static {
         let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
         let client = self.owner_client();
+        let owner = self.owner().map(|owner| (owner.computer_key.clone(), owner.computer.clone()));
+        let (on, place) = owner.map_or((None, crate::launch::HERE_IN_WORDS.into()), |(key, name)| (Some(key), name.into()));
+        let (plans, plans_on) = (this.clone(), on.clone());
+        let signs_in = crate::model_picker::SignsIn {
+            on,
+            place,
+            live: self.live,
+            read: None,
+            plans: Rc::new(move |cx| {
+                let asked = crate::plan_list::PlansAsked { on: plans_on.clone(), adds: false, goes_on: None };
+                plans.update(cx, |_, cx| cx.emit(super::BotsEvent::Plans(asked))).ok();
+            }),
+        };
         let view = this.clone();
         let on_effort: crate::model_picker::OnEffort = Rc::new(move |picked, _, cx| {
             view.update(cx, |view, cx| view.act(Act::SetEffort(picked), cx)).ok();
@@ -324,6 +337,7 @@ impl BotsView {
                 )
                 .save_together(true)
                 .reasoning(Some(on_effort.clone()), true)
+                .signs_in(signs_in.clone())
                 .refresh_when_opened(Some(offered), crate::model_picker::RefreshModels::Offered { folder: None, session: None, side: None }, window, cx)
                 .on_starred(Rc::new(move |starred, cx| {
                     kept.update(cx, |this, _| this.keep_starred(starred)).ok();

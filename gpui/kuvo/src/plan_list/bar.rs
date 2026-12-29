@@ -1,13 +1,19 @@
 //! The bar at a message box while its agent isn't signed in: what's missing, on which computer,
-//! and Sign In. What the sign-in asks for opens in the small card at the bar.
+//! and Sign In. What the sign-in asks for opens in the small card at the bar. The model picker has
+//! the same over a signed-out agent's models, as a line of its own size.
 
-use gpui::{AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px};
+use std::time::Duration;
+
+use gpui::{AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::queue::Action;
-use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconSize, StyledType as _, TypeSize, menu::OwnTrigger, small::spinner, theme::space};
+use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconSize, StyledType as _, TypeSize, menu::OwnTrigger, small::spinner, theme::{radius, space}};
 
 use super::card::{Card, WIDTH};
 use super::sign_ins::{Now, SignIns};
 use super::{PlanList, tile_name};
+
+/// How long after a sign-in what waited for it is read again, while it's still said to wait.
+const SETTLES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(8)];
 
 /// What it asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +22,8 @@ pub struct Needed {
     pub key: Option<String>,
     /// What it says before anything goes on.
     pub words: SharedString,
+    /// What Sign In does first, under them.
+    pub note: Option<SharedString>,
     /// Something was sent, and waits for it.
     pub waits: bool,
     /// It isn't tried by itself any more, its account refused twice in a row: the person can.
@@ -28,7 +36,8 @@ pub enum Asks {
     AnotherPlan,
     /// What waits is tried again as it is.
     Resume,
-    /// Its account is signed in to: how the conversation stands is read again.
+    /// Its account is signed in to: how what waited for it stands is read again. Asked again in a
+    /// moment, while that's still said to wait.
     SignedIn,
     /// Another there is.
     AnotherSignedIn,
@@ -36,6 +45,8 @@ pub enum Asks {
 
 pub struct SignInBar {
     needed: Needed,
+    /// It's a line in the model picker.
+    in_picker: bool,
     list: Entity<PlanList>,
     sign_ins: Entity<SignIns>,
     /// Its account was seen signed out, or being signed in to; and then signed in to.
@@ -43,6 +54,7 @@ pub struct SignInBar {
     signed_in: bool,
     /// Those signed in to there, once they were read.
     others: Option<Vec<String>>,
+    settling: Option<Task<()>>,
     _watch: [Subscription; 2],
 }
 
@@ -50,12 +62,27 @@ impl EventEmitter<Asks> for SignInBar {}
 
 impl SignInBar {
     pub fn new(needed: Needed, sign_ins: Entity<SignIns>, cx: &mut Context<Self>) -> Self {
-        let list = cx.new(|cx| PlanList::in_app(sign_ins.clone(), cx));
+        let list = cx.new(|cx| PlanList::of_one(sign_ins.clone(), cx));
         let watch = [
             cx.observe(&sign_ins, |this: &mut Self, _, cx| this.follow(cx)),
             cx.observe(&list, |_, _, cx| cx.notify()),
         ];
-        Self { needed, list, sign_ins, was_out: false, signed_in: false, others: None, _watch: watch }
+        Self { needed, in_picker: false, list, sign_ins, was_out: false, signed_in: false, others: None, settling: None, _watch: watch }
+    }
+
+    /// The same in the model picker, whose list is the other plans.
+    pub fn in_picker(needed: Needed, sign_ins: Entity<SignIns>, cx: &mut Context<Self>) -> Self {
+        Self { in_picker: true, ..Self::new(needed, sign_ins, cx) }
+    }
+
+    /// What its sign-in asks for is open beside it.
+    pub fn has_card(&self, cx: &gpui::App) -> bool {
+        self.list.read(cx).has_card()
+    }
+
+    /// The keyboard goes elsewhere than to it.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        self.list.update(cx, |list, _| list.leave());
     }
 
     pub fn needed(&self) -> &Needed {
@@ -72,14 +99,19 @@ impl SignInBar {
             return;
         }
         if self.needed.key != needed.key {
-            (self.was_out, self.signed_in) = (false, false);
+            (self.was_out, self.signed_in, self.settling) = (false, false, None);
         }
         self.needed = needed;
         cx.notify();
     }
 
-    /// Its account was signed in to, and what waited for it still does.
-    pub fn still_needed(&mut self, cx: &mut Context<Self>) {
+    /// Nothing waits for it any more.
+    pub fn no_longer_needed(&mut self) {
+        (self.was_out, self.signed_in, self.settling) = (false, false, None);
+    }
+
+    /// Its account was signed in to, and what waited for it still does: as before, with its Sign In.
+    fn still_needed(&mut self, cx: &mut Context<Self>) {
         (self.was_out, self.signed_in) = (false, false);
         cx.notify();
     }
@@ -104,6 +136,16 @@ impl SignInBar {
             Some(Now::In) if self.was_out && !self.signed_in => {
                 self.signed_in = true;
                 cx.emit(Asks::SignedIn);
+                self.settling = Some(cx.spawn(async move |this, cx| {
+                    for wait in SETTLES {
+                        cx.background_executor().timer(wait).await;
+                        if this.update(cx, |_, cx| cx.emit(Asks::SignedIn)).is_err() {
+                            return;
+                        }
+                    }
+                    cx.background_executor().timer(SETTLES[0]).await;
+                    this.update(cx, |this, cx| this.still_needed(cx)).ok();
+                }));
             }
             Some(Now::In | Now::Unknown) | None => {}
             Some(_) => (self.was_out, self.signed_in) = (true, false),
@@ -129,15 +171,21 @@ impl SignInBar {
         }
     }
 
+    /// What one of its parts is called, for the window and the tests.
+    fn id(&self, part: &str) -> SharedString {
+        format!("{}{part}", if self.in_picker { "sign-in-line" } else { "sign-in-bar" }).into()
+    }
+
     /// What it says, whether something goes on, and what can be done about it.
     fn says(&self, now: &Now, card: bool, cx: &mut Context<Self>) -> (SharedString, bool, Vec<Button>) {
         let sign_ins = self.sign_ins.read(cx);
-        let go = |id: &'static str, label: &'static str, cx: &mut Context<Self>| Button::new(id, label).primary().on_click(cx.listener(|this, _, _, cx| this.sign_in(cx)));
-        let other = |cx: &mut Context<Self>| Button::new("sign-in-bar-other", "Another Plan").ghost().on_click(cx.listener(|_, _, _, cx| cx.emit(Asks::AnotherPlan)));
+        let go = |part: &str, label: &'static str, cx: &mut Context<Self>| Button::new(self.id(part), label).primary().on_click(cx.listener(|this, _, _, cx| this.sign_in(cx)));
+        // (The picker is where the others are.)
+        let other = |cx: &mut Context<Self>| (!self.in_picker).then(|| Button::new(self.id("-other"), "Another Plan").ghost().on_click(cx.listener(|_, _, _, cx| cx.emit(Asks::AnotherPlan))));
         let key = self.needed.key.clone();
         let stop = |cx: &mut Context<Self>| {
             let key = key.clone().unwrap_or_default();
-            Button::new("sign-in-bar-cancel", "Cancel").ghost().on_click(cx.listener(move |this, _, window, cx| {
+            Button::new(self.id("-cancel"), "Cancel").ghost().on_click(cx.listener(move |this, _, window, cx| {
                 this.sign_ins.update(cx, |sign_ins, cx| sign_ins.cancel(&key, cx));
                 this.list.update(cx, |list, cx| list.close_card_of(&key, window, cx));
             }))
@@ -158,26 +206,26 @@ impl SignInBar {
             // (What it asks for was put away.)
             Now::Asks { says, .. } => {
                 let key = key.clone().unwrap_or_default();
-                let on = Button::new("sign-in-bar-continue", "Continue").primary().on_click(cx.listener(move |this, _, _, cx| this.list.update(cx, |list, cx| list.open_card(Card::account(&key), cx))));
+                let on = Button::new(self.id("-continue"), "Continue").primary().on_click(cx.listener(move |this, _, _, cx| this.list.update(cx, |list, cx| list.open_card(Card::account(&key), cx))));
                 (format!("{says}.").into(), false, vec![stop(cx), on])
             }
             Now::Stopped { why, .. } => {
                 let why = if self.needed.waits { format!("{why} Your message is still waiting.") } else { why.clone() };
-                (why.into(), false, vec![other(cx), go("sign-in-bar-again", "Try Again", cx)])
+                (why.into(), false, other(cx).into_iter().chain([go("-again", "Try Again", cx)]).collect())
             }
             // (How its conversation stands is read again: it's gone in a moment.)
             Now::In if self.signed_in => ("Signed in.".into(), true, Vec::new()),
             Now::In | Now::Out { .. } | Now::Unknown => {
-                let first = go("sign-in-bar-go", "Sign In", cx);
+                let first = go("-go", "Sign In", cx);
                 // (One quiet choice beside it: another plan is at the model's chip too.)
                 let second = match &self.needed.resumes {
                     Some(resume) => Some(
-                        Button::new("sign-in-bar-resume", resume.title.clone())
+                        Button::new(self.id("-resume"), resume.title.clone())
                             .ghost()
                             .when_some(resume.tooltip.clone(), |button, tooltip| button.tooltip(tooltip))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Asks::Resume))),
                     ),
-                    None => key.is_some().then(|| other(cx)),
+                    None => key.as_ref().and_then(|_| other(cx)),
                 };
                 (self.needed.words.clone(), false, second.into_iter().chain([first]).collect())
             }
@@ -193,7 +241,13 @@ impl Render for SignInBar {
         // (It says itself why a sign-in stopped: the card doesn't say it again.)
         let card = (!matches!(now, Now::Stopped { .. })).then(|| self.list.update(cx, |list, cx| list.card_beside(&name, &trigger, window, cx))).flatten();
         let (words, busy, buttons) = self.says(&now, card.is_some(), cx);
-        let bar = look(words, busy, buttons, cx);
+        let bar = if self.in_picker {
+            // (Under what it says before anything goes on.)
+            let note = self.needed.note.clone().filter(|_| words == self.needed.words);
+            in_line(words, note, busy, buttons, cx)
+        } else {
+            look(words, busy, buttons, cx)
+        };
         // The card stands at the bar's end, where its buttons are.
         let at = div().absolute().right_0().top_0().bottom_0().w(px(WIDTH)).max_w_full().children(card);
         let body = div().relative().w_full().child(trigger.around(bar)).child(at);
@@ -222,4 +276,39 @@ pub fn look(words: impl Into<SharedString>, busy: bool, buttons: impl IntoIterat
         .children(turns)
         .child(div().debug_selector(|| "sign-in-bar-says".into()).flex_1().min_w_0().text_ui(TypeSize::Body).text_color(c.text).child(words.into()))
         .children(buttons.into_iter().map(|button| div().flex_none().child(button.size(ButtonSize::Medium))))
+}
+
+/// The same as a line in the model picker, over the models it's for: its buttons under its words
+/// where they don't fit beside them. A press leaves the keyboard in the search.
+fn in_line(words: SharedString, note: Option<SharedString>, busy: bool, buttons: Vec<Button>, cx: &gpui::App) -> gpui::Div {
+    let c = &cx.theme().colors;
+    let turns = busy.then(|| div().flex_none().child(spinner("sign-in-line-turns", IconSize::Nav, c.text_muted)));
+    let note = note.map(|note| div().debug_selector(|| "sign-in-line-note".into()).text_ui(TypeSize::Caption).text_color(c.text_muted).child(note));
+    div()
+        .debug_selector(|| "sign-in-line".into())
+        .w_full()
+        .pl(kuvo_ui::popover::bordered_row_side())
+        .pr(space::S1_5)
+        .py(space::S1_5)
+        .rounded(radius::NAV)
+        .border_1()
+        .border_color(c.border)
+        .bg(c.surface)
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(space::S1_5)
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(150.))
+                .flex()
+                .items_center()
+                .gap(space::S1_5)
+                .children(turns)
+                .child(div().flex_1().min_w_0().child(div().debug_selector(|| "sign-in-line-says".into()).text_ui(TypeSize::Small).text_color(c.text).child(words)).children(note)),
+        )
+        .when(!buttons.is_empty(), |line| {
+            line.child(div().flex().flex_none().ml_auto().gap(space::S1).children(buttons.into_iter().map(|button| button.size(ButtonSize::Small).keeps_focus())))
+        })
 }
