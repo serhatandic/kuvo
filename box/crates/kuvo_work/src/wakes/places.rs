@@ -120,6 +120,25 @@ impl Places {
         Ok(self.all()?.into_iter().filter(|(place, _)| place.hold.is_none()).collect())
     }
 
+    /// Only runnable work can keep a rental awake. Apply a bot's edit
+    /// check to its own place and to jobs still filed under its session.
+    pub(super) fn runnable(&self, checked: Option<&std::collections::HashSet<String>>, now: i64) -> Kept<Option<i64>> {
+        let active = self.active()?;
+        let owners = self.bot_sessions();
+        self.database.read(|tables| {
+            let mut next = None;
+            for (place, session) in active {
+                let bot = owners.get(&session).or_else(|| place.session.is_none().then_some(&place.id));
+                if bot.is_some_and(|id| checked.is_none_or(|held| held.contains(id))) { continue; }
+                let wake = tables.next_due(&place.id)?.map(|at| at.max(place.retry.map_or(0, |retry| retry.0)));
+                let watch = (tables.count(&place.id)?.1 > 0).then_some(now + 60);
+                next = next.into_iter().chain(wake).chain(watch).min();
+            }
+            Ok(next)
+        })
+    }
+
+    #[cfg(test)]
     /// When the next wake-up goes (s): the earliest of every place not held, past a retry's wait.
     pub(crate) fn next_due(&self) -> Kept<Option<i64>> {
         let mut soonest = None;

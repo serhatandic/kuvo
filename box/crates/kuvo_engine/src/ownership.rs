@@ -219,6 +219,11 @@ pub trait SessionOwnership: Send + Sync {
     }
     fn current_pairing(&self, key: &ComputerKey, pairing: &str) -> DeviceAccess;
     fn request(&self, target: ComputerKey, request: OwnedRequest, wait: Duration) -> PeerReply<'_>;
+    /// The durable operation was already tried. Its owner may have
+    /// answered while the sender was offline.
+    fn resume_delivery(&self, target: ComputerKey, request: OwnedRequest, wait: Duration) -> PeerReply<'_> {
+        self.request(target, request, wait)
+    }
     /// Only hand off to the relay, never bypass an earlier held operation by sending direct.
     fn hold(&self, _target: ComputerKey, _request: OwnedRequest) -> PeerReply<'_> {
         Box::pin(async { Err(Unanswered::Refused(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Custody unavailable."))) })

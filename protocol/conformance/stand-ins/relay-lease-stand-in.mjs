@@ -18,7 +18,8 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   const calls = [];
   let wakes = 0, acceptWakes = false;
   const wakeTimes = [], held = new Map(), holdReceipts = [];
-  let holds = 0, starts = 0, wakeRequests = 0;
+  let holds = 0, starts = 0, wakeRequests = 0, receiptRequests = 0, dropAck = false;
+  const acks = [];
   const waking = new Map();
   function broker({ setup, recipient }) {
     const key = setup + ":" + recipient;
@@ -41,6 +42,10 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
     get wakeRequests() { return wakeRequests; },
     // Jump past the ten-second broker coalescing window without changing the lease clock.
     nextWakeWindow() { waking.clear(); },
+    get receiptRequests() { return receiptRequests; },
+    loseFirstAck() { dropAck = true; },
+    acks,
+    get taken() { return [...held.values()].filter(row => !row.payload).length; },
     get holds() { return holds; },
     set acceptWakes(value) { acceptWakes = value; },
     /** What's left for removed computers, by setup and computer: `{ sign, operation, note, done, completed }`. */
@@ -98,9 +103,30 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
           }
           return answer({ messages });
         }
+        if (call.action === "receipt") {
+          receiptRequests++;
+          const row = held.get(key(call.computer));
+          if (row?.recipient !== call.recipient) return answer({ state: "missing" });
+          if (row.payload) return answer({ state: "held", expires: row.expires });
+          return answer({ state: "taken", receipt: row.receipt });
+        }
         if (call.action === "ack") {
+          acks.push(call.receipt);
+          if (dropAck) {
+            dropAck = false;
+            return response.destroy();
+          }
           const row = held.get(key(call.sender));
-          if (row?.recipient === call.computer) delete row.payload;
+          if (row?.recipient === call.computer && row.payload) {
+            if (call.receipt) {
+              const bytes = Buffer.from(call.receipt, "base64url");
+              if (bytes.length < 53 || bytes.length > 4096 || bytes[0] !== 5 || bytes.readUInt32BE(1) !== 0)
+                return response.writeHead(400).end();
+              row.receipt = call.receipt;
+              row.expires = now() + 86400000;
+            }
+            delete row.payload;
+          }
           return answer({ acknowledged: true });
         }
         if (call.action === "wake") {

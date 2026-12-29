@@ -31,6 +31,7 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<Workspace>, &mut 
     let workspace = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     cx.simulate_resize(size(px(1280.), px(900.)));
+    cx.update(|window, _| window.activate_window());
     workspace.update_in(cx, |workspace, _, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
@@ -253,6 +254,95 @@ fn idle_bots_draw_nothing_between_their_one_shots(cx: &mut TestAppContext) {
     assert!(drew > 0, "they blink and glance");
     assert!(drew < 60 * 60 / 3, "frames only during one-shots: {drew} of 3600 ticks");
     assert!(longest >= 120, "two seconds or more with nothing drawn (longest: {longest} ticks)");
+}
+
+/// Whether any bot waits on a frame or a timer.
+fn scheduled(cx: &mut VisualTestContext) -> bool {
+    cx.update(|_, cx| kuvo::bot_face::faces(cx).borrow().scheduled())
+}
+
+/// Behind another window a bot with nothing to do ends what it's at and stands: no frame, no
+/// timer. One at work goes on. As the window comes back they blink and glance again, each in its
+/// own time, not all at once for what they missed.
+#[gpui::test]
+fn bots_at_rest_stand_while_their_window_is_behind_another(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let bots = ["bot_mira", "bot_inbox", "bot_release", "bot_docs"];
+    for bot in bots {
+        stand_in.set_bot_now(bot, idle(NOW - 3_600_000.));
+    }
+    let (workspace, cx) = open(cx, stand_in.clone());
+    cx.dispatch_action(kuvo::area::ShowBots);
+    assert!(run_for(cx, 60.).0 > 0, "in front they blink and glance");
+
+    cx.deactivate_window();
+    run_for(cx, 5.);
+    assert_eq!(run_for(cx, 300.).0, 0, "behind another nothing is drawn");
+    assert!(!scheduled(cx), "and nothing waits to be");
+
+    box_says(&stand_in, &workspace, cx, "bot_release", json!({ "working": 1, "asking": 0, "state": "working", "since": NOW }));
+    assert!(run_for(cx, 10.).0 > 60, "what a bot starts meanwhile shows, and it goes on");
+    box_says(&stand_in, &workspace, cx, "bot_release", idle(NOW));
+    run_for(cx, 5.);
+    assert_eq!(run_for(cx, 60.).0, 0, "until it's done");
+
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let shut = |cx: &mut VisualTestContext| bots.iter().filter(|bot| pose(cx, bot).open.iter().any(|open| *open < 0.5)).count();
+    let mut together = 0;
+    for _ in 0..60 {
+        run_for(cx, 1. / 60.);
+        together = together.max(shut(cx));
+    }
+    assert!(together < 2, "{together} blink at once as it comes back");
+    assert!(run_for(cx, 60.).0 > 0, "they blink and glance again");
+}
+
+/// A list of one bot at work and one at rest over a long text, scrolled by its handle.
+struct Scrolled(gpui::ScrollHandle);
+
+impl gpui::Render for Scrolled {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _};
+        let look = |material: Option<&str>| kuvo_box::areas::Look { color: "sky".into(), shape: "round".into(), face: "calm".into(), material: material.map(str::to_owned) };
+        gpui::div().id("list").size_full().overflow_y_scroll().track_scroll(&self.0)
+            .child(kuvo::bot_face::bot_face("bot_rests", &look(None), px(40.)))
+            .child(kuvo::bot_face::bot_face("bot_works", &look(Some("plush")), px(40.)))
+            .child(gpui::div().flex_none().h(px(4_000.)))
+    }
+}
+
+/// Scrolled out of sight no bot asks for a frame, whatever it does; scrolled back each is where it
+/// would be by then, and moves on.
+#[gpui::test]
+fn bots_scrolled_out_of_sight_draw_nothing(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bot_face::tell("bot_works", State::Working, Duration::ZERO, false, cx);
+    });
+    let handle = gpui::ScrollHandle::new();
+    let window = cx.add_window({
+        let handle = handle.clone();
+        move |_, _| Scrolled(handle)
+    });
+    let root = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(300.), px(400.)));
+    cx.update(|window, _| window.activate_window());
+    assert!(run_for(cx, 10.).0 > 60, "in sight they move");
+
+    let mut scroll = |cx: &mut VisualTestContext, y: f32| {
+        handle.set_offset(gpui::point(px(0.), px(y)));
+        root.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    };
+    scroll(cx, -1_000.);
+    run_for(cx, 1.);
+    assert_eq!(run_for(cx, 120.).0, 0, "out of sight nothing is drawn");
+    assert!(!scheduled(cx), "and nothing waits to be");
+
+    scroll(cx, -20.);
+    assert!(run_for(cx, 10.).0 > 60, "half in sight they move again");
 }
 
 /// A window of one large face, as the app's first minutes draw Chief.

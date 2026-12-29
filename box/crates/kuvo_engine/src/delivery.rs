@@ -500,20 +500,21 @@ async fn finish(
     root: &Path,
     mut saved: Saved,
     op: Operation,
-    custody_only: bool,
+    first: bool,
+    behind: Option<Instant>,
 ) -> io::Result<Try> {
     let Some(id) = op.body["id"].as_str().map(str::to_owned) else {
         return Ok(Try::NotTaken);
     };
     let result = if op.owner == "here" {
-        if custody_only {
+        if behind.is_some() {
             return Ok(Try::NotTaken);
         }
         apply_delivery(engine, list, op, None)
             .await
             .map_err(Unanswered::Refused)
     } else {
-        contact_owner(engine, op, saved.at, custody_only).await
+        contact_owner(engine, op, saved.at, first, behind).await
     };
     let (status, response) = match result {
         Ok(response) => (StatusCode::OK, response),
@@ -659,7 +660,8 @@ async fn contact_owner(
     engine: &Engine,
     mut op: Operation,
     saved_at: u64,
-    custody_only: bool,
+    first: bool,
+    behind: Option<Instant>,
 ) -> Result<Value, Unanswered> {
     let unavailable = || {
         Refusal::new(
@@ -720,10 +722,14 @@ async fn contact_owner(
             }
         },
     };
-    let answer = if custody_only {
+    let answer = if let Some(until) = behind {
+        // Reading the saved draft or its files can itself outlast custody.
+        if until <= Instant::now() { return Err(unavailable().into()); }
         authority.hold(key, request).await?
-    } else {
+    } else if first {
         authority.request(key, request, OWNER_WAIT).await?
+    } else {
+        authority.resume_delivery(key, request, OWNER_WAIT).await?
     };
     // (An answer that can't be read can't say whether it took it.)
     let status =
@@ -1142,9 +1148,17 @@ impl Lanes {
             reach.borrow_and_update();
             here.borrow_and_update();
             let (mut retry, mut waiting) = (None, false);
-            let mut custody_only = false;
             for key in keys {
-                match self.try_one(&key, custody_only).await {
+                // Only an unbroken lease on the prefix permits another upload.
+                // If a check crossed expiry or reach changed while we waited,
+                // return to the head with the current owner and queue.
+                if retry.is_some_and(|until| until <= Instant::now())
+                    || reach.has_changed().unwrap_or(true) || work.has_changed().unwrap_or(true)
+                {
+                    retry = Some(Instant::now());
+                    break;
+                }
+                match self.try_one(&key, retry).await {
                     Tried::Gone => {}
                     Tried::Sent => {
                         self.updates
@@ -1152,7 +1166,6 @@ impl Lanes {
                         self.settled.notify_one();
                     }
                     Tried::Held(until) => {
-                        custody_only = true;
                         retry = Some(retry.map_or(until, |earlier: Instant| earlier.min(until)));
                     }
                     Tried::Waiting => {
@@ -1175,7 +1188,7 @@ impl Lanes {
         }
     }
 
-    async fn try_one(&self, key: &str, custody_only: bool) -> Tried {
+    async fn try_one(&self, key: &str, behind: Option<Instant>) -> Tried {
         let (saved, op, first, out) = {
             let _writer = self
                 .engine
@@ -1222,7 +1235,8 @@ impl Lanes {
             &self.root,
             saved,
             op,
-            custody_only,
+            first,
+            behind,
         )
         .await
         {

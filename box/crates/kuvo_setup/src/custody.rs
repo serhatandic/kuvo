@@ -2,7 +2,7 @@
 use ed25519_dalek::{Signer, SigningKey};
 use kuvo_peers::{
     directory::ComputerKey,
-    ownership::{self, CustodyStatus, HoldWake, Request},
+    ownership::{self, CustodyReceipt, CustodyStatus, HoldWake, Reply, Request},
 };
 use kuvo_wire::{
     frames::{self, Kind},
@@ -15,6 +15,7 @@ use tokio::time::Instant;
 
 const DOMAIN: &[u8] = b"kuvo-link custody v1\0";
 const LIMIT: usize = 24 * 1024;
+const DECISION: usize = 4096;
 /// Handles outlive the standalone setup. Each request uses one complete
 /// snapshot for both sealing and signing, including after a re-enrollment.
 pub(crate) struct Current(tokio::sync::watch::Sender<Arc<Client>>);
@@ -36,6 +37,16 @@ impl Current {
 }
 
 impl ownership::Custody for Current {
+    fn receipt<'a>(&'a self, peer: ComputerKey, request: &'a Request) -> ownership::CustodyFuture<'a, CustodyReceipt> {
+        let client = self.0.borrow().clone();
+        Box::pin(async move { client.receipt(peer, request).await })
+    }
+
+    fn acknowledge<'a>(&'a self, peer: ComputerKey, request: &'a Request, reply: &'a Reply) -> ownership::CustodyFuture<'a, ()> {
+        let client = self.0.borrow().clone();
+        Box::pin(async move { client.acknowledge(peer, request, reply).await })
+    }
+
     fn wake(&self, peer: ComputerKey) -> ownership::CustodyFuture<'_, bool> {
         let client = self.0.borrow().clone();
         Box::pin(async move { client.wake(peer).await })
@@ -66,7 +77,7 @@ struct Head {
 
 enum Taking {
     Open(Head),
-    Releasing(Head),
+    Releasing(Head, Option<String>),
 }
 
 struct Client {
@@ -173,12 +184,41 @@ impl Client {
         )
         .await
     }
-    async fn release(&self, head: Head) -> bool {
-        // Only a committed operation or an explicit discard reaches this point.
-        // Until then the next take (including after restart) must include the body.
-        *self.head.lock().unwrap() = Some(Taking::Releasing(head.clone()));
-        let released = self.send(json!({"action":"ack","sender":head.sender,"id":head.id}))
-            .await.is_some_and(|reply| reply["acknowledged"] == true);
+    fn seal_reply(&self, peer: &ComputerKey, request: &Request, reply: &Reply) -> Option<String> {
+        if request.setup != self.setup { return None; }
+        let decision = json!({"custodyReceipt":{
+            "setup":self.setup, "sender":encode(peer), "recipient":self.computer,
+            "operation":request.operation, "digest":encode(&kuvo_wire::json::digest(&json!(request))),
+            "reply":reply,
+        }});
+        let bytes = Envelope(decision.as_object()?.clone()).seal(&self.key, peer).ok()?;
+        (bytes.len() <= DECISION).then(|| encode(&bytes))
+    }
+
+    fn open_reply(&self, peer: &ComputerKey, request: &Request, sealed: &str) -> Option<Reply> {
+        if request.setup != self.setup || sealed.len() > DECISION * 4 / 3 + 2 { return None; }
+        let bytes = decode(sealed)?;
+        if bytes.len() > DECISION { return None; }
+        let (Kind::Mail, 0, body) = frames::read_frame(&bytes)? else { return None };
+        let envelope = Envelope::open(body, &self.key, peer).ok()?;
+        let row = envelope.0.get("custodyReceipt")?;
+        if row["setup"] != self.setup || row["sender"] != self.computer || row["recipient"] != encode(peer)
+            || row["operation"] != request.operation
+            || row["digest"] != encode(&kuvo_wire::json::digest(&json!(request)))
+        {
+            return None;
+        }
+        let reply: Reply = serde_json::from_value(row["reply"].clone()).ok()?;
+        ((200..300).contains(&reply.status) || reply.status == 403).then_some(reply)
+    }
+
+    async fn release(&self, head: Head, receipt: Option<String>) -> bool {
+        // A lost answer retries the same signed action with the original
+        // sealed decision. A bare take marker must never replace it.
+        let mut body = json!({"action":"ack","sender":head.sender,"id":head.id});
+        if let Some(value) = &receipt { body["receipt"] = json!(value); }
+        *self.head.lock().unwrap() = Some(Taking::Releasing(head, receipt));
+        let released = self.send(body).await.is_some_and(|answer| answer["acknowledged"] == true);
         if released {
             *self.head.lock().unwrap() = None;
         }
@@ -193,6 +233,43 @@ fn hold_body(peer: &ComputerKey, operation: &str, sealed: &[u8], wake: bool) -> 
 }
 
 impl ownership::Custody for Client {
+    fn receipt<'a>(&'a self, peer: ComputerKey, request: &'a Request) -> ownership::CustodyFuture<'a, CustodyReceipt> {
+        Box::pin(async move {
+            if request.setup != self.setup { return CustodyReceipt::Unavailable; }
+            let at = crate::lease::wall();
+            let body = json!({"action":"receipt","recipient":encode(&peer),"id":request.operation});
+            let Some(call) = self.signed(body, at) else { return CustodyReceipt::Unavailable };
+            let Ok(response) = call.send().await else { return CustodyReceipt::Unavailable };
+            // Relays predating receipt lookup reject an unknown action.
+            if matches!(response.status().as_u16(), 400 | 404) { return CustodyReceipt::Unsupported; }
+            if !response.status().is_success() { return CustodyReceipt::Unavailable; }
+            let Some(answer) = Self::read(response).await else { return CustodyReceipt::Unavailable };
+            match answer["state"].as_str() {
+                Some("taken") => CustodyReceipt::Taken(answer["receipt"].as_str()
+                    .and_then(|sealed| self.open_reply(&peer, request, sealed))),
+                Some("held") => match answer["expires"].as_u64().map(|expires|
+                    cutoff(&mut self.cutoffs.lock().unwrap(), at, expires, Instant::now()))
+                {
+                    Some(CustodyStatus::Held(until)) => CustodyReceipt::Held(until),
+                    _ => CustodyReceipt::Unavailable,
+                },
+                Some("missing") => CustodyReceipt::Missing,
+                _ => CustodyReceipt::Unavailable,
+            }
+        })
+    }
+
+    fn acknowledge<'a>(&'a self, peer: ComputerKey, request: &'a Request, reply: &'a Reply) -> ownership::CustodyFuture<'a, ()> {
+        Box::pin(async move {
+            let head = match &*self.head.lock().unwrap() {
+                Some(Taking::Open(head)) if head.sender == encode(&peer) && head.id == request.operation => head.clone(),
+                _ => return,
+            };
+            self.release(head, self.seal_reply(&peer, request, reply)).await;
+        })
+    }
+
+
     fn wake(&self, peer: ComputerKey) -> ownership::CustodyFuture<'_, bool> {
         Box::pin(async move {
             self.send(json!({"action":"wake","recipient":encode(&peer)})).await.is_some_and(|answer| answer["accepted"] == true)
@@ -254,12 +331,15 @@ impl ownership::Custody for Client {
             // A lost ack can leave the committed head at the relay. Release
             // it by marker and fetch the next row without waiting a retry.
             // Bound the work even if the relay keeps returning the same row.
+            let pending = match &*self.head.lock().unwrap() {
+                Some(Taking::Releasing(head, receipt)) => Some((head.clone(), receipt.clone())),
+                _ => None,
+            };
+            if let Some((head, receipt)) = pending && !self.release(head, receipt).await {
+                return Err(ownership::Error::Offline);
+            }
             for _ in 0..2 {
-                let held = match &*self.head.lock().unwrap() {
-                    Some(Taking::Releasing(head)) => Some(head.clone()),
-                    _ => None,
-                };
-                let answer = self.send(json!({"action":"take","head":held})).await;
+                let answer = self.send(json!({"action":"take","head":null})).await;
                 let rows = answer.as_ref().and_then(|answer| answer["messages"].as_array()).ok_or(ownership::Error::Offline)?;
                 if rows.is_empty() {
                     *self.head.lock().unwrap() = None;
@@ -275,10 +355,6 @@ impl ownership::Custody for Client {
                 };
                 let expires = row["expires"].as_u64().ok_or(ownership::Error::Invalid)?;
                 let head = Head { sender:encode(&peer), id:id.to_owned(), expires };
-                if held.as_ref() == Some(&head) {
-                    if !self.release(head).await { return Err(ownership::Error::Offline) }
-                    continue;
-                }
                 if !row["payload"].is_string() { return Err(ownership::Error::Invalid) }
                 let request = row["payload"]
                     .as_str()
@@ -305,7 +381,7 @@ impl ownership::Custody for Client {
                     return Ok(Some((peer, request)));
                 }
                 // An authenticated sender gave a malformed envelope; it cannot be an owner request.
-                if !self.release(head).await { return Err(ownership::Error::Offline) }
+                if !self.release(head, None).await { return Err(ownership::Error::Offline) }
             }
             Err(ownership::Error::Invalid)
         })
@@ -320,7 +396,7 @@ impl ownership::Custody for Client {
                 Some(Taking::Open(head)) if head.sender == encode(&peer) && head.id == operation => head.clone(),
                 _ => return,
             };
-            self.release(head).await;
+            self.release(head, None).await;
         })
     }
 }
@@ -347,6 +423,38 @@ mod tests {
         assert_eq!(bytes(hold(true)), 33_158);
         assert_eq!(bytes(hold(false)), 33_173);
         assert_eq!(bytes(json!({"action":"wake","recipient":encode(&peer)})), 318);
+    }
+
+    #[tokio::test]
+    async fn only_the_owner_decision_for_this_request_can_finish_it() {
+        use super::*;
+        use kuvo_wire::keys::Identity;
+        let public = |key| Identity::from_bytes(key, [3; 32]).public();
+        let client = |key| Client {
+            setup: format!("set_{}", encode(&[4; 16])), computer: encode(&public(key)),
+            key, seed: [3; 32], endpoint: reqwest::Url::parse("http://localhost/custody").unwrap(),
+            http: http("Kuvo/test").unwrap(), head: Mutex::default(), cutoffs: Mutex::default(),
+        };
+        let (sender, owner) = (client([1; 32]), client([2; 32]));
+        let (from, to) = (public(sender.key), public(owner.key));
+        let at = 1_800_000_000_000u64;
+        let mut request = Request {
+            setup: sender.setup.clone(), session: "ses_ready".into(), operation: encode(&[7; 32]),
+            submitter: ownership::Submitter::Computer,
+            action: ownership::Action::Submit { draft: json!({"id":"msg_ready", "text":"a".repeat(20_000)}) },
+        };
+        let decision = Reply { status: 200, body: json!({"message":"msg_ready", "acceptedAt":at}) };
+        let sealed = owner.seal_reply(&from, &request, &decision).unwrap();
+        let bytes = |client: &Client, body| client.signed(body, at).unwrap().build().unwrap()
+            .body().unwrap().as_bytes().unwrap().len();
+        assert_eq!(bytes(&owner, json!({"action":"ack","id":request.operation,"sender":sender.computer,"receipt":sealed})), 966);
+        assert_eq!(bytes(&sender, json!({"action":"receipt","id":request.operation,"recipient":owner.computer})), 376);
+        assert_eq!(serde_json::to_vec(&json!({"state":"taken","receipt":sealed})).unwrap().len(), 610);
+        assert_eq!(sender.open_reply(&to, &request, &sealed), Some(decision));
+        assert_eq!(sender.open_reply(&from, &request, &sealed), None);
+        assert_eq!(owner.open_reply(&from, &request, &sealed), None);
+        request.session = "ses_different".into();
+        assert_eq!(sender.open_reply(&to, &request, &sealed), None);
     }
 
     #[test]

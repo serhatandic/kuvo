@@ -238,7 +238,23 @@ pub enum CustodyStatus {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HoldWake { Accepted, Refused, Pending, Unavailable, Duplicate }
 
+/// Only a decision opened from the recipient can settle a send. A
+/// released row by itself says nothing about what the owner decided.
+pub enum CustodyReceipt {
+    Missing,
+    Held(tokio::time::Instant),
+    Taken(Option<Reply>),
+    Unavailable,
+    Unsupported,
+}
+
 pub trait Custody: Send + Sync {
+    fn receipt<'a>(&'a self, _peer: ComputerKey, _request: &'a Request) -> CustodyFuture<'a, CustodyReceipt> {
+        Box::pin(async { CustodyReceipt::Unsupported })
+    }
+    fn acknowledge<'a>(&'a self, peer: ComputerKey, request: &'a Request, _reply: &'a Reply) -> CustodyFuture<'a, ()> {
+        self.ack(peer, &request.operation)
+    }
     fn hold<'a>(
         &'a self,
         peer: ComputerKey,
@@ -479,7 +495,10 @@ impl Handle {
                         _ = next_setup_change(&mut changes) => false,
                         // The projection can coalesce a quick disconnect and reconnect
                         // into the same view. Deliveries still need the reconnect edge.
-                        _ = next_connection(&mut connection) => true,
+                        _ = next_connection(&mut connection) => {
+                            handle.held.reconnected();
+                            true
+                        },
                     };
                     let current = handle.reader.view();
                     let current_members = handle.members();
@@ -549,12 +568,12 @@ impl Handle {
             Action::Deliver { .. } | Action::Submit { .. }
         ) || request.validate().is_err()
             || (self.accepted)().id.as_deref() != Some(&request.setup)
-            || self.reader.view().roster.member(&peer).is_none()
+            || !self.direct_route(&peer)
         {
             return CustodyStatus::Refused;
         }
         if let held::Plan::Wait(status) = self.held.plan(peer, request, false, self.answering(&peer), false) {
-            return self.waiting_on_hold(peer, status);
+            return self.held_deadline(peer, status);
         }
         if !self.active_rental(&peer) { return CustodyStatus::Refused; }
         let Some(custody) = self.custody.as_ref() else { return CustodyStatus::Refused };
@@ -582,9 +601,9 @@ impl Handle {
         self.held.remember(peer, request, status);
         if let Some(answer) = answer {
             let accepted = match result {
-                // A duplicate after a restart did not start anything. Use
-                // this reservation for one wake without repeating the hold.
-                HoldWake::Duplicate => !self.sleeping_rental(&peer) || custody.wake(peer).await,
+                // A duplicate may already have been taken. Only a later
+                // check of the head can authorize another start.
+                HoldWake::Duplicate => false,
                 HoldWake::Accepted | HoldWake::Pending => true,
                 HoldWake::Refused | HoldWake::Unavailable => false,
             };
@@ -609,13 +628,6 @@ impl Handle {
             return CustodyStatus::Held(until.min(next));
         }
         status
-    }
-
-    fn waiting_on_hold(&self, peer: ComputerKey, status: CustodyStatus) -> CustodyStatus {
-        if matches!(status, CustodyStatus::Held(_)) && self.sleeping_rental(&peer) {
-            let _ = self.attempt(peer, Demand::Queued { newest: self.newest_send(&peer) });
-        }
-        self.held_deadline(peer, status)
     }
 
     /// Tells it, once the relay has it: one connected already asks for it now, any other as it
@@ -666,6 +678,7 @@ impl Handle {
     /// can reach the broker. Followers may upload, but with wake disabled.
     fn schedule(&self, peer: ComputerKey, demand: Demand) -> Option<(Wake, Option<tokio::sync::watch::Sender<Option<bool>>>)> {
         let view = self.reader.view();
+        if !view.relay_connected { return None; }
         let mut wakes = self.reader.wakes.lock().unwrap();
         wakes.retain(|key, _| view.roster.member(key).is_some());
         let last_heard = view.confirmed_announcement(&encode(&peer)).and_then(|said| said.received_at);
@@ -1040,7 +1053,7 @@ impl Handle {
                 held::Plan::Send => None,
                 held::Plan::Wait(status) => {
                     self.address(peer, &request.setup).map_err(Failed::Unsent)?;
-                    return Err(match self.waiting_on_hold(peer, status) {
+                    return Err(match self.held_deadline(peer, status) {
                         CustodyStatus::Held(until) => Failed::Custody(until),
                         _ => Failed::Unanswered(Error::Unreachable),
                     });
@@ -1125,7 +1138,9 @@ impl Handle {
         let result = tokio::time::timeout(wait, answered)
             .await
             .unwrap_or(Err(Failed::Unanswered(Error::Timeout)));
-        if let Some(CustodyStatus::Held(until)) = checking && result.is_err() {
+        if let Some(CustodyStatus::Held(until)) = checking && result.is_err()
+            && until > tokio::time::Instant::now()
+        {
             return Err(Failed::Custody(until));
         }
         if (result.is_err() || result.as_ref().is_ok_and(|reply| reply.status == 503))
@@ -1255,9 +1270,8 @@ impl Handle {
             // 403 here is an explicit revoked submitter; all other refusals can expire.
             let settled = (200..300).contains(&reply.status) || reply.status == 403;
             if settled && let Some(custody) = &self.custody {
-                custody
-                    .ack(incoming.peer, &incoming.request.operation)
-                    .await;
+                let reply = held::compact(reply);
+                custody.acknowledge(incoming.peer, &incoming.request, &reply).await;
                 self.held.released.notify_one();
                 self.decided(incoming, reply).await;
             }

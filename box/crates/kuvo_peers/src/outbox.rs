@@ -133,6 +133,12 @@ impl Letter {
         self.at.is_none_or(|at| now.abs_diff(at) > DAY)
     }
 
+    // sentTo is saved before the handoff. From then on an absent receipt
+    // cannot tell us that the original did not arrive.
+    pub(crate) fn confirming(&self, now: u64) -> bool {
+        self.sent_to.is_some() && self.work() && self.outside_window(now)
+    }
+
     fn expiry_reason(&self) -> &'static str {
         if self.work() && self.at.is_some() {
             "It couldn't get there within 24 hours."
@@ -319,7 +325,7 @@ impl Outbox {
 
     pub fn due(&mut self, now: u64, online: bool) -> Result<Vec<Pending>, Error> {
         let mut due = self.fronts(now, online)?;
-        due.retain(|each| self.can_try(&each.id, now));
+        due.retain(|each| !each.letter.confirming(now) && self.can_try(&each.id, now));
         Ok(due)
     }
 
@@ -365,7 +371,11 @@ impl Outbox {
                 }
                 Err(error) => return Err(error),
             };
-            if expired(&letter, now) {
+            if letter.confirming(now) {
+                // The delivery window is closed. The only thing that can
+                // still go is a question to the original destination.
+                if online { due.push(Pending { id, letter, newest: None }); }
+            } else if expired(&letter, now) {
                 let why = letter.expiry_reason();
                 self.fail(&id, letter, Some(why.to_owned()), false)?;
             } else if online {
@@ -446,6 +456,9 @@ impl Outbox {
             return Ok(Settlement::Ignored);
         };
         if letter.sent_to.as_deref() != Some(keys::encode(from).as_str()) {
+            return Ok(Settlement::Ignored);
+        }
+        if !receipt.ok && letter.confirming(now) {
             return Ok(Settlement::Ignored);
         }
         if !receipt.ok && receipt.retry == Some(true) && !expired(&letter, now) {
@@ -652,11 +665,6 @@ impl Outbox {
                 && letter.read.is_none()
                 && !letter.other.contains_key("call")
             {
-                let notice_id: Id = format!(
-                    "ltr_{}",
-                    &keys::encode(&Sha256::digest(format!("{} not delivered", id.as_str())))[..22]
-                )
-                .try_into()?;
                 let name = if context.conversation.is_empty() {
                     "that chat"
                 } else {
@@ -674,31 +682,52 @@ impl Outbox {
                     None => ".".into(),
                 };
                 let text = format!("[Not delivered] {line}{suffix}");
-                let note = json!({
-                    "from":"Your other computers", "words":text, "line":line, "delivery":"queue",
-                    "sendResult": kuvo_engine::SendResult::failed(name),
-                });
-                self.enqueue(
-                    &notice_id,
-                    &Letter {
-                        to: sender.to_owned(),
-                        text,
-                        at: Some(now),
-                        peer: Some(keys::encode(own)),
-                        note: note.as_object().cloned(),
-                        from: None,
-                        sent_to: None,
-                        wait: false,
-                        answers: None,
-                        read: None,
-                        refused: false,
-                        other: Map::new(),
-                    },
-                )?;
+                self.notice(own, now, &id, sender, &line, text, kuvo_engine::SendResult::failed(name))?;
             }
             write(&self.done(&id), &now)?;
             remove(&path)?;
         }
+        Ok(())
+    }
+
+    /// The notice has its own stable ID. A crash before or after asking
+    /// for the receipt can neither duplicate the notice nor resend the text.
+    pub(crate) fn unconfirmed(
+        &mut self, own: &[u8; 32], now: u64, pending: &Pending, context: FailureContext,
+    ) -> Result<bool, Error> {
+        let Pending { id, letter, .. } = pending;
+        if let Some(sender) = letter.from.as_deref() {
+            let name = if context.conversation.is_empty() { "that chat" } else { &context.conversation };
+            let text = format!("Delivery of your message to {name} couldn't be confirmed.");
+            self.notice(own, now, id, sender, &text, text.clone(), kuvo_engine::SendResult::pending(name))?;
+        }
+        if letter.at.is_none_or(|at| now.abs_diff(at) > RECEIPT_MEMORY) {
+            write(&self.done(id), &now)?;
+            remove(&self.pending(id))?;
+            self.tries.remove(id.as_str());
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn notice(
+        &mut self, own: &[u8; 32], now: u64, id: &Id, sender: &str,
+        line: &str, text: String, result: kuvo_engine::SendResult,
+    ) -> Result<(), Error> {
+        // Keep the notice key used by previous releases.
+        let notice_id: Id = format!(
+            "ltr_{}",
+            &keys::encode(&Sha256::digest(format!("{} not delivered", id.as_str())))[..22]
+        ).try_into()?;
+        let note = json!({
+            "from":"Your other computers", "words":text, "line":line, "delivery":"queue",
+            "sendResult": result,
+        });
+        self.enqueue(&notice_id, &Letter {
+            to: sender.to_owned(), text, at: Some(now), peer: Some(keys::encode(own)),
+            note: note.as_object().cloned(), from: None, sent_to: None,
+            wait: false, answers: None, read: None, refused: false, other: Map::new(),
+        })?;
         Ok(())
     }
 

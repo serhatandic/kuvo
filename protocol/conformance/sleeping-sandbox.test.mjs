@@ -77,7 +77,7 @@ async function pair(t, seed, drain = false) {
     assert.equal(leases.wakes, before + 1);
     return result;
   };
-  return { desk, guest, leases, relay, sleep, connect, waking, traffic, rental: sandbox.rental, start };
+  return { desk, guest, leases, relay, sleep, connect, waking, resume, traffic, rental: sandbox.rental, start };
 }
 
 async function tool(desk, name, args = {}) {
@@ -135,6 +135,79 @@ async function committed(desk, operations) {
     (await desk.ask("GET", "kuvo/data/messages/" + id)).json?.status === "committed",
     "Guest never accepted " + id, 60000, 100);
 }
+
+test("a held draft cannot start its owner while the sender cannot hear a reply", { timeout: 120000 }, async t => {
+  const { desk, guest, leases, relay, waking } = await sleepingDocs(t);
+  const reconnect = await disconnectSender(t, relay, desk);
+  const operation = await sendDraft(desk, guest, "msg_shortOffline", "A short message");
+  await delay(6000);
+  assert.equal(leases.wakes, 0);
+  await waking(reconnect, 30000);
+  await committed(desk, [operation]);
+  assert.equal(leases.wakes, 1);
+});
+
+test("a sender that missed the decision recovers it without a second start", { timeout: 150000 }, async t => {
+  const { desk, guest, leases, relay, start } = await sleepingDocs(t);
+  leases.acceptWakes = true;
+  const operation = await sendDraft(desk, guest, "msg_taken", "Taken while disconnected");
+  await until(() => leases.holds === 1, "No hold", 15000);
+  const reconnect = await disconnectSender(t, relay, desk);
+  await desk.process.stop();
+  leases.loseFirstAck();
+  await start(guest);
+  await until(() => leases.taken, "The guest never acknowledged custody", 35000);
+  await guest.process.stop();
+  leases.nextWakeWindow();
+  reconnect();
+  await start(desk);
+  await committed(desk, [operation]);
+  assert.equal(leases.wakes, 1);
+  assert.equal(leases.holds, 1);
+  assert.equal(leases.receiptRequests, 1);
+  assert.ok(leases.acks[0]);
+  assert.deepEqual(leases.acks, [leases.acks[0], leases.acks[0]]);
+});
+
+test("a lost letter receipt after a day is checked without rejection or redelivery", { timeout: 150000 }, async t => {
+  const { desk, guest, relay, leases, start, resume, sleep } = await sleepingDocs(t);
+  const reconnect = await disconnectSender(t, relay, desk);
+  const text = "Once even with a lost receipt";
+  await tool(desk, "send_message", { to: "ses_docs", text });
+  const folder = path.join(desk.home, "run/outbox/sending");
+  const file = fs.readdirSync(folder).find(name => name.endsWith(".json") && readJSON(path.join(folder, name)).text === text);
+  const pending = path.join(folder, file), done = pending.replace(/\.json$/, ".done");
+  const original = readJSON(pending);
+  reconnect();
+  await resume();
+  await until(() => fs.existsSync(done), "No original delivery", 35000);
+  await sleep();
+  const before = leases.wakes;
+  await desk.process.stop();
+  fs.unlinkSync(done);
+  write(pending, JSON.stringify({ ...original, sentTo: guest.key, at: Date.now() - 25 * 3600000 }));
+  await start(desk);
+  await until(() => desk.agents.prompts().some(p => /delivered|confirm/i.test(p)), "No notice", 30000);
+  assert.doesNotMatch(desk.agents.prompts().join(" "), /not delivered|wasn't delivered/i);
+  assert.match(desk.agents.prompts().join(" "), /confirm/i);
+  assert.ok(fs.existsSync(pending));
+  assert.equal(leases.wakes, before);
+  await resume();
+  await until(() => fs.existsSync(done), "The saved receipt never settled the original letter", 30000);
+  assert.equal(guest.agents.prompts().join(" ").split(text).length - 1, 1);
+});
+
+test("a silent peer cannot strand scheduled bots or keep a rental running", { timeout: 120000 }, async t => {
+  const bot = "bot_reporter1";
+  const { desk, guest, relay, sleep, start, rental } = await pair(t, (_, guest) => seedBot(guest, bot), true);
+  await sleep();
+  setWakes(guest.home, bot, { wakes: { "1700000000-Wake1": "Due" } });
+  const address = box => relayAddress(Buffer.from(readJSON(path.join(box.home, "run/link.json")).secret, "base64url"));
+  t.after(relay.intercept(address(desk), address(guest), () => true));
+  await start(guest);
+  await until(() => wakesOf(guest.home, bot).sent.length, "Silent peer stalled the scheduled job", 22000);
+  await until(() => rental.drains > 0, "The rental never drained", 70000);
+});
 
 test("a held draft reports the broker refusal and waits for the sender's next start", { timeout: 180000 }, async t => {
   const { desk, guest, leases, waking } = await sleepingDocs(t);
@@ -465,19 +538,13 @@ test("an ordinary day with five messages in two bursts" + (interrupted ? ", refu
   }
   assert.deepEqual([looks, reads, renamed, leases.starts], [30, 288, 10, 2]);
   assert.equal(name(), "Reporter 9", "the last rename waits for actual work");
-  // A sender restart loses only the in-memory custody receipt. It may
-  // recover that same ID once when work resumes, with no new expiry or start.
-  const [original, recovered, ...extra] = leases.holdReceipts;
-  assert.equal(original.duplicate, false);
-  assert.deepEqual(extra, []);
-  if (recovered) {
-    assert.ok(interrupted, "the running sender uploaded a held message twice");
-    assert.deepEqual(recovered, { ...original, duplicate: true });
-  }
+  // A restarted sender recovers the receipt without uploading the body.
+  assert.equal(leases.holds, 1);
+  assert.equal(leases.holdReceipts[0].duplicate, false);
   assert.equal(leases.wakes, interrupted ? 4 : 2);
   assert.equal(leases.wakeRequests, leases.wakes - 1, "every direct request spent exactly one reservation");
   if (interrupted) assert.ok(leases.wakeTimes[3] - leases.wakeTimes[2] >= 59000, JSON.stringify(leases.wakeTimes));
-  t.diagnostic(`30 menus, 288 reads, 10 edits, five messages. Broker requests ${leases.wakes}, starts ${leases.starts}, new holds 1, recovered receipts ${Number(!!recovered)}.`);
+  t.diagnostic(`30 menus, 288 reads, 10 edits, five messages. Broker requests ${leases.wakes}, starts ${leases.starts}, new holds 1, receipt queries ${leases.receiptRequests}.`);
 });
 
 test("a requested bot starts its sleeping owner once and is made there", { timeout: 180000 }, async t => {

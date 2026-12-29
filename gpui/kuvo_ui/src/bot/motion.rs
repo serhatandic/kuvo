@@ -284,6 +284,18 @@ impl Pose {
             reach: 1.,
         }
     }
+
+    /// How far apart the furthest parts of a face are in the two, at most, in points.
+    fn apart(&self, other: &Pose, size: f32) -> f32 {
+        let by = |part: fn(&Pose) -> f32| (part(self) - part(other)).abs();
+        // (The top of the head moves furthest: two radii above the foot it leans about.)
+        let body = by(|p| p.x) + by(|p| p.y) + 2. * by(|p| p.lean) + 2. * by(|p| p.sy) + by(|p| p.spin);
+        let looks = by(|p| p.gx).max(by(|p| p.gy)) + by(|p| p.gaze_angle) + by(|p| p.turn) + by(|p| p.focused);
+        // (Half an eye's height is under a third of a radius.)
+        let lids = by(|p| p.open[0]).max(by(|p| p.open[1])) + by(|p| p.squint) + by(|p| p.slant) + by(|p| p.curve) + by(|p| p.scale);
+        let rest = by(|p| p.glyph_amt) + by(|p| p.dots) + by(|p| p.color) + by(|p| p.alpha) + by(|p| p.burst);
+        super::paint::radius(size) * (body + looks + 0.3 * lids + rest)
+    }
 }
 
 /// The springs, by what they move. Eyes are stiff and quick, the body soft and slow: the eyes lead.
@@ -514,6 +526,15 @@ const BREATH_LEAN: f32 = 0.014;
 const BREATH_SINK: f32 = 0.008;
 /// Between frames of that breath, which moves under a tenth of a point meanwhile.
 const BREATH_FRAME: f32 = 1. / 12.;
+
+/// How far anything of a face may be from where it's drawn, in points: a tenth of a pixel on a sharp
+/// display. Nothing is drawn again for less.
+const UNSEEN: f32 = 0.05;
+/// How finely a face looks ahead for when it will be further than that (s), and how many times.
+const AHEAD: f32 = 1. / 120.;
+const LOOKS: u8 = 9;
+/// What was due longer ago than this (s) came while nobody drew it: it isn't played late.
+const MISSED: f32 = 1.;
 
 /// A bot stops hopping for you, or up close nudging you, this long after it started to wait: you've
 /// seen it, or you're away. It keeps looking at you.
@@ -1056,13 +1077,18 @@ impl Motion {
                 State::Blocked => (5.0, 8.0),
                 _ => (8.0, 12.0),
             };
-            self.next_blink = t + self.rng.range(lo, hi) * tm.blink_every;
-            if eyes_open && !blinking {
+            let missed = t - self.next_blink > MISSED;
+            self.next_blink = t + self.rng.range(if missed { 1. } else { lo }, hi) * tm.blink_every;
+            if eyes_open && !blinking && !missed {
                 let quiet = matches!(self.state, State::Idle | State::Done);
                 let eye = (quiet && self.rng.chance(tm.one_eye)).then(|| if self.rng.chance(0.5) { 0 } else { 1 });
                 let double = eye.is_none() && self.rng.chance(0.14);
                 self.gestures.push((Gesture::Blink { eye, double }, t));
             }
+        }
+        if t - self.next_glance > MISSED {
+            // (Each in its own time, not all of them as their window comes back.)
+            self.next_glance = t + self.rng.range(1., 10.);
         }
         if t >= self.next_glance && !lively {
             self.calm_glance(t);
@@ -1199,26 +1225,50 @@ impl Motion {
         }
     }
 
-    /// Seconds until a copy `size` points large needs its next frame: 0 while something moves,
-    /// else its next event. What rests may hold still a twentieth of a point off its place.
+    /// Seconds until a copy `size` points large needs its next frame: 0 for the display's next one,
+    /// else once it has moved far enough to be seen, or its next event. What rests may hold still
+    /// [`UNSEEN`] off its place.
     pub fn next_frame_in(&self, size: f32) -> f32 {
         if self.reduced { return f32::INFINITY }
-        let eps = 0.05 / super::paint::radius(size);
-        let mut springs = self.springs.clone();
-        // (The breath's own amount moves the body by a small part of it.)
-        let breath_rests = springs.breath.settled(eps / (2. * BREATH_LEAN + BREATH_SINK));
-        springs.breath.snap();
-        if !self.gestures.is_empty() || !breath_rests || springs.all().into_iter().any(|s| !s.settled(eps)) {
-            return 0.;
-        }
         let lively = self.lively();
-        match self.state {
+        let rest = match self.state {
             State::Thinking | State::Working if !lively => self.next_event_in().min(BREATH_FRAME),
             State::Blocked if self.alert_t < SHAKE => 0.,
             State::Blocked if lively => ALERT_PERIOD - self.alert_t,
             State::Thinking | State::Working | State::Asleep if lively => 0.,
             State::NeedsYou | State::Idle if lively && self.sway() > 0. => 0.,
             _ => self.next_event_in(),
+        };
+        if rest > 0. && self.moves(size) { rest.min(self.seen_moving_in(size)) } else { rest }
+    }
+
+    /// Whether it stands: nothing of it moves until its next event.
+    pub fn rests(&self, size: f32) -> bool {
+        self.reduced || !self.moves(size)
+    }
+
+    /// Whether anything is still on its way, further from its place than can be seen.
+    fn moves(&self, size: f32) -> bool {
+        let eps = UNSEEN / super::paint::radius(size);
+        let mut springs = self.springs.clone();
+        // (The breath's own amount moves the body by a small part of it.)
+        let breath_rests = springs.breath.settled(eps / (2. * BREATH_LEAN + BREATH_SINK));
+        springs.breath.snap();
+        !self.gestures.is_empty() || !breath_rests || springs.all().into_iter().any(|s| !s.settled(eps))
+    }
+
+    /// How soon what moves is far enough from where it is now to be seen: the end of a glance is so
+    /// slow that most of its frames would show the one before again. 0 when the display's next
+    /// frame shows it; never so long that it counts as resting.
+    fn seen_moving_in(&self, size: f32) -> f32 {
+        let (here, mut ahead) = (self.pose(size), self.clone());
+        let looks = (1..LOOKS).find(|_| {
+            ahead.step(AHEAD);
+            ahead.pose(size).apart(&here, size) >= UNSEEN
+        });
+        match looks.unwrap_or(LOOKS) {
+            1 | 2 => 0.,
+            looks => f32::from(looks) * AHEAD,
         }
     }
 
@@ -1234,7 +1284,7 @@ impl Motion {
 
 #[cfg(test)]
 mod tests {
-    use super::{CALM_FINISH, CELEBRATION, Glyph, HOPS_FOR, Manner, Motion, State, seed_of};
+    use super::{CALM_FINISH, CELEBRATION, Glyph, HOPS_FOR, Manner, Motion, State, UNSEEN, seed_of};
 
     const MANNERS: [Manner; 2] = [Manner::Calm, Manner::Lively];
 
@@ -1576,6 +1626,60 @@ mod tests {
                         + 2. * (after.lean - before.lean).abs() + 2. * (after.sy - before.sy).abs());
                     assert!(moved < 0.25, "{state:?} at {size} pt jumped {moved:.2} pt as it woke after {wait:.1} s");
                 }
+            }
+        }
+    }
+
+    /// Frames are for what can be seen: most of a glance's are gone, those between two of which
+    /// nothing moved a twentieth of a point. What's on screen is what a face drawn at every frame
+    /// it moves in shows, to within that, what a face at rest was off already, and one frame.
+    #[test]
+    fn a_face_is_drawn_only_when_it_has_moved_and_looks_the_same() {
+        const TICK: f32 = 1. / 60.;
+        for (state, manner, size, most) in [(State::Idle, Manner::Calm, 40., 190), (State::Done, Manner::Calm, 40., 190), (State::Idle, Manner::Lively, 68., 300)] {
+            let (mut always, mut seldom) = (settled(state, manner), settled(state, manner));
+            always.step(20.);
+            seldom.step(20.);
+            let (mut shown, mut due, mut frames, mut moved) = (seldom.pose(size), 0., 0, 0f32);
+            let (mut would_show, mut every) = (always.pose(size), 0);
+            for tick in 1..=20 * 60 * 60 {
+                let before = always.pose(size);
+                let moves = always.moves(size) || always.next_event_in() <= TICK;
+                let now = tick as f32 * TICK;
+                always.step(20. + now - always.now());
+                if moves {
+                    would_show = always.pose(size);
+                    every += 1;
+                }
+                if now + 0.001 >= due {
+                    seldom.step(20. + now - seldom.now());
+                    shown = seldom.pose(size);
+                    due = now + seldom.next_frame_in(size);
+                    frames += 1;
+                }
+                let frame = always.pose(size).apart(&before, size);
+                let off = would_show.apart(&shown, size);
+                assert!(off <= 2.1 * UNSEEN + frame, "{state:?}, {size} pt: {off} pt off after {now} s");
+                moved = moved.max(always.pose(size).gx - before.gx);
+            }
+            assert!(moved > 0.005, "it glances");
+            assert!(frames / 20 <= most && frames < every * 4 / 5, "{state:?}, {size} pt: {} frames a minute, of {}", frames / 20, every / 20);
+        }
+    }
+
+    /// What came due while nobody drew it isn't played as someone looks again: else every bot
+    /// blinks at once as its window comes back.
+    #[test]
+    fn bots_do_not_blink_together_as_their_window_comes_back() {
+        for state in [State::Idle, State::Working, State::Done] {
+            for manner in MANNERS {
+                let mut bots: Vec<_> = (0..20).map(|n| Motion::settled_in(n, "calm", state, manner)).collect();
+                for bot in &mut bots {
+                    bot.step(600.);
+                    assert!(!bot.gestures.iter().any(|(g, _)| matches!(g, super::Gesture::Blink { .. })), "{state:?}, {manner:?}");
+                }
+                let blinks = |bot: &mut Motion| (0..60 * 40).any(|_| { bot.step(1. / 60.); bot.pose(40.).open.iter().any(|open| *open < 0.3) });
+                assert!(bots.iter_mut().all(blinks), "and each does again before long");
             }
         }
     }
