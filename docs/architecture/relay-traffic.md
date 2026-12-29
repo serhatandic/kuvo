@@ -42,19 +42,22 @@ The queue number and retry schedule stay on the sending computer.
 The custody cases in `relay/test/rust-rental.test.mjs` use two debug residents, the
 local relay and ten 12 KiB drafts. Set `KUVO_TEST_CUSTODY_TEN_MINUTES=1` for
 the long run. Each request and response body counts once, plus addressed
-custody notices. HTTP headers, TLS and ordinary mail are outside this count.
-The Mac run below compares five-second resends with keeping the expiry in
-memory, before adding the broker outcome to the hold receipt.
+custody notices. The count includes checks for an owner's sealed answer and
+requests to start the computer. It excludes HTTP headers, TLS and ordinary
+peer mail. The Mac run compares five-second resends with the shared wake
+schedule and an in-memory hold deadline.
 
 | Owner over ten minutes | Earlier frames | Earlier bytes | Frames | Bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Sleeping | 3,615 | 27,999,380 | 40 | 347,580 |
-| Absent | 3,606 | 27,929,672 | 40 | 347,580 |
-| Back halfway | 1,916 | 15,248,177 | 94 | 527,289 |
+| Sleeping | 3,615 | 27,999,380 | 50 | 350,179 |
+| Absent | 3,606 | 27,929,672 | 50 | 350,179 |
+| Back halfway | 1,916 | 15,248,177 | 100 | 535,324 |
 
 The first two runs each uploaded ten drafts twice, once per five-minute hold.
+The uploads took 347,125 bytes and their replies 1,157. The three checks and
+two separate start requests, including replies, took 1,227 and 670 bytes.
 On return the owner downloaded ten payloads, down from 46. The ten questions
-by ID and their replies were another 20 peer frames and 6,359 bytes. The short
+by ID and their replies were another 20 peer frames and 6,378 bytes. The short
 run bounds those at 3,200 and 3,800 bytes respectively. An older owner still
 needs one same-ID request with the draft for each answer. No idle computer
 asks for a receipt.
