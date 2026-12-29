@@ -1173,7 +1173,7 @@ impl Work {
                 Some(format!("{on} is updating. Try again when it’s back."))
             } else if offline(&view, peer, standing) {
                 Some(format!("{} is on {on}, which is offline. Try again when it’s back.", found.name))
-            } else if view.confirmed_announcement(key).is_none() {
+            } else if !view.wakes_by_itself(&peer.key) && view.confirmed_announcement(key).is_none() {
                 Some(format!("Waiting for {on} to answer."))
             } else if !view.advertises(&peer.key, feature) {
                 if feature == JOB_ASKS { return Some(format!("Update Kuvo on {on} to change this bot’s job.")); }

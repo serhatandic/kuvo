@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- After a restart you can still answer Delete and Change Job for a bot on a sleeping sandbox. Only accepting the change wakes it.
 - Long pastes, attachments and messages sent offline reach a sleeping sandbox even after a failed start or a restart. Messages from one agent to another keep their order during retries.
 - Looking for the session that asked a question leaves sleeping sandboxes asleep.
 

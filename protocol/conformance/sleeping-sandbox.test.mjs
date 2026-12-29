@@ -762,3 +762,31 @@ for (const kind of ["chat", "bot"]) test(`an agent previews a sleeping ${kind} w
   await until(() => fs.existsSync(path.join(desk.home, "agents/sessions", id, "session.json")), logs, 60000);
   assert.equal(leases.wakes, before + 1);
 });
+
+test("a bot card still offers Delete after a restart while its owner sleeps", { timeout: 180000 }, async t => {
+  const bot = "bot_reporter1";
+  const { desk, guest, leases, sleep, start, waking } = await pair(t, (desk, guest) => {
+    desk.agents.seed("ses_lead", { title: "Lead" });
+    seedBot(guest, bot);
+  });
+  const offered = async () => (await desk.ask("GET", "kuvo/bots")).json.elsewhere?.some(row => row.id === bot);
+  await until(offered, "Guest never advertised Reporter", 30000);
+  const route = "kuvo/sessions/ses_lead/asks";
+  const card = async () => (await desk.ask("GET", route)).json.asks.find(row => row.proposal);
+  await tool(desk, "bot_delete", { bot });
+  const open = await until(card, "The question never appeared", 10000);
+  assert.equal(open.proposal.accept, "Delete");
+  await sleep();
+  await desk.process.stop();
+  await start(desk);
+  await until(async () => await offered() && (await desk.ask("GET", "kuvo/computers")).json.computers.some(
+    row => row.key === guest.key && row.sandbox?.standby), "Guest never returned to standby", 45000);
+  const resumed = await card();
+  assert.equal(resumed?.proposal?.accept, "Delete", JSON.stringify(resumed));
+  assert.equal(leases.wakes, 0);
+  const answer = await waking(() => desk.ask("POST", route + "/" + resumed.id, {
+    answer: "once", version: resumed.proposal.version,
+  }));
+  assert.equal(answer.status, 200, answer.text);
+  assert.equal(leases.wakes, 1);
+});
