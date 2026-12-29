@@ -38,6 +38,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - After you pay for a sandbox, “Payment received” stays until the sandbox is in your list, then its page opens. Sandboxes getting ready have the names they’ll keep, and each is listed once while it joins. When you switch to a plan without the work licence, Kuvo says when the licence ends.
 - When a sandbox’s plan has ended, its page shows only the plan, with Export Data and Resubscribe. Until your files are ready to export, it says they’re being saved.
 - On a new computer’s page, the agents you use on your other computers show by themselves as soon as it hears of them.
+- When a coding agent corrects its usage log, an old copy from another computer can no longer bring a removed call back on the original computer.
+
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
 - Export an ended sandbox to any of your own computers while the computer holding your Kuvo Account is online.
 - An ended sandbox keeps its name and plan card while Kuvo saves its files.
@@ -62,6 +64,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Long conversations with many subagents save only the child sessions that changed.
 - A removed computer can join again with a code while keeping unsent bot edits stopped for you to check. Kuvo sets aside any it can’t verify.
 - When a bot’s new permission prevents replacing a key, the typed key stays separate on that computer and you can edit or remove the original.
+- If a computer’s Vault is damaged, Settings › Vault says so and offers **Rebuild…**. Before you confirm, it says how many items come back from your other computers and how many stay unavailable. It sets the damaged file aside and recovers matching passwords even on a single computer. On another computer, it names the one to open Kuvo on.
+- If your only computer loses its Work Queue, the page offers **Start Empty…** and asks before it makes a new, empty list.
+- A new Work Queue item, comment or reply waits for a picture you’re still pasting, so it’s never sent without it. If the picture can’t be added, your text stays and Kuvo says so.
 - Before you confirm a Vault rebuild, Kuvo counts the items it can’t reopen here. It sets the damaged file aside and recovers matching passwords even on a single computer.
 - If your only computer loses its Work Queue, Kuvo can start an empty one after you confirm.
 - A paused group chat remembers that you took a task back, even after 50 more edits.

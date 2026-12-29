@@ -178,13 +178,19 @@ impl QueueView {
             }
             Row::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(SharedString::from(key), words).into_any_element(),
             Row::Note { key, words, busy: false } => kuvo_ui::Empty::new(SharedString::from(key), words).line().into_any_element(),
-            Row::Failed { key, words } => {
+            Row::Failed { key, words, why } => {
                 let search = key == "search-failed";
                 kuvo_ui::CouldntLoad::new(SharedString::from(key), words)
+                    .then(why)
                     .line()
                     .on_retry(cx.listener(move |this, _, _, cx| if search { this.search(cx) } else { cx.emit(super::QueueEvent::ReadAgain) }))
                     .into_any_element()
             }
+            Row::Missing => kuvo_ui::CouldntLoad::new("queue-missing", "The Work Queue’s saved list is missing")
+                .then("There’s no copy on another computer. To use the Work Queue again, start with an empty list.")
+                .line()
+                .action(Button::new("queue-start-empty", "Start Empty…").size(ButtonSize::Small).on_click(cx.listener(|this, _, _, cx| this.act(Act::StartEmpty, cx))))
+                .into_any_element(),
             Row::More { key } => {
                 // (In view: the next page of its group is asked for, once this is drawn.)
                 let this = cx.entity().downgrade();
@@ -868,7 +874,7 @@ impl QueueView {
                 }))
             })
             .button(Button::new("sheet-cancel", "Cancel").pill().disabled(saving).on_click(cx.listener(|this, _, _, cx| this.close_sheet(cx))))
-            .button(div().debug_selector(|| "sheet-save".into()).child(Button::new("sheet-save", if new { "Create" } else { "Save" }).primary().pill().shortcut("⌘↵").loading(saving).on_click(cx.listener(|this, _, _, cx| this.save_sheet(cx)))))
+            .button(div().debug_selector(|| "sheet-save".into()).child(Button::new("sheet-save", if new { "Create" } else { "Save" }).primary().pill().shortcut("⌘↵").loading(saving || self.sheet_waits).on_click(cx.listener(|this, _, _, cx| this.save_sheet(cx)))))
     }
 
     /// A label's sheet: its name and its colour (one of the view's `colors`; a new one's is the box's choice
@@ -882,6 +888,7 @@ impl QueueView {
             Sheet::EditLabel(_) => ("Edit Label".to_owned(), "Save", false),
             Sheet::RemoveLabel(id) => (format!("Remove {}?", name_of(id)), "Remove", true),
             Sheet::DeleteNote { .. } => ("Delete this comment?".to_owned(), "Delete", true),
+            Sheet::StartEmpty => ("Start with an empty Work Queue?".to_owned(), "Start Empty", false),
             // (New Item has a sheet of its own: `item_sheet`.)
             Sheet::New => ("New Item".to_owned(), "Save", false),
         };
@@ -895,9 +902,10 @@ impl QueueView {
                     "It’s deleted on every computer. The item’s activity says a comment was deleted, without its words."
                 }
             }
+            Sheet::StartEmpty => "Kuvo makes a new, empty list. It can’t bring back the items that were in the missing one. Your sessions and bots stay as they are.",
             _ => "It comes off every item that has it. The items themselves stay as they are.",
         };
-        let body: AnyElement = if danger {
+        let body: AnyElement = if danger || *sheet == Sheet::StartEmpty {
             div().debug_selector(|| "sheet-removes".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(removes).into_any_element()
         } else {
             let picked = self.label_color.clone();
@@ -959,10 +967,10 @@ impl QueueView {
                 let room = if self.enlarged { px(80.) } else { px(crate::title_bar::HEIGHT + 44.) + space::S6 };
                 (editor_width, self.item_sheet(true, window, cx).max_h(self.viewport.height - room))
             }
-            Sheet::NewLabel | Sheet::EditLabel(_) | Sheet::RemoveLabel(_) | Sheet::DeleteNote { .. } => (400., self.label_sheet(&sheet, cx)),
+            Sheet::NewLabel | Sheet::EditLabel(_) | Sheet::RemoveLabel(_) | Sheet::DeleteNote { .. } | Sheet::StartEmpty => (400., self.label_sheet(&sheet, cx)),
         };
         // Return confirms a label's sheet from anywhere in it (a colour just picked, a removal asked).
-        let enter_saves = matches!(sheet, Sheet::NewLabel | Sheet::EditLabel(_) | Sheet::RemoveLabel(_) | Sheet::DeleteNote { .. });
+        let enter_saves = matches!(sheet, Sheet::NewLabel | Sheet::EditLabel(_) | Sheet::RemoveLabel(_) | Sheet::DeleteNote { .. } | Sheet::StartEmpty);
         let card = card
             .debug_selector(|| "queue-sheet".into())
             .occlude()

@@ -122,18 +122,65 @@ test("a damaged Vault is set aside on one computer and its matching passwords re
   await studio.process.stop();
   const folder = path.join(one.home, "box/vault");
   const file = path.join(folder, "vault.db");
-  fs.writeFileSync(file, "damaged fixture");
+  damages(t, one);
   studio = await starts(one);
   const rebuild = confirm => studio.ask("POST", VAULT + "/rebuild", { confirm }, app);
   const preview = await rebuild(false);
   assert.equal(preview.status, 200, preview.text);
   assert.deepEqual(preview.json, { rebuilt: false, unavailable: 0 });
+  assert.match((await damagedCard(studio)).actions[0].confirm.body, /rebuild your Vault\. All your items will be available\.$/);
   assert.equal(fs.readFileSync(file, "utf8"), "damaged fixture");
   const result = await rebuild(true);
   assert.equal(result.status, 200, result.text);
   assert.equal(result.json.unavailable, 0);
   assert.ok(await same(studio, "Mail"));
   assert.ok(await same(studio, "Shop"));
+});
+
+/** Damages a stopped computer's Vault. (Without what it left in its log: SQLite would write that into the file.) */
+function damages(t, computer) {
+  const file = path.join(computer.home, "box/vault/vault.db");
+  for (const end of ["-wal", "-shm"]) {
+    if (fs.existsSync(file + end)) t.diagnostic(`left ${end}: ${fs.statSync(file + end).size}`);
+    fs.rmSync(file + end, { force: true });
+  }
+  fs.writeFileSync(file, "damaged fixture");
+}
+
+/** The card in the Vault page's place while its records are damaged, alone on it. */
+async function damagedCard(each) {
+  const page = await each.ask("GET", "kuvo/settings/vault", undefined, app, 60_000);
+  assert.equal(page.status, 200, page.text);
+  const rows = page.json.groups.flatMap(group => group.rows);
+  assert.deepEqual(rows.map(row => row.id), ["vault-damaged"], page.text);
+  return rows[0];
+}
+
+test("the main computer's damaged Vault says what comes back from the other computer, and it does once that is on", { timeout: LONG }, async t => {
+  const fixture = await bench(t);
+  let [main, desk] = await joined(fixture);
+  await add(main, "Mail");
+  await add(main, "Shop");
+  await has(desk, ["Mail", "Shop"], "the copies never came");
+  await main.process.stop();
+  damages(t, main.computer);
+  main = await starts(main.computer);
+  // An item added elsewhere names the computer whose Vault it is, and is refused.
+  const added = await desk.ask("POST", VAULT + "/items", { kind: "login", name: "Bank", sites: ["example.test"], values: { password: secret("Bank") } }, app, 60_000);
+  assert.ok(added.status >= 400, added.text);
+  assert.match(added.json.message, /^The Vault on Studio is damaged, so nothing was changed\. .*open Kuvo on Studio/);
+  const body = async () => (await damagedCard(main)).actions[0].confirm.body;
+  await until(async () => /2 items come back from Lab\.$/.test(await body()), body, 60_000, 500);
+  await desk.process.stop();
+  await until(async () => /2 items come back once Lab is on\.$/.test(await body()), body, 90_000, 500);
+  const card = await damagedCard(main);
+  const answer = await main.ask("POST", "kuvo/settings/vault/vault-damaged/rebuild", { was: card.revision }, app, 60_000);
+  assert.equal(answer.status, 200, answer.text);
+  desk = await starts(desk.computer);
+  await has(main, ["Mail", "Shop"], "the items did not come back");
+  await until(async () => await same(main, "Mail") && await same(main, "Shop"), "the passwords did not come back", 90_000, 500);
+  await add(main, "Bank");
+  await has(desk, ["Bank", "Mail", "Shop"], "the rebuilt main could not save");
 });
 
 for (const mixed of new Set([undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN])) {
@@ -151,7 +198,7 @@ for (const mixed of new Set([undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BO
     const folder = path.join(desk.computer.home, "box/vault");
     const file = path.join(folder, "vault.db");
     const damage = Buffer.from("damaged fixture");
-    fs.writeFileSync(file, damage);
+    damages(t, desk.computer);
     desk = await starts(desk.computer);
     const rebuild = confirm => desk.ask("POST", VAULT + "/rebuild", { confirm }, app);
     const preview = await rebuild(false);

@@ -20,7 +20,47 @@ pub(super) const FOLD_AFTER: i64 = native_index::KEEP_CALLS;
 pub(super) const OLDER_CALLS: &str = "Calls older than 40 days are kept as totals only.";
 
 pub(super) fn schema(db: &Connection) -> rusqlite::Result<()> {
-    kuvo_store::insight_rollup::schema_in(db, "main")
+    kuvo_store::insight_rollup::schema_in(db, "main")?;
+    // 105 and 106 name the columns they insert in insight_rollup, but insert into
+    // insight_folded by position. Leave those three columns alone on rollback.
+    let grouped: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('insight_rollup') WHERE name='group_id')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !grouped {
+        db.execute_batch("ALTER TABLE insight_rollup ADD COLUMN group_id INTEGER")?;
+    }
+    // A group belongs to one computer. Its id is local and survives VACUUM and relabelling.
+    // Match copies by the folded hashes. In {a,b} and {b,c}, only b's own contribution
+    // tells us what to count once. No names, call bodies or other grouping fields are copied.
+    // Betas that don't sweep deletion marks can still run the triggers. A mark
+    // past the original call's lifetime must stop blocking a later observation.
+    db.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS insight_part(
+            group_id INTEGER NOT NULL, h INTEGER NOT NULL, hidden INTEGER, partial INTEGER NOT NULL,
+            cost REAL, tokens INTEGER, input INTEGER, cache_read INTEGER, cache_write INTEGER,
+            output INTEGER, processed INTEGER, PRIMARY KEY(group_id,h)
+         ) WITHOUT ROWID;
+         CREATE TRIGGER IF NOT EXISTS insight_parts_expire AFTER DELETE ON insight_rollup
+         WHEN OLD.group_id IS NOT NULL BEGIN
+            DELETE FROM insight_part WHERE group_id=OLD.group_id;
+         END;
+         CREATE TABLE IF NOT EXISTS insight_deleted(
+            key BLOB PRIMARY KEY, at INTEGER NOT NULL, deleted INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS insight_deleted_time ON insight_deleted(at);
+         CREATE TRIGGER IF NOT EXISTS insight_deleted_copy BEFORE INSERT ON event
+         WHEN NEW.sender IS NOT NULL AND EXISTS(
+            SELECT 1 FROM insight_deleted WHERE key=unhex(NEW.key)
+             AND at>=CAST(unixepoch('subsec')*1000 AS INTEGER)-{keep})
+         BEGIN SELECT RAISE(IGNORE); END;
+         CREATE TRIGGER IF NOT EXISTS insight_deleted_return AFTER INSERT ON event
+         WHEN NEW.sender IS NULL BEGIN DELETE FROM insight_deleted WHERE key=unhex(NEW.key); END;
+         CREATE TRIGGER IF NOT EXISTS insight_deleted_local AFTER UPDATE OF sender ON event
+         WHEN NEW.sender IS NULL BEGIN DELETE FROM insight_deleted WHERE key=unhex(NEW.key); END;",
+        keep = native_index::KEEP,
+    ))
 }
 
 /// The records the views read, as one table named `event`: the records kept whole, and the
@@ -99,12 +139,21 @@ struct Group {
 }
 
 /// What a rollup adds up. A sum stays empty while every record's value is (as SQL's `SUM`).
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Default)]
 struct Totals {
+    parts: Vec<Part>,
     last: i64,
     n: i64,
     unpriced: i64,
     partial: i64,
+    cost: Option<f64>,
+    sums: [Option<i64>; 6],
+}
+
+struct Part {
+    h: i64,
+    hidden: Option<i64>,
+    partial: bool,
     cost: Option<f64>,
     sums: [Option<i64>; 6],
 }
@@ -202,13 +251,22 @@ pub(super) fn fold(tx: &Connection, cutoff: i64, batch: i64) -> Result<bool> {
                 // when they're folded.
                 continue;
             }
-            keep.execute(params![key_hash(&record.key), record.at, false])?;
+            let h = key_hash(&record.key);
+            let hidden_hash = record.supersedes.as_deref().map(key_hash);
+            keep.execute(params![h, record.at, false])?;
             if let Some(hidden) = &record.supersedes {
-                keep.execute(params![key_hash(hidden), record.at, true])?;
+                keep.execute(params![hidden_hash, record.at, true])?;
                 forget_key.execute([hidden])?;
                 step.execute([hidden])?;
             }
             let totals = groups.entry(record.group).or_default();
+            totals.parts.push(Part {
+                h,
+                hidden: hidden_hash,
+                partial: record.partial,
+                cost: record.cost,
+                sums: record.sums,
+            });
             totals.last = totals.last.max(record.at);
             totals.n += 1;
             totals.unpriced += i64::from(record.cost.is_none());
@@ -231,12 +289,20 @@ pub(super) fn fold(tx: &Connection, cutoff: i64, batch: i64) -> Result<bool> {
          processed=CASE WHEN ?11 IS NULL THEN processed ELSE COALESCE(processed,0)+?11 END
          WHERE rowid=(SELECT rowid FROM insight_rollup WHERE at=?12 AND session=?13 AND computer=?14 AND bot IS ?15
           AND bot_name IS ?16 AND title IS ?17 AND provider=?18 AND account IS ?19 AND model IS ?20 AND agent IS ?21
-          AND human=?22 AND skills=?23 AND root IS ?24 AND bot_own IS ?25 LIMIT 1)",
+          AND human=?22 AND skills=?23 AND root IS ?24 AND bot_own IS ?25 AND group_id IS NOT NULL LIMIT 1)
+         RETURNING group_id",
     )?;
+    // Every numbered group has parts in this transaction. The last id is at the end of
+    // their primary key index. A legacy group stays separate, with unknown membership.
     let mut insert = tx.prepare_cached(
         "INSERT INTO insight_rollup(last,n,unpriced,partial,cost,tokens,input,cache_read,cache_write,output,processed,
-         at,session,computer,bot,bot_name,title,provider,account,model,agent,human,skills,root,bot_own)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
+         at,session,computer,bot,bot_name,title,provider,account,model,agent,human,skills,root,bot_own,group_id)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,
+          (SELECT COALESCE(MAX(group_id),0)+1 FROM insight_part)) RETURNING group_id",
+    )?;
+    let mut part = tx.prepare_cached(
+        "INSERT INTO insight_part(group_id,h,hidden,partial,cost,tokens,input,cache_read,cache_write,output,processed)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?)",
     )?;
     for (g, t) in &groups {
         let [tokens, input, cache_read, cache_write, output, processed] = t.sums;
@@ -267,8 +333,25 @@ pub(super) fn fold(tx: &Connection, cutoff: i64, batch: i64) -> Result<bool> {
             g.root,
             g.bot_own
         ];
-        if add.execute(values)? == 0 {
-            insert.execute(values)?;
+        let group: i64 = match add.query_row(values, |r| r.get(0)).optional()? {
+            Some(id) => id,
+            None => insert.query_row(values, |r| r.get(0))?,
+        };
+        for p in &t.parts {
+            let [tokens, input, cache_read, cache_write, output, processed] = p.sums;
+            part.execute(params![
+                group,
+                p.h,
+                p.hidden,
+                p.partial,
+                p.cost,
+                tokens,
+                input,
+                cache_read,
+                cache_write,
+                output,
+                processed
+            ])?;
         }
         kill_point("rollup");
     }
@@ -283,7 +366,15 @@ pub(super) fn let_go(tx: &Connection, cutoff: i64, batch: i64) -> Result<bool> {
         "DELETE FROM insight_rollup WHERE rowid IN (SELECT rowid FROM insight_rollup WHERE at<=? ORDER BY at LIMIT ?)",
         params![cutoff - BUCKET, batch],
     )?;
-    Ok(gone > 0)
+    if gone > 0 {
+        return Ok(true);
+    }
+    // A correction ages out with the original call, even if it was made much later.
+    Ok(tx.execute(
+        "DELETE FROM insight_deleted WHERE key IN
+         (SELECT key FROM insight_deleted WHERE at<? ORDER BY at LIMIT ?)",
+        params![cutoff, batch],
+    )? > 0)
 }
 
 /// How far the look through folded keys for those a year old has got: `[after, began]`, or when

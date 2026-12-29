@@ -29,7 +29,7 @@ pub(super) enum Error {
     Database(sqlite::Error),
     #[error("The Work Queue is still starting.")]
     Starting,
-    #[error("The saved Work Queue database is missing. Turn on your other computers to get the list back, or put run/work-queue/queue.db back from a backup and restart Kuvo.")]
+    #[error("The saved Work Queue is missing on this computer. If you have other computers, turn them on to get the list back.")]
     Missing,
     #[error("The Work Queue is busy. Try again in a moment.")]
     Busy,
