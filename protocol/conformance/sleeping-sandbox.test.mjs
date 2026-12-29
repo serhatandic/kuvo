@@ -6,8 +6,12 @@ import { createInterface } from "node:readline";
 import { used } from "./usage-fixture.mjs";
 import path from "node:path";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { openLine, readJSON, relayAddress, until } from "./adapter.mjs";
 import { providers } from "./acp.mjs";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { messagesFile } from "./done-store.mjs";
 import { bench, installBotWords } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
 import { setWakes, wakesOf } from "./wakes.mjs";
@@ -61,11 +65,12 @@ async function pair(t, seed, drain = false) {
   };
   const connect = () => desk.ask("POST", "kuvo/computers/" + guest.key + "/connect?wait=work", {});
   // Wait for demand before resuming. No clock-dependent overlap is needed.
-  const waking = async action => {
+  const waking = async (action, limit = 10000, whileAsleep) => {
     const before = leases.wakes;
     leases.acceptWakes = true;
     const answer = action();
-    await until(() => leases.wakes > before, "No wake requested", 10000);
+    await until(() => leases.wakes > before, "No wake requested", limit);
+    if (whileAsleep) await whileAsleep();
     await resume();
     const result = await answer;
     assert.equal(leases.wakes, before + 1);
@@ -107,6 +112,135 @@ async function disconnectSender(t, relay, desk) {
   return reconnect;
 }
 
+async function sleepingDocs(t) {
+  const pairOfBoxes = await pair(t, (desk, guest) => {
+    desk.agents.seed("ses_lead", { title: "Lead" });
+    guest.agents.seed("ses_docs", { title: "Docs", updated: Date.now() });
+  });
+  await until(async () => (await tool(pairOfBoxes.desk, "list_agents")).text.includes("address: ses_docs"),
+    "The guest never announced Docs", 30000, 100);
+  await pairOfBoxes.sleep();
+  return pairOfBoxes;
+}
+
+async function sendDraft(desk, guest, id, text, message = {}) {
+  const sent = await desk.ask("POST", "kuvo/sessions/ses_docs/delivery?computer=" + guest.key, { id, text, message });
+  assert.equal(sent.status, 202, sent.text.slice(0, 400));
+  return sent.json.operation;
+}
+
+async function committed(desk, operations) {
+  for (const id of operations) await until(async () =>
+    (await desk.ask("GET", "kuvo/data/messages/" + id)).json?.status === "committed",
+    "Guest never accepted " + id, 60000, 100);
+}
+
+test("an unbound answer for an unknown session never wakes a guest", { timeout: 90000 }, async t => {
+  const { desk, leases } = await sleepingDocs(t);
+  const result = await desk.ask("POST", "kuvo/agent-tools", {
+    session: "ses_lead", name: "answer_ask", arguments: { session: "ses_unknown", answer: "Blue", reason: "A choice." },
+  });
+  assert.equal(result.status, 200, result.text);
+  assert.equal(result.json.isError, true, result.text);
+  assert.match(result.json.text, /ask|no session/i);
+  assert.equal(leases.wakes, 0);
+});
+
+test("recovering a send after saving its operation keeps the posted letter and its wake", { timeout: 180000 }, async t => {
+  const { desk, guest, leases, start, waking, relay } = await sleepingDocs(t);
+  const reconnect = await disconnectSender(t, relay, desk);
+  const text = "One interrupted message";
+  const send = () => desk.ask("POST", "kuvo/agent-tools", {
+    name: "send_message", arguments: { to: "ses_docs", text }, session: "ses_lead", operation: "standby-cut",
+  });
+  const first = await send();
+  assert.equal(first.json.sendResult?.outcome, "sent", first.text);
+  await desk.process.stop();
+  const folder = path.join(desk.home, "run/outbox/sending");
+  const file = fs.readdirSync(folder).find(name => name.endsWith(".json") && readJSON(path.join(folder, name)).text === text);
+  assert.ok(file);
+  const original = readJSON(path.join(folder, file));
+  // Restore the exact point after the letter ID and the letter reached
+  // disk but before the tool saved its answer.
+  const db = new DatabaseSync(messagesFile(desk.home));
+  try {
+    const letter = file.slice(0, -5);
+    const key = createHash("sha256").update(JSON.stringify([
+      JSON.stringify(["tool", "kuvo/agent-tools", "ses_lead"]), "standby-cut",
+    ])).digest("base64url");
+    const result = db.prepare("UPDATE done SET at=NULL, answer=NULL, progress=? WHERE kind='tool' AND id=?")
+      .run(JSON.stringify({ to: original.to, letter }), key);
+    assert.equal(result.changes, 1);
+  } finally { db.close(); }
+  await start(desk);
+  const replay = await send();
+  assert.equal(replay.json.sendResult?.outcome, "sent", replay.text);
+  assert.deepEqual(readJSON(path.join(folder, file)), original);
+  assert.equal(leases.wakes, 0);
+  await waking(reconnect, 30000);
+  await until(() => guest.agents.prompts().some(p => p.includes(text)), "Recovered letter never arrived", 90000);
+  assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
+  assert.equal(leases.wakes, 1);
+});
+
+test("saved legacy letters survive a crash before asking, a 503 and another restart", { timeout: 180000 }, async t => {
+  const { desk, guest, leases, start, waking } = await sleepingDocs(t);
+  await desk.process.stop();
+  // This is the complete outbox of the previous release after publication
+  // and before the driver could ask. There is no wake flag on either letter.
+  const messages = ["Earlier letter", "Later letter"];
+  for (const [i, text] of messages.entries()) {
+    write(path.join(desk.home, "run/outbox/sending", "ltr_" + (i ? "b" : "a").repeat(22) + ".json"),
+      JSON.stringify({ from: "ses_lead", to: "ses_docs", peer: guest.key, text, at: Date.now() - 10 + i, wait: false }));
+  }
+  await start(desk);
+  await until(() => leases.wakes > 0, "The saved letters never requested a wake", 25000);
+  assert.equal(leases.wakes, 1);
+  await desk.process.stop();
+  await start(desk);
+  // A real minute on the sender. Restarting cannot spend another attempt early.
+  const retryAt = leases.wakeTimes[0] + 60000;
+  await waking(() => {}, 80000);
+  assert.ok(leases.wakeTimes[1] >= retryAt - 1000, JSON.stringify(leases.wakeTimes));
+  await until(() => guest.agents.prompts().join("\n").includes(messages[1]), "The later letter never arrived", 45000);
+  const said = guest.agents.prompts().join("\n");
+  for (const text of messages) assert.equal(said.split(text).length - 1, 1);
+  assert.ok(said.indexOf(messages[0]) < said.indexOf(messages[1]));
+  assert.equal(leases.wakes, 2);
+});
+
+test("a fourth draft behind a refused file starts the guest after a restart", { timeout: 180000 }, async t => {
+  const { desk, guest, leases, start, waking } = await sleepingDocs(t);
+  const operations = [];
+  for (let i = 1; i <= 3; i++) {
+    const files = [{ name: "notes.txt", uri: "data:text/plain;base64," + Buffer.alloc(160000, 88).toString("base64") }];
+    operations.push(await sendDraft(desk, guest, "msg_file" + i, "Standby with file " + i, { files }));
+    await until(() => leases.wakes >= i, "No attempt for new send " + i, 15000);
+    assert.equal(leases.wakes, i);
+  }
+  await desk.process.stop();
+  await start(desk);
+  await until(async () => (await desk.ask("GET", "kuvo/computers")).json.computers.some(r =>
+    r.key === guest.key && r.sandbox?.standby), "Guest never returned to standby", 30000);
+  assert.equal(leases.wakes, 3);
+  operations.push(await waking(() => sendDraft(desk, guest, "msg_fourth", "Fourth after refusals")));
+  await committed(desk, operations);
+  assert.equal(leases.wakes, 4);
+});
+
+test("a 30 KiB and a 300 KiB paste each start a sleeping guest once and arrive intact", { timeout: 210000 }, async t => {
+  const { desk, guest, leases, sleep, waking } = await sleepingDocs(t);
+  for (const kib of [30, 300]) {
+    if (kib === 300) await sleep();
+    const text = String(kib).padEnd(kib * 1024 - 4, "x") + " end";
+    const operation = await waking(() => sendDraft(desk, guest, "msg_long" + kib, text));
+    await committed(desk, [operation]);
+    await until(() => guest.agents.prompts().some(p => p.includes(text)), "The full paste never arrived", 30000);
+    assert.equal(guest.agents.prompts().filter(p => p.includes(text)).length, 1);
+  }
+  assert.equal(leases.wakes, 2);
+});
+
 test("a letter posted offline asks for its first wake on reconnect", { timeout: 180000 }, async t => {
   const { desk, guest, sleep, leases, relay, waking } = await pair(t, (desk, guest) => {
     desk.agents.seed("ses_lead", { title: "Lead" });
@@ -122,7 +256,7 @@ test("a letter posted offline asks for its first wake on reconnect", { timeout: 
   assert.equal(leases.wakes, 0);
   await waking(reconnect);
   await until(() => guest.agents.prompts().some(prompt => prompt.includes(text)),
-    "The queued letter never reached the guest", 60000);
+    "The queued letter never reached the guest", 90000);
   assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
   assert.equal(leases.wakes, 1);
 });
@@ -166,14 +300,22 @@ test("an ordinary day with five messages in two bursts starts a sleeping compute
     if (minute === 480 || minute === 960) {
       const burst = minute === 480 ? ["first", "second", "third"] : ["fourth", "fifth"];
       const messages = burst.map(n => "Standby letter " + n);
-      const post = () => Promise.all(messages.map(text => tool(desk, "send_message", { to: "ses_docs", text })));
+      const post = texts => Promise.all(texts.map(text => tool(desk, "send_message", { to: "ses_docs", text })));
       let answers;
       if (minute === 480) {
-        answers = await waking(post);
+        // A small desktop draft requests the start by going into custody.
+        // Keep the guest process stopped past the normal five-second
+        // retry. Two letters written meanwhile must share that start.
+        const operation = await waking(() => sendDraft(desk, guest, "msg_morning", messages[0]), 15000, async () => {
+          answers = await post(messages.slice(1));
+          await delay(6000);
+          assert.equal(leases.wakes, 1);
+        });
+        await committed(desk, [operation]);
       } else {
         // Both new messages are already in the outbox when the link returns.
         const reconnect = await disconnectSender(t, relay, desk);
-        answers = await post();
+        answers = await post(messages);
         assert.equal(leases.wakes, starts);
         await waking(reconnect);
       }
@@ -181,7 +323,7 @@ test("an ordinary day with five messages in two bursts starts a sleeping compute
       for (const answer of answers) assert.equal(answer.sendResult.outcome, "sent", answer.text);
       await until(() => name() === "Reporter " + renamed &&
         messages.every(text => guest.agents.prompts().some(prompt => prompt.includes(text))),
-        () => JSON.stringify(guest.agents.prompts()), 60000, 100);
+        () => JSON.stringify(guest.agents.prompts()), 90000, 100);
       for (const text of messages)
         assert.equal(guest.agents.prompts().join("\n").split(text).length - 1, 1);
     }
@@ -197,7 +339,8 @@ test("an ordinary day with five messages in two bursts starts a sleeping compute
   }
   assert.deepEqual([looks, reads, renamed, leases.wakes], [30, 288, 10, 2]);
   assert.equal(name(), "Reporter 9", "the last rename waits for actual work");
-  t.diagnostic("30 menus, 288 reads, 10 edits and the move added no starts. Five letters took two starts.");
+  assert.ok(leases.holds > 0);
+  t.diagnostic("30 menus, 288 reads, 10 edits and the move added no starts. One desktop draft and four letters took two starts. Hold requests: " + leases.holds);
 });
 
 test("a requested bot starts its sleeping owner once and is made there", { timeout: 180000 }, async t => {

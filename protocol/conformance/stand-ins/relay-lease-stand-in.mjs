@@ -17,11 +17,15 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   const unheard = new Set();
   const calls = [];
   let wakes = 0, acceptWakes = false;
+  const wakeTimes = [], held = new Map();
+  let holds = 0;
   const removals = new Map();
   let keepsRemovals = true, losesDone = false;
   return {
     calls, unheard,
     get wakes() { return wakes; },
+    wakeTimes,
+    get holds() { return holds; },
     set acceptWakes(value) { acceptWakes = value; },
     /** What's left for removed computers, by setup and computer: `{ sign, operation, note, done, completed }`. */
     removals,
@@ -47,10 +51,35 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
       if (request.url === "/custody") {
         const chunks = [];
         for await (const chunk of request) chunks.push(chunk);
-        const { data } = JSON.parse(Buffer.concat(chunks));
-        if (JSON.parse(Buffer.from(data, "base64url")).action === "wake") {
+        const { data, json } = JSON.parse(Buffer.concat(chunks));
+        const call = JSON.parse(json ?? Buffer.from(data, "base64url"));
+        const answer = value => response.writeHead(200).end(JSON.stringify(value));
+        if (call.action === "hold" && acceptWakes) {
+          holds++;
+          // The first ciphertext wins. A retry of the operation cannot
+          // extend the rental's cutoff or count as a second start.
+          if (!held.has(call.id)) {
+            held.set(call.id, { ...call, sender: call.computer, expires: now() + 300000 });
+            wakes++;
+            wakeTimes.push(Date.now());
+          }
+          return answer({ held: true, expires: held.get(call.id).expires });
+        }
+        if (call.action === "take" && acceptWakes) {
+          const messages = [...held.values()].filter(m => m.recipient === call.computer && m.payload && m.expires > now())
+            .map(({ sender, id, payload, expires }) => ({ sender, id, payload, expires }));
+          return answer({ messages });
+        }
+        if (call.action === "ack" && acceptWakes) {
+          const row = held.get(call.id);
+          if (row?.recipient === call.computer && row.sender === call.sender) delete row.payload;
+          return answer({ acknowledged: true });
+        }
+        if (call.action === "wake") {
           wakes++;
+          wakeTimes.push(Date.now());
           if (acceptWakes) return response.writeHead(200).end(JSON.stringify({ accepted: true }));
+          return response.writeHead(503).end();
         }
         return response.writeHead(404).end();
       }
