@@ -141,20 +141,31 @@ impl Server {
     /// Keeps `thread`'s turn (none: it ended) in its holder's record, for a resident taking it up.
     pub async fn note_turn(&self, thread: &str, note: Option<Value>) {
         let _notes = self.notes.lock().await;
-        let turns = {
-            let mut turns = lock(&self.turns);
-            match note {
-                Some(note) => turns.insert(thread.to_owned(), note),
-                None => turns.remove(thread),
-            };
-            turns.clone()
+        self.rpc.note(self.turns_changed(thread, note)).await;
+    }
+
+    fn turns_changed(&self, thread: &str, note: Option<Value>) -> Metadata {
+        let mut turns = lock(&self.turns);
+        match note {
+            Some(note) => turns.insert(thread.to_owned(), note),
+            None => turns.remove(thread),
         };
-        self.rpc
-            .note(Metadata::from_iter([(
-                "turns".into(),
-                Value::Object(turns),
-            )]))
-            .await;
+        Metadata::from_iter([("turns".into(), Value::Object(turns.clone()))])
+    }
+
+    pub(super) async fn start_noted(
+        &self, thread: &str, note: Value, method: &str, params: Value, timeout: Duration,
+    ) -> Result<Value, crate::rpc::Failure> {
+        let answer = {
+            let _notes = self.notes.lock().await;
+            let meta = self.turns_changed(thread, Some(note));
+            let (id, answer) = self.rpc.queue_request(method, Some(params), Some(timeout), Some((thread, meta))).await?;
+            if let Some(note) = lock(&self.turns).get_mut(thread) {
+                note["request"] = json!(id);
+            }
+            answer
+        };
+        answer.await
     }
 
     /// Keeps whether `session` has commands left running in it in its holder's record.

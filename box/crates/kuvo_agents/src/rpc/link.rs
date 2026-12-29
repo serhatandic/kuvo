@@ -4,7 +4,7 @@
 //!
 //! `hold/1` never says which lines it took, so nothing uncertain is sent again.
 //! A request or notification counts as taken only once its own answer, a later
-//! one, or a note written after it shows it was. With one left that nothing
+//! one, or a fresh note in its frame or a later one shows it was. With one left that nothing
 //! shows, the connection ends as lost, as it does when the holder, its agent or
 //! whose it is isn't certain.
 //!
@@ -192,6 +192,13 @@ impl Link {
                     tokio::select! {
                         () = more.notified() => {}
                         write = writes.recv() => match write {
+                            // COMPAT(2027-03-11): Holders through beta 106 ignore meta on
+                            // a line. Keep their two writes until those holders have exited.
+                            Some(Write::Noted(line, meta)) if !input.noted_input => {
+                                let mut sent = lock(sent);
+                                sent.queue(Write::Note(meta));
+                                sent.queue(Write::Line(line));
+                            }
                             Some(write) => lock(sent).queue(write),
                             // Let go of: the agent is the next resident's. (Everything written
                             // went first.) Once nothing reads what it says either, the socket goes.
@@ -295,6 +302,10 @@ impl Writer {
         self.send(Write::Line(line.into())).await
     }
 
+    pub async fn write_noted(&mut self, line: String, meta: Metadata) -> io::Result<()> {
+        self.send(Write::Noted(line, meta)).await
+    }
+
     pub async fn acknowledge(&mut self, sequence: u64) -> io::Result<()> {
         self.send(Write::Ack(sequence)).await
     }
@@ -326,6 +337,7 @@ impl Writer {
 
 async fn send(input: &mut ControllerInput, source: &Source, write: Write) -> io::Result<()> {
     match write {
+        Write::Noted(line, meta) => input.write_noted(line, meta).await,
         Write::Line(line) | Write::Answer(line, _) => match source {
             Source::Answer {
                 digest: Some(digest),
@@ -636,8 +648,18 @@ impl Sent {
         self.count += 1;
         let at = self.count;
         self.moved |= source != Source::Again;
+        // The note and request share a position. A new value in the holder's
+        // record proves the whole frame arrived, even before the agent replies.
+        let write = match write {
+            Write::Noted(line, meta) => {
+                self.entries.push_back((at, Entry::Note(digests(&meta))));
+                self.noted.extend(meta);
+                Write::Line(line)
+            }
+            write => write,
+        };
         match write {
-            Write::Line(line) | Write::Answer(line, _) => match self.dialect.kind(&line) {
+            Write::Noted(line, _) | Write::Line(line) | Write::Answer(line, _) => match self.dialect.kind(&line) {
                 Kind::Answer(id, _) => {
                     if let Source::Answer { asked, digest } = source {
                         self.replies.push(Reply {
