@@ -143,6 +143,36 @@ resident_test!(nothing_goes_while_a_conversation_cant_be_read_and_a_restart_goes
     assert!(orphan.exists() && shared.exists());
 });
 
+resident_test!(one_branch_write_cannot_exhaust_the_sweep, {
+    let here = Here::new();
+    let inherited = here.files("ses_parent");
+    let orphan = here.files("ses_orphan");
+    let engine = here.engine();
+    // One publication stays open longer than any number of cached scans.
+    // Let the runtime finish its runnable work before advancing the clock.
+    let branch = attachment_changes::begin();
+    tokio::time::pause();
+    let mut sweeping = std::pin::pin!(engine.reconcile_attachments());
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut sweeping).await;
+    assert!(early.is_err(), "sweep ended during the write: {early:?}");
+    assert_eq!(here.conversations.read(), ["ses_a", "ses_b", "ses_c", "ses_d"]);
+    assert!(orphan.exists() && inherited.exists());
+
+    // Deletions while the sweep waits go together in the next turn.
+    let later = [here.files("ses_later"), here.files("ses_last")];
+    engine.deleted_attachments("ses_later");
+    engine.deleted_attachments("ses_last");
+    assert!(tokio::time::timeout(Duration::from_secs(1), &mut sweeping).await.is_err());
+    assert_eq!(engine.deleted_now.lock().unwrap().deleted.len(), 2);
+    here.conversations.set("ses_branch", Some("1"), Some(&inherited.to_string_lossy()));
+    drop(branch);
+    sweeping.await.unwrap();
+    assert!(inherited.exists());
+    assert!(!orphan.exists());
+    let _turn = engine.turn("attachment-retention").await;
+    assert!(later.iter().all(|file| !file.exists()));
+});
+
 resident_test!(a_file_a_group_chat_names_stays, {
     let here = Here::new();
     let (posted, orphan) = (here.files("ses_posted"), here.files("ses_orphan"));

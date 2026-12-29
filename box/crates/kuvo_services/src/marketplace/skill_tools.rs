@@ -62,6 +62,16 @@ pub(super) struct Shown {
     text: Option<String>,
 }
 
+/// A switch belongs to an installation. Undoing a deletion gives the
+/// installation a new key, but brings back the same package.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct Switch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    package: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub(super) enum Act {
@@ -80,15 +90,15 @@ pub(super) enum Act {
     /// `used`: when agents use it.
     TurnOn {
         skill: String, used: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        revision: Option<String>,
+        #[serde(flatten)]
+        switch: Switch,
     },
     Restore { skill: String, used: Option<String> },
     /// Done already: these are what Undo takes back.
     TurnOff {
         skill: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        revision: Option<String>,
+        #[serde(flatten)]
+        switch: Switch,
     },
     Delete { skill: String },
 }
@@ -254,20 +264,26 @@ impl MarketplaceService {
         })
     }
 
-    /// Follow the installed skill through edits and updates. A different
-    /// source or a newly restored installation under that name is distinct.
-    fn switch_revision(&self, name: &str, state: &Installations, folders: &[FolderSkill], builtins: &[BuiltinOffer]) -> Option<String> {
+    /// An edit or update leaves the installation in place. Across a restore,
+    /// compare the package too: a different skill can reuse the same name.
+    fn skill_switch(&self, name: &str, state: &Installations, folders: &[FolderSkill], builtins: &[BuiltinOffer]) -> Switch {
         if !self.files_on_this_box(name) && let Some(skill) = state.skills.iter().find(|s| s.name == name) {
             let source = skill.source.as_ref().map(|s| (&s.repository, &s.path));
             let restored = state.removed_skills.iter().flatten().rev()
                 .find(|r| r.name == name && r.restored == Some(true)).map(|r| &r.key);
             let identity = json!(["managed", name, skill.origin, source, restored]);
-            return Some(sha256_hex(kuvo_wire::json::canonical(&identity).as_bytes()));
+            // An archive can return its files in a different order. Compare
+            // their verified digests without copying the contents into Undo.
+            let files: std::collections::BTreeMap<_, _> = skill.files.iter().map(|file| (&file.path, &file.sha256)).collect();
+            let package = json!([name, skill.origin, skill.source, skill.version, files]);
+            return Switch {
+                revision: Some(sha256_hex(kuvo_wire::json::canonical(&identity).as_bytes())),
+                package: Some(sha256_hex(kuvo_wire::json::canonical(&package).as_bytes())),
+            };
         }
-        if let Some(folder) = folders.iter().find(|s| s.id == name) {
-            return Some(folder_rev(&folder.folder, name));
-        }
-        builtins.iter().any(|s| s.skill.id == name).then(|| builtin_rev(name))
+        let revision = folders.iter().find(|s| s.id == name).map(|folder| folder_rev(&folder.folder, name))
+            .or_else(|| builtins.iter().any(|s| s.skill.id == name).then(|| builtin_rev(name)));
+        Switch { revision, package: None }
     }
 
     /// `skill_change`: an existing skill can be turned back on with a verified request.
@@ -296,20 +312,20 @@ impl MarketplaceService {
                 if self.skill_is_on(&skill)? == on {
                     return Ok(Came::Said(format!("{skill} is {} on {} already.", if on { "on" } else { "off" }, self.computer_name)));
                 }
-                let revision = self.switch_revision(&skill, &state, &folders, &builtins);
+                let switch = self.skill_switch(&skill, &state, &folders, &builtins);
                 if on {
-                    if requested && revision.is_some() {
+                    if requested && switch.revision.is_some() {
                         done(self.skill_enabled(&skill, true).await)?;
-                        return Ok(self.at_once(Act::TurnOn { skill, used: None, revision }));
+                        return Ok(self.at_once(Act::TurnOn { skill, used: None, switch }));
                     }
                     let used = state.skills.iter().find(|had| had.name == skill).and_then(|had| skill_about(&skill_text(had)).description)
                         .or_else(|| folders.iter().find(|folder| folder.id == skill).map(|folder| folder.summary.clone()))
                         .or_else(|| builtins.iter().find(|builtin| builtin.skill.id == skill).map(|builtin| builtin.skill.summary.clone()))
                         .filter(|used| !used.is_empty());
-                    return Ok(Came::Ask(give_draft(&skill, "stays off", "Stays off", Act::TurnOn { skill: skill.clone(), used, revision: None }, why)));
+                    return Ok(Came::Ask(give_draft(&skill, "stays off", "Stays off", Act::TurnOn { skill: skill.clone(), used, switch: Switch::default() }, why)));
                 }
                 done(self.skill_enabled(&skill, false).await)?;
-                Ok(self.at_once(Act::TurnOff { skill, revision }))
+                Ok(self.at_once(Act::TurnOff { skill, switch }))
             }
             "delete" => {
                 self.delete_now(&skill).await.map_err(message)?;
@@ -388,12 +404,13 @@ impl MarketplaceService {
     pub(super) async fn act_with_message(&self, act: &Act, back: bool, left: Option<&Value>) -> Result<Option<Value>, (u16, Value)> {
         let unread = |why: String| no(409, &why);
         match act {
-            Act::TurnOn { skill, revision, .. } | Act::TurnOff { skill, revision } => {
-                if let Some(expected) = revision {
+            Act::TurnOn { skill, switch, .. } | Act::TurnOff { skill, switch } => {
+                if switch.revision.is_some() {
                     self.refresh_installations().await?;
                     let state = self.read_state()?;
                     let (builtins, folders) = self.discover_skills().await;
-                    if self.switch_revision(skill, &state, &folders, &builtins).as_ref() != Some(expected) {
+                    let now = self.skill_switch(skill, &state, &folders, &builtins);
+                    if now.revision != switch.revision && (switch.package.is_none() || now.package != switch.package) {
                         return Err(no(409, "This skill changed since, so it stays as it is."));
                     }
                 }
