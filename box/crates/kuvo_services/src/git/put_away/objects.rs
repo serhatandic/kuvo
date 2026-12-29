@@ -149,8 +149,25 @@ impl Store {
         Ok(saved)
     }
 
-    pub(crate) fn unfinished(&self) -> Result<Option<(String, String)>> {
-        Ok(self.read()?.map(|row| (row.commit, row.head)))
+    /// The first parent is the checkout tip in every snapshot, including
+    /// those made before the tip could be in the private pack.
+    pub(crate) async fn unfinished(&self, git: Git) -> Result<Option<(String, String)>> {
+        let Some(row) = self.read()? else {
+            return Ok(None);
+        };
+        let head = git
+            .saved(
+                &self.project,
+                &["rev-parse", &format!("{}^1", row.commit)],
+                &self.reading()?,
+            )
+            .await?;
+        let head = String::from_utf8(head).map_err(|e| e.to_string())?;
+        let head = head.trim();
+        if !oid(head) {
+            return Err("The saved worktree has no base.".into());
+        }
+        Ok(Some((row.commit, head.to_owned())))
     }
 
     /// Run in the original repository, with its own shallow boundary and
@@ -171,21 +188,6 @@ impl Store {
             NO_FETCH[0],
             NO_FETCH[1],
         ];
-        let parents = git
-            .run(
-                &self.project,
-                &["rev-parse", &format!("{commit}^@")],
-                Intent::Own,
-                &env,
-            )
-            .await?;
-        let parents = String::from_utf8(parents).map_err(|e| e.to_string())?;
-        let head = parents
-            .lines()
-            .next()
-            .filter(|id| oid(id))
-            .ok_or("The saved worktree has no base.")?
-            .to_owned();
         // HEAD here is the project's checkout, not the one going away.
         // Stop where the worktree and its reflog meet shared history.
         let boundary = git
@@ -210,9 +212,20 @@ impl Store {
             .collect();
         files::create_private_dirs(&self.path).map_err(error)?;
         let mut names = self.names(git, &bases, commit, &env).await?;
-        // Keep v1's pin for the original tip too. It can now also be in
-        // the pack, so a rewrite followed immediately by gc is reversible.
-        bases.insert(head.clone());
+        // The v1 reader excludes *all* bases when importing. Its head
+        // must be a base, so give it a shared anchor, never a private tip.
+        // With disjoint histories the pack is complete and the project
+        // checkout is a valid (unrelated) exclusion for that reader.
+        if bases.is_empty() {
+            let anchor = git
+                .text(&self.project, &["rev-parse", "--verify", "HEAD^{commit}"])
+                .await?;
+            if !oid(&anchor) {
+                return Err("The project has no base.".into());
+            }
+            bases.insert(anchor);
+        }
+        let head = bases.first().ok_or("The project has no base.")?.clone();
         let row = Saved {
             format_version: 1,
             commit: commit.to_owned(),
@@ -364,11 +377,10 @@ impl Store {
             .collect())
     }
 
-    fn pins(&self, base: &str) -> [String; 2] {
-        [
-            format!("{}{base}", self.prefix),
-            format!("{}keep-{base}", self.prefix),
-        ]
+    // One exact ref per v1 manifest entry. Never claim a second name
+    // which another version cannot account for when expiring this save.
+    fn name(&self, base: &str) -> String {
+        format!("{}{base}", self.prefix)
     }
 
     /// Repeating migration after a stop only needs to recheck the bases.
@@ -378,12 +390,7 @@ impl Store {
         commit: &str,
         known: Option<&BTreeMap<String, String>>,
     ) -> Result<()> {
-        let row = match self.read()? {
-            Some(row) if row.commit == commit => row,
-            Some(_) => return Err("The saved worktree changed.".into()),
-            None if known.is_some() => return Err("The saved worktree is missing.".into()),
-            None => self.save(git, commit).await?,
-        };
+        let installing = known.is_none();
         let listed;
         let known = match known {
             Some(known) => known,
@@ -392,20 +399,29 @@ impl Store {
                 &listed
             }
         };
+        let row = match self.read()? {
+            Some(row) if row.commit == commit => row,
+            Some(_) => return Err("The saved worktree changed.".into()),
+            None if !installing => return Err("The saved worktree is missing.".into()),
+            // A new save reserves a fresh namespace. Never adopt someone
+            // else's names, even if the target happens to agree.
+            None if known.keys().any(|name| name.starts_with(&self.prefix)) => {
+                return Err("The saved worktree’s Git references have changed.".into());
+            }
+            None => self.save(git, commit).await?,
+        };
         for base in row.bases {
-            let names = self.pins(&base);
-            if names.iter().any(|name| known.get(name) == Some(&base)) {
+            let name = self.name(&base);
+            if let Some(target) = known.get(&name) {
+                if target != &base && installing {
+                    return Err("The saved worktree’s Git references have changed.".into());
+                }
+                // A changed or symbolic name belongs to someone else.
                 continue;
             }
-            // A history rewrite may have retargeted the original name.
-            // Only create a free name, atomically, even after a stale list.
-            let name = names
-                .iter()
-                .find(|name| !known.contains_key(*name))
-                .ok_or("The saved worktree’s Git references have changed.")?;
             git.write(
                 &self.project,
-                &["update-ref", "--no-deref", name, &base, ""],
+                &["update-ref", "--no-deref", &name, &base, ""],
                 &NO_FETCH,
             )
             .await?;
@@ -424,19 +440,20 @@ impl Store {
         let Some(row) = self.read()? else {
             return Ok(());
         };
-        if row.commit != commit || row.head != head {
+        if row.commit != commit || !oid(head) {
             return Err(RestoreError::Failed("The saved worktree changed.".into()));
         }
         // A shallow re-clone may have the tip but none of its parents.
         // Conversely the tip can now be private. Stop the walk only at
         // commits actually present here. Git must be able to account for
         // every other parent before anything is imported.
+        let mut present = row.bases;
+        present.insert(head.to_owned());
         let mut bases = tempfile::tempfile_in(&self.path).map_err(error)?;
-        for id in &row.bases {
+        for id in &present {
             writeln!(bases, "{id}").map_err(error)?;
         }
         bases.rewind().map_err(error)?;
-        let mut present = row.bases;
         let missing = self.missing(git, bases).await?;
         let count = present.len();
         for id in BufReader::new(missing).lines() {
@@ -457,6 +474,9 @@ impl Store {
             )
             .await?;
         let parents = String::from_utf8(parents).map_err(|e| e.to_string())?;
+        if parents.lines().next() != Some(head) {
+            return Err(RestoreError::Failed("The saved worktree changed.".into()));
+        }
         let names = match self.names(git, &present, parents.trim(), &env).await {
             Ok(names) => names,
             Err(_) if count != present.len() => return Err(RestoreError::MissingCommits),
@@ -543,14 +563,11 @@ impl Store {
                 Err(error) => return Err(error),
             };
             for base in row.bases {
-                for name in self
-                    .pins(&base)
-                    .iter()
-                    .filter(|name| known.get(*name) == Some(&base))
-                {
+                let name = self.name(&base);
+                if known.get(&name) == Some(&base) {
                     git.write(
                         &self.project,
-                        &["update-ref", "--no-deref", "-d", name, &base],
+                        &["update-ref", "--no-deref", "-d", &name, &base],
                         &[],
                     )
                     .await?;

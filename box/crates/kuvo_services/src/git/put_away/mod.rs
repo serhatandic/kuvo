@@ -12,13 +12,13 @@ mod keep;
 mod objects;
 pub(super) use objects::{Store, check_fetch};
 mod resume;
-pub(super) use resume::resume;
+pub(super) use resume::{Resume, checkout_parent, publish_resume, resume};
 mod survey;
 
-pub(super) use back::{Back, Came, finish_move, free, interrupted, lacks, make, place, remove, unregister};
+pub(super) use back::{Back, Came, finish_move, free, interrupted, keep_aside, lacks, make, place, remove, same_index, unregister};
 pub(super) use keep::{FILES, folder, forget, keep, unnamed};
 pub(crate) use survey::{State, Survey};
-pub(super) use survey::{Gitdirs, allocated, as_is, beside, gitdir_of, kept_beside, registered, seen_as_is, state, survey, unchanged};
+pub(super) use survey::{Gitdirs, allocated, as_is, aside_dir, beside, contents, still_same, gitdir_of, kept_beside, registered, seen_as_is, state, survey, unchanged, underway};
 
 use super::safe::{self, Intent};
 use std::{path::Path, time::Duration};

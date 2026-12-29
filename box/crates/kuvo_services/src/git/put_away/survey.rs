@@ -376,8 +376,57 @@ impl Gitdirs {
 pub(crate) async fn registered(git: Git, project: &Path, root: &Path) -> Option<PathBuf> {
     let file = Place::of(&root.join(".git"));
     fs::read_dir(common(git, project).await?.join("worktrees")).ok()?.flatten().map(|entry| entry.path()).find(|gitdir| {
-        fs::read_to_string(gitdir.join("gitdir")).is_ok_and(|at| Place::of(&gitdir.join(at.trim_end_matches(['\r', '\n']))) == file)
+        fs::symlink_metadata(gitdir).is_ok_and(|info| kuvo_os::files::plain_directory(gitdir, &info))
+            && fs::symlink_metadata(gitdir.join("gitdir")).is_ok_and(|info| info.is_file())
+            && fs::read_to_string(gitdir.join("gitdir")).is_ok_and(|at| Place::of(&gitdir.join(at.trim_end_matches(['\r', '\n']))) == file)
     })
+}
+
+/// The folder was renamed out of the way. Its .git still has to name
+/// exactly the marked registration whose reverse link points at root.
+pub(in crate::git) async fn aside_dir(
+    git: Git, project: &Path, root: &Path, aside: &Path, mark: Option<&str>,
+) -> Option<PathBuf> {
+    let mark = mark?;
+    if !kuvo_os::files::plain_directory(aside, &fs::symlink_metadata(aside).ok()?) { return None; }
+    let dir = linked_from(aside, &common(git, project).await?, root)?;
+    (kuvo_engine::mark(&dir).ok()?.as_deref() == Some(mark)).then_some(dir)
+}
+
+/// Authorize disposal of this exact tree only. A restart can no longer
+/// assume the comparison just before recording the move is current.
+/// Include bytes even on volumes where an equal-size edit can keep the
+/// same timestamps. Never follow a link or open a pipe for the comparison.
+pub(in crate::git) async fn contents(git: Git, root: &Path, survey: &Survey) -> Result<String, Stays> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(git.own(root, &["rev-parse", "--verify", "HEAD"]).await.map_err(|_| unread())?);
+    hash.update(git.own(root, &["symbolic-ref", "--quiet", "HEAD"]).await.unwrap_or_default());
+    hash.update(git.own(root, &["ls-files", "--stage", "-z"]).await.map_err(|_| unread())?);
+    let entries = survey.entries.clone();
+    let root = root.to_owned();
+    super::on_own_thread(git.low, move || -> io::Result<_> {
+        let mut file = kuvo_os::files::open_plain(&root.join(".git"))?;
+        io::copy(&mut file, &mut hash)?;
+        for (place, entry) in entries {
+            hash.update(format!("{place:?} {entry:?}\n"));
+            let path = root.join(place);
+            match entry.kind {
+                Kind::File => {
+                    let mut file = kuvo_os::files::open_plain(&path)?;
+                    io::copy(&mut file, &mut hash)?;
+                }
+                Kind::Link => hash.update(fs::read_link(path)?.as_os_str().as_encoded_bytes()),
+                Kind::Folder | Kind::Other => (),
+            }
+        }
+        Ok(hex::encode(hash.finalize()))
+    }).await.and_then(|result| result).map_err(|_| unread())
+}
+
+pub(in crate::git) async fn still_same(git: Git, aside: &Path, expected: &str) -> bool {
+    let Ok(now) = looked(git, aside, SystemTime::now(), false).await else { return false };
+    contents(git, aside, &now).await.is_ok_and(|actual| actual == expected)
 }
 
 /// The worktree Kuvo marked with `mark`, exactly as it is, in one word: another word once anything
@@ -561,7 +610,7 @@ pub(super) fn operation(gitdir: &Path) -> Option<&'static str> {
     None
 }
 
-fn underway(gitdir: &Path) -> Result<(), Stays> {
+pub(in crate::git) fn underway(gitdir: &Path) -> Result<(), Stays> {
     unlocked(gitdir)?;
     if let Some(what) = operation(gitdir) {
         return Err(Stays::until_changed(what));

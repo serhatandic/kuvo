@@ -8,10 +8,9 @@ fn prune(project: &Path) {
 }
 
 fn base_ref(here: &Here) -> String {
-    let head = &here.records().restorable[0].head;
     git_in(&here.project, &["for-each-ref", "--format=%(refname)", "refs/kuvo/bases"])
         .lines()
-        .find(|name| name.ends_with(head))
+        .next()
         .unwrap()
         .to_owned()
 }
@@ -59,6 +58,7 @@ async fn a_rewrite_and_immediate_prune_cannot_take_unpublished_work() {
     let before = whole(&here.root);
     here.away().await.unwrap();
     let pin = base_ref(&here);
+    git_in(&here.project, &["commit", "--allow-empty", "-qm", "rewritten"]);
     let changed = git_in(&here.project, &["rev-parse", "HEAD"]);
     for name in [&*pin, "refs/heads/kuvo/one", "refs/tags/local"] {
         git_in(&here.project, &["update-ref", name, changed.trim()]);
@@ -239,19 +239,20 @@ async fn an_interrupted_operation_with_no_index_is_left_intact() {
 }
 
 #[tokio::test]
-async fn a_retargeted_pin_is_repaired_without_changing_its_new_owner() {
+async fn a_retargeted_pin_does_not_need_to_be_taken_from_its_new_owner() {
     let here = Here::new().await;
     work(&here.root);
     let head = git_in(&here.root, &["rev-parse", "HEAD"]);
     here.away().await.unwrap();
     let pin = base_ref(&here);
+    git_in(&here.project, &["commit", "--allow-empty", "-qm", "new owner"]);
     git_in(&here.project, &["update-ref", &pin, "main"]);
     git_in(&here.project, &["branch", "-D", "kuvo/one"]);
     here.sweep().await;
     prune(&here.project);
     assert_eq!(git_in(&here.project, &["rev-parse", &pin]), git_in(&here.project, &["rev-parse", "main"]));
-    git_in(&here.project, &["cat-file", "-e", head.trim()]);
     here.go_on(&here.root).await.unwrap();
+    git_in(&here.project, &["cat-file", "-e", head.trim()]);
     assert_eq!(git_in(&here.root, &["rev-parse", "HEAD"]), head);
 }
 
@@ -325,3 +326,5 @@ async fn a_mirror_can_reopen_its_existing_checkout_once_git_unlocks_it() {
     assert_eq!(fs::read_to_string(here.root.join("code.txt")).unwrap(), "my change\n");
     assert_eq!(git_in(&here.root, &["show", ":code.txt"]), "my change\n");
 }
+
+mod safety;

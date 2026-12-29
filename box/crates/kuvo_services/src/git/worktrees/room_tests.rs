@@ -1569,7 +1569,7 @@ async fn saved_files_from_an_interrupted_beta_save_lose_the_project_ref_on_rollb
         let id = here.records().moving[0].id.clone();
         let name = room::reference(&here.root, &id);
         let store = super::super::put_away::Store::new(here.home.path(), &here.project, &id);
-        let (commit, _) = store.unfinished().unwrap().unwrap();
+        let (commit, _) = store.unfinished(super::super::put_away::Git { low: false }).await.unwrap().unwrap();
         for entry in std::fs::read_dir(here.private().join("objects/pack")).unwrap() {
             let entry = entry.unwrap();
             std::fs::copy(entry.path(), here.project.join(".git/objects/pack").join(entry.file_name())).unwrap();
@@ -1834,11 +1834,11 @@ async fn saved_files_in_shallow_and_partial_clones_do_not_copy_history() {
             }
         }
         let bases = git_in(project, &["for-each-ref", "--format=%(refname)", "refs/kuvo/bases"]);
-        let base = bases.lines().find(|name| name.ends_with(head.trim())).unwrap();
-        assert_eq!(git_in(project, &["rev-parse", base]), head);
+        let base = bases.lines().find(|name| name.ends_with(shared.trim())).unwrap();
+        assert_eq!(git_in(project, &["rev-parse", base]), shared);
         git_in(project, &["update-ref", "-d", base.trim()]);
         here.sweep().await;
-        assert_eq!(git_in(project, &["rev-parse", base.trim()]), head);
+        assert_eq!(git_in(project, &["rev-parse", base.trim()]), shared);
         git_in(project, &["branch", "-D", "kuvo/one"]);
         git_in(project, &["reflog", "expire", "--expire=now", "--all"]);
         git_in(project, &["gc", "-q", "--prune=now"]);

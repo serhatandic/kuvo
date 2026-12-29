@@ -103,8 +103,22 @@ pub(crate) async fn interrupted(git: Git, project: &Path, aside: &Path, mark: &s
     {
         return Ok(());
     }
+    detach(git, aside, &current).await
+}
+
+/// Point the original registration at the surviving edits. The saved
+/// version can then return on its branch without sharing this index.
+pub(in crate::git) async fn keep_aside(git: Git, project: &Path, root: &Path, aside: &Path, mark: &str) -> Result<(), String> {
+    finish_move(git, project, root, aside, mark).await?;
+    if let Ok(state) = super::state(git, project, aside).await {
+        detach(git, aside, &state.head).await?;
+    }
+    Ok(())
+}
+
+async fn detach(git: Git, aside: &Path, current: &str) -> Result<(), String> {
     if git.own(aside, &["symbolic-ref", "-q", "HEAD"]).await.is_ok() {
-        git.write(aside, &["update-ref", "--no-deref", "HEAD", &current, &current], &super::BY_KUVO).await?;
+        git.write(aside, &["update-ref", "--no-deref", "HEAD", current, current], &super::BY_KUVO).await?;
     }
     Ok(())
 }
@@ -269,6 +283,19 @@ async fn branch(git: Git, back: &Back<'_>) -> Result<Option<(String, bool)>, Str
     }
 }
 
+/// The checkout and the index live in different folders. A surviving
+/// checkout alone cannot stand in for the saved staged tree.
+pub(in crate::git) async fn same_index(
+    git: Git, project: &Path, gitdir: &Path, expected: &str, objects: &str,
+) -> bool {
+    let path = gitdir.join("index");
+    let Some(index) = path.to_str() else { return false };
+    if !fs::symlink_metadata(&path).is_ok_and(|info| info.is_file()) { return false; }
+    git.run(project, &["diff", "--cached", "--quiet", expected], super::Intent::Own,
+        &[("GIT_INDEX_FILE", index), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects), ("GIT_NO_LAZY_FETCH", "1")])
+        .await.is_ok()
+}
+
 async fn fill(git: Git, back: &Back<'_>, objects: &str) -> Result<Came, String> {
     let mut came = Came::default();
     // A stop between saving and unregistering can leave the original index.
@@ -281,13 +308,9 @@ async fn fill(git: Git, back: &Back<'_>, objects: &str) -> Result<Came, String> 
             (Some(commit), Some(_)) => format!("{commit}^2^{{tree}}"),
             _ => back.head.to_owned(),
         };
-        let index = gitdir.join("index");
-        let index = index.to_str().ok_or_else(|| failed(String::new()))?;
         let state = super::State::leftover(&gitdir, back.head).map_err(|why| why.why)?;
-        if state.index.is_some() {
-            git.run(back.project, &["diff", "--cached", "--quiet", &expected], super::Intent::Own,
-                &[("GIT_INDEX_FILE", index), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects)])
-                .await.map_err(|_| "Its staged files changed while it was away. Both copies are kept.".to_owned())?;
+        if state.index.is_some() && !same_index(git, back.project, &gitdir, &expected, objects).await {
+            return Err("Its staged files changed while it was away. Both copies are kept.".to_owned());
         }
         unregister(git, back.project, back.root, back.marked).await;
     }
