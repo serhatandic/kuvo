@@ -1627,13 +1627,23 @@ impl SessionRuns {
         let reason = tokio::select! {
             biased;
             _ = cancel.wait_for(|stop| *stop) => return Err(io::ErrorKind::Interrupted.into()),
-            result = running.finished() => return result.map(drop),
-            _ = running.move_step() => "step",
-            _ = tokio::time::sleep_until(deadline) => "timeout",
+            result = running.finished() => { result?; None },
+            _ = running.move_step() => Some("step"),
+            _ = tokio::time::sleep_until(deadline) => Some("timeout"),
         };
-        self.ready_to_move(session).await?;
-        check()?;
-        running.pause(reason).await
+        if let Some(reason) = reason {
+            self.ready_to_move(session).await?;
+            check()?;
+            running.pause(reason).await?;
+        }
+        // The runtime and the inbox observe the same end independently.
+        // Until turn_ended publishes it, cut_for_move would still see
+        // this turn as live and leave its continuation out of the queue.
+        self.turns.clone()
+            .wait_for(|turns| turns.get(session).is_none_or(|id| id != turn))
+            .await
+            .map(drop)
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
 
     pub async fn cut_for_move(&self, session: &str, turn: &str) -> io::Result<bool> {

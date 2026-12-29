@@ -1052,6 +1052,14 @@ test("one move record survives a crash at every ownership boundary without then"
       return local.phase === phase && (phase !== "copying" ||
         fs.existsSync(path.join(lab.home, "run/trips", local.id + ".json"))) && local;
     }, describe, 60000);
+    if (phase === "sending") {
+      // The cut is already in the conversation. Restarting a completed
+      // copy must find its one continuation ahead of the waiting line.
+      const end = keptRows(studio.home, id).findLast(row => row.type === "idle");
+      assert.equal(end?.metadata?.kuvo?.moveCut?.turn, move.turns[id], describe());
+      const waiting = savedQueue(studio.home, id)?.waiting ?? [];
+      assert.equal(waiting.filter(row => row.message.text.includes("Continue the work")).length, 1, describe());
+    }
     if (!["starting", "activation"].includes(phase)) write(path.join(directory, "page"), "the last edit");
     if (!cancel) delete studio.env.KUVO_TEST_HOLD_TRIP;
     delete lab.env.KUVO_TEST_HOLD_TRIP;

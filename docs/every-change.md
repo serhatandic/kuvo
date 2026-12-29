@@ -7,17 +7,14 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
-- A move keeps queued messages in order while the other computer wakes. After a restart, an interrupted job continues before those messages.
-- Kuvo takes along edits saved while a move is sending and checks the received project and bot files before the switch.
+- A move keeps queued messages in order while the other computer wakes and the files copy. An interrupted job continues before those messages, even after a restart.
+- Kuvo takes along edits saved while a move is sending and checks the received project and bot files before switching computers.
+- If you edit the original copy of a bot’s folder after a move, Kuvo keeps those edits in the trash when the bot moves back.
 - Trying a move again starts a fresh attempt. Local settings go only with the files you chose for that attempt.
-
-- If you change your mind about taking local settings when retrying a move, Kuvo follows your latest choice. A bot’s move question counts only the sessions that can go and explains which ones stay.
-- A move requested in chat keeps waiting messages behind the current job, even if the computer restarts while copying project files.
-- If you save a file in a bot’s folder while it’s being copied, Kuvo checks the folder before switching computers. Later edits to the original are kept in the trash when the bot moves back.
 - Previewing a chat or bot move leaves its sandbox asleep.
 - You can still move chats and bots between computers while an older version of Kuvo updates.
 - You can choose whether to take a bot’s sessions along before its sandbox wakes. During the move, Kuvo shows which session is moving, for example “Website header”, 2 of 3.
-- When you ask a bot to move, you can take the sessions it started on that computer too. Kuvo names any that have to stay and moves the bot last.
+- When you ask a bot to move, you can take the sessions it started on that computer too. Kuvo counts the sessions that can go, explains why others must stay and moves the bot last.
 - Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.
 - You can move a bot or session and remove a project while its sandbox is on standby. You can cancel a question or mark conversations read without waking it. Insights includes the last usage the sandbox sent before sleeping.
 - New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
