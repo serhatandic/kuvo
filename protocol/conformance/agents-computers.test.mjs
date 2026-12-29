@@ -16,14 +16,17 @@ import { savedLine, savedQueue } from "./line.mjs";
 import { boxBinary, keptRows, readJSON, until, write } from "./adapter.mjs";
 import { saveSettings } from "./settings-store.mjs";
 import { saveRunning } from "./running-work.mjs";
-import { bench, installBotWords } from "./bench.mjs";
+import { bench, installBotWords, previousDebugBox } from "./bench.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { provider as codex } from "./codex.mjs";
 import { stopFixtureHolders, transcript } from "./claude.mjs";
 
+// A suite's default peer advances with every release. These two boundaries do not.
+const beta105 = process.env.KUVO_CONFORMANCE_BETA105_BOX_BIN;
 const beta106 = process.env.KUVO_CONFORMANCE_BETA106_BOX_BIN;
-const released = [[105, process.env.KUVO_LEAD_BIN], [106, beta106]];
+const released = [[105, beta105], [106, beta106]];
+const missingBeta = version => `Supply the debug build in KUVO_CONFORMANCE_BETA${version}_BOX_BIN.`;
 const app = { "x-kuvo-from": "app" };
 const everything = [{ action: "*", resource: "*", effect: "allow" }];
 const kept = (box, id) => fs.existsSync(path.join(box.home, "agents/sessions", id, "session.json"));
@@ -731,9 +734,9 @@ for (const take of [false, true]) test(`the app moves a bot ${take ? "with" : "w
 });
 
 for (const [version, binary] of released) for (const old of ["source", "destination"])
-test(`an older ${old} refuses before an agent moves a project (beta ${version})`, { skip: !binary, timeout: 90000 }, async t => {
+test(`an older ${old} refuses before an agent moves a project (beta ${version})`, { skip: !binary && missingBeta(version), timeout: 90000 }, async t => {
   const id = "ses_older";
-  const pair = await computers(t, { labBinary: boxBinary(binary), seed({ studio, lab }) {
+  const pair = await computers(t, { labBinary: await previousDebugBox(binary), seed({ studio, lab }) {
     movable(old === "source" ? lab : studio, id, "project");
   } });
   let reply;
@@ -881,9 +884,9 @@ test("a bot saved after packing stays intact across a break before acknowledgeme
 });
 
 for (const [version, binary] of released) for (const kind of ["chat", "bot"])
-test(`ordinary ${kind} moves to an older computer and back without moves.tools (beta ${version})`, { skip: !binary, timeout: 180000 }, async t => {
+test(`ordinary ${kind} moves to an older computer and back without moves.tools (beta ${version})`, { skip: !binary && missingBeta(version), timeout: 180000 }, async t => {
   const id = "ses_mixed";
-  const pair = await computers(t, { labBinary: boxBinary(binary), seed({ studio }) {
+  const pair = await computers(t, { labBinary: await previousDebugBox(binary), seed({ studio }) {
     movable(studio, id, kind);
   } });
   const { studio, lab, member, logs } = pair;
@@ -902,9 +905,9 @@ test(`ordinary ${kind} moves to an older computer and back without moves.tools (
 });
 
 for (const [version, binary] of released)
-test(`an older computer gives the actual refusal for a bot tied to a project (beta ${version})`, { skip: !binary, timeout: 90000 }, async t => {
+test(`an older computer gives the actual refusal for a bot tied to a project (beta ${version})`, { skip: !binary && missingBeta(version), timeout: 90000 }, async t => {
   const id = "ses_tied";
-  const pair = await computers(t, { labBinary: boxBinary(binary), seed({ lab }) {
+  const pair = await computers(t, { labBinary: await previousDebugBox(binary), seed({ lab }) {
     const folder = path.dirname(movable(lab, id, "bot"));
     const project = path.join(lab.env.HOME, "site");
     fs.mkdirSync(project);
@@ -981,10 +984,10 @@ for (const edit of [true, false]) test(edit
 });
 
 test("an upgrade after beta 106 decided a bot move preserves its last local save", {
-  skip: !beta106, timeout: 150000,
+  skip: !beta106 && missingBeta(106), timeout: 150000,
 }, async t => {
   const id = "ses_upgrade", bot = "bot_traveller";
-  const pair = await computers(t, { labBinary: boxBinary(beta106), seed({ lab }) { movable(lab, id, "bot"); } });
+  const pair = await computers(t, { labBinary: await previousDebugBox(beta106), seed({ lab }) { movable(lab, id, "bot"); } });
   const { studio, lab, main, member, relay, logs } = pair;
   const ask = lab.connect(pair.onLab);
   await until(async () => (await ask("GET", "kuvo/moves/places?kind=bot&id=" + bot, undefined, app))
