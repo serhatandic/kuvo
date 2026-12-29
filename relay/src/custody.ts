@@ -305,7 +305,9 @@ export class Custody {
     if (action === 'ack') {
       const { sender, id } = body;
       if (!valid(sender, KEY) || !valid(id, ID)) return reply(400);
-      if (!roster[sender]) return reply(403);
+      // Removal already released the row. Let the authenticated recipient
+      // finish a delayed ack and take other senders' messages.
+      if (!roster[sender]) return reply(200, { acknowledged: true });
       if (body.receipt !== undefined) {
         if (typeof body.receipt === 'string' && body.receipt.length > Math.ceil(DECISION_BYTES * 4 / 3)) return reply(413);
         const decision = decode(body.receipt, DECISION_BYTES);

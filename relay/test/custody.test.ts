@@ -508,6 +508,30 @@ test('only the original pair can leave and recover the decision, until either le
   assert.equal((await read()).state,'missing');
 });
 
+test('a late ack for a removed sender lets the owner take the next sender’s draft', async t => {
+  const f = await fixture(t);
+  const roster = {[f.sender.computer]:f.sender.sign,[f.receiver.computer]:f.receiver.sign,[f.stranger.computer]:f.stranger.sign};
+  const renew = async () => {
+    f.advance(1);
+    assert.equal((await f.post(f.sender,'renew',{roster,term:1,high:0},'/setup-lease')).status,200);
+  };
+  await renew();
+  const id = 'message_1';
+  assert.equal((await f.hold(id,sealed(80),f.stranger)).status,201);
+  const take = async () => (await f.post(f.receiver,'take',{head:null})).messages[0].sender;
+  assert.equal(await take(), f.stranger.computer);
+  delete roster[f.stranger.computer];
+  await renew();
+  await f.plain(id);
+  const ack = {id,sender:f.stranger.computer,receipt:sealed(80).toString('base64url')};
+  assert.equal((await f.post(f.stranger,'ack',ack)).status,403);
+  assert.equal((await f.post(f.receiver,'ack',ack)).status,200);
+  assert.equal(await take(), f.sender.computer);
+  roster[f.stranger.computer] = f.stranger.sign;
+  await renew();
+  assert.equal((await f.post(f.stranger,'receipt',{id,recipient:f.receiver.computer})).state,'missing');
+});
+
 test('only the newest decisions survive independently of the pending draft budget', async t => {
   const f = await fixture(t,{setupCount:2,totalCount:3,ttlMs:100});
   const setup2='set_'+randomBytes(16).toString('base64url');
