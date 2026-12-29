@@ -403,6 +403,8 @@ pub struct Composer {
     attachment_generation: u64,
     /// Files still being picked, pasted or copied into this item draft.
     item_files_pending: usize,
+    /// Why one of those couldn't be added, until what waited for it takes it.
+    item_files_failed: Option<String>,
     /// Stable keys for attachments in an item description.
     item_keys: Vec<usize>,
     item_key: usize,
@@ -741,6 +743,7 @@ impl Composer {
             item_attaching: false,
             attachment_generation: 0,
             item_files_pending: 0,
+            item_files_failed: None,
             item_keys: Vec::new(),
             item_key: 0,
             home: client.clone(),
@@ -2449,6 +2452,7 @@ impl Composer {
         self.attachment_generation += 1;
         self.send_when_back = None;
         self.item_files_pending = 0;
+        self.item_files_failed = None;
         self.item_keys.clear();
         self.item_key = 0;
         self.attached.clear();
@@ -2475,7 +2479,34 @@ impl Composer {
         self.item_files_pending != 0
     }
 
+    /// Why a file couldn't be added since this was last asked, for what was to go with it.
+    pub(crate) fn take_item_files_failed(&mut self) -> Option<String> {
+        self.item_files_failed.take()
+    }
+
+    /// Says under an item's field, until what's written changes, why it didn't go.
+    pub(crate) fn say_unsent(&mut self, words: String, cx: &mut Context<Self>) {
+        self.set_note(Note { text: words.into(), warning: true }, cx);
+        cx.notify();
+    }
+
+    /// A comment went as `sent` with the files under `keys`: they go from its box, and what was
+    /// written or added since stays.
+    pub(crate) fn item_sent(&mut self, sent: &str, keys: &[usize], cx: &mut Context<Self>) {
+        let text = self.field.read(cx).text().to_owned();
+        let more = text != sent || self.waiting_for_item_files() || self.item_keys.iter().any(|key| !keys.contains(key));
+        if !more {
+            self.clear_attachments(cx);
+            return self.field.update(cx, |field, cx| field.set_text("", cx));
+        }
+        if let Some(rest) = text.strip_prefix(sent) {
+            self.field.update(cx, |field, cx| field.set_text(rest.trim_start().to_owned(), cx));
+            for key in keys { self.detach(*key, cx); }
+        }
+    }
+
     fn begin_files(&mut self) -> u64 {
+        self.item_files_failed = None;
         if self.item_editor { self.item_files_pending += 1; }
         self.attachment_generation
     }
@@ -2648,6 +2679,7 @@ impl Composer {
                     match saved {
                         Ok(path) => this.attach_named_into(into, vec![path], cx),
                         Err(error) => {
+                            if this.item_editor { this.item_files_failed = Some(error.clone()); }
                             this.set_note(Note { text: error.into(), warning: true }, cx);
                             cx.notify();
                         }

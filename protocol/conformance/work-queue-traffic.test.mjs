@@ -760,7 +760,7 @@ test("a main whose list went missing says so while nobody is online, and gets it
     await delay(12000);
     for (const answer of [await ask.Studio("GET", "kuvo/work-queue?owner=all", undefined, app), await ask.Studio("POST", "kuvo/work-queue/items", { operation: "op-" + n, title: "New" }, app)]) {
       assert.equal(answer.status, 500, answer.text);
-      assert.match(answer.json.message, /The saved Work Queue database .*is missing/);
+      assert.match(answer.json.message, /The saved Work Queue is missing on this computer/);
     }
     const reset = await ask.Studio("POST", "kuvo/work-queue/start-empty", { confirm: true }, app);
     assert.equal(reset.status, 409, "An offline computer still has a copy.");

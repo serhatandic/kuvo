@@ -11,6 +11,19 @@ use std::collections::HashMap;
 use super::{DAY, HOUR, MINUTE};
 use crate::time;
 
+/// How a saved list that's gone stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// The only computer: it can start empty.
+    Alone,
+    /// The same, and starting it fails.
+    Fails,
+    /// Another computer may have the list.
+    Elsewhere,
+    /// The only computer, on a Kuvo from before one could start empty.
+    Older,
+}
+
 /// The stand-in's Work Queue.
 #[derive(Default)]
 pub struct Queue {
@@ -27,6 +40,8 @@ pub struct Queue {
     pub starting: bool,
     /// Its view fails outright (500): a real failure, not a computer still starting.
     pub broken: bool,
+    /// The saved list is gone (`Missing`), and whether an empty one can be started here.
+    pub missing: Option<Missing>,
     /// Whether sessions work from the Work Queue (`useWorkQueue`, on unless turned off).
     pub use_work_queue: bool,
     /// What it says a new item starts as (a status and a priority), where a test says otherwise
@@ -385,7 +400,7 @@ impl Queue {
 
     /// The feature names a box with this queue says.
     pub fn features(&self) -> Vec<&'static str> {
-        vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences", "work-queue.badge", "work-queue.notes.edit"]
+        vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences", "work-queue.badge", "work-queue.notes.edit", "work-queue.start-empty"]
     }
 
     pub fn item_fixture(&mut self, id: &str, fields: Value) {
@@ -418,6 +433,21 @@ impl Queue {
         let ["kuvo", "work-queue", rest @ ..] = segments.as_slice() else { return None };
         self.at = now;
         Some(match (method, rest) {
+            ("GET", []) if self.missing.is_some() => (500, json!({ "message": "The saved Work Queue is missing on this computer. If you have other computers, turn them on to get the list back." })),
+            ("POST", ["start-empty"]) => match (self.missing, body["confirm"] == true) {
+                (None, _) | (Some(Missing::Elsewhere), _) => (409, json!({ "message": "You can start empty only if the Work Queue is missing on your only computer." })),
+                (Some(Missing::Older), _) => (404, json!({ "message": "Not found." })),
+                (Some(Missing::Fails), true) => (500, json!({ "message": "The Work Queue couldn’t be started. Nothing changed. Try again." })),
+                (Some(_), false) => (200, json!({ "started": false })),
+                (Some(_), true) => {
+                    self.missing = None;
+                    self.items.clear();
+                    self.removed.clear();
+                    self.labels.clear();
+                    self.says.0 = "Nothing in the Work Queue yet. Add an item with +, or let your agents add theirs as they work.".into();
+                    (200, json!({ "started": true }))
+                }
+            },
             ("GET", []) if self.broken => (500, json!({ "message": "Its saved items couldn’t be opened." })),
             ("GET", []) if self.down => (503, json!({ "message": "Kuvo on this computer isn’t answering." })),
             ("GET", []) if self.starting => (503, json!({ "message": "The Work Queue is still starting." })),
