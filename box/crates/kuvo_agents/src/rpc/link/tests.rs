@@ -65,6 +65,37 @@ async fn prompt(rpc: &Rpc, agent: &mut StandIn) -> u64 {
 }
 
 #[tokio::test]
+async fn a_reconnecting_prompt_uses_the_next_holders_capability() {
+    let (wire, mut agent) = Wire::start().await;
+    let controller = wire.holders.adopt(&agent.record(), Replay::Idle).await.unwrap();
+    assert!(controller.input.noted_input);
+    let (frames, _output) = mpsc::channel(8);
+    let (writes, written) = mpsc::channel(1);
+    let mut link = Link {
+        frames,
+        writes: written,
+        attachment: controller.attachment,
+        agent: AgentProcess::capture(&controller.welcome),
+        sent: Mutex::new(Sent::new(&controller.welcome.meta, controller.cursor, Dialect::JsonRpc)),
+        more: Notify::new(),
+        resumed: watch::channel(0).0,
+    };
+    drop((controller.input, controller.output));
+    // resume drains queued writes before attempting its next connection.
+    let note = json!({"session":"ses_held","from":0,"request":42});
+    let line = json!({"id":42,"method":"session/prompt"});
+    writes.send(Write::Noted(line.to_string(), turns(note.clone()), NoteOrder::Before)).await.unwrap();
+    let (mut input, mut output) = link.resume(Instant::now() + WITHIN).await.unwrap();
+    assert!(link.writes.is_empty());
+    input.noted_input = false;
+    tokio::select! {
+        () = link.carry(&mut input, &mut output) => panic!("disconnected"),
+        heard = agent.hear() => assert_eq!(heard, line),
+    }
+    assert_eq!(agent.record().meta["turns"]["native"], note);
+}
+
+#[tokio::test]
 async fn an_older_holder_gets_the_numbered_note_and_prompt_in_separate_frames() {
     let (wire, mut agent) = Wire::start().await;
     let mut controller = wire.holders.adopt(&agent.record(), Replay::Idle).await.unwrap();

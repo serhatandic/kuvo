@@ -3,6 +3,50 @@
 use super::*;
 
 #[tokio::test]
+async fn a_child_reopened_before_parent_replay_keeps_its_turn_open() {
+    let mut case = Case::new().await;
+    let parent = case.create("ses_parent");
+    case.with(|s| s.mode = Mode::Works);
+    let first = case.send(&parent, "Work", Delivery::Queue).await;
+    until("the first turn", || case.with(|s| s.spoke) == 1).await;
+    let handover = case.runs.hand_over([parent.clone()].into_iter().collect()).await.unwrap();
+    let _previous = case.with(|s| std::mem::take(&mut s.release));
+    let child = case.create("ses_child");
+    let sessions = case.root.join("agents/sessions");
+    let folder = sessions.join(&child);
+    let file = folder.join("session.json");
+    let mut header: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    header["parentID"] = json!(parent);
+    std::fs::write(file, header.to_string()).unwrap();
+    std::fs::write(folder.join("messages.json"), br#"[{"type":"user","id":"msg_work","text":"Work","time":{"created":1}}]"#).unwrap();
+    let blocked = folder.join("agent.json");
+    std::fs::create_dir(&blocked).unwrap();
+    let note = serde_json::from_value(json!({"session":parent,"from":0,"turn":first})).unwrap();
+    let provider = kuvo_agents::accounts::Provider::parse("codex-cli").unwrap();
+    let update = Update {
+        adopted: vec![kuvo_agents::runtime::AdoptedTurn { provider, note }],
+        handover: Some(handover),
+    };
+    case.store = SessionStore::new(sessions);
+    let next = start_after(&case.root, &case.store, &case.script, AgentKind::Codex, update).await;
+    let _before = std::mem::replace(&mut case.runs, next);
+    until("parent taken up", || case.with(|s| s.spoke) == 2).await;
+    let ready = || case.runs.edit_hold(child.clone(), "msg_absent".into(), false);
+    assert_eq!(ready().await.unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+    std::fs::remove_dir(&blocked).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while ready().await.is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    let rows = case.rows(&child).await;
+    assert_eq!(rows[0]["id"], "msg_work");
+    assert!(!rows.iter().any(|row| row["type"] == "idle"), "{rows:?}");
+    assert!(case.store.read(&child).await.unwrap().unwrap().outcome().is_none());
+    case.release(Outcome::Succeeded);
+}
+
+#[tokio::test]
 async fn a_second_update_carries_on_recovery_before_the_file_is_readable() {
     use kuvo_agents::session_runs::{HandedRetry, HandedTurn};
     let mut case = Case::new().await;
