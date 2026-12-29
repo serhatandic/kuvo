@@ -30,6 +30,7 @@ pub mod news;
 pub mod notices;
 pub mod paid;
 pub mod project_starts;
+pub mod queue_mentions;
 pub mod shape;
 pub mod section_lines;
 pub mod session_menu;

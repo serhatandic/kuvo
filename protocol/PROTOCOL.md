@@ -2859,6 +2859,12 @@ What a client must know that the routes don't say.
   "PR", "issue" or "step"; `gh:owner/repo#12` is GitHub's, read and never written. A hand-off is a
   change of queue, made on the main like any other. A list row says where it's drawn (`under`,
   `depth`), and `counts.lanes` counts each status as drawn.
+  With `work-queue.items`, GET `kuvo/work-queue` accepts `glance=1&items=12,34`. The first 50 comma-separated numbers select
+  current, non-deleted items visible to `owner`. An empty selection returns no items.
+  The view includes the selected rows’ labels and owners, the usual statuses,
+  priorities and colours, and empty picker and computer lists. A new mention
+  refreshes a number last read over a minute ago. On an older box read the
+  usual owner view at most once a minute, keeping only the named rows.
   The box words the queue: a list's `empty` is what it says when it lists nothing, for what
   narrowed it; an item's `activity` is its history, oldest first, each line in words (`words`) or a
   comment (`note`, its id among `notes`, with its replies' ids in `replies`); `finish` is its page's main button

@@ -1941,6 +1941,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "kuvo_log",
+ "markdown",
+ "regex",
  "serde",
  "serde_json",
  "url",
@@ -2211,7 +2213,6 @@ dependencies = [
  "kuvo_telemetry",
  "kuvo_wire",
  "libc",
- "markdown",
  "percent-encoding",
  "regex",
  "reqwest",

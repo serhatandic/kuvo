@@ -400,7 +400,9 @@ impl Queue {
 
     /// The feature names a box with this queue says.
     pub fn features(&self) -> Vec<&'static str> {
-        vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences", "work-queue.badge", "work-queue.notes.edit", "work-queue.start-empty"]
+        let mut features = vec!["work-queue", "work-queue.elsewhere", "work-queue.forward", "work-queue.preferences", "work-queue.badge", "work-queue.notes.edit", "work-queue.start-empty"];
+        if !self.older { features.push("work-queue.items"); }
+        features
     }
 
     pub fn item_fixture(&mut self, id: &str, fields: Value) {
@@ -464,7 +466,11 @@ impl Queue {
                 }).collect()).unwrap_or_default();
                 let statuses = list("statuses");
                 let filters = Filters { computers: list("computers"), sources: list("sources"), owners: list("owners"), labels: list("labels"), statuses, rows, further };
-                (200, self.view(words.as_deref(), &filters, now))
+                let mut view = self.view(words.as_deref(), &filters, now);
+                if !self.older && let Some(numbers) = list("items") {
+                    view["items"].as_array_mut().unwrap().retain(|row| numbers.contains(&row["number"].to_string()));
+                }
+                (200, view)
             }
             ("POST", ["refs"]) if self.starting => (503, json!({ "message": "The Work Queue is still starting." })),
             ("POST", ["refs"]) => (200, json!({ "mentions": self.mention_replies.get(body["text"].as_str().unwrap_or_default()).cloned().unwrap_or_else(|| json!([])) })),
