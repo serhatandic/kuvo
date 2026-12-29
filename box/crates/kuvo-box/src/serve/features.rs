@@ -41,6 +41,7 @@ pub(super) fn advertised(
         features.push(super::account_plans::FEATURE);
         features.push("rental.export");
         features.push("rental.export.file");
+        features.push(super::account_plans::export_peer::FEATURE);
     } else {
         features.push("rental.guest");
     }

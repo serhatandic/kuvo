@@ -435,9 +435,10 @@ impl super::PinnedDirectory {
         Ok(entries)
     }
 
-    pub fn open_dir(&self, name: &str) -> io::Result<Self> {
+    pub fn open_dir(&self, name: impl AsRef<std::ffi::OsStr>) -> io::Result<Self> {
         use rustix::fs::{Mode, OFlags, openat};
-        if Path::new(name).file_name() != Some(name.as_ref()) {
+        let name = name.as_ref();
+        if Path::new(name).file_name() != Some(name) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -455,9 +456,10 @@ impl super::PinnedDirectory {
     }
 
     /// Open a direct child for reading where a hard-linked file is allowed.
-    pub fn open_entry_allowing_links(&self, name: &str) -> io::Result<File> {
+    pub fn open_entry_allowing_links(&self, name: impl AsRef<std::ffi::OsStr>) -> io::Result<File> {
         use rustix::fs::{Mode, OFlags, openat};
-        if Path::new(name).file_name() != Some(name.as_ref()) {
+        let name = name.as_ref();
+        if Path::new(name).file_name() != Some(name) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;

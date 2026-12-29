@@ -21,6 +21,14 @@ pub trait WorktreeGit: Send + Sync {
         args: &'a [&'a str],
         asked: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>;
+    /// Read an object visible only in Kuvo's worktree store.
+    fn saved<'a>(
+        &'a self,
+        home: &'a Path,
+        id: &'a str,
+        project: &'a Path,
+        args: &'a [&'a str],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
     fn first_commit<'a>(
         &'a self,
         project: &'a Path,

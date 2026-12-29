@@ -25,7 +25,14 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Kuvo saves a subagent’s final reply even when its conversation is busy. A damaged copy no longer blocks later turns.
 - Redo keeps track of your files if Kuvo stops before a conversation finishes moving to a project, even if you go back to the previous version.
 
+- Saved worktrees expire on schedule after you delete the project or its Git repository. Kuvo waits if the drive is unavailable.
+- If Claude Code, Codex or Antigravity can’t remove a transcript when you delete a conversation, Kuvo tries again after a restart and every six hours for up to 30 days.
+- Files named in a bot’s memory stay available after the conversation is deleted, including notes with a time like 10:30 in the name and notes in the Trash.
+- Older undone commits come back even after a long worktree history and Git cleanup.
+- If a worktree’s folder disappears, Kuvo brings back what was staged. After an interrupted restore, Kuvo keeps edits in the prepared folder and frees the branch for the next try.
+- Kuvo keeps a worktree’s changes in its own folder without copying the project’s history. Storage subtracts what Kuvo kept from the space freed.
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
+- Export an ended sandbox to any of your own computers while the computer holding your Kuvo Account is online.
 - An ended sandbox keeps its name and plan card while Kuvo saves its files.
 - Subscription emails say how to get your files back after a sandbox plan ends.
 - If you turn off a skill and then delete it, you can undo both changes in reverse order.

@@ -151,7 +151,9 @@ fn payload(path: &Path) -> bool {
 }
 
 pub(crate) fn publishing(path: &Path, bytes: &[u8]) -> Option<Change> {
-    (payload(path) && may_reference(bytes)).then(begin)
+    let memory = path.ends_with("MEMORY.md")
+        || path.ancestors().any(|folder| folder.ends_with("memory") || folder.ends_with("trash/notes"));
+    ((payload(path) || memory) && may_reference(bytes)).then(begin)
 }
 
 /// Whether it has something under a folder of that name, not just the word: each message of a
@@ -247,7 +249,7 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
     for dir in DIRECTORIES {
         directory(&home.join(dir), "")?;
     }
-    for (root, but) in [("agents/sessions", "messages.json"), ("groups", ""), ("group_chats", ""), ("bots", "")] {
+    for (root, but) in [("agents/sessions", "messages.json"), ("groups", ""), ("group_chats", "")] {
         entries(&home.join(root), |entry| {
             if entry.file_type()?.is_dir() {
                 directory(&entry.path(), but)?;
@@ -257,6 +259,69 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
             }
             Ok(())
         })?;
+    }
+    bot_payloads(home, &mut visit)
+}
+
+/// A bot is moved whole to trash/<batch>/<bot> before its conversation goes.
+/// Individual notes in trash/notes/<id> can be restored too. Stay inside the
+/// memory folders, never following links or walking a bot's project.
+fn bot_payloads(home: &Path, visit: &mut impl FnMut(&str)) -> io::Result<()> {
+    use kuvo_os::files::{EntryKind, PinnedDirectory};
+    use std::io::Read;
+    #[derive(Clone, Copy)]
+    enum At { Bots, Trash, Batch, Notes, Bot, Memory }
+    // Scan even long notes without loading them into memory. Carry a whole
+    // attachment reference across reads (a session name is at most 124
+    // bytes, including when its path is percent-encoded or JSON-escaped).
+    fn inspect(mut file: fs::File, visit: &mut impl FnMut(&str)) -> io::Result<()> {
+        let mut bytes = vec![0; 64 * 1024];
+        let mut held = 0;
+        loop {
+            let n = file.read(&mut bytes[held..])?;
+            if n == 0 { return Ok(()); }
+            let end = held + n;
+            if may_reference(&bytes[..end]) {
+                visit(&String::from_utf8_lossy(&bytes[..end]).replace("\\/", "/"));
+            }
+            held = end.min(4096);
+            bytes.copy_within(end - held..end, 0);
+        }
+    }
+
+    // Keep handles for one path only, even with thousands of bots.
+    fn scan(dir: PinnedDirectory, at: At, depth: usize, visit: &mut impl FnMut(&str)) -> io::Result<()> {
+        if depth > 64 { return Err(io::ErrorKind::InvalidData.into()); }
+        for (name, kind) in dir.entries()? {
+            // Open the exact name returned by the directory. Unix notes can
+            // include colons or non-UTF-8 bytes. Never follow links.
+            if kind == EntryKind::Directory {
+                let next = match at {
+                    At::Trash if name == "notes" => At::Notes,
+                    At::Trash => At::Batch,
+                    At::Bots => At::Bot,
+                    At::Batch if name.as_encoded_bytes().starts_with(b"bot_") => At::Bot,
+                    At::Notes | At::Memory => At::Memory,
+                    At::Bot if name == "memory" => At::Memory,
+                    _ => continue,
+                };
+                scan(dir.open_dir(&name)?, next, depth + 1, visit)?;
+            } else if kind == EntryKind::File && match at {
+                At::Bot => name == "MEMORY.md" || payload(Path::new(&name)),
+                At::Memory => true,
+                _ => false,
+            } {
+                inspect(dir.open_entry_allowing_links(&name)?, visit)?;
+            }
+        }
+        Ok(())
+    }
+    for (root, at) in [("bots", At::Bots), ("trash", At::Trash)] {
+        match PinnedDirectory::open(&home.join(root)) {
+            Ok(dir) => scan(dir, at, 0, visit)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }

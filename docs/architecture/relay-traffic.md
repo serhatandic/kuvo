@@ -16,6 +16,14 @@ one Linux computer, never against the live relay. Do `npm ci` in `relay/` first.
 Not counted by either: Cloudflare, bare TCP answers, and an app's own connection to another
 computer (one more, only while it asks that computer something).
 
+An export on another personal computer uses encrypted mail only for the list and
+renewals. `export_mail_for_fifty_gib_and_renewal` measures one request and all
+reply frames with numbers and relay headers. For a synthetic 50 GiB snapshot with
+800 chunks of 64 MiB and signed storage URLs, the list costs 74,970 bytes and
+each renewal 40,345 bytes. With 3,200 chunks of 16 MiB the figures are 298,605
+and 159,196 bytes. Renewals omit the keys, hashes and file metadata. The archive
+and inventory come straight from storage. Export on the holder uses no peer mail.
+
 On a repeated conversation move offer for the same generation, `ready` adds
 `received` only when the destination has a contiguous prefix. At the 1 GB
 limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to

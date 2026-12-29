@@ -27,6 +27,8 @@ use tokio::sync::Mutex;
 
 use super::rental_places::Enrolled;
 
+pub(super) mod export_peer;
+
 pub const FEATURE: &str = "account.plans";
 
 /// Values the account service may add later, as a newer plan id or sandbox state, reach this box
@@ -828,12 +830,10 @@ impl Account {
                 let Some(host) = this.peers.view().roster.member(key).and_then(|m| m.host()) else {
                     continue;
                 };
-                let Ok(call) = serde_json::from_value::<Call>(entry["call"].clone()) else {
-                    continue;
-                };
-                if !Self::valid(&call) {
-                    continue;
-                }
+                let export = entry["export"].as_str().map(str::to_owned);
+                let renewal = entry["renew"].as_str().map(str::to_owned);
+                let call = serde_json::from_value::<Call>(entry["call"].clone()).ok().filter(Self::valid);
+                if call.is_some() == export.is_some() { continue; }
                 recent.retain(|(_, _, seen)| seen.elapsed() < Duration::from_secs(120));
                 if recent
                     .iter()
@@ -845,6 +845,11 @@ impl Account {
                 recent.push_back((*key, id.to_owned(), Instant::now()));
                 let (id, sender, account, relay) = (id.to_owned(), *key, this.clone(), relay.clone());
                 jobs.spawn(async move {
+                    if let Some(rental) = export {
+                        account.send_export(&scope, sender, &id, &rental, renewal.as_deref()).await;
+                        return;
+                    }
+                    let Some(call) = call else { return };
                     // A sandbox can't rent more of them: each would be let in here.
                     let rents = call.method == "POST" && call.path == "kuvo/account/holds";
                     // (Invited here, or by the computer that was main before.)
@@ -1342,6 +1347,10 @@ impl Account {
     }
 
     async fn export_download(&self, scope: String, id: String, unavailable: &'static str) -> Result<super::rental_export::Download, kuvo_server::Refusal> {
+        if self.export_owner(&scope) != self.peers.view().roster.here {
+            return self.peer_download(scope, id).await
+                .ok_or_else(|| kuvo_server::Refusal::new(StatusCode::SERVICE_UNAVAILABLE, unavailable));
+        }
         let manifest = self.export_manifest(&scope, &id, unavailable).await
             .inspect_err(|_| eprintln!("Sandbox export failed requesting its manifest"))?;
         let account = self.clone();
@@ -1486,9 +1495,7 @@ impl Account {
         let view = self.peers.view();
         let scope = (self.setup)();
         let given = self.enrolled(&scope).names;
-        let owner = self.owner();
-        let exports_here = if owner.is_some() && owner == view.roster.here && !is_rental(&self.home) { Ok(()) }
-            else { Err(owner.and_then(|key| view.roster.member(&key)).map(|member| member.name.clone())) };
+        let exports_here = self.export_offer(scope.as_deref());
         let availability = self.availability_for(&rows);
         let on_sale = |plan: &str| availability.as_ref().is_some_and(|available| available["sales"] == "open"
             && available["plans"].as_array().is_some_and(|plans| plans.iter().any(|p| p["id"] == plan && p["available"] == true)));
