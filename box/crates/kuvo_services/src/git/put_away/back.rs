@@ -3,6 +3,7 @@
 use super::{
     Git, folder,
     keep::{FILES, LOG, Note, copy, place as named, writable},
+    objects::RestoreError,
     on_own_thread,
     survey::Kind,
 };
@@ -57,14 +58,17 @@ pub(crate) async fn make(git: Git, back: &Back<'_>) -> Result<Came, String> {
         }
     }
     let store = super::Store::new(back.home, back.project, &back.pin);
-    if let Some(commit) = back.commit {
-        store.restore(git, commit).await.map_err(failed)?;
-    }
     let objects = store.reading().map_err(failed)?;
     for commit in [Some(back.head), back.commit].into_iter().flatten() {
         git.saved(back.project, &["cat-file", "-e", &format!("{commit}^{{commit}}")], &objects)
             .await
-            .map_err(|_| "Its commits aren’t in the project any more, so it can’t come back.".to_owned())?;
+            .map_err(|_| MISSING_COMMITS.to_owned())?;
+    }
+    if let Some(commit) = back.commit {
+        store.restore(git, commit, back.head).await.map_err(|error| match error {
+            RestoreError::MissingCommits => MISSING_COMMITS.to_owned(),
+            RestoreError::Failed(error) => failed(error),
+        })?;
     }
     // Avoid starting another partial checkout on a full disk. Git first
     // checks out HEAD, then applies the saved tree and the verbatim copies.
@@ -173,6 +177,8 @@ pub(crate) fn free(root: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+const MISSING_COMMITS: &str = "Its commits aren’t in the project any more. Its saved files are kept.";
 
 fn failed(error: String) -> String {
     if error.contains("No space left") || error.contains("not enough space") {

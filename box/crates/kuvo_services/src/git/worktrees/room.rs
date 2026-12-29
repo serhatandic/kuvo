@@ -182,7 +182,7 @@ impl Owner {
             .ok_or_else(|| Stays::for_now("Something works in it."))?;
         self.set_right(&tree.root).await?;
         if left_empty(&tree.root) {
-            return self.tidy_leftover(&tree, tree.has_session(rows)).await.map(|()| 0);
+            return self.tidy_leftover(&tree, tree.has_session(rows), false).await.map(|()| 0);
         }
         // (Read again: one can have started here since `rows` were, and from now on none can.)
         let rows = self.conversations().await.map_err(|_| Stays::for_now("Its sessions can’t be read right now."))?;
@@ -215,6 +215,9 @@ impl Owner {
             }
             _ => false,
         };
+        if !goes {
+            put_away::check_fetch(git, &tree.project).await?;
+        }
 
         let id = new_id()?;
         let moving = Moving {
@@ -536,8 +539,8 @@ impl Owner {
         };
         let store = put_away::Store::new(&self.home, project, &saved.pin());
         store.pin(git, commit, None).await?;
-        let current = git.text(project, &["for-each-ref", "--format=%(objectname)", &name]).await?;
-        if current == *commit {
+        let current = git.text(project, &["for-each-ref", "--format=%(refname) %(objectname) %(symref)", &name]).await?;
+        if current == format!("{name} {commit}") {
             git.write(project, &["update-ref", "--no-deref", "-d", &name, commit], &[]).await?;
         }
         change(&self.home, |records| {
@@ -596,8 +599,9 @@ impl Owner {
         let _ = change(&self.home, |records| records.over(moving)).await;
     }
 
-    /// A worktree whose folder is gone or empty. It can come back as its last commit.
-    async fn tidy_leftover(&self, tree: &Tree, has_session: bool) -> Result<(), Stays> {
+    /// A missing folder can still have an index and an operation in Git.
+    /// Only someone entering the worktree needs its files back now.
+    async fn tidy_leftover(&self, tree: &Tree, has_session: bool, enter: bool) -> Result<(), Stays> {
         // (Its disk isn't connected, say. With no session left, nobody misses its project either.)
         if !tree.root.parent().is_some_and(Path::is_dir) || has_session && !tree.project.is_dir() {
             return Err(Stays::until_changed("Its folder isn’t there now."));
@@ -640,9 +644,14 @@ impl Owner {
         }
         let mut snapshot = None;
         let mut id = None;
-        if let (Some(gitdir), Some(_), Some(head)) = (&registered, &saved.mark, &head) {
+        if let (Some(gitdir), Some(mark), Some(head)) = (&registered, &saved.mark, &head) {
             if kuvo_store::kuvo_updates::on_trial(&self.home) { return Err(unread(())); }
+            if put_away::resume(git, &tree.project, &tree.root, gitdir, mark, enter).await? {
+                self.tell_back(tree, &put_away::Came::default(), None, true).await;
+                return Ok(());
+            }
             let state = State::leftover(gitdir, head)?;
+            put_away::check_fetch(git, &tree.project).await?;
             let key = new_id()?;
             let moving = Moving {
                 root: tree.root.clone(), project: tree.project.clone(), id: key.clone(), to: To::Away,
@@ -752,7 +761,7 @@ impl Owner {
             // worktree. Only tidy a checkout which is still missing.
             let after = read(&self.home).map_err(|_| unread(()).why)?;
             if let Some(tree) = after.worktrees.iter().find(|tree| inside(tree) && left_empty(&tree.root)) {
-                match self.tidy_leftover(tree, true).await {
+                match self.tidy_leftover(tree, true, true).await {
                     Err(_) if tree.root.is_dir() && put_away::registered(Git { low: true }, &tree.project, &tree.root).await.is_none() => return Ok(None),
                     tidied => tidied.map_err(|stays| stays.why)?,
                 }

@@ -323,7 +323,7 @@ impl State {
     }
 }
 
-fn index(gitdir: &Path) -> Option<(u64, SystemTime)> {
+pub(super) fn index(gitdir: &Path) -> Option<(u64, SystemTime)> {
     let info = fs::metadata(gitdir.join("index")).ok()?;
     Some((info.len(), info.modified().ok()?))
 }
@@ -534,25 +534,40 @@ pub(super) async fn moved(git: Git, project: &Path, aside: &Path, root: &Path, m
     linked(root, &common).filter(|linked| *linked == dir)
 }
 
-fn underway(gitdir: &Path) -> Result<(), Stays> {
-    let there = |name: &str| fs::symlink_metadata(gitdir.join(name)).is_ok();
-    if there("index.lock") || there("HEAD.lock") {
-        return Err(Stays::for_now("Git is working in it."));
+pub(super) fn unlocked(gitdir: &Path) -> Result<(), Stays> {
+    for name in ["index.lock", "HEAD.lock", "locked"] {
+        match fs::symlink_metadata(gitdir.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(unread()),
+            Ok(_) if name == "locked" => return Err(Stays::until_changed("It’s locked in Git.")),
+            Ok(_) => return Err(Stays::for_now(format!("Git’s {name} is still there. Try again after Git releases the lock."))),
+        }
     }
-    if there("locked") {
-        return Err(Stays::until_changed("It’s locked in Git."));
-    }
+    Ok(())
+}
+
+pub(super) fn operation(gitdir: &Path) -> Option<&'static str> {
     for (names, what) in [
         (&["rebase-merge", "rebase-apply"][..], "A rebase is underway in it."),
         (&["MERGE_HEAD"], "A merge is underway in it."),
         (&["CHERRY_PICK_HEAD", "sequencer"], "A cherry-pick is underway in it."),
         (&["REVERT_HEAD"], "A revert is underway in it."),
         (&["BISECT_LOG"], "A bisect is underway in it."),
-        (&["config.worktree"], "It has Git settings of its own."),
     ] {
-        if names.iter().any(|name| there(name)) {
-            return Err(Stays::until_changed(what));
+        if names.iter().any(|name| fs::symlink_metadata(gitdir.join(name)).is_ok()) {
+            return Some(what);
         }
+    }
+    None
+}
+
+fn underway(gitdir: &Path) -> Result<(), Stays> {
+    unlocked(gitdir)?;
+    if let Some(what) = operation(gitdir) {
+        return Err(Stays::until_changed(what));
+    }
+    if fs::symlink_metadata(gitdir.join("config.worktree")).is_ok() {
+        return Err(Stays::until_changed("It has Git settings of its own."));
     }
     let holds = |name: &str| fs::read_dir(gitdir.join(name)).is_ok_and(|mut entries| entries.next().is_some());
     if holds("modules") {
