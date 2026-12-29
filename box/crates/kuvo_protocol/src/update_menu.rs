@@ -993,7 +993,7 @@ mod tests {
         answer.release_step = Some("getting-ready".into());
         let status = Read::Answer(answer).status("Studio", app, app, NOW);
         assert_eq!(status.mark, Mark::Preparing);
-        let title = heading(app, &app(app, app, None), Some(("Studio", &status))).title;
+        let title = heading(app, &this_app(app, app, None), Some(("Studio", &status))).title;
         assert_eq!(title, format!("Preparing Kuvo {NEXT}"));
     }
 
