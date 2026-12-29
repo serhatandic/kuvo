@@ -5,8 +5,16 @@ does not require an account. The accepted main computer normally keeps the sign-
 If it is a rental or has announced that it lacks `account.plans`, the first capable personal
 computer by key takes its place. An online change of owner transfers the session by encrypted
 peer mail and the source keeps it until the destination acknowledges saving it.
+Until then the new main may answer a session read through the old main. If the
+old main goes offline before sending the session, the transfer needs it to return.
 
 When that computer is away, Settings › Account names it from the roster and offers Sign In.
+The offer appears as soon as the relay confirms it could not deliver this
+`me` request and Computers still shows the holder away. An earlier message's
+failure, a saved absence, a slow reply or a service error leaves the account
+unconfirmed. A missing reply to `me` gets one repeat
+while the same holder is still responsible. Its own first plan announcement
+can arrive before the reply without invalidating it.
 The box uses the service's setup-scoped digest of a computer key to find the holder among
 accepted members. This is a routing hint only. It authorizes neither a transfer nor a purchase.
 An older session can be located by the last signed-in snapshot and registers on its next

@@ -333,10 +333,8 @@ async function rentalSearch(t, { begin = true, holderBinary, guestBinary } = {})
   sandbox.service.ready(key);
   const plan = async (asleep, owner = desk) => {
     sandbox.service.setSleeping(asleep);
-    // (Right after a restart or a change of main, the account may not have arrived there yet.)
-    let status;
-    await until(async () => (status = (await owner.ask("GET", "kuvo/account/subscriptions", undefined, headers)).status) === 200,
-      () => "The subscriptions answered " + status + ".", 20000, 200);
+    const reply = await owner.ask("GET", "kuvo/account/subscriptions", undefined, headers);
+    assert.equal(reply.status, 200, reply.text);
   };
   await plan(false);
   const file = box => path.join(box.home, "search-index", "sandbox-" + key + ".sqlite");
@@ -482,7 +480,13 @@ test("Search uses one copy across a change of main and says when its holder is o
   // With the rental stopped there's nothing to transfer yet. Search still asks Desk.
   await until(async () => (await search(next))?.results?.length === 3, "Lost the copy during the handover.", 30000, 100);
   assert.ok(fs.existsSync(file(desk)) && !fs.existsSync(file(next)));
-  await until(async () => (await next.ask("GET", "kuvo/account/me", undefined, mac)).json?.account, "Lab didn't receive the account.");
+  // Desk can still answer /me for Lab until it sends the credential. Wait
+  // for Lab's own durable session before taking Desk offline.
+  const account = path.join(next.home, "run/account");
+  await until(() => fs.existsSync(account) && fs.readdirSync(account).some(name => /^[\w-]{43}\.json$/.test(name)),
+    "Lab didn't save its own account session.", 30000);
+  const me = await next.ask("GET", "kuvo/account/me", undefined, mac);
+  assert.equal(me.json?.account?.email, "test@example.invalid", me.text);
   await desk.process.stop();
   await plan(false, next);
   await start(guest);

@@ -83,6 +83,7 @@ pub(super) fn is_rental(home: &Path) -> bool {
     kuvo_setup::leaving::rented(home)
 }
 const LIST: &str = "kuvo/account/subscriptions";
+const ME: &str = "kuvo/account/me";
 const REVISION: &str = "kuvo-plan-revision";
 const OUT: &str = "-";
 
@@ -230,6 +231,23 @@ struct PlanRoute {
     away: bool,
     connected: bool,
     candidates: Vec<(ComputerKey, bool)>,
+}
+
+impl PlanRoute {
+    // Learning that the computer we asked has also become main confirms
+    // the route. Moving main elsewhere may have moved the session too.
+    fn moved_elsewhere(&self, before: &Self, holder: ComputerKey) -> bool {
+        self.owner != before.owner && self.owner != Some(holder)
+    }
+
+    // A holder's first signed-in hint can overtake its own reply. Only
+    // another potential holder could put that reply in doubt. The default
+    // main may change while the same absent computer keeps the sign-in.
+    fn still_follows(&self, before: &Self, cache: &RentalCache, holder: ComputerKey, read: bool) -> bool {
+        cache.holder.and_then(|(_, key)| key).or(self.owner) == Some(holder)
+            && !(read && self.candidates.iter().any(|candidate|
+                candidate.0 != holder && !before.candidates.contains(candidate)))
+    }
 }
 
 struct Following {
@@ -627,17 +645,17 @@ impl Account {
                 // sign-out for its old credential. It says nothing about ours.
                 let now = self.plan_route(scope, &view);
                 if self.session_path(scope).exists() || view.roster.member(&holder).is_none()
-                    || cache.holder.and_then(|(_, key)| key).or(now.owner) != Some(holder)
-                    || route.owner != now.owner || call.method == "GET" && route != now
+                    || now.moved_elsewhere(&route, holder)
+                    || !now.still_follows(&route, &cache, holder, call.method == "GET")
                 {
                     return None;
                 }
                 let value = &answer.value;
-                let signed_out = call.path == "kuvo/account/me" && answer.status == 200
+                let signed_out = call.path == ME && answer.status == 200
                     && value.get("account") == Some(&Value::Null);
                 if signed_out || call.path == LIST && answer.status == 401 && value["reason"] == "signed_out" {
                     self.signed_out(&mut cache, Some(holder));
-                } else if matches!(call.path.as_str(), "kuvo/account/me" | "kuvo/account/signin/verify")
+                } else if matches!(call.path.as_str(), ME | "kuvo/account/signin/verify")
                     && answer.status == 200 && cache.known.signed_in != Some(true)
                 {
                     // An old holder sends no hint after sign-in. Let the next
@@ -703,7 +721,7 @@ impl Account {
             return Answer::error(400, "invalid_request", "That isn't an account request.");
         }
         if !self.enabled() {
-            return if call.path == "kuvo/account/me" {
+            return if call.path == ME {
                 Answer::me_signed_out()
             } else {
                 Answer::unavailable()
@@ -733,11 +751,12 @@ impl Account {
         // The service hint only selects a member for an account call. It can
         // never select a destination for a credential transfer.
         let holder = if scope.is_some() && !view.roster.members.is_empty() && !file.exists() {
-            let refresh = path == "kuvo/account/me" || path.starts_with("kuvo/account/signin/");
+            let refresh = path == ME || path.starts_with("kuvo/account/signin/");
             self.find_holder(&scope, refresh).await
         } else { None };
         if (self.setup)() != scope { return Answer::unavailable(); }
-        let target = holder.or(owner);
+        // A transfer can finish while the service looks up the old holder.
+        let target = if file.exists() { self.owner() } else { holder.or_else(|| self.owner()) };
         if holder.is_some() && path == "kuvo/account/signin/start" {
             // A live session already exists. Only local recovery may replace it.
             return self.local(call, scope, true).await;
@@ -758,24 +777,13 @@ impl Account {
         if path == "kuvo/account/availability" {
             return self.local(call, scope, true).await;
         }
-        let known = self.cache(&scope).known.clone();
-        let previous = holder.or_else(|| known.signed_in.filter(|yes| *yes)
-            .and_then(|_| known.owner.as_deref()).and_then(kuvo_wire::keys::decode_exact::<32>));
-        let Some(member) = previous.and_then(|key| view.roster.member(&key)) else {
-            return answer;
-        };
-        if path == "kuvo/account/me" {
-            return Answer {
-                status: 503,
-                value: json!({
-                    "reason":"holder_away", "title":format!("Signed in on {}", member.name),
-                    "message":"Sign in here to use your Kuvo Account on this computer.",
-                    "action":{"label":"Sign In","route":"kuvo/account/signin/start"}
-                }),
-            };
-        }
         if path == "kuvo/account/signin/start" {
-            return self.local(call, scope, true).await;
+            let known = self.cache(&scope).known.clone();
+            if known.signed_in == Some(true) && known.owner.as_deref()
+                .and_then(kuvo_wire::keys::decode_exact::<32>).is_some_and(|key| view.roster.member(&key).is_some())
+            {
+                return self.local(call, scope, true).await;
+            }
         }
         answer
     }
@@ -828,7 +836,10 @@ impl Account {
         let view = self.peers.view();
         let route = self.plan_route(&scope, &view);
         let revision = self.cache(&scope).revision;
-        if !view.relay_connected || view.away(&owner) || !view.advertises(&owner, FEATURE) {
+        let session = call.path == ME;
+        // A saved "away" can predate a reconnect. Only the relay's response
+        // to a current read can justify offering to move the sign-in.
+        if !view.relay_connected || !view.advertises(&owner, FEATURE) || !session && view.away(&owner) {
             return Answer::unavailable();
         }
         let Some(host) = view.roster.member(&owner).and_then(|m| m.host()) else {
@@ -837,55 +848,96 @@ impl Account {
         let Some(relay) = &self.relay else {
             return Answer::unavailable();
         };
-        let Some(mut events) = relay.subscribe() else {
-            return Answer::unavailable();
-        };
-        let Some(id) = random_id() else {
-            return Answer::unavailable();
-        };
-        if relay
-            .sender
-            .mail(
-                host,
-                account_mail("accountCall", {
-                    let mut entry = json!({"id":id,"setup":scope,"call":call});
-                    if call.path == LIST { entry["plans"] = json!(if rows { "rows" } else { "page" }); }
-                    entry
-                }),
-            )
-            .await
-            .is_err()
-        {
-            return Answer::unavailable();
-        }
         let timeout = match call.path.as_str() {
-            "kuvo/account/me" | "kuvo/account/availability" => Duration::from_secs(3),
+            ME | "kuvo/account/availability" => Duration::from_secs(3),
             _ => TIMEOUT + Duration::from_secs(3),
         };
-        tokio::time::timeout(timeout, async {
-            loop {
-                match events.recv().await {
-                    Ok(event) => {
-                        if let RelayEvent::Mail { key, envelope, .. } = event.as_ref()
-                            && *key == owner
-                            && let Some(answer) = envelope.0.get("accountAnswer")
-                            && answer["id"] == id
-                            && answer["setup"] == scope.as_deref().map_or(Value::Null, Value::from)
-                            && let Ok(answer) =
-                                serde_json::from_value::<Answer>(answer["answer"].clone())
-                        {
-                            let answer = if rows { answer } else { forwarded(call, answer) };
-                            let lookup = Lookup::Peer { holder: owner, route, revision, call, answer: &answer, rows };
-                            return if self.apply_lookup(&scope, lookup).is_some() { answer } else { Answer::unavailable() };
+        let mut repeated = false;
+        loop {
+            let Some(mut events) = relay.subscribe() else { return Answer::unavailable() };
+            let Some(id) = random_id() else { return Answer::unavailable() };
+            let mut entry = json!({"id":id,"setup":scope,"call":call});
+            if call.path == LIST { entry["plans"] = json!(if rows { "rows" } else { "page" }); }
+            let mail = account_mail("accountCall", entry);
+            // An address-only failure can belong to earlier mail, even after
+            // the holder reconnects. Only /me needs proof about this send.
+            let mut delivery = None;
+            let sent = if session {
+                let (failed, receiver) = tokio::sync::oneshot::channel();
+                delivery = Some(receiver);
+                relay.sender.owner_mail(host.clone(), vec![mail], failed).await
+            } else {
+                relay.sender.mail(host.clone(), mail).await
+            };
+            if sent.is_err() { return Answer::unavailable(); }
+            let reply = async {
+                loop {
+                    match events.recv().await {
+                        Ok(event) => {
+                            if let RelayEvent::Mail { key, envelope, .. } = event.as_ref()
+                                && *key == owner
+                                && let Some(answer) = envelope.0.get("accountAnswer")
+                                && answer["id"] == id
+                                && answer["setup"] == scope.as_deref().map_or(Value::Null, Value::from)
+                                && let Ok(answer) = serde_json::from_value::<Answer>(answer["answer"].clone())
+                            {
+                                return answer;
+                            }
                         }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => return Answer::unavailable(),
                     }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => (),
-                    Err(_) => return Answer::unavailable(),
                 }
+            };
+            // A closed channel means no refusal. If Computers is still
+            // connecting, leave the normal retry deadline in place.
+            let refused = async {
+                delivery?.await.ok()?;
+                self.peers.view().listed_away(&owner, self.peers.now()).then_some(())
+            };
+            let unreachable = tokio::select! {
+                Some(()) = refused => true,
+                received = tokio::time::timeout(timeout, reply) => {
+                    if let Ok(answer) = received {
+                        let answer = if rows { answer } else { forwarded(call, answer) };
+                        let lookup = Lookup::Peer { holder: owner, route, revision, call, answer: &answer, rows };
+                        return if self.apply_lookup(&scope, lookup).is_some() { answer } else { Answer::unavailable() };
+                    }
+                    false
+                }
+            };
+
+            // Only a missing /me reply gets a second try. Never repeat a
+            // mutation, a service refusal or a read of a superseded holder.
+            if !session || (self.setup)() != scope || self.session_path(&scope).exists() {
+                return Answer::unavailable();
             }
-        })
-        .await
-        .unwrap_or_else(|_| Answer::unavailable())
+            let view = self.peers.view();
+            let now = self.plan_route(&scope, &view);
+            let cache = self.cache(&scope);
+            let holder = cache.holder.and_then(|(_, key)| key);
+            if !view.relay_connected || !now.still_follows(&route, &cache, owner, true)
+                || view.roster.member(&owner).and_then(|m| m.host()).as_ref() != Some(&host)
+            {
+                return Answer::unavailable();
+            }
+            if unreachable && view.listed_away(&owner, self.peers.now()) && !is_rental(&self.home)
+                && (holder == Some(owner) || cache.known.signed_in == Some(true)
+                    && cache.known.owner.as_deref() == Some(encode(&owner).as_str()))
+                && let Some(member) = view.roster.member(&owner)
+            {
+                return Answer {
+                    status: 503,
+                    value: json!({
+                        "reason":"holder_away", "title":format!("Signed in on {}", member.name),
+                        "message":"Sign in here to use your Kuvo Account on this computer.",
+                        "action":{"label":"Sign In","route":"kuvo/account/signin/start"}
+                    }),
+                };
+            }
+            if repeated || now.moved_elsewhere(&route, owner) { return Answer::unavailable(); }
+            repeated = true;
+        }
     }
 
     fn listen(&self) {
