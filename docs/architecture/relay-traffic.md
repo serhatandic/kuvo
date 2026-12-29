@@ -52,6 +52,13 @@ run bounds those at 3,200 and 3,800 bytes respectively. An older owner still
 needs one same-ID request with the draft for each answer. No idle computer
 asks for a receipt.
 
+With a full 24 KiB sealed payload, the signed JSON body is 33,158 bytes.
+A second draft sharing the start adds 15 bytes to its own body for
+`wake: false`. Asking again after a refusal while the first draft is still
+held costs 318 bytes and carries no message. The test
+`a_hold_without_a_start_costs_only_the_flag` measures the serialized HTTP bodies.
+The queue number and retry schedule stay on the sending computer.
+
 ### Measuring idle traffic
 
 In the project session pack test, with 2,500 new files and 1,001 commits,

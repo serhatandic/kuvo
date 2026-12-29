@@ -186,6 +186,12 @@ impl Client {
     }
 }
 
+fn hold_body(peer: &ComputerKey, operation: &str, sealed: &[u8], wake: bool) -> Value {
+    let mut body = json!({"action":"hold","recipient":encode(peer),"id":operation,"payload":encode(sealed)});
+    if !wake { body["wake"] = json!(false); }
+    body
+}
+
 impl ownership::Custody for Client {
     fn wake(&self, peer: ComputerKey) -> ownership::CustodyFuture<'_, bool> {
         Box::pin(async move {
@@ -212,8 +218,7 @@ impl ownership::Custody for Client {
                 return (CustodyStatus::Refused, HoldWake::Unavailable);
             }
             let at = crate::lease::wall();
-            let mut body = json!({"action":"hold","recipient":encode(&peer),"id":request.operation,"payload":encode(&sealed)});
-            if !wake { body["wake"] = json!(false); }
+            let body = hold_body(&peer, &request.operation, &sealed, wake);
             let Some(request) = self.signed(body, at) else { return (CustodyStatus::Refused, HoldWake::Unavailable) };
             let Ok(response) = request.send().await else {
                 return (CustodyStatus::Unknown, HoldWake::Unavailable);
@@ -322,6 +327,28 @@ impl ownership::Custody for Client {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn a_hold_without_a_start_costs_only_the_flag() {
+        use super::*;
+        let client = Client {
+            setup: format!("set_{}", encode(&[4; 16])),
+            computer: encode(&[1; 32]),
+            key: [2; 32], seed: [3; 32],
+            endpoint: reqwest::Url::parse("http://localhost/custody").unwrap(),
+            http: http("Kuvo/test").unwrap(),
+            head: Mutex::default(), cutoffs: Mutex::default(),
+        };
+        let peer = [5; 32];
+        let bytes = |body| {
+            let request = client.signed(body, 1_800_000_000_000).unwrap().build().unwrap();
+            request.body().unwrap().as_bytes().unwrap().len()
+        };
+        let hold = |wake| hold_body(&peer, &encode(&[6; 32]), &vec![7; LIMIT], wake);
+        assert_eq!(bytes(hold(true)), 33_158);
+        assert_eq!(bytes(hold(false)), 33_173);
+        assert_eq!(bytes(json!({"action":"wake","recipient":encode(&peer)})), 318);
+    }
+
     #[test]
     fn a_fast_clock_never_reopens_a_live_hold() {
         use super::*;
