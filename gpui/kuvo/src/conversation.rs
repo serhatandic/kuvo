@@ -407,6 +407,7 @@ pub struct ConversationView {
     unheard: Option<Task<()>>,
     checking: bool,
     working_room: entries::WorkingRoom,
+    stage: kuvo_ui::LineStage,
     /// Whether a command under way is printing, as its box last said: it's drawn again at most
     /// once every [`PRINTING_EVERY`] meanwhile.
     printing: bool,
@@ -629,6 +630,7 @@ impl ConversationView {
             unheard: None,
             checking: false,
             working_room: Default::default(),
+            stage: kuvo_ui::LineStage::new(cx),
             alone: Default::default(),
             failed_integrations: HashMap::new(),
             edit_sent: None,
@@ -1073,7 +1075,7 @@ impl ConversationView {
             return Some((Look::Shut, match &self.wake {
                 Some(wake) => wake.message.clone().into(),
                 None if away.standby => format!("{name} is on standby").into(),
-                None => format!("{name} is offline").into(),
+                None => format!("Can’t reach {name}").into(),
             }));
         }
         if self.checking {
@@ -3703,6 +3705,17 @@ pub fn read_now(client: &BoxClient, session: &str) -> kuvo_box::Result<kuvo_box:
 }
 
 impl ConversationView {
+    /// Where its line is drawn: over it, so that it isn't laid out again as the line moves.
+    pub(crate) fn line_stage(&self) -> &kuvo_ui::LineStage {
+        &self.stage
+    }
+
+    /// How many times it was laid out.
+    #[cfg(feature = "stand-in")]
+    pub fn drawn(&self) -> usize {
+        self.stage.chats()
+    }
+
     /// How its rows stand, where it's a bot's own chat.
     fn bot_rows(&self, sign_ins: Option<&entries::SignIns>, cx: &App) -> Option<Vec<BotRow>> {
         self.bot.as_ref()?;
@@ -3729,9 +3742,9 @@ impl ConversationView {
     }
 
     /// A picture arriving can move a message's footer even when its words stayed the same.
-    fn rows_stand(&mut self, rows: &[BotRow]) {
-        self.working_room.stands(rows);
-        let now = || self.entries.iter().zip(rows).map(|(entry, row)| (entry.key(), row.footer.is_some(), row.next));
+    fn rows_stand(&mut self, rows: &[(bool, entries::Next)]) {
+        self.working_room.stands(rows.iter().map(|(_, next)| *next));
+        let now = || self.entries.iter().zip(rows).map(|(entry, (footer, next))| (entry.key(), *footer, *next));
         if self.stood.iter().map(|(key, footer, next)| (key.as_str(), *footer, *next)).eq(now()) { return; }
         let was: HashMap<&str, _> = self.stood.iter().map(|(key, footer, next)| (key.as_str(), (*footer, *next))).collect();
         for (ix, _) in now().enumerate().filter(|(_, (key, footer, next))| was.get(key).is_some_and(|was| *was != (*footer, *next))) {
@@ -3749,6 +3762,7 @@ impl ConversationView {
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.stage.clear();
         if let Some(pending) = self.catch_up.as_ref().filter(|pending| pending.ready()) {
             let after = pending.after;
             let view = cx.weak_entity();
@@ -3836,11 +3850,14 @@ impl Render for ConversationView {
             // any of its rows (the user, 11-22: "for each full response").
             let sign_ins = self.sign_ins(window, cx);
             let bot_rows = self.bot_rows(sign_ins.as_ref(), cx);
+            let nexts: Vec<entries::Next> = match &bot_rows {
+                Some(rows) => rows.iter().map(|row| row.next).collect(),
+                None => entries::session_rows(&self.entries),
+            };
+            let stand: Vec<_> = nexts.iter().enumerate().map(|(ix, next)| (bot_rows.as_ref().is_some_and(|rows| rows[ix].footer.is_some()), *next)).collect();
+            self.rows_stand(&stand);
             let ends = match &bot_rows {
-                Some(rows) => {
-                    self.rows_stand(rows);
-                    rows.iter().map(|row| row.end).collect()
-                }
+                Some(rows) => rows.iter().map(|row| row.end).collect(),
                 None => entries::reply_ends(&self.entries),
             };
             // A trailing step count or status line still belongs to the answer above it.
@@ -3907,6 +3924,8 @@ impl Render for ConversationView {
                 let bot = bot_rows.as_ref().and_then(|rows| rows.get(ix).copied());
                 let around = entries::Around {
                     bot,
+                    next: nexts.get(ix).copied().unwrap_or_default(),
+                    stage: Some((this.stage.clone(), this.list.bottom_inset())),
                     sign_ins: sign_ins.clone(),
                     open_session: Rc::new(move |session: &str, window: &mut Window, cx: &mut App| bars.update(cx, |bars, cx| bars.open(session, None, window, cx))),
                     open_group: Rc::new(move |group: &str, window: &mut Window, cx: &mut App| group_bars.update(cx, |bars, cx| bars.open_group(group, window, cx))),
@@ -4069,8 +4088,12 @@ impl Render for ConversationView {
                 }
             });
             let left = self.working_room.left(window, cx);
-            // Leave the buttons clear of the composer even after a suggestion wraps.
-            let list = list.track_text(&self.selection).bottom_space(left + suggestion_room + space::S1);
+            // Leave the buttons clear of the composer even after a suggestion wraps. (The line has none.)
+            let under = match self.entries.last() {
+                Some(Entry::Working(_) | Entry::Count(_)) => entries::WorkingRoom::UNDER,
+                _ => entries::WorkingRoom::BUTTONS,
+            };
+            let list = list.track_text(&self.selection).bottom_space(left + under);
             // One selection over all its messages: drag, double and triple click, shift-click, ⌘A
             // and ⌘C, and a right-click's Copy.
             let list = if find.is_some() { list.top_space(find::inset()) } else { list };

@@ -67,7 +67,7 @@ fn conversation(session: &str, messages: &[Value], running: bool) -> Conversatio
     if running {
         conversation.apply(&json!({ "type": "session.activity.updated", "data": { "sessionID": session, "assistantMessageID": "answer",
             "activity": { "phase": "running", "mark": "make", "title": "Working", "steps": 2, "order": 1,
-                "line": { "step": "check", "verb": "Reading", "object": "the build", "running": true, "look": "work", "nods": 2 } } } }));
+                "line": { "step": "check", "verb": "Reading", "object": "the build", "running": true, "look": "work", "kind": "reading" } } } }));
     }
     conversation
 }
@@ -173,8 +173,10 @@ fn actions_clear_the_bubble_and_the_next_message(cx: &mut TestAppContext) {
                 let button = at(cx, &format!("message-{action}-{key}"));
                 point(cx, button.center());
                 rows.check(cx);
-                assert!(button.top() >= body.bottom() + px(4.), "{size:?} {key}: {body:?}, {button:?}");
-                assert!(button.bottom() + px(4.) <= at(cx, next).top());
+                // (The answer to yours comes nearer: there it's the mark in the button that's clear.)
+                let clear = if key == "you" { px(-4.) } else { px(4.) };
+                assert!(button.top() >= body.bottom() + clear, "{size:?} {key}: {body:?}, {button:?}");
+                assert!(button.bottom() + clear <= at(cx, next).top());
             }
         }
     }
@@ -223,7 +225,7 @@ fn hear(conversation: &mut Conversation, kind: &str, data: Value) {
 /// What its box says a turn is doing: `unasked`, one it's at by itself.
 fn doing(conversation: &mut Conversation, order: u64, unasked: bool, look: &str) {
     let mut activity = json!({ "phase": "running", "mark": "make", "title": "Reading", "steps": 1, "order": order,
-        "line": { "step": format!("s{order}"), "verb": "Reading", "object": "the build", "running": true, "look": look, "nods": 1 } });
+        "line": { "step": format!("s{order}"), "verb": "Reading", "object": "the build", "running": true, "look": look, "kind": "reading" } });
     if unasked { activity["unasked"] = json!(true); }
     hear(conversation, "session.activity.updated", json!({ "activity": activity }));
 }
@@ -239,14 +241,13 @@ fn by_itself(cx: &mut TestAppContext) -> (Conversation, Entity<ConversationView>
 
 const WHY: &str = "Working for Neon";
 
-/// Whether its line is a quiet one, which says why it works; none where there's no line.
+/// Why its line says it works, while it's pointed at; none where there's no line.
 fn quiet(view: &Entity<ConversationView>, cx: &mut VisualTestContext) -> Option<Option<String>> {
     let said = view.read_with(cx, |view, _| match view.entries().last() {
         Some(Entry::Working(live)) => Some(live.why.as_ref().map(|why| why.to_string())),
         _ => None,
     });
     assert_eq!(shown(cx, "entry-working"), said.is_some());
-    assert_eq!(shown(cx, "working-why"), said.as_ref().is_some_and(Option::is_some));
     said
 }
 
@@ -303,7 +304,7 @@ fn at_work_by_itself_its_line_says_why_and_the_chat_stays_as_it_was(cx: &mut Tes
     let mut away = talk.clone();
     away.away = Some(serde_json::from_value(json!({ "computer": { "id": "cmp_mini", "name": "studio-mini" } })).unwrap());
     take(&view, away, cx);
-    assert_eq!(view.read_with(cx, |view, cx| view.working_instead(cx).map(|(_, words)| words.to_string())), Some("studio-mini is offline".into()));
+    assert_eq!(view.read_with(cx, |view, cx| view.working_instead(cx).map(|(_, words)| words.to_string())), Some("Can’t reach studio-mini".into()));
     take(&view, talk.clone(), cx);
     assert_eq!(quiet(&view, cx), quietly());
 
@@ -317,41 +318,38 @@ fn at_work_by_itself_its_line_says_why_and_the_chat_stays_as_it_was(cx: &mut Tes
 
 /// Where a line's face is, and where its words begin.
 fn line_at(cx: &mut VisualTestContext) -> (Bounds<Pixels>, Pixels) {
-    let words = bounds(cx, "working-why").unwrap_or_else(|| at(cx, "working-word"));
-    (at(cx, "working-face"), words.left())
+    (at(cx, "working-face"), at(cx, "working-word").left())
 }
 
 fn near(a: Pixels, b: f32) -> bool {
     (a - px(b)).abs() < px(0.6)
 }
 
-/// The face is as far under the bot's words as the usual line's is under your bubble, and either
-/// line takes the other's place with nothing moving in any frame. The message's buttons stay where
-/// they are, clear of it.
+/// The line it's at by itself stands where the one of your turn does, as near its words, and either
+/// line takes the other's place with nothing moving in any frame. The marks in the message's
+/// buttons are clear of both.
 #[gpui::test]
 fn its_line_stands_where_the_usual_one_does(cx: &mut TestAppContext) {
     for appearance in [Appearance::Light, Appearance::Dark] {
         let (mut talk, view, cx) = by_itself(cx);
         cx.update(|_, cx| Theme::set_appearance(appearance, cx));
-        let copy = |cx: &mut VisualTestContext| at(cx, "message-copy-answer#1").top() - at(cx, "words-answer").bottom();
-        let buttons = copy(cx);
         doing(&mut talk, 1, true, "work");
         take(&view, talk.clone(), cx);
         after(cx, 3_000);
         assert_eq!(quiet(&view, cx), quietly());
         let (line, composer) = (line_at(cx), at(cx, "composer-card"));
-        // (A line of words has 2.5 clear under its letters: 34 between what's seen of them.)
         let under = line.0.top() - at(cx, "words-answer").bottom();
-        assert!(near(under, 31.5), "{under:?}");
-        assert!(near(composer.top() - line.0.bottom(), 46.), "{composer:?} {line:?}");
+        assert!(near(under, 17.5), "{under:?}");
+        assert!(near(composer.top() - line.0.bottom(), 25.), "{composer:?} {line:?}");
         assert_eq!((line.0.left(), line.1), (composer.left(), composer.left() + px(30.)));
 
         let rows = RowPositions::record(&view, cx);
         let words = at(cx, "words-answer").center();
         point(cx, words);
         rows.check(cx);
-        assert_eq!(copy(cx), buttons);
-        assert!(at(cx, "message-copy-answer#1").bottom() + px(3.) <= line.0.top());
+        // Its buttons' marks (14 in 24) are between the two.
+        let copy = at(cx, "message-copy-answer#1");
+        assert!(copy.top() + px(5.) >= at(cx, "words-answer").bottom() && copy.bottom() - px(5.) <= line.0.top(), "{copy:?}");
 
         // It becomes yours with nothing new above it (you answered its card), and is its own again.
         for (next, says) in [(conversation(BOT, &two_turns()[..3], true), Some(None)), (talk.clone(), quietly())] {
@@ -375,7 +373,7 @@ fn its_line_stands_where_the_usual_one_does(cx: &mut TestAppContext) {
     }
 }
 
-/// In a narrow window a long reason is cut at the line's end, which stands as it does anywhere.
+/// In a narrow window the line stands as it does anywhere, however long the reason for it.
 #[gpui::test]
 fn a_long_reason_in_a_narrow_window(cx: &mut TestAppContext) {
     let (view, cx) = open(BOT, &two_turns()[..3], false, cx);
@@ -388,9 +386,9 @@ fn a_long_reason_in_a_narrow_window(cx: &mut TestAppContext) {
     after(cx, 3_000);
     let (line, composer, row) = (line_at(cx), at(cx, "composer-card"), at(cx, "working-row"));
     assert_eq!((line.0.left(), line.1), (composer.left(), composer.left() + px(30.)));
-    assert!(near(line.0.top() - at(cx, "words-answer").bottom(), 31.5));
-    assert!(near(composer.top() - line.0.bottom(), 46.));
-    assert!(at(cx, "working-why").right() <= row.right() && row.right() <= composer.right());
+    assert!(near(line.0.top() - at(cx, "words-answer").bottom(), 17.5));
+    assert!(near(composer.top() - line.0.bottom(), 25.));
+    assert!(at(cx, "working-word").right() <= row.right() && row.right() <= composer.right());
 }
 
 /// Under something without buttons, a group chat's line, it stands as the usual line would.
@@ -408,8 +406,8 @@ fn its_line_under_a_row_without_buttons(cx: &mut TestAppContext) {
     after(cx, 3_000);
     assert_eq!(quiet(&view, cx), quietly());
     let (line, group, composer) = (line_at(cx), at(cx, "group-group_chat_price:keyA"), at(cx, "composer-card"));
-    assert!(near(line.0.top() - group.bottom(), 22.), "{group:?} {line:?}");
-    assert!(near(composer.top() - line.0.bottom(), 46.));
+    assert!(near(line.0.top() - group.bottom(), 21.), "{group:?} {line:?}");
+    assert!(near(composer.top() - line.0.bottom(), 25.));
     hear(&mut talk, "session.execution.succeeded", json!({}));
     take(&view, talk, cx);
     after(cx, 1_000);
@@ -437,7 +435,7 @@ fn its_line_in_a_chat_without_messages(cx: &mut TestAppContext) {
             seen += 1;
             assert_eq!(says.as_deref(), Some(WHY));
             let (line, composer) = (line_at(cx), at(cx, "composer-card"));
-            assert!(near(composer.top() - line.0.bottom(), 46.) && line.0.left() == composer.left());
+            assert!(near(composer.top() - line.0.bottom(), 25.) && line.0.left() == composer.left());
         }
     }
     assert!(seen > 30, "{seen}");
@@ -935,7 +933,7 @@ fn everything_it_wrote_apart_is_a_message_with_its_time(cx: &mut TestAppContext)
     assert_eq!(faces(&view, cx), ["drafts", "verdict", "out"], "while it works");
     assert!(shown(cx, "message-time-drafts") && !shown(cx, "message-copy-drafts"), "a picture on its own");
     let line = at(cx, "entry-working");
-    assert!(at(cx, "words-out").bottom() + px(20.) <= line.top() + px(1.), "the line of what it's doing is under the last");
+    assert!(at(cx, "words-out").bottom() + px(16.) <= line.top() + px(1.), "the line of what it's doing is under the last");
 
     take(&view, conversation(BOT, &all, false), cx);
     assert_eq!(faces(&view, cx), ["drafts", "verdict", "out", "light"], "and after");

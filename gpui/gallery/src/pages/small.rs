@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
     ActiveTheme, Avatar, AvatarFrame, AvatarSize, ChangedLine, Disclosure, DotSize, EndKept, Icon, IconName, IconSize, Meter, PathLine, ScrollFade,
-    LineWords, MessageActions, MessageFace, TextRole, PlaceLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, Timed, TypeSize, UnderlineTabs, WayBack, Worker, WorkingLine, bot_message_inset,
+    LineWords, MessageActions, MessageFace, TextRole, PlaceLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, TypeSize, UnderlineTabs, WayBack, Worker, WorkingLine, bot_message_inset,
     bot::{Look, Manner, Material, Motion, Shape, State, Wears, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, count_badge, spinner, words_action},
@@ -284,50 +284,50 @@ fn changed() -> AnyElement {
 }
 
 /// The one line under a conversation while its agent works, in every state: a bot's face, or its
-/// provider's logo with the turn's steps; and the count a finished turn leaves in its place.
+/// provider's logo with the turn's steps; and as a group chat says it.
 fn working() -> impl IntoElement {
-    let bot = || Worker::Bot { shape: Shape::Round, color: "violet".into(), material: Material::Flat };
-    let says = |verb: &'static str, object: &'static str, running| LineWords { verb: verb.into(), object: object.into(), running, ..LineWords::default() };
-    let long = |words: LineWords, timed: &'static str, seconds| LineWords {
-        timed: std::time::Instant::now().checked_sub(Duration::from_secs(seconds)).map(|since| Timed { words: timed.into(), since, from: Duration::from_secs(10) }),
-        ..words
-    };
-    let noted = |words: LineWords, note: &'static str| LineWords { note: Some(note.into()), ..words };
+    let wears = |shape, color: &'static str| Worker::Bot { shape, color: color.into(), material: Material::Flat };
+    let bot = || wears(Shape::Round, "violet");
     let states = [
-        (Look::Start, says("Thinking", "", false)),
-        (Look::Think, says("Thinking", "", false)),
-        (Look::Work, says("Running", "the tests", true)),
-        (Look::Work, long(says("Running", "the tests", true), "{}", 80)),
-        (Look::Work, says("Ran", "the tests", false)),
-        (Look::Think, long(says("Ran", "the tests", false), "thinking {}", 24)),
-        (Look::Work, noted(says("Ran", "the tests", false), "failed")),
-        (Look::Work, says("Waiting for a subagent:", "Look for what still reads the old settings file", true)),
-        (Look::You, LineWords::plain("Needs your answer")),
-        (Look::Shut, noted(says("Ran", "the tests", false), "no word for 2 min")),
-        (Look::Shut, LineWords { strong: true, ..says("Waiting for Neon", "since 12:58 · no reply yet", false) }),
-        // (Its words have gone into its reply.)
-        (Look::Rest, LineWords::default()),
+        (Look::Start, ""),
+        (Look::Think, "Thinking"),
+        (Look::Read, "Reading files"),
+        (Look::Search, "Searching the code"),
+        (Look::Web, "Searching the web"),
+        (Look::Work, "Running the tests"),
+        (Look::Work, "Comparing this week’s totals with the last week’s"),
+        (Look::Wait, "Waiting for a subagent"),
+        (Look::Again, "Trying again"),
+        (Look::You, "Needs your answer"),
+        (Look::Ok, "Needs your OK"),
+        (Look::Shut, "No word for 2 min"),
+        (Look::Shut, "Can’t reach Studio Mini"),
     ];
+    let since = std::time::Instant::now().checked_sub(Duration::from_secs(125));
     let lines = |who: &'static str, worker: Worker, counts: bool| {
-        div().w(px(320.)).flex().flex_col().gap(space::S1).children(states.clone().into_iter().enumerate().map(move |(n, (look, words))| {
-            WorkingLine::new((who, n), worker.clone(), look, words).steps(counts.then(|| StepCount::new(("steps-of", n), Some(n + 1), false)))
+        div().w(px(320.)).flex().flex_col().gap(space::S1).children(states.into_iter().enumerate().map(move |(n, (look, words))| {
+            WorkingLine::new((who, n), worker.clone(), look, LineWords::new(words))
+                .why((n == 2).then(|| "Working for Kuvo Foreman".into()))
+                .since(since)
+                .steps(counts.then(|| StepCount::new(("steps-of", n), Some(n + 1), false)))
         }))
     };
-    // (A bot that works for somebody else: no answer comes, so it's small and grey, and its face still.)
-    let quiet = [
-        ("Working for Kuvo Foreman", says("Looking up", "keyword prices", true)),
-        ("Working for Kuvo Foreman", noted(says("Ran", "the tests", false), "failed")),
-        ("Woken by “Morning numbers”", LineWords::default()),
-        ("Reading the report from “Move every settings page onto the new theme”", says("Reading", "4 files", true)),
+    let (ren, wren, neon) = (|| wears(Shape::Round, "coral"), || wears(Shape::Capsule, "lime"), || wears(Shape::Gem, "violet"));
+    let group = [
+        (vec![ren()], Look::Read, LineWords::of("Ren", "is reading files")),
+        (vec![ren(), wren()], Look::Work, LineWords::of("Ren and Wren", "are working")),
+        (vec![ren(), wren(), neon()], Look::Work, LineWords::of("Ren, Wren and Neon", "are working")),
+        (vec![ren()], Look::You, LineWords::of("Ren", "needs your answer")),
+        (vec![ren()], Look::Shut, LineWords::of("Ren", "has been quiet for 2 min")),
     ];
-    let quiet = div().w(px(320.)).flex().flex_col().gap(space::S1).children(quiet.into_iter().enumerate().map(|(n, (why, words))| {
-        WorkingLine::new(("bot-by-itself", n), bot(), Look::Work, words).quiet(Some(why.into()))
+    let group = div().w(px(320.)).flex().flex_col().gap(space::S1).children(group.into_iter().enumerate().map(|(n, (workers, look, words))| {
+        WorkingLine::several(("group-at-work", n), workers, look, words).lead(space::S6)
     }));
     div()
         .flex()
         .gap(space::S8)
         .items_start()
-        .child(div().flex().flex_col().gap(space::S4).child(lines("bot-at-work", bot(), false)).child(quiet))
+        .child(div().flex().flex_col().gap(space::S4).child(lines("bot-at-work", bot(), false)).child(group))
         .child(lines("agent-at-work", Worker::Agent("anthropic".into()), true))
         .child(div().flex().flex_col().gap(space::S1).child(StepCount::new("steps-folded", Some(8), false)).child(StepCount::new("steps-open", Some(8), true)).child(StepCount::new("steps-thought", Some(0), false).saying("Thought")))
 }

@@ -1,6 +1,6 @@
-//! When the line that says why a bot works by itself comes and goes. Nobody waits for it, so it
+//! When the line of a bot that works by itself comes and goes. Nobody waits for it, so it
 //! never flashes: it comes once the turn has lasted a moment, and stays long enough to be read,
-//! also from one such turn to the next. What you write has the usual line at once, in its place.
+//! also from one such turn to the next. What you write has its line at once, in the same place.
 
 use std::time::{Duration, Instant};
 
@@ -55,7 +55,7 @@ impl ConversationView {
             .unzip()
     }
 
-    /// The line at the end of `rows` made a quiet one while the bot is at work by itself and nothing
+    /// The line at the end of `rows` with why, while the bot is at work by itself and nothing
     /// of yours is on its way to it, or taken away or kept while it comes or goes.
     pub(super) fn quiet_line(&mut self, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();

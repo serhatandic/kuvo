@@ -57,6 +57,9 @@ pub(super) struct Chat {
     pub(super) selection: SelectionState,
     pub(super) rows: Vec<Row>,
     pub(super) working_room: crate::entries::WorkingRoom,
+    pub(super) stage: LineStage,
+    /// Whether its computer was heard, as it was last drawn.
+    heard: bool,
     /// The Work Queue items its messages name, as chips.
     pub(super) items: crate::queue::chat_references::ChatReferences,
     pub(super) transcript: FocusHandle,
@@ -161,6 +164,8 @@ impl Chat {
             last_result: None,
             rows: vec![],
             working_room: Default::default(),
+            stage: LineStage::new(cx),
+            heard: false,
             items: Default::default(),
             selection: SelectionState::new(),
             list: ChatListState::new(0, cx),
@@ -715,8 +720,21 @@ fn member_words(m: &Participant) -> String {
     state.map_or_else(|| role.clone(), |words| format!("{role} · {words}"))
 }
 
+/// `chat` as it was last drawn while nothing in it changed, with its line over it, which moves by
+/// itself.
+pub(super) fn kept(chat: &Entity<Chat>, cx: &App) -> AnyElement {
+    let this = chat.read(cx);
+    // (Its computer stops answering without a word.)
+    let changed = this.heard != this.data.read(cx).fresh();
+    let view = gpui::AnyView::from(chat.clone());
+    let view = if changed { view.into_any_element() } else { view.cached(gpui::StyleRefinement::default().size_full()).into_any_element() };
+    this.stage.over(view).into_any_element()
+}
+
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.stage.clear();
+        self.heard = self.data.read(cx).fresh();
         if std::mem::take(&mut self.focus_next) {
             let focus = if self.roster {
                 self.search.focus_handle(cx)
@@ -758,7 +776,7 @@ impl Render for Chat {
                             "Send a question or task. {name} will invite anyone else it needs and write up the result."
                         ))),
                 )
-                .child(self.data.read(cx).status(&d, cx))
+                .child(self.data.read(cx).status(&d, &self.stage, self.list.bottom_inset(), cx))
                 .into_any_element()
         } else {
             self.transcript(window, cx)

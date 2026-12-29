@@ -424,7 +424,7 @@ fn every_frame_of_a_group_chats_steps(cx: &mut TestAppContext) {
         for (verb, running, done) in [("Running", true, n), ("Ran", false, n + 1)] {
             host.state.lock().unwrap().detail["line"] = json!({
                 "phase":"running", "mark":"make", "title":format!("{verb} several commands"), "order":n + done + 1,
-                "line":{"step":format!("c{n}"), "verb":verb, "object":"several commands", "running":running, "look":"work", "nods":done}
+                "line":{"step":format!("c{n}"), "verb":verb, "object":"several commands", "running":running, "look":"work"}
             });
             read(cx);
             for frame in 0..=16 {
@@ -457,7 +457,7 @@ fn every_frame_of_a_group_chats_steps(cx: &mut TestAppContext) {
             assert_eq!(top(cx), here);
         }
         if frame >= 15 {
-            assert_eq!(here - start, px(44.), "frame {frame}");
+            assert_eq!(here - start, px(4.), "frame {frame}");
         }
         last = here;
     }
@@ -467,7 +467,7 @@ fn every_frame_of_a_group_chats_steps(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_the_member_at_work_asks_you_is_answered_in_the_chat(cx: &mut TestAppContext) {
     let host = Host::new();
-    let line = |look: &str, words: &str| json!({"phase":"did","mark":"other","title":words,"order":1,"line":{"step":"group","object":words,"running":false,"look":look,"nods":0}});
+    let line = |look: &str, words: &str| json!({"phase":"did","mark":"other","title":words,"order":1,"line":{"step":"group","object":words,"running":false,"look":look}});
     {
         let mut state = host.state.lock().unwrap();
         let d = &mut state.detail;
@@ -827,7 +827,7 @@ fn a_session_speaks_with_its_provider_badge(cx: &mut TestAppContext) {
     assert!(message.contains(&badge.center()));
     let status = cx.debug_bounds("working-row").unwrap();
     assert_eq!(status.left(), message.left());
-    assert!(cx.debug_bounds("working-after").is_some(), "its own line: what it did, and how long it has been thinking");
+    assert!(cx.debug_bounds("working-word").is_some(), "its own line: what it does");
     assert!(status.top() >= cx.debug_bounds("group-chat-message-3").unwrap().bottom());
 }
 
@@ -928,28 +928,6 @@ fn the_large_place_goes_to_whoever_leads(cx: &mut TestAppContext) {
         assert_eq!((size_of(cx, leader), size_of(cx, "bot_mira")), (large, small), "{leader} leads");
     }
     assert!(cx.debug_bounds("group-stack-ses_neon-codex").is_some());
-}
-
-/// Its time counts from when its line came, however often the group chat is drawn since.
-#[gpui::test]
-fn a_speakers_long_step_goes_on_counting(cx: &mut TestAppContext) {
-    let host = StandIn::at(Replies::Never, NOW);
-    host.live_group_chat();
-    let (workspace, cx) = open(cx, host, Appearance::Light);
-    click(cx, "group-group_chat_search");
-    let chat = workspace.read_with(cx, |w, cx| {
-        let area = w.area_view(Area::Bots).unwrap().read(cx);
-        area.group_chats().unwrap().read(cx).active.clone().unwrap()
-    });
-    let since = |cx: &mut VisualTestContext| {
-        chat.read_with(cx, |chat, cx| {
-            let data = chat.data.read(cx);
-            data.said(data.detail.as_ref().unwrap()).unwrap().0.timed.unwrap().since
-        })
-    };
-    let first = since(cx);
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    assert_eq!(since(cx), first);
 }
 
 #[gpui::test]

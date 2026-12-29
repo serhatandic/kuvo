@@ -4,7 +4,7 @@ use crate::{
         dock::{self, Transcript},
         tiles::sent_row,
     },
-    entries,
+    entries::{self, Next, WorkingRoom},
     pictures::Looks,
     queue::chat_references::{self, Items},
     quote_reply::OnBar,
@@ -128,6 +128,8 @@ impl Chat {
         // Keep one stable final row outside the selectable message history.
         let status = data.says_status(d);
         self.working_room.update(self.says_status(), status);
+        let last = rows.iter().rposition(|row| row.message.is_some());
+        self.working_room.stands(last.map(|_| Next::Line).into_iter().chain([Next::End]));
         if status {
             rows.push(Row { key: STATUS.into(), message: None, drawn: None });
         }
@@ -227,7 +229,8 @@ impl Chat {
         let selector = row.key.clone();
         let body = div().debug_selector(move || selector).child(body).into_any_element();
         let Some(m) = row.message.as_ref().filter(|_| row.drawn.is_some()) else {
-            return entries::frame(i, &row.key, body, row.key == STATUS);
+            // (What's under its last row is the list's.)
+            return entries::framed(i, &row.key, body, if row.key == STATUS { px(0.) } else { S5 }, None);
         };
         let yours = m.kind == MessageKind::User;
         let has_words = !m.text.trim().is_empty();
@@ -252,7 +255,9 @@ impl Chat {
             edit: None,
         };
         let reach = Rc::new(move |bounds, _: &mut App| list.show(bounds));
-        let footer = entries::actions_row(&row.key, yours, false, if yours { px(0.) } else { WORDS }, actions, Some(reach), cx);
+        // (What it's doing starts where the answer will.)
+        let near = self.rows.get(i + 1).is_some_and(|next| next.key == STATUS || yours && next.message.as_ref().is_some_and(|m| m.kind != MessageKind::User));
+        let footer = entries::actions_row(&row.key, yours, near, if yours { px(0.) } else { WORDS }, actions, Some(reach), cx);
         entries::framed(i, &row.key, body, S5, Some(footer))
     }
 
@@ -275,7 +280,7 @@ impl Chat {
         let data = self.data.read(cx);
         let way = self.way_on(d, view).filter(|_| data.fresh());
         let quiet = data.waits(d).is_none() && d.summary.attention.is_none();
-        let said = data.status(d, cx);
+        let said = data.status(d, &self.stage, self.list.bottom_inset(), cx);
         // Where a member stopped at a sign-in, its words lead to that member's chat, which asks for it.
         let said = match d.summary.open.as_ref().filter(|_| data.fresh() && d.summary.attention.is_some()) {
             Some(open) => {
@@ -345,8 +350,7 @@ impl Chat {
             }
             view.read(cx).row(i, &view, cx)
         }).track_text(&self.selection);
-        // The status row has S8 below it. Without it, S3 stays below the messages.
-        let list = if self.says_status() { list } else { list.bottom_space(S3 + self.working_room.left(window, cx)) };
+        let list = if self.says_status() { list.bottom_space(WorkingRoom::UNDER) } else { list.bottom_space(WorkingRoom::BUTTONS + self.working_room.left(window, cx)) };
         let scroll = self.list.clone();
         dock::transcript(
             "group-chat-transcript",

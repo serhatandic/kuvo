@@ -57,7 +57,7 @@ fn conversation(running: bool) -> Conversation {
 }
 
 /// What its box says at `tick` of the minute: every four seconds a command starts and ends two
-/// seconds later, with what the turn is doing each time. (Code from before the line reads no
+/// seconds later, and the agent thinks, with what the turn is doing each time. (Code from before the line reads no
 /// activity: the same events cost it nothing.)
 fn events(tick: u32) -> Vec<Value> {
     let (round, at) = (tick / (4 * HZ), tick % (4 * HZ));
@@ -68,7 +68,7 @@ fn events(tick: u32) -> Vec<Value> {
     };
     let doing = |phase: &str, mark: &str, title: &str| {
         let (verb, object) = title.split_once(' ').unwrap_or((title, ""));
-        let line = json!({ "step": format!("c{round}"), "verb": verb, "object": object, "running": phase == "running", "look": "work", "nods": round, "timed": "{}", "from": 10_000, "elapsed": 0 });
+        let line = json!({ "step": format!("c{round}"), "verb": verb, "object": object, "running": phase == "running", "look": if phase == "running" { "work" } else { "think" } });
         said("session.activity.updated", json!({ "activity": { "phase": phase, "mark": mark, "title": title, "elapsed": 0, "steps": round, "order": tick + 1, "line": line } }))
     };
     match at {
@@ -79,7 +79,7 @@ fn events(tick: u32) -> Vec<Value> {
         90 => vec![doing("running", "make", "Running the tests")],
         180 => vec![
             said("session.tool.success", json!({ "content": [{ "type": "text", "text": "ok" }] })),
-            doing("did", "think", "Ran the tests"),
+            doing("thinking", "think", "Thinking"),
         ],
         _ => Vec::new(),
     }

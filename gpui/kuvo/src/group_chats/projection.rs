@@ -288,14 +288,27 @@ impl Projection {
     }
 
     /// What its speaker does, as its own conversation's line says it, once it's at something.
-    pub(super) fn said(&self, d: &GroupChatDetail) -> Option<(LineWords, Look, u32)> {
+    pub(super) fn said(&self, d: &GroupChatDetail) -> Option<(LineWords, Look)> {
         let activity = self.line.clone().filter(|activity| activity.line.is_some() && d.wait.is_none())?;
-        Some(crate::entries::said_line(activity, None)).filter(|(_, look, _)| *look != Look::Start)
+        Some(crate::entries::said_line(activity)).filter(|(_, look)| *look != Look::Start)
+    }
+
+    /// Everyone at work on a part of it now, as far as their computers are heard; the one speaking first.
+    fn at_work<'a>(&self, d: &'a GroupChatDetail) -> Vec<&'a Person> {
+        let speaks = d.speaker.as_ref().filter(|_| self.said(d).is_some_and(|(_, look)| look.lit()));
+        let parts = d.results.iter().flat_map(|result| &result.tasks).filter(|task| task.status == TaskStatus::Started).map(|task| &task.member);
+        let mut at_work: Vec<&Person> = Vec::new();
+        for person in speaks.into_iter().chain(parts).filter_map(|member| person(d, member)) {
+            if person.computer.freshness == Freshness::Fresh && at_work.iter().all(|other| other.member != person.member) {
+                at_work.push(person);
+            }
+        }
+        at_work
     }
 
     /// Whoever works for the chat, while its line says it needs your answer.
     pub(super) fn stands_still<'a>(&self, d: &'a GroupChatDetail) -> Option<&'a Person> {
-        self.said(d).filter(|(_, look, _)| *look == Look::You)?;
+        self.said(d).filter(|(_, look)| look.asks())?;
         person(d, d.speaker.as_ref()?)
     }
 
@@ -310,7 +323,7 @@ impl Projection {
         d.summary.state != GroupChatState::Resting || d.summary.attention.is_some() || !self.fresh()
     }
 
-    pub fn status(&self, d: &GroupChatDetail, cx: &App) -> AnyElement {
+    pub fn status(&self, d: &GroupChatDetail, stage: &LineStage, under: Pixels, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         let stale = !self.fresh();
         let idle = d.summary.state == GroupChatState::AwaitingPurpose;
@@ -326,19 +339,22 @@ impl Projection {
             // The speaker's own face or mark. Between turns the same space stays empty.
             let waiting = self.waits(d);
             let speaker = waiting.map(|w| &w.member).or(d.speaker.as_ref()).and_then(|speaker| person(d, speaker));
+            let at_work = self.at_work(d);
+            let several = at_work.len() > 1 && waiting.is_none() && self.said(d).is_none_or(|(_, look)| look.lit());
             let line = if let Some(waiting) = waiting {
                 let (who, why) = waiting_words(d, waiting);
-                WorkingLine::new("working-row", worker(speaker), Look::Shut, LineWords { verb: who.into(), object: why.into(), strong: true, ..LineWords::default() })
-            } else if let Some((speaker, (words, look, nods))) = speaker.zip(self.said(d)) {
-                WorkingLine::new("working-row", worker(Some(speaker)), look, words).named(Some(speaker.name.clone().into())).nods(nods)
+                WorkingLine::new("working-row", worker(speaker), Look::Shut, LineWords::new(who)).why(Some(why.into()))
+            } else if several {
+                WorkingLine::several("working-row", at_work.iter().map(|person| worker(Some(person))).collect(), Look::Work, LineWords::of(names(&at_work), "are working"))
+            } else if let Some((speaker, (words, look))) = speaker.zip(self.said(d)) {
+                WorkingLine::new("working-row", worker(Some(speaker)), look, LineWords::of(speaker.name.clone(), does(&words.words, look)))
             } else {
                 let look = if speaker.is_some() && d.wait.is_none() { Look::Work } else { Look::Start };
-                let words = LineWords { running: look == Look::Work, ..LineWords::plain(text) };
-                WorkingLine::new("working-row", worker(speaker), look, words)
+                WorkingLine::new("working-row", worker(speaker), look, LineWords::new(text))
             };
             // (A line for each who speaks: another's steps are no news of this one's.)
             let whose = speaker.map_or_else(String::new, |speaker| format!("{:?}", speaker.member));
-            return row.child(div().id(SharedString::from(whose)).child(line.face(FACE))).into_any_element();
+            return row.child(div().id(SharedString::from(whose)).child(line.lead(FACE).on(Some(stage.clone()), under))).into_any_element();
         }
         let tone = if stale || attention { c.warning_text } else { c.text_muted };
         let mark = if stale || idle { I::Clock } else { I::Warning };
@@ -361,4 +377,52 @@ impl Projection {
 fn waiting_words(d: &GroupChatDetail, waiting: &Waiting) -> (String, String) {
     let name = person(d, &waiting.member).map_or("a member", |p| p.name.as_str());
     (format!("Waiting for {name}"), format!("since {} · {}", waiting.since_words, waiting.why_words))
+}
+
+/// "Ren and Wren", "Ren, Wren and Neon", "Ren, Wren and 2 more".
+fn names(people: &[&Person]) -> String {
+    let name = |at: usize| people[at].name.as_str();
+    match people.len() {
+        0 => String::new(),
+        1 => name(0).to_owned(),
+        2 => format!("{} and {}", name(0), name(1)),
+        3 => format!("{}, {} and {}", name(0), name(1), name(2)),
+        more => format!("{}, {} and {} more", name(0), name(1), more - 2),
+    }
+}
+
+/// What a line says ("Reading files"), said of someone: "is reading files".
+fn does(words: &str, look: Look) -> String {
+    if let Some(quiet) = words.strip_prefix("No word ") {
+        return format!("has been quiet {quiet}");
+    }
+    let mut letters = words.chars();
+    let words = letters.next().map(|first| first.to_lowercase().chain(letters).collect::<String>()).unwrap_or_default();
+    let doing = words.split(' ').next().is_some_and(|word| word.ends_with("ing"));
+    match () {
+        () if look.asks() => words,
+        () if doing => format!("is {words}"),
+        // (Words this doesn't know the form of.)
+        () => "is working".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_line_says_is_said_of_someone() {
+        for (words, look, said) in [
+            ("Reading files", Look::Read, "is reading files"),
+            ("Thinking", Look::Think, "is thinking"),
+            ("Trying again", Look::Again, "is trying again"),
+            ("Needs your answer", Look::You, "needs your answer"),
+            ("Needs your OK", Look::Ok, "needs your OK"),
+            ("No word for 2 min", Look::Shut, "has been quiet for 2 min"),
+            ("Newer words", Look::Work, "is working"),
+        ] {
+            assert_eq!(does(words, look), said);
+        }
+    }
 }

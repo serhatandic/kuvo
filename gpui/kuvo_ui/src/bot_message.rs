@@ -82,14 +82,14 @@ impl MessageActions {
         ButtonSize::Small.height().max(TypeSize::Caption.line_height()) + space::S1 * 2.
     }
 
-    /// How much less room it leaves under it between a bot's words and the [`crate::WorkingLine`]:
-    /// the face there is then as far below them as it is below a bubble, whose edge has no such
-    /// clear space in it as a line of words has.
+    /// How much less room it leaves between a message and the [`crate::WorkingLine`] under it, or the
+    /// answer that comes in that line's place. The buttons' marks just fit in there, their edges reach
+    /// a little over it.
     pub fn less_over_line() -> Pixels {
-        scaled(px(2.5))
+        Self::height() - space::S4
     }
 
-    /// The working line stands right under it: [`Self::less_over_line`], and the buttons where they are.
+    /// The working line stands right under it, or the answer: [`Self::less_over_line`].
     pub fn over_line(mut self, over: bool) -> Self {
         self.less = if over { Self::less_over_line() } else { px(0.) };
         self
@@ -112,8 +112,7 @@ impl RenderOnce for MessageActions {
             // Always measure the full hit area, with clear space on both sides.
             .w_full()
             .h(Self::height() - self.less)
-            .pt(space::S1)
-            .pb(space::S1 - self.less)
+            .when(self.less == px(0.), |d| d.py(space::S1))
             .flex()
             .items_center()
             .when(!shown, |d| d.opacity(0.).group_hover(self.group, |s| s.opacity(1.)))

@@ -92,7 +92,7 @@ pub use keys::{KeyButton, KeyCap, Keystrokes};
 pub use file_card::FileCard;
 pub use viewer::ViewerPill;
 pub use work_card::{JobCard, QuestionCard, Standing, WorkCard};
-pub use working_line::{LineWords, StepCount, Timed, Worker, WorkingLine, working_line_height};
+pub use working_line::{LineStage, LineWords, StepCount, Worker, WorkingLine, working_line_height};
 pub use path::{EndKept, PathLine, middle_cut, middle_cut_to_fit};
 pub use picture::{PictureSource, Pictures, picture};
 pub use small::{Chip, ChipTone, LoadingLabel, QuoteChip};

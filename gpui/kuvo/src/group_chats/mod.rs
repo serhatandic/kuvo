@@ -8,7 +8,7 @@ use gpui::{
 use kuvo_box::{BoxClient, Result, group_chats::*};
 use kuvo_ui::{
     ActiveTheme, AvatarFrame, Button, ButtonSize, CouldntLoad, Empty, Icon, IconName as I, IconSize, ListHeader, LoadingLabel, Notice,
-    OptionCard, OptionMark, SearchField, StyledType, TextField, TextFieldEvent, Tone, TypeSize as T, option_list, bot::{Look, Material, Shape}, theme::space::*, LineWords, Worker, WorkingLine,
+    OptionCard, OptionMark, SearchField, StyledType, TextField, TextFieldEvent, Tone, TypeSize as T, option_list, bot::{Look, Material, Shape}, theme::space::*, LineStage, LineWords, Worker, WorkingLine,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -309,7 +309,7 @@ impl Render for GroupChats {
         } else if self.open_gone(cx) {
             Empty::new("group-chat-gone", "This Group Chat Was Deleted").then("Its members keep their own conversations and files.").fill().into_any_element()
         } else if let Some(chat) = &self.active {
-            chat.clone().into_any_element()
+            chat::kept(chat, cx)
         } else {
             self.create_page(cx)
         };

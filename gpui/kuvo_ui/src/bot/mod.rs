@@ -13,7 +13,7 @@ pub mod paint;
 mod picture;
 mod swatch;
 
-pub use face::{Face, Look, Nod};
+pub use face::{Face, Look};
 pub use gaze::Gaze;
 pub use look::{Material, Shape};
 pub use motion::{Glyph, Manner, Motion, Pose, State, seed_of};

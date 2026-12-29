@@ -610,8 +610,8 @@ impl Workspace {
 
     /// A bot's conversation in Bots, under the title bar, which says whose it is (as Sessions has
     /// it: one header).
-    pub(super) fn bot_chat_view(&self, chat: &Entity<ConversationView>) -> AnyElement {
-        div().debug_selector(|| "bot-chat".into()).size_full().flex().flex_col().child(div().flex_1().min_h_0().child(super::render::kept_view(chat))).into_any_element()
+    pub(super) fn bot_chat_view(&self, chat: &Entity<ConversationView>, cx: &App) -> AnyElement {
+        div().debug_selector(|| "bot-chat".into()).size_full().flex().flex_col().child(div().flex_1().min_h_0().child(super::render::kept_view(chat, cx))).into_any_element()
     }
 
     /// Bring Your Bots Over on the computer `computer` names (none: the window's): a page in Bots
