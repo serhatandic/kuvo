@@ -16,9 +16,11 @@ Kuvo runs these coding agents as their makers built them, with your own subscrip
 
 ## Sign in
 
-Open **Settings › Accounts** (⇧⌘K) and choose **Add Account…**. Kuvo installs the agent first if it isn't there yet. New versions are in **Settings › Updates**. Signing in opens the maker's page in your browser. Some show a code to enter there.
+Open **Settings › Accounts** (⇧⌘K), choose **Add Account…** and pick a plan. Kuvo installs the agent first if it isn't there yet. New versions are in **Settings › Updates**. Signing in opens the maker's page in your browser. Some show a code to enter there.
 
-Each computer has its own sign-ins, all on this one page. With several computers, **Add Account…** asks which one to sign in on. An account that's signed out somewhere says on which computer, with **Sign In…** beside it. Its **…** menu signs it in on the computers that don't have it.
+Each computer has its own sign-ins, all on this one page. With several computers, **Add Account…** asks which one to sign in on. An account that's signed out somewhere says on which computer, with **Sign In…** beside it.
+
+When a conversation's agent isn't signed in, choose **Sign In** at its message field. What you sent waits and goes on once you're signed in.
 
 ## Pick a model
 

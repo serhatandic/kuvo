@@ -18,7 +18,7 @@ You can also ask any agent: “Connect Linear” or “Remove Notion”. It show
 
 An MCP server is a program or a web service that gives agents more tools. Open **Marketplace › Add › Integration…** to add one yourself. You can also paste its link or start command at the top of Marketplace. A link is added on all your computers; a command runs on the computer you pick.
 
-Or give an agent the server's link or its instructions and ask it to add the server. Its card shows the whole command or address before you choose **Add**. An agent can turn a server off for you at once, with **Undo** in the chat. Turning one on and removing it wait for your answer.
+Or give an agent the server's link or its instructions and ask it to add the server. Its card shows the whole command or address before you choose **Add**. An agent can turn a server off for you at once, with **Undo** in the chat, and in a chat with Full Access also on. Removing one waits for your answer.
 
 If a link needs a key, paste it into **Key** as you add it. Kuvo keeps it in your Vault. If it needs headers of its own instead, leave **Key** empty and add them under **Advanced**, at **Headers**. For a command, **Advanced** has **Environment variables**.
 
@@ -28,7 +28,7 @@ A skill is a set of instructions, and sometimes scripts, that an agent loads whe
 
 To write one yourself, use **Marketplace › Add › New Skill**. A new session opens with “Write a skill for” typed: finish the sentence, and the agent shows you the skill before you add it. To change one, open it and use **Change…**. A chat opens with the skill as it is, for you to edit and save, or to tell an agent what should be different.
 
-An agent does all of this too when you ask: “Add the skills from this repository”, “Turn off the release skill here” or “Update my skills”. New skills and updates come on a card with their text and scripts, for you to add or not. Turning a skill on again and restoring one ask on a card too. Turning one off and deleting it happen at once, with **Undo** in the chat.
+An agent does all of this too when you ask: “Add the skills from this repository”, “Turn off the release skill here” or “Update my skills”. New skills and updates come on a card with their text and scripts, for you to add or not. Restoring one asks on a card too. Turning one off and deleting it happen at once, with **Undo** in the chat. In a chat with Full Access, so do turning one on again and saving one that's only text.
 
 Turn a skill off or open it in **Marketplace › Yours**. Its page shows its files and where it came from, with **Check for an Update** and **Remove…** in the **…** menu. A skill you removed stays under **Recently Deleted**, at the foot of **Yours**, for 30 days. Kuvo's own are in **Marketplace › Browse**, and under them collections by others, which Kuvo hasn't checked.
 

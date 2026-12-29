@@ -91,11 +91,11 @@ Both computers need to be connected for the move. If you choose a rented compute
 
 1. Wait for background commands and subagents to finish or stop them, including any in side chats.
 2. Right-click the chat or bot in the sidebar, choose **Move to…** and pick the computer.
-3. Check what will move and click **Move**.
+3. Check what will move. To take a bot's sessions along, tick **Also take its sessions**. Then click **Move**.
 
 The conversation, its side chats and wake-ups go together. A bot takes its files and memory too. New messages and wake-ups wait during the move.
 
-Vault items, integrations, browser sign-ins, unanswered questions and any sessions the chat or bot started stay on the original computer. The agent can still reach those sessions.
+Vault items, integrations, browser sign-ins and unanswered questions stay on the original computer. So do sessions the chat or bot started, unless you take a bot's along. The agent can still reach the ones that stay.
 
 ## Manage sessions
 

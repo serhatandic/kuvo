@@ -52,7 +52,9 @@ Under **Always the Same, in Every Session**, add a command, a file or a website 
 
 ## Ask an agent to change it
 
-In any chat, ask an agent: “Turn the sound off”, “Make the text larger”, “Use the dark theme” or “Free some space on Lab”, with the name of any of your computers. What's easy to put back is done at once, and a line in the chat says what changed, with **Undo**. Deleting, and anything that gives agents more to do by themselves, waits for you on a card.
+In any chat, ask an agent: “Turn the sound off”, “Make the text larger”, “Use the dark theme” or “Free some space on Lab”, with the name of any of your computers. What's easy to put back is done at once, and a line in the chat says what changed, with **Undo**. In a chat with Full Access that includes your instructions, the model for suggestions and a lower usage cap. Deleting waits for you on a card, and so does raising or removing a cap.
+
+After an agent has read a web page or a connected service, it asks on a card before it makes a bot, replaces a job, saves a skill or changes your instructions, even with Full Access. A page could have told it to.
 
 How the app looks, sounds and notifies belongs to each computer you use it on. An agent changes it where you are now. If you're at two computers, it asks which one. The app has to be open there.
 
