@@ -477,6 +477,10 @@ PY
         self.assertEqual(default_env.get("RUSTC_WRAPPER"), str(self.repo.resolve() / "scripts/rustc-in-turn.sh"))
         self.assertEqual(default_env.get("KUVO_RUSTC_NEXT"), "/cache/bin/sccache")
         self.assertTrue(Path(default_env["KUVO_BIG_TURNS"]).is_dir())
+        for target in TARGETS:
+            flags = default_env.get(f"CARGO_TARGET_{target.upper().replace('-', '_')}_RUSTFLAGS", "")
+            self.assertEqual("-enable-machine-outliner=never" in flags, target.startswith("aarch64"), target)
+            self.assertEqual("linker-flavor=ld.lld" in flags, "linux" in target, target)
         self.assertEqual(default_env.get("KUVO_HEAVY_LIMIT"), "5h")
 
         override_log = self.scratch / "cargo-override.json"

@@ -248,6 +248,13 @@ toolchain() {
         export "CC_${arch}_pc_windows_gnullvm=$LLVM_MINGW/bin/$arch-w64-mingw32-clang" "AR_${arch}_pc_windows_gnullvm=$LLVM_MINGW/bin/llvm-ar"
         export "CARGO_TARGET_${upper}_PC_WINDOWS_GNULLVM_LINKER=$LLVM_MINGW/bin/$arch-w64-mingw32-clang"
     done
+    # On Arm, LLVM ends with a pass over the whole program (the machine outliner) that keeps every
+    # function's machine code in memory until then: the keeper's link peaks at 1.2 GB with it and 0.8
+    # without. It only looks at code built for the smallest size (opt-level z), and ours isn't, so
+    # without it the program is the same but for a few bytes of the standard library.
+    outliner="-C llvm-args=-enable-machine-outliner=never"
+    export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="$outliner" CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS="$outliner"
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS $outliner"
     # (Each target's flags are its own, as above: none from the caller's environment.)
     unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
     # (The Macs' as the release's: from macOS 13.)
