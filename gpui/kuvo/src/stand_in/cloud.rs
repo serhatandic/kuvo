@@ -130,6 +130,10 @@ pub struct Cloud {
     /// The ended sandboxes checkouts were for, to bring back (`resubscribe`).
     pub resubscribed: Vec<String>,
     pub released: Vec<String>,
+    /// A paid checkout is the account's first: how they heard about Kuvo may be asked; and what was
+    /// answered, by its checkout.
+    pub ask_heard: bool,
+    pub heard: Vec<(String, Value)>,
     /// How a checkout stands is asked too often: answered 429, with the seconds to wait.
     pub limited: Option<u64>,
     /// Which plans a subscription can change to (`changes`), as the service says of each (none: a
@@ -455,8 +459,15 @@ impl Cloud {
             ("GET", hold) if hold.starts_with("holds/") && self.limited.is_some() => ((429, json!({ "reason": "rate_limited", "message": "Kuvo Account couldn’t complete that request. Try again.", "retryAfterSeconds": self.limited })), false),
             ("GET", hold) if hold.starts_with("holds/") => {
                 let id = hold.trim_start_matches("holds/");
-                let answer = json!({ "id": id, "state": self.checkout });
+                let mut answer = json!({ "id": id, "state": self.checkout });
+                if self.ask_heard && self.checkout == "paid" {
+                    answer["askHeard"] = json!(true);
+                }
                 ((200, if self.checkout == "pending" && id.starts_with("hold_") { self.with_spot(answer) } else { answer }), false)
+            }
+            ("POST", hold) if hold.starts_with("holds/") && hold.ends_with("/heard") => {
+                self.heard.push((hold.trim_start_matches("holds/").trim_end_matches("/heard").to_owned(), body.clone()));
+                ((204, Value::Null), false)
             }
             ("DELETE", hold) if hold.starts_with("holds/") => {
                 self.released.push(hold.trim_start_matches("holds/").to_owned());

@@ -225,6 +225,13 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   const license = await call(ask, "POST", "licence/checkout", { billing: "monthly" }, 201);
   assert.equal(license.checkoutUrl, "https://checkout.creem.io/" + license.requestId);
   service.pay(license.requestId);
+  // A first purchase may be asked how they heard about Kuvo. The answer goes on by itself, once,
+  // through the computer that holds the account.
+  assert.equal((await call(other, "GET", "holds/" + license.requestId)).askHeard, true);
+  await call(other, "POST", "holds/" + license.requestId + "/heard", { answer: "other", words: "A podcast" }, 204);
+  await until(() => service.heard.length === 1, "the answer arrives");
+  assert.deepEqual(service.heard, [{ id: license.requestId, answer: "other", words: "A podcast", bytes: 38 }]);
+  await call(other, "POST", "holds/" + license.requestId + "/heard", { words: "no answer" }, 400);
   assert.equal((await call(other, "GET", "licence")).via, "subscription");
   const hold = await call(other, "POST", "holds", { plan: "pro", billing: "monthly" }, 201);
   assert.equal(hold.checkoutUrl, "https://checkout.creem.io/" + hold.id);
@@ -237,7 +244,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   }
   assert.equal(service.reads, before);
   service.pay(hold.id);
-  assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "paid");
+  assert.deepEqual(await call(ask, "GET", "holds/" + hold.id).then(({ state, askHeard }) => [state, askHeard]), ["paid", undefined], "the second one isn't asked about");
   const computers = async client => (await client("GET", "kuvo/computers")).json.computers;
   const sandbox = async client => (await computers(client)).find(row => row.sandbox?.id === "sandbox-1");
   await until(async () => (await sandbox(ask))?.sandbox.state === "starting", "main sees getting ready");
