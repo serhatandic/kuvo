@@ -1627,10 +1627,20 @@ mod stale_tests {
             assert_eq!(relay.0.load(Ordering::SeqCst), count);
         }
         let handle = reopen();
-        let latest = time.fetch_add(1, Ordering::SeqCst) + 1;
-        handle.delivery_waiting([(key, latest as u64)].into());
+        // Both queues are already populated at reconnect. Whichever
+        // driver gets there first covers the other, even after a restart.
+        let publish = || kuvo_store::send_order::begin(&home.path().join("run")).unwrap().number;
+        let draft = publish();
+        let letter = publish();
+        handle.delivery_waiting([(key, draft)].into());
         handle.hold_if_rental(key, &attachment(1, now)).await;
         assert_eq!(relay.0.load(Ordering::SeqCst), 6, "a later send can try again");
+        reopen().start_for_letter(key, letter);
+        tokio::task::yield_now().await;
+        assert_eq!(relay.0.load(Ordering::SeqCst), 6, "the same burst retried from the other queue");
+        reopen().start_for_letter(key, publish());
+        tokio::task::yield_now().await;
+        assert_eq!(relay.0.load(Ordering::SeqCst), 7);
     }
 
     #[tokio::test(start_paused = true)]

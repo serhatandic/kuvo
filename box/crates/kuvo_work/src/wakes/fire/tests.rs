@@ -171,7 +171,7 @@ impl Home {
     }
 
     fn round<'a>(&'a self, reach: &'a Stand, now: i64) -> Round<'a, Stand> {
-        Round { places: &self.places, turn: &self.turn, reach, now, held: BTreeSet::new() }
+        Round { places: &self.places, turn: &self.turn, reach, now, jobs: Jobs::All, held: BTreeSet::new() }
     }
 }
 
@@ -186,6 +186,30 @@ fn engine_with(sessions: &[(&str, Value)]) -> Stand {
 }
 
 const NOW: i64 = 1_893_456_000;
+
+#[tokio::test]
+async fn a_bots_conversation_waits_with_its_bot_during_the_check() {
+    let home = home();
+    let due = format!("{}-Ab1", NOW - 5);
+    home.bot("bot_ada", "ses_ada", &[wake(&due, "Bot")]);
+    home.chat("ses_ada", &[wake(&due, "Chat")]);
+    home.chat("ses_ben", &[wake(&due, "Other")]);
+    let engine = engine_with(&[("ses_ada", in_mode("ses_ada", "fullAccess")), ("ses_ben", in_mode("ses_ben", "fullAccess"))]);
+    let mut round = home.round(&engine, NOW);
+    round.jobs = Jobs::Conversations;
+    assert!(round.wakes().await);
+    assert!(home.left("ses_ben").is_empty());
+    for id in ["bot_ada", "ses_ada"] {
+        assert_eq!(home.left(id), [due.clone()]);
+    }
+    round.jobs = Jobs::Bots;
+    round.held.insert("bot_ada".into());
+    assert!(round.wakes().await);
+    assert_eq!(home.left("ses_ada"), [due]);
+    round.held.clear();
+    assert!(round.wakes().await);
+    assert!(home.left("bot_ada").is_empty() && home.left("ses_ada").is_empty());
+}
 
 #[tokio::test]
 async fn an_unreadable_bot_waits_while_its_sibling_runs() {
@@ -243,7 +267,7 @@ async fn a_round_says_when_it_could_not_look() {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir_all(home.path().join(kept::FILE)).unwrap();
     let (places, turn, engine) = (Places::of(home.path()), Default::default(), engine_with(&[]));
-    assert!(!Round { places: &places, turn: &turn, reach: &engine, now: NOW, held: BTreeSet::new() }.wakes().await);
+    assert!(!Round { places: &places, turn: &turn, reach: &engine, now: NOW, jobs: Jobs::All, held: BTreeSet::new() }.wakes().await);
 }
 
 #[tokio::test]

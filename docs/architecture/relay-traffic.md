@@ -32,6 +32,13 @@ limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to
 
 ### Drafts held for a sleeping computer
 
+With a full 24 KiB sealed payload, the signed JSON body is 33,158 bytes.
+A second draft sharing the start adds 15 bytes to its own body for
+`wake: false`. Asking again after a refusal while the first draft is still
+held costs 318 bytes and carries no message. The test
+`a_hold_without_a_start_costs_only_the_flag` measures the serialized HTTP bodies.
+The queue number and retry schedule stay on the sending computer.
+
 The custody cases in `relay/test/rust-rental.test.mjs` use two debug residents, the
 local relay and ten 12 KiB drafts. Set `KUVO_TEST_CUSTODY_TEN_MINUTES=1` for
 the long run. Each request and response body counts once, plus addressed

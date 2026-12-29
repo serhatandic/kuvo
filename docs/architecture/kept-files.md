@@ -292,6 +292,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/notices/failures.json` | whole | 256 KB | 500 lines |
 | `run/notices/{bell-state,pushed}.json` | one each | 256 KB | A day |
 | `run/notices/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
+| `run/outbox/order` | one each | 1 KB | One counter for the life of this computer |
+| `run/outbox/order.lock` | one each | 1 KB | Empty or its holder's line; the lock itself stays |
 | `run/outbox/sending/*` | one each | 64 MB | It's delivered, or can't be any more |
 | `run/outbox/**` | one each | 64 MB | It's delivered, or can't be any more |
 | `run/owned-data/mutations/*.json` | one each | 256 KB | A year |
@@ -413,7 +415,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/usage/insights-2.sqlite` | `cursor_use` | 32 days |
 | `agents/usage/insights-2.sqlite` | `engine_*` | 366 days, a single call 40 days |
 | `agents/usage/insights-2.sqlite` | `event` | 366 days |
-| `agents/usage/insights-2.sqlite` | `insight_*` | 366 days, a single call 40 days |
+| `agents/usage/insights-2.sqlite` | `insight_*` | 366 days, including totals, per-key amounts and deletion marks |
 | `agents/usage/insights-2.sqlite` | `native_*` | 366 days, a single call 40 days |
 | `agents/usage/insights-2.sqlite` | `usage_priced` | 366 days |
 | `agents/usage/insights-2.sqlite` | `state` | Its session is gone |

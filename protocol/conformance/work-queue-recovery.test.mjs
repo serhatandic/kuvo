@@ -1,6 +1,6 @@
 // Recover the queue and retain decisions after their events have left the history.
 import assert from "node:assert/strict";
-import { readdirSync, rmSync } from "node:fs";
+import { readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
@@ -107,6 +107,16 @@ test("a missing Work Queue on one computer starts empty only after confirmation"
   const preview = await ask("POST", route, { confirm: false }, app);
   assert.equal(preview.status, 200, preview.text);
   assert.equal(preview.json.started, false);
+  assert.equal((await list()).status, 500);
+  // Its folder can't be written for a moment: said in plain words, and it can be tried again.
+  const root = queueRoot(studio);
+  renameSync(root, `${root}.away`);
+  writeFileSync(root, "");
+  const failed = await ask("POST", route, { confirm: true }, app);
+  rmSync(root);
+  renameSync(`${root}.away`, root);
+  assert.equal(failed.status, 500, failed.text);
+  assert.equal(failed.json.message, "The Work Queue couldn’t be started. Nothing changed. Try again in a moment.");
   assert.equal((await list()).status, 500);
   const started = await ask("POST", route, { confirm: true }, app);
   assert.equal(started.status, 200, started.text);

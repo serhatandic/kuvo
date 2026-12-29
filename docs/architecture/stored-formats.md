@@ -72,7 +72,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Plan limits and usage readings | `agents/usage/` caches, `limits*.json`, `usage*.json`, call summaries | Folder. The peer exchange is v1. A count of resets has optional `read` and `knew`, and `accepted-limits-peers.json` an optional `resets_used` (account row, then computer, to its last sign of a used reset). |
 | Cursor fallback cache | `agents/usage/cursor-history` | `version:1`. An unknown version is discarded and rebuilt. |
 | Usage settings | `agents/usage/settings.json` | `kuvo:1`, gates opening and saving. Field stamps order merges. Explicit notice delivery choices travel separately in the signed `setupUsageNotices` record in `run/setup.db`. Older computers keep their existing switches. |
-| Insights SQLite | `agents/usage/insights-2.sqlite{,-wal,-shm}` | `user_version` 1; other versions are refused. An older beta's `insights.sqlite` is neither read nor changed. Records older than 40 days fold into `insight_rollup` and `insight_folded`, tables beside the schema, so an older box opens the file and ignores them. Rollups are not re-priced or sent to other computers: a computer that joins later gets the others' records for 40 days only. `usage_priced` keeps the prices each model's usage was counted with, so a new price list prices again only the models it changes; the indexes `*_asks` find their usage. An older box ignores the table, keeps the indexes up and prices everything once after a rollback, as does this one after the next update. `insight_project` says which project a call was for: from `since` on (0 for the first), `session` was for `project` (its folder, never a worktree's), worked in `folder`, and `repository` is the project's first commit. `kind` is `project`, `chat`, `bot`, `none` (a folder no project holds) or `other` (one Kuvo runs for itself); a call whose session has no row isn't known. `since` is a quarter hour's start, so a rollup is always for one project. It stays on this computer, never in records other computers get, and an older box ignores it. `state` keeps `peer-whole/<computer>`, when all of that computer’s usage last came. Until a complete copy arrives, `peer-copy/<computer>` can hold the next daily check or continuation time in milliseconds. Older versions ignore the extra key. |
+| Insights SQLite | `agents/usage/insights-2.sqlite{,-wal,-shm}` | `user_version` 1; other versions are refused. An older beta's `insights.sqlite` is neither read nor changed. Records older than 40 days fold into quarter-hour totals. [Insights origins](#insights-origins) describes the additive tables and rollback rules. Rollups are not re-priced or sent to other computers: a computer that joins later gets the others' records for 40 days only. `usage_priced` keeps the prices each model's usage was counted with, so a new price list prices again only the models it changes; the indexes `*_asks` find their usage. An older box ignores the table, keeps the indexes up and prices everything once after a rollback, as does this one after the next update. `insight_project` says which project a call was for: from `since` on (0 for the first), `session` was for `project` (its folder, never a worktree's), worked in `folder`, and `repository` is the project's first commit. `kind` is `project`, `chat`, `bot`, `none` (a folder no project holds) or `other` (one Kuvo runs for itself); a call whose session has no row isn't known. `since` is a quarter hour's start, so a rollup is always for one project. It stays on this computer, never in records other computers get, and an older box ignores it. `state` keeps `peer-whole/<computer>`, when all of that computer’s usage last came. Until a complete copy arrives, `peer-copy/<computer>` can hold the next daily check or continuation time in milliseconds. Older versions ignore the extra key. |
 | Private feedback | `run/feedback/local.json` | Format 1. Local draft, retry key and random feedback-only rate limit identifier. No sync or backup. Refuse unknown versions without rewriting. |
 | The machine Kuvo was set up on | `run/set-up-on.json` | v1. Written once, at the first start without one, and nothing reads it yet: a later version can tell with it that the folder is on another machine than it was set up on, and has to ask then, never block. `machine` is the HMAC-SHA-256, keyed with the random `salt`, of the number the system gives the machine (`kuvo_os::machine`), so the number itself is never kept. A copied Linux or Windows disk has the same number, and a reinstalled one another: it's a reason to ask, no proof. Left as it is whatever it says, never sent, logged, copied to another computer or backed up; a removal takes it. |
 | Tray visibility | `run/tray.json` | v1. This computer’s tray or menu bar setting defaults to on. Unknown versions stay untouched. |
@@ -866,11 +866,32 @@ for pending bot edits before scheduled work.
 
 ## Insights origins
 
+Each quarter-hour total in `insight_rollup` already names its computer. `insight_folded` keeps the
+first eight bytes of SHA-256 of each counted key and each turn key it superseded, the time and the
+superseded flag. Betas 105 and 106 left no link between those keys and the totals.
+
+New totals have a local `group_id`. Each row of `insight_part` links that group to a counted
+hash `h`, the optional superseded hash `hidden`, and the amount added to each sum plus the
+partial flag. A null cost counts as unpriced. Two copies can share only some calls, so joining
+them requires the amounts for the shared hashes. Match copies by hash. Group numbers have meaning
+only within this file and can be reused after expiry. The parts go with their total, including
+when an older version deletes it. No call body is kept here.
+
+An older total has a null group and its keys have unknown origin. Never infer a link from the
+time. Betas 105 and 106 can still read and add to the totals by named columns and write the
+unchanged three columns of `insight_folded` by position. If they add to a numbered group during
+rollback, any excess of `n` over its part count also has unknown origin.
+
+When a computer corrects its own log by removing a native call, `insight_deleted` keeps its
+32-byte key, original time `at` and correction time `deleted` in Unix milliseconds. The mark
+blocks stale copies here until a local observation replaces it or the call ages out at 366 days
+from `at`. The tables and triggers stay in the version 1 file. Neither parts nor marks travel
+in peer mail.
+
 - `sandbox.work` peers can finish a guest copy with a temporary `closing` token on Insights
   mail. The offer (`action: closing`), pulls, pages and final `closed` receipt share that
   token. Use the existing page format and cursor transaction. Neither token nor receipt
   is kept on disk. Earlier versions receive only ordinary Insights mail.
-
 - Each Insights event keeps its original key, computer and observed account, so a retired computer's history survives. The link publishes historical origin keys and labels from accepted computer history; removal saves the display name (older retirements fall back to a rename, a removal record, or the key prefix). Coverage and plan-limit readings, the peer envelope and every page sender still need current membership.
 - A change in the historical origin set restarts each peer stream at zero. The optional SQLite state key `export-epoch` keeps the previous release’s stream epoch for the same index, setup, local identity and historical origins. Adding another reader starts only its own copy at zero. Older senders ignore the key and can replay history after a roster change. A `pull` says `packed` if its sender reads packed pages (compressed records); a release before them never says so and gets plain ones, and nothing packed is stored. An accepted origin wins a duplicate-key conflict, historical copies prefer complete observations, and an observed account, once set, stays pinned.
 - An Insights detail asks the box for the conversation's current destination (accepted ownership, moves, current roster); a backup match alone does not prove a conversation was restored.

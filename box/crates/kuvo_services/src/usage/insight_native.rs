@@ -370,6 +370,15 @@ pub(super) fn reconcile_native_step(
             .collect::<rusqlite::Result<Vec<_>>>()?
     };
     for stale in old.into_iter().filter(|key| !active.contains(key)) {
+        // Only a correction here retires a call. Folding and ageing also remove rows.
+        // Save its full key in the same transaction so a peer's stale copy stays out.
+        db.execute(
+            "INSERT INTO insight_deleted(key,at,deleted)
+             SELECT unhex(key),at,? FROM event WHERE key=? AND sender IS NULL
+             ON CONFLICT(key) DO UPDATE SET at=excluded.at, deleted=excluded.deleted
+             WHERE excluded.deleted >= insight_deleted.deleted",
+            params![now, stale],
+        )?;
         db.execute("DELETE FROM event WHERE key=? AND sender IS NULL", [&stale])?;
     }
     Ok(())

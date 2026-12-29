@@ -1503,3 +1503,234 @@ fn a_busy_year_folds_to_its_size() {
         whole as f64 / records as f64
     );
 }
+
+/// Two partial copies share b. The total alone can't tell us how much to subtract for it.
+#[test]
+fn saved_origins_distinguish_overlapping_groups_across_batches_and_rebuilds() {
+    let mut union = BTreeMap::new();
+    for calls in [[("a", 2), ("b", 4)], [("b", 4), ("c", 8)]] {
+        let home = tempfile::tempdir().unwrap();
+        let service = Service::new(home.path().into(), "Studio".into(), "first".into(), "fixture");
+        let mut db = service.open().unwrap();
+        let at = 100 * DAY;
+        let tx = db.transaction().unwrap();
+        let mut seq = 0;
+        for (key, tokens) in calls {
+            usage(&tx, &mut seq, at, key, "ses", "second", json!({"supersedes":"turn"}));
+            tx.execute("UPDATE event SET tokens=? WHERE key=?", params![tokens, key]).unwrap();
+        }
+        usage(&tx, &mut seq, at, "other", "ses", "first", json!({}));
+        while rollup::fold(&tx, at + 1, 1).unwrap() {}
+        rollup::relabel(&tx, "ses", Some("root"), None).unwrap();
+        tx.commit().unwrap();
+        db.execute_batch("VACUUM").unwrap();
+        let mut query = db.prepare(
+            "SELECT r.computer,r.n,p.h,p.hidden,p.tokens FROM insight_rollup r
+             JOIN insight_part p USING(group_id) JOIN insight_folded f ON f.h=p.h WHERE NOT f.superseded"
+        ).unwrap();
+        let mut rows = query.query([]).unwrap();
+        let mut seen = 0;
+        while let Some(row) = rows.next().unwrap() {
+            seen += 1;
+            let key = row.get::<_, i64>(2).unwrap();
+            if key == rollup::key_hash("other") {
+                assert_eq!(row.get::<_, String>(0).unwrap(), "first");
+                assert_eq!(row.get::<_, i64>(1).unwrap(), 1);
+                continue;
+            }
+            assert_eq!(row.get::<_, String>(0).unwrap(), "second");
+            assert_eq!(row.get::<_, i64>(1).unwrap(), 2);
+            assert_eq!(row.get::<_, i64>(3).unwrap(), rollup::key_hash("turn"));
+            union.insert(key, row.get::<_, i64>(4).unwrap());
+        }
+        assert_eq!(seen, 3);
+        assert!(rollup::let_go(&db, at + rollup::BUCKET, 10).unwrap());
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM insight_part", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+    assert_eq!(union.len(), 3);
+    assert_eq!(union.values().sum::<i64>(), 14);
+}
+
+#[test]
+fn saved_origins_remember_only_local_deletions_until_the_call_expires_or_returns() {
+    use crate::usage::insight_mail::Mail;
+    let home = tempfile::tempdir().unwrap();
+    let open = || Service::new(home.path().into(), "Studio".into(), "first".into(), "fixture");
+    let now = Timestamp::now().as_millisecond();
+    let at = now - DAY;
+    let step = json!({"key":"turn","provider":"claude","at":at});
+    let key = |i| hash(&json!(["call",i]));
+    {
+        let service = open();
+        let pricing = service.pricing().unwrap();
+        let mut db = service.open().unwrap();
+        let tx = db.transaction().unwrap();
+        let mut seq = 0;
+        for i in 0..3 {
+            usage(&tx, &mut seq, at, &key(i), "ses", "first", json!({"supersedes":"turn"}));
+        }
+        tx.execute("UPDATE event SET sender='second' WHERE key=?", [key(2)]).unwrap();
+        reconcile_native_step(&tx, &mut seq, now, &pricing, &step, "claude-code", None, at).unwrap();
+        tx.commit().unwrap();
+    }
+    let service = open();
+    with_a_peer(&service);
+    // A beta can open the index after a mark expires without having run the sweep.
+    service.open().unwrap().execute(
+        "INSERT INTO insight_deleted VALUES(unhex(?),?,?)", params![key(4), now-KEEP-DAY, now-DAY]
+    ).unwrap();
+    let page = Mail::Page {
+        after: 0, next: 3, more: false, epoch: "fixture".into(), reset: false, scanned: Some(now), issues: vec![],
+        records: [0, 3, 4].map(|i| serde_json::from_value(json!({
+            "key":key(i),"at":at,"session":"ses","call":"test","computer":(if i == 0 {"first"} else {"second"}),"provider":"claude"
+        })).unwrap()).to_vec(),
+    };
+    service.take_page("second", page).unwrap().unwrap();
+    let db = service.open().unwrap();
+    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("SELECT COUNT(*) FROM event"), 3, "only the unexpired mark blocks a copy");
+    assert_eq!(count(&format!("SELECT COUNT(*) FROM event WHERE key='{}'", key(0))), 0);
+    assert_eq!(count(&format!("SELECT COUNT(*) FROM insight_deleted WHERE at={at} AND deleted={now}")), 2);
+    usage(&db, &mut 3, at, &key(1), "ses", "first", json!({"supersedes":"turn"}));
+    assert_eq!(count("SELECT COUNT(*) FROM event"), 4);
+    assert_eq!(count("SELECT COUNT(*) FROM insight_deleted"), 2);
+    assert!(rollup::let_go(&db, at, 10).unwrap());
+    assert_eq!(count("SELECT COUNT(*) FROM insight_deleted"), 1);
+    assert!(rollup::let_go(&db, at + 1, 10).unwrap());
+    assert_eq!(count("SELECT COUNT(*) FROM insight_deleted"), 0);
+}
+
+#[test]
+fn a_native_correction_with_an_existing_mark_keeps_the_newer_deletion() {
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::new(home.path().into(), "Studio".into(), "first".into(), "fixture");
+    let pricing = service.pricing().unwrap();
+    let mut db = service.open().unwrap();
+    let tx = db.transaction().unwrap();
+    let now = Timestamp::now().as_millisecond();
+    let at = now - DAY;
+    let step = json!({"key":"turn","provider":"claude","at":at});
+    let key = hash(&json!(["call", 1]));
+    let other = hash(&json!(["call", 2]));
+    let mut seq = 0;
+    let mark = |key: &str, deleted: i64| {
+        tx.execute("INSERT INTO insight_deleted VALUES(unhex(?),?,?)", params![key, at - 1, deleted]).unwrap();
+    };
+    let saved = |key: &str| -> Option<(i64, i64)> {
+        tx.query_row("SELECT at,deleted FROM insight_deleted WHERE key=unhex(?)", [key], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        }).optional().unwrap()
+    };
+    // A local observation can take over a peer's row through save_event's DO UPDATE.
+    usage(&tx, &mut seq, at, &key, "ses", "first", json!({"supersedes":"turn"}));
+    tx.execute("UPDATE event SET sender='second' WHERE key=?", [&key]).unwrap();
+    mark(&key, now - 1);
+    usage(&tx, &mut seq, at, &key, "ses", "first", json!({"supersedes":"turn"}));
+    assert_eq!(saved(&key), None);
+
+    // A rollback can also leave marks alongside local records. Neither conflicts
+    // nor a clock correction should stop the rest of the turn from being read.
+    usage(&tx, &mut seq, at, &other, "ses", "first", json!({"supersedes":"turn"}));
+    mark(&key, now - 1);
+    mark(&other, now + 1);
+    reconcile_native_step(&tx, &mut seq, now, &pricing, &step, "claude-code", None, at).unwrap();
+    assert_eq!(saved(&key), Some((at, now)));
+    assert_eq!(saved(&other), Some((at - 1, now + 1)));
+    assert_eq!(tx.query_row("SELECT COUNT(*) FROM event", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    tx.commit().unwrap();
+}
+
+#[test]
+fn saved_origins_leave_beta_contributions_unknown_through_an_upgrade_and_rollback() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(SQL).unwrap();
+    native_index::schema(&db).unwrap();
+    // Both betas write rollups by name, and folded keys by position.
+    let beta = |key: &str| {
+        kuvo_store::insight_rollup::schema_in(&db, "main").unwrap();
+        db.execute(
+            "INSERT INTO insight_rollup(at,last,session,computer,provider,account,model,agent,title,human,skills,n,unpriced,partial,tokens)
+             VALUES(0,1,'ses','first','claude','first/claude-code','claude-opus-4-6','build','About ses',0,'[\"review\"]',1,0,0,160)",
+            [],
+        ).unwrap();
+        db.execute("INSERT INTO insight_folded VALUES(?,1,0)", [rollup::key_hash(key)]).unwrap();
+    };
+    beta("before");
+    rollup::schema(&db).unwrap();
+    usage(&db, &mut 0, 1, "during", "ses", "first", json!({}));
+    rollup::fold(&db, 2, 10).unwrap();
+    let read = || db.query_row("SELECT SUM(tokens) FROM insight_rollup WHERE computer='first'", [], |r| r.get::<_,i64>(0)).unwrap();
+    assert_eq!(read(), 320);
+    beta("after");
+    // A beta can also add to a group made by the newer writer. It leaves the
+    // original part intact and the additional amount has no linked key.
+    db.execute("UPDATE insight_rollup SET n=n+1,tokens=tokens+15 WHERE group_id IS NOT NULL", []).unwrap();
+    db.execute("INSERT INTO insight_folded VALUES(?,1,0)", [rollup::key_hash("extra")]).unwrap();
+    rollup::schema(&db).unwrap();
+    usage(&db, &mut 1, 1, "again", "ses", "first", json!({}));
+    rollup::fold(&db, 2, 10).unwrap();
+    for key in ["before", "during", "after", "extra", "again"] {
+        assert!(rollup::folded(&db, key, None).unwrap());
+    }
+    assert_eq!(read(), 655);
+    let unknown: i64 = db.query_row(
+        "SELECT r.tokens-SUM(p.tokens) FROM insight_rollup r JOIN insight_part p USING(group_id) GROUP BY r.group_id",
+        [], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(unknown, 15);
+    let origins: (i64, i64) = db.query_row(
+        "SELECT SUM(group_id IS NULL), SUM(group_id IS NOT NULL) FROM insight_rollup", [], |r| Ok((r.get(0)?, r.get(1)?))
+    ).unwrap();
+    assert_eq!(origins, (2, 1));
+    assert_eq!(db.query_row("SELECT COUNT(*) FROM insight_part WHERE h IN (?,?)",
+        params![rollup::key_hash("during"), rollup::key_hash("again")], |r| r.get::<_,i64>(0)).unwrap(), 2);
+}
+
+/// Compact the same synthetic index with and without the additional data. Compare actual
+/// file lengths so free pages or an uncheckpointed WAL can't hide the cost.
+#[test]
+fn saved_origins_have_a_bounded_disk_cost() {
+    let calls: i64 = if std::env::var_os("KUVO_TEST_INSIGHTS_DISK").is_some() { 130_000 } else { 1_300 };
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::new(home.path().into(), "Studio".into(), "first".into(), "fixture");
+    let mut db = service.open().unwrap();
+    // 90 days, ten native calls a turn. All have a price and all six token counts.
+    db.execute(
+        "WITH RECURSIVE calls(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM calls WHERE i+1<?1)
+         INSERT INTO event(key,received,at,session,computer,provider,human,partial,cost,tokens,input,
+                           cache_read,cache_write,output,processed,skills,body,supersedes)
+         SELECT printf('%064x',i),?2,?2+i*?3/?1,'ses','first','claude',0,0,0.031,
+                2200+i%8000,1500+i%8000,18000,300,400,20200+i%8000,'[]','{}',printf('%064x',?1+i/10)
+         FROM calls",
+        params![calls, 100*DAY, 90*DAY],
+    ).unwrap();
+    for days in [50, 90] {
+        let tx = db.transaction().unwrap();
+        while rollup::fold(&tx, (100+days)*DAY, 250).unwrap() {}
+        tx.commit().unwrap();
+        let path = home.path().join(format!("day-{days}.sqlite"));
+        db.execute("VACUUM INTO ?", [path.to_str().unwrap()]).unwrap();
+        let copy = Connection::open(&path).unwrap();
+        let size = || {
+            copy.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+            std::fs::metadata(&path).unwrap().len()
+        };
+        let folded: u64 = copy.query_row("SELECT COUNT(*) FROM insight_part", [], |r| r.get(0)).unwrap();
+        assert_eq!(folded, ((calls * days + 89) / 90) as u64);
+        let current = size();
+        let deleted = copy.execute(
+            "INSERT INTO insight_deleted SELECT unhex(printf('%064llx',h)),at,? FROM insight_folded WHERE NOT superseded LIMIT ?",
+            params![191*DAY, calls/100],
+        ).unwrap();
+        let marked = size();
+        copy.execute_batch(
+            "DROP TRIGGER insight_deleted_copy; DROP TRIGGER insight_deleted_return; DROP TRIGGER insight_deleted_local;
+             DROP TABLE insight_deleted; DROP TRIGGER insight_parts_expire; DROP TABLE insight_part;
+             ALTER TABLE insight_rollup DROP COLUMN group_id;"
+        ).unwrap();
+        let beta = size();
+        eprintln!("Insights disk: {calls} calls, {folded} folded, {beta} -> {current} (+{} bytes), {deleted} extra marks +{} bytes", current-beta, marked-current);
+        assert!(current-beta < 70*folded + 65536);
+        assert!(marked-current < 120*deleted as u64 + 8192);
+    }
+}

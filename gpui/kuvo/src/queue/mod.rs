@@ -183,6 +183,8 @@ pub enum Act {
     EditNote(String),
     /// Ask before deleting one of the item's notes, by its id.
     DeleteNote(String),
+    /// Asks before an empty list is started where the saved one is gone.
+    StartEmpty,
     /// Write a reply to one of the item's comments, by when it was written (as a reply names it).
     Reply(String),
 }
@@ -197,6 +199,8 @@ pub enum Sheet {
     RemoveLabel(String),
     /// Deleting one of an item's notes (the item, the note's id), asked first.
     DeleteNote { item: String, note: String },
+    /// Starting an empty list where the saved one is gone, asked first.
+    StartEmpty,
 }
 
 /// What a new item is to be, beside what it says: each as picked from what the box offers.
@@ -224,10 +228,20 @@ enum Row {
     Empty(String),
     Note { key: String, words: String, busy: bool },
     /// What couldn't be read, and why: [`kuvo_ui::CouldntLoad`], in a page's line.
-    Failed { key: String, words: String },
+    Failed { key: String, words: String, why: String },
+    /// The saved list is gone from the only computer there is: an empty one can be started.
+    Missing,
     /// The end of what a group lists so far, with more to come: drawn, it asks for them.
     More { key: String },
     End,
+}
+
+/// Whether an empty list can be started in place of one that couldn't be read, as the box says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StartsEmpty {
+    No,
+    Asking,
+    Yes,
 }
 
 /// The rows drawn under another here, as the box placed them (`under`), by the row each is under:
@@ -273,6 +287,8 @@ pub struct QueueView {
     client: BoxClient,
     live: bool,
     said: Reading<QueueSaid>,
+    /// Asked for a list that couldn't be read.
+    starts_empty: StartsEmpty,
     shown: Shown,
     /// The list last shown: where Back from an item goes.
     scope: Scope,
@@ -329,6 +345,11 @@ pub struct QueueView {
     problem: Option<String>,
     sheet: Option<Sheet>,
     saving: bool,
+    /// New Item goes as soon as the files being added to it are there.
+    sheet_waits: bool,
+    /// Comments and replies on their way, or waiting for their files, each with the item it's on
+    /// (whichever is shown by then).
+    comments: Vec<item_page::Sending>,
     sheet_error: Option<String>,
     /// Which opening of a sheet this is: an answer is its own opening's, never a later one's.
     sheet_opened: u64,
@@ -407,7 +428,17 @@ impl QueueView {
         let name = cx.new(|cx| TextField::new(cx).placeholder("Name"));
         let picker_field = cx.new(|cx| TextField::new(cx).in_frame());
         let subscriptions = vec![
-            cx.observe(&body_composer, |_, _, cx| cx.notify()),
+            cx.observe(&body_composer, |this: &mut QueueView, composer, cx| {
+                // (Create was pressed while a file was still being added.)
+                if this.sheet_waits && !composer.read(cx).waiting_for_item_files() {
+                    this.sheet_waits = false;
+                    match composer.update(cx, |composer, _| composer.take_item_files_failed()) {
+                        Some(why) => composer.update(cx, |composer, cx| composer.say_unsent(format!("{why} The item wasn’t created. Add the picture again, or create the item without it."), cx)),
+                        None => this.save_sheet(cx),
+                    }
+                }
+                cx.notify();
+            }),
             cx.subscribe(&search, |this: &mut QueueView, field, event: &TextFieldEvent, cx| match event {
                 TextFieldEvent::Changed => {
                     let query = field.read(cx).text().trim().to_owned();
@@ -450,6 +481,7 @@ impl QueueView {
             client,
             live,
             said: Reading::NotYet,
+            starts_empty: StartsEmpty::No,
             shown: Shown::List(Scope::All),
             scope: Scope::All,
             whole: Reading::NotYet,
@@ -480,6 +512,8 @@ impl QueueView {
             problem: None,
             sheet: None,
             saving: false,
+            sheet_waits: false,
+            comments: Vec::new(),
             sheet_error: None,
             sheet_opened: 0,
             title,
@@ -641,8 +675,10 @@ impl QueueView {
         if let (Reading::Ready(list), Some(whole)) = (&mut said, self.whole()) {
             adopt(list, &whole.item);
         }
-        if self.said != said {
-            self.said = said;
+        let changed = self.said != said;
+        if changed { self.said = said; }
+        self.ask_whether_it_starts_empty(changed, cx);
+        if changed {
             // (The queue changed: a narrowed list, which is the box's answer to another ask, is
             // asked for again, or it would show what was until you changed something.)
             if !self.narrowing().is_empty() {
@@ -662,6 +698,23 @@ impl QueueView {
             }
             self.rebuild(cx);
         }
+    }
+
+    /// A list that couldn't be read may be gone for good: the box says whether an empty one can be
+    /// started (an older one has no such route, which is a no). Until it has, it's still loading,
+    /// so nothing is offered or ruled out too early. Read again to the same failure, what was offered stays until the answer.
+    fn ask_whether_it_starts_empty(&mut self, changed: bool, cx: &mut Context<Self>) {
+        if !matches!(self.said, Reading::Failed(_)) {
+            self.tasks.remove("starts-empty");
+            self.starts_empty = StartsEmpty::No;
+            // (The list is back: there's nothing left to ask.)
+            if self.sheet == Some(Sheet::StartEmpty) && !self.saving && self.said.ready().is_some() { self.close_sheet(cx); }
+            return;
+        }
+        if changed { self.starts_empty = StartsEmpty::Asking; }
+        self.run("starts-empty", BoxClient::work_queue_can_start_empty, |this, can, _| {
+            this.starts_empty = if can { StartsEmpty::Yes } else { StartsEmpty::No };
+        }, cx);
     }
 
     /// The box's whole view.
@@ -1147,8 +1200,9 @@ impl QueueView {
         match &self.said {
             // (The one loading line in the window, also while its computer starts: it's read again
             // by itself, so the box's "try again" isn't said.)
-            Reading::NotYet => return Some(vec![Row::Note { key: "queue-loading".into(), words: "Loading the Work Queue…".into(), busy: true }, Row::End]),
-            Reading::Failed(why) => return Some(vec![Row::Failed { key: "queue-failed".into(), words: format!("The Work Queue couldn’t be read: {why}") }, Row::End]),
+            Reading::Failed(_) if self.starts_empty == StartsEmpty::Yes => return Some(vec![Row::Missing, Row::End]),
+            Reading::Failed(why) if self.starts_empty == StartsEmpty::No => return Some(vec![Row::Failed { key: "queue-failed".into(), words: "The Work Queue couldn’t be read".into(), why: why.clone() }, Row::End]),
+            Reading::Failed(_) | Reading::NotYet => return Some(vec![Row::Note { key: "queue-loading".into(), words: "Loading the Work Queue…".into(), busy: true }, Row::End]),
             Reading::Ready(_) => {}
         }
         // (Further down a group, what's listed stays while the rest comes.)
@@ -1162,7 +1216,7 @@ impl QueueView {
         }
         match &self.found {
             Reading::NotYet => Some(vec![Row::Note { key: "search-loading".into(), words: format!("Searching for “{}”…", self.query), busy: true }, Row::End]),
-            Reading::Failed(why) => Some(vec![Row::Failed { key: "search-failed".into(), words: format!("The search couldn’t be read: {why}") }, Row::End]),
+            Reading::Failed(why) => Some(vec![Row::Failed { key: "search-failed".into(), words: "The search couldn’t be read".into(), why: why.clone() }, Row::End]),
             Reading::Ready(_) => None,
         }
     }
@@ -1505,6 +1559,7 @@ impl QueueView {
                 }
             }
             Act::LabelColor(color) => self.label_color = color,
+            Act::StartEmpty => self.open_sheet(Sheet::StartEmpty, None),
             Act::EditNote(note) => self.edit_note(&note, cx),
             Act::Reply(comment) => self.open_reply(comment, cx),
             Act::DeleteNote(note) => {
@@ -1645,6 +1700,7 @@ impl QueueView {
         self.picker = None;
         self.sheet_error = None;
         self.saving = false;
+        self.sheet_waits = false;
         self.problem = None;
         self.wants_focus = Some(focus.unwrap_or_else(|| self.sheet_focus.clone()));
     }
@@ -1654,6 +1710,7 @@ impl QueueView {
         if self.saving {
             return;
         }
+        self.sheet_waits = false;
         // (New Item's own fields: nothing else is written in them.)
         if self.sheet == Some(Sheet::New) {
             self.body_composer.update(cx, |composer, cx| composer.clear_attachments(cx));
@@ -1679,6 +1736,13 @@ impl QueueView {
             return;
         }
         let Some(sheet) = self.sheet.clone() else { return };
+        // What's in the sheet is what goes: a file still being added is waited for (Cancel still works).
+        if sheet == Sheet::New && self.body_composer.read(cx).waiting_for_item_files() {
+            self.sheet_waits = true;
+            self.sheet_error = None;
+            cx.notify();
+            return;
+        }
         let (title, name) = (self.title.read(cx).text().trim().to_owned(), self.name.read(cx).text().trim().to_owned());
         let files = self.body_composer.read(cx).item_attachments().map(|(key, path)| (key, path.clone())).collect();
         let (body, paths) = if sheet == Sheet::New {
@@ -1694,6 +1758,7 @@ impl QueueView {
         enum Answer {
             Item(Box<kuvo_box::Result<Item>>),
             Labels(kuvo_box::Result<Vec<Label>>),
+            Started(kuvo_box::Result<()>),
         }
         let pasted = crate::pasted::folder(cx);
         // (Under its own name: a later sheet's save never drops this one's answer.)
@@ -1710,6 +1775,7 @@ impl QueueView {
                     Sheet::EditLabel(id) => Answer::Labels(client.change_label(id, Some(&name), color.as_deref()).map(|(labels, _)| labels)),
                     Sheet::RemoveLabel(id) => Answer::Labels(client.remove_label(id).map(|(labels, _)| labels)),
                     Sheet::DeleteNote { item, note } => Answer::Item(Box::new(client.delete_work_note(item, note))),
+                    Sheet::StartEmpty => Answer::Started(client.start_work_queue_empty()),
                 }
             },
             move |this, answer, cx| {
@@ -1743,6 +1809,11 @@ impl QueueView {
                         None
                     }
                     Answer::Labels(Err(error)) => Some(said(&error)),
+                    // (Read again either way: refused, the list may be back.)
+                    Answer::Started(started) => {
+                        cx.emit(QueueEvent::ReadAgain);
+                        started.err().map(|error| said(&error))
+                    }
                 };
                 match failed {
                     // Create more: it stays, its text cleared for the next one.
@@ -1768,7 +1839,7 @@ impl QueueView {
                         this.wants_focus = Some(match sent {
                             Sheet::New => this.title.focus_handle(cx),
                             Sheet::NewLabel | Sheet::EditLabel(_) => this.name.focus_handle(cx),
-                            Sheet::RemoveLabel(_) | Sheet::DeleteNote { .. } => this.sheet_focus.clone(),
+                            Sheet::RemoveLabel(_) | Sheet::DeleteNote { .. } | Sheet::StartEmpty => this.sheet_focus.clone(),
                         });
                     }
                     _ => {}

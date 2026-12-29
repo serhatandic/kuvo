@@ -794,7 +794,7 @@ impl Fleet {
                     let view = self.peers.view();
                     let name = view.roster.members.iter().find(|peer| peer.key == key)
                         .map_or("the other computer", |peer| peer.name.as_str());
-                    format!("The Vault on {name} was damaged.")
+                    format!("The Vault on {name} is damaged, so nothing was changed. To rebuild it, open Kuvo on {name} and go to Settings › Vault.")
                 } else {
                     message
                 };

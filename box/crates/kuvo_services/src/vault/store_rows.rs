@@ -87,7 +87,20 @@ fn unwritten(error: vault_rows::Error) -> Error {
     Error::disk("Couldn't write the vault's metadata.", error.into())
 }
 
+/// The items a rebuilt Vault can't open here at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::vault) struct Unavailable {
+    pub all: usize,
+    /// Those of them another computer shares, and sends again.
+    pub shared: usize,
+}
+
 impl Vault {
+    /// Whether what a rebuild makes anew, its items or who may use them, is damaged.
+    pub(in crate::vault) fn records_damaged(&self) -> bool {
+        self.signed.was_tampered(File::Items) || self.signed.was_tampered(File::Grants)
+    }
+
     /// Start with the IDs alone, including those that no surviving list names.
     /// A rebuild never writes, moves or deletes a value.
     fn local_value_ids(&self) -> Result<BTreeSet<String>> {
@@ -126,7 +139,7 @@ impl Vault {
         here: &str,
         alone: bool,
         confirm: bool,
-    ) -> Result<usize> {
+    ) -> Result<Unavailable> {
         let _writer = Writer::acquire(&self.home)?;
         if kuvo_store::kuvo_updates::on_trial(&self.home) || !self.signed.in_rows()? {
             return Err(Error::refused(409, "The Vault can’t be rebuilt during an update."));
@@ -134,7 +147,7 @@ impl Vault {
         let key = self.require_file_key()?;
         let inventory = self.signed.read::<Vec<Item>>(File::Items, Some(&key))?.unwrap_or_default();
         let _ = self.signed.read::<Vec<Grant>>(File::Grants, Some(&key))?;
-        if !self.signed.was_tampered(File::Items) && !self.signed.was_tampered(File::Grants) {
+        if !self.records_damaged() {
             return Err(Error::refused(409, "The Vault’s records are intact."));
         }
         self.read_for_change::<Pause>(File::Paused)?.ok_or_else(|| Error::refused(409, TAMPERED))?;
@@ -196,8 +209,11 @@ impl Vault {
             verified.insert(item.id.clone());
             items.push(item);
         }
+        // (Another computer that shares an item sends its copy again.)
+        let shared = catalogue.items.iter().filter(|item| !alone && item.only_on_computer.is_none() && unavailable.contains(&item.id)).count();
+        let unavailable = Unavailable { all: unavailable.len(), shared };
         if !confirm {
-            return Ok(unavailable.len());
+            return Ok(unavailable);
         }
         let grants: Vec<_> = catalogue.grants.iter().filter(|grant| verified.contains(&grant.item)).collect();
         let mut rows = Vec::new();
@@ -239,7 +255,7 @@ impl Vault {
         self.say_changed();
         let _: Option<Vec<Item>> = self.read_for_change(File::Items)?;
         let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
-        Ok(unavailable.len())
+        Ok(unavailable)
     }
 
     pub(super) fn start_in_rows(&mut self, transaction: Transaction) -> Result<()> {

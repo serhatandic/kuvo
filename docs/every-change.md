@@ -8,6 +8,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - Messages for a computer that went offline wait here and go in order when it comes back, saving data while it’s away.
+- A sleeping sandbox shares one start across waiting messages, even after a restart or clock change. Large messages wait for a connection before asking it to wake.
+- Messages to the same conversation keep their order. If one still hasn’t arrived after 24 hours, its sender hears why.
+- A slow check for bot edits no longer holds up scheduled work in other conversations.
+
 - Messages waiting for a sleeping sandbox use less data. Kuvo sends each message once while the relay holds it.
 
 - After a restart you can still answer Delete and Change Job for a bot on a sleeping sandbox. Only accepting the change wakes it.
@@ -21,6 +25,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Ask an agent to move a chat, bot or project session to another computer and keep working there. In Full Access a move you ask for can go straight ahead. Kuvo still asks before including local settings or other project sessions.
 - You can move a bot or session and remove a project while its sandbox is on standby. You can cancel a question or mark conversations read without waking it. Insights includes the last usage the sandbox sent before sleeping.
 - A delayed read mark no longer holds up work on a sandbox. Messages sent while disconnected can wake it when you reconnect, and messages with files get two more chances if the first start fails.
+- After an update, Kuvo keeps track of prompts and Claude Code task results sent to an older running agent, and keeps a subagent’s reply when its conversation takes longer to reopen.
+
 - A message you send just after a turn fails can start the next turn without waiting for you to resume the queue.
 - Kuvo passes a prompt and its turn number to the agent process together, so a crash between them can’t leave a turn marked as working.
 - Kuvo checks whether the agent read a message sent as a turn ended. An unconfirmed answer to a question offers only the option to send it again.
@@ -39,6 +45,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - After you pay for a sandbox, “Payment received” stays until the sandbox is in your list, then its page opens. Sandboxes getting ready have the names they’ll keep, and each is listed once while it joins. When you switch to a plan without the work licence, Kuvo says when the licence ends.
 - When a sandbox’s plan has ended, its page shows only the plan, with Export Data and Resubscribe. Until your files are ready to export, it says they’re being saved.
 - On a new computer’s page, the agents you use on your other computers show by themselves as soon as it hears of them.
+- When a coding agent corrects its usage log, an old copy from another computer can no longer bring a removed call back on the original computer.
+
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
 - Export an ended sandbox to any of your own computers while the computer holding your Kuvo Account is online.
 - An ended sandbox keeps its name and plan card while Kuvo saves its files.
@@ -63,6 +71,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Long conversations with many subagents save only the child sessions that changed.
 - A removed computer can join again with a code while keeping unsent bot edits stopped for you to check. Kuvo sets aside any it can’t verify.
 - When a bot’s new permission prevents replacing a key, the typed key stays separate on that computer and you can edit or remove the original.
+- If a computer’s Vault is damaged, Settings › Vault says so and offers **Rebuild…**. Before you confirm, it says how many items come back from your other computers and how many stay unavailable. It sets the damaged file aside and recovers matching passwords even on a single computer. On another computer, it names the one to open Kuvo on.
+- If your only computer loses its Work Queue, the page offers **Start Empty…** and asks before it makes a new, empty list.
+- A new Work Queue item, comment or reply waits for a picture you’re still pasting, so it’s never sent without it. If the picture can’t be added, your text stays and Kuvo says so.
 - Before you confirm a Vault rebuild, Kuvo counts the items it can’t reopen here. It sets the damaged file aside and recovers matching passwords even on a single computer.
 - If your only computer loses its Work Queue, Kuvo can start an empty one after you confirm.
 - A paused group chat remembers that you took a task back, even after 50 more edits.

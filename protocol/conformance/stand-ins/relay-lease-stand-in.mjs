@@ -17,7 +17,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   const unheard = new Set();
   const calls = [];
   let wakes = 0, acceptWakes = false;
-  const wakeTimes = [], held = new Map();
+  const wakeTimes = [], held = new Map(), holdReceipts = [];
   let holds = 0, starts = 0, wakeRequests = 0;
   const waking = new Map();
   function broker({ setup, recipient }) {
@@ -36,7 +36,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   return {
     calls, unheard,
     get wakes() { return wakes; },
-    wakeTimes,
+    wakeTimes, holdReceipts,
     get starts() { return starts; },
     get wakeRequests() { return wakeRequests; },
     // Jump past the ten-second broker coalescing window without changing the lease clock.
@@ -85,6 +85,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
             held.set(key(call.computer), { ...call, sender: call.computer, expires, wake });
           }
           const { expires, wake } = held.get(key(call.computer));
+          holdReceipts.push({ key: key(call.computer), expires, duplicate: !!prior });
           return response.writeHead(prior ? 200 : 201).end(JSON.stringify({ held: true, expires, wake }));
         }
         if (call.action === "take") {
