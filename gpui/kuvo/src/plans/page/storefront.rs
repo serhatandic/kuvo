@@ -195,7 +195,10 @@ impl PlansView {
         let includes = current.as_deref().is_some_and(|id| account.includes_licence(id));
         let licence = if includes {
             let without = licensed(availability).1;
-            (!without.is_empty()).then(|| format!("{} doesn’t include the work licence: the one with this plan ends when it changes.", without.join(" and ")))
+            // (A smaller plan starts at the renewal, however it's billed.)
+            let ends = self.changing.as_deref().and_then(|id| account.subscription(id)).and_then(|subscription| super::super::long_day(subscription.period_end.as_deref()?));
+            let ends = ends.map_or_else(|| "at renewal".to_owned(), |day| format!("on {day}"));
+            (!without.is_empty()).then(|| format!("If you switch to {}, your plan’s work licence ends {ends}.", without.join(" or ")))
         } else {
             account.own_licence().and_then(|own| including(availability).map(|which| format!("{which} the work licence. Pick one and {}", stops_renewing(own))))
         };

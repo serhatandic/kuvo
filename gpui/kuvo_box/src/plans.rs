@@ -423,6 +423,12 @@ pub struct Rental {
     pub line: Option<RentalLine>,
     #[serde(default)]
     pub banner: Option<Banner>,
+    /// Its plan ended, so its page has only its plan ([`Rental::only_its_plan`]).
+    #[serde(default)]
+    pub plan_only: bool,
+    /// Its files are being saved, to be exported once they are.
+    #[serde(default)]
+    pub saving_files: bool,
     #[serde(default)]
     pub export: Option<Export>,
     #[serde(default)]
@@ -566,6 +572,12 @@ impl Rental {
 
     pub fn ready(&self) -> bool {
         matches!(self.state.as_str(), "ready" | "live")
+    }
+
+    /// Whether nothing is left of it but its plan: it ended. (A box from before it said so shows by
+    /// its banner.)
+    pub fn only_its_plan(&self) -> bool {
+        self.plan_only || self.state == "ended" && self.banner.is_some()
     }
 }
 

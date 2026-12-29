@@ -12,7 +12,7 @@ import { boxBinary, openLine, until } from "./adapter.mjs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { accountStandIn } from "./account-stand-in.mjs";
 
-test("rental exports renew expired links without restarting or mixing snapshots", { timeout: 60000 }, async t => {
+for (const remote of [false, true]) test((remote ? "peer " : "") + "rental exports renew expired links without restarting or mixing snapshots", { timeout: 60000 }, async t => {
   const parts = ["first part", "second part", "last file"];
   let revision, requests, change, revoked, expireAgain;
   const reset = (mutate = () => {}) => { revision = 0; requests = []; change = mutate; revoked = expireAgain = false; };
@@ -38,7 +38,7 @@ test("rental exports renew expired links without restarting or mixing snapshots"
   await new Promise(resolve => storage.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => storage.close(resolve)));
   let crossed = false;
-  const other = http.createServer((_, res) => { crossed = true; res.end(parts[1]); });
+  const other = http.createServer((req, res) => { if (req.url === "/other" || req.url.includes("/rentals/")) crossed = true; res.end(parts[1]); });
   await new Promise(resolve => other.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise(resolve => other.close(resolve)));
   const otherOrigin = `http://127.0.0.1:${other.address().port}/other`;
@@ -46,8 +46,16 @@ test("rental exports renew expired links without restarting or mixing snapshots"
     size: parts[i].length, sha256: createHash("sha256").update(parts[i]).digest("hex"),
     url: `http://127.0.0.1:${storage.address().port}/${revision}/${i}`,
   });
-  let setupId;
+  let setupId, laptop;
   const service = await accountStandIn(t, {
+    answer(method, path) {
+      if (remote && path === "/v1/subscriptions") return {subscriptions: [{
+        id:"sub-1", kind:"sandbox", status:"canceled", billing:"monthly", periodEnd:null,
+        sandbox: {id:"sbx_export", name:"Sandbox", plan:"starter", billing:"monthly", state:"ended",
+          pendingPlan:null, pendingBilling:null, overCapacity:false, computerKey:null,
+          exportUntil:new Date(Date.now()+86400000).toISOString()},
+      }]};
+    },
     view: () => ({setupId, paid: false, revoke: revoked && revision > 0}),
     manifest() {
       revision++;
@@ -59,14 +67,28 @@ test("rental exports renew expired links without restarting or mixing snapshots"
       return {format: "chunks-v1", entries};
     },
   });
-  const { computer } = await bench(t);
+  const { computer, leases } = await bench(t);
   const a = await computer("A", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
-  const ask = a.connect(await a.start().ready());
+  const resident = a.start();
+  let ask = a.connect(await resident.ready());
   setupId = (await ask("GET", "kuvo/setup")).json.setup;
   const app = { "x-kuvo-from": "mac" };
   const start = await ask("POST", "kuvo/account/signin/start", {email: "test@example.invalid"}, app);
   assert.equal((await ask("POST", "kuvo/account/signin/verify", {challengeId: start.json.challengeId, code: "ABCD1234"}, app)).status, 200);
   const route = "kuvo/account/rentals/sbx_export/export";
+  if (remote) {
+    const b = await computer("Laptop", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: new URL(otherOrigin).origin }));
+    laptop = b;
+    const invite = await ask("POST", "kuvo/computers/add/code", {}, app);
+    await until(() => leases.leaseFor(setupId), "main lease");
+    assert.equal((await b.join(invite.json.code)).code, 0);
+    const member = b.connect(await b.start().ready());
+    for (const client of [ask, member]) await until(async () => (await client("GET", "kuvo/computers")).json.computers
+      .some(row => !row.here && row.reach === "connected" && row.features?.includes("account.plans")), "paired");
+    ask = member;
+    assert.notEqual((await ask("GET", route + "/file")).status, 200);
+    assert.equal(revision, undefined);
+  }
   reset();
   const folder = await ask("POST", route, {}, app);
   assert.deepEqual(requests.slice(0, 2), ["/1/0", "/1/1"]);
@@ -107,6 +129,15 @@ test("rental exports renew expired links without restarting or mixing snapshots"
   assert.equal((await ask("POST", route, {}, app)).status, 503);
   assert.deepEqual(requests, ["/1/0", "/1/1", "/2/1/denied"]);
   assert.equal(fs.readdirSync(path.dirname(folder.json.path)).length, 1);
+  if (remote) {
+    assert.ok(folder.json.path.startsWith(laptop.home + path.sep));
+    assert.equal(fs.existsSync(path.join(a.home, "exports")), false);
+    const card = async () => (await ask("GET", "kuvo/computers")).json.computers.find(row => row.sandbox?.id === "sbx_export")?.sandbox.banner;
+    await until(async () => (await card())?.exportLabel === "Export Data", "member offers local export");
+    await resident.stop();
+    await until(async () => (await card())?.exportNote?.includes("turn on A"), "offline holder named");
+    assert.equal((await card()).exportLabel, undefined);
+  }
 });
 
 test("an ended sandbox keeps its name and only its plan while its files are saved", { timeout: 60000 }, async t => {

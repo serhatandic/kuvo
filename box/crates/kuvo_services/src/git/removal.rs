@@ -164,7 +164,7 @@ pub(super) async fn preview(
         "Its sessions are archived. The folder {folder} on {computer} and its files stay on disk."
     );
     if can.is_ok() {
-        // (A put-away worktree's changes are in the project's Git data, so they go with it.)
+        // (A saved worktree still needs its project to come back.)
         let inside = Path::new(folder).canonicalize().unwrap_or_else(|_| folder.into());
         let of = |project: &Path| project.canonicalize().is_ok_and(|project| project.starts_with(&inside));
         let kept = super::worktrees::look::unsaved(home, of).await?.len();

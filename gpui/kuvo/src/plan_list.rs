@@ -51,6 +51,8 @@ pub struct PlanList {
     asked: HashSet<String>,
     /// The sign-ins asked for here: only what they ask for opens here. None: whichever asks.
     begun: Option<HashSet<String>>,
+    /// It's beside one account, with no tiles or chips.
+    of_one: bool,
     /// A plan signed in to can have another account here.
     adds: bool,
     /// The conversation that goes on with what's signed in to here.
@@ -91,6 +93,7 @@ impl PlanList {
             card: None,
             asked: HashSet::new(),
             begun: None,
+            of_one: false,
             adds: false,
             goes_on: None,
             scrolls: None,
@@ -110,6 +113,11 @@ impl PlanList {
         list._watch.push(follows);
         (list.focus, list.begun) = (cx.focus_handle(), Some(HashSet::new()));
         list
+    }
+
+    /// The same beside one account alone: whatever that asks for opens there, a maker's plan too.
+    pub fn of_one(sign_ins: Entity<SignIns>, cx: &mut Context<Self>) -> Self {
+        Self { of_one: true, ..Self::in_app(sign_ins, cx) }
     }
 
     /// A plan signed in to can have another account from here on.

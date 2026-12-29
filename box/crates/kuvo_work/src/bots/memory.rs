@@ -199,6 +199,7 @@ pub(super) fn save_file(here: &BotHere, mut value: Value) -> Result<(), (u16, St
 /// Writes a file whole over what was read of it (none: it wasn't there); refused where it's
 /// something else by now.
 fn replace_checked(dir: &PinnedDirectory, name: &str, text: &str, current: Option<&MemoryFile>) -> io::Result<()> {
+    let _change = kuvo_store::attachment_changes::may_reference(text.as_bytes()).then(kuvo_store::attachment_changes::begin);
     let Some(current) = current else { return dir.publish_checked(name, text.as_bytes(), false, None, || Ok(())) };
     dir.publish_checked(name, text.as_bytes(), true, Some(current.permissions), || {
         let now = read(dir, name)?;
@@ -338,6 +339,7 @@ pub(super) fn remove(here: &BotHere, home: &Path, value: Value) -> Result<Value,
         kuvo_store::files::create_private_dirs(&kept).and_then(|()| kuvo_store::files::sync_folder_through(&kept, home)).map_err(failed)?;
         let removed = Removed { kuvo: 1, bot: here.id.clone(), file: asked.file.clone(), at: now, named: Vec::new() };
         keep_record(&kept, &removed).map_err(failed)?;
+        let _change = kuvo_store::attachment_changes::begin();
         let (there, in_trash) = (here.folder.join("memory").join(name), kept.join(name));
         sub.check().and_then(|()| kuvo_store::files::replace_synced(&there, &in_trash)).map_err(failed)?;
         // What the bot wrote between the two is in the trash with it: back it goes.
@@ -407,6 +409,7 @@ pub(super) fn restore(here: &BotHere, home: &Path, id: &str) -> Result<Value, (u
             _ => Ok(()),
         }).map_err(failed)?;
         let dir = root.open_dir("memory").map_err(failed)?;
+        let _change = kuvo_store::attachment_changes::begin();
         let in_trash = kept.join(name);
         if in_trash.exists() {
             match dir.check().and_then(|()| kuvo_os::files::place_exclusive(&in_trash, &there.join(name))) {

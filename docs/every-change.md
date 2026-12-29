@@ -14,9 +14,24 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Kuvo saves a subagent’s final reply even when its conversation is busy. A damaged copy no longer blocks later turns.
 - Redo keeps track of your files if Kuvo stops before a conversation finishes moving to a project, even if you go back to the previous version.
 
+- Saved worktrees expire on schedule after you delete the project or its Git repository. Kuvo waits if the drive is unavailable.
+- If Claude Code, Codex or Antigravity can’t remove a transcript when you delete a conversation, Kuvo tries again after a restart and every six hours for up to 30 days.
+- Files named in a bot’s memory stay available after the conversation is deleted, including notes with a time like 10:30 in the name and notes in the Trash.
+- Older undone commits come back even after a long worktree history and Git cleanup.
+- If a worktree’s folder disappears, Kuvo brings back what was staged. After an interrupted restore, Kuvo keeps edits in the prepared folder and frees the branch for the next try.
+- Kuvo keeps a worktree’s changes in its own folder without copying the project’s history. Storage subtracts what Kuvo kept from the space freed.
+- Searching Settings says when a computer is offline, on standby or needs an update, instead of that it didn’t answer.
+- Sign in to an agent right in the model picker. Agents not signed in on that computer stand dimmed below a line, and picking one shows Sign In above its models. The picker stays open, and the agent moves up once you’re signed in. A plan bought from a provider asks for its key at once there, at the message box and in Settings.
+- After you pay for a sandbox, “Payment received” stays until the sandbox is in your list, then its page opens. Sandboxes getting ready have the names they’ll keep, and each is listed once while it joins. When you switch to a plan without the work licence, Kuvo says when the licence ends.
+- When a sandbox’s plan has ended, its page shows only the plan, with Export Data and Resubscribe. Until your files are ready to export, it says they’re being saved.
+- On a new computer’s page, the agents you use on your other computers show by themselves as soon as it hears of them.
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
+- Export an ended sandbox to any of your own computers while the computer holding your Kuvo Account is online.
 - An ended sandbox keeps its name and plan card while Kuvo saves its files.
 - Subscription emails say how to get your files back after a sandbox plan ends.
+- If you turn off a skill and then delete it, you can undo both changes in reverse order.
+- When a computer goes offline, cards wait for it to come back before offering to create or delete a bot there or change its job.
+- Branching a conversation while Kuvo starts no longer leaves unrelated attachments behind when a save takes time.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
 - Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.

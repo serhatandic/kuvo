@@ -1575,6 +1575,7 @@ fn head_menu(page: gpui::Entity<crate::computers::ComputersView>, menu: Vec<crat
 fn computer_head(head: super::Head, computer: Option<String>, said: Option<(gpui::Entity<crate::computers::ComputersView>, crate::computers::Head)>, renames: Option<gpui::Entity<crate::computers::ComputersView>>, cx: &mut Context<SettingsView>) -> AnyElement {
     let c = cx.theme().colors.clone();
     let super::Head { name, tabs, open, line } = head;
+    let tabbed = !tabs.is_empty();
     // (On its page, its name is changed in place.)
     let renaming = renames.as_ref().and_then(|page| page.read(cx).renaming_field());
     let menu = renames.as_ref().filter(|_| renaming.is_none()).map(|page| (page.clone(), page.read(cx).head_menu())).filter(|(_, menu)| !menu.is_empty());
@@ -1616,7 +1617,7 @@ fn computer_head(head: super::Head, computer: Option<String>, said: Option<(gpui
                 .children(said.map(|(page, said)| head_line(page, said, cx))),
         )
         .children(line)
-        .child(kuvo_ui::UnderlineTabs::new("settings-tabs").tabs(tabs))
+        .children(tabbed.then(|| kuvo_ui::UnderlineTabs::new("settings-tabs").tabs(tabs)))
         .into_any_element()
 }
 

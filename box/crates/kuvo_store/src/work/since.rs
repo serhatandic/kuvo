@@ -98,6 +98,7 @@ pub(super) fn worktrees_added(run: &Path, kept: &mut Map<String, Value>, news: &
 /// It's certain that nothing is left of what was kept of it: neither its folder in `box/put-away`
 /// nor the Git ref that ends with its number.
 fn lost(run: &Path, row: &Value) -> bool {
+    if row["privateObjects"] == true { return false; }
     let (Some(home), Some(id), Some(project)) = (run.parent(), row["id"].as_str(), row["project"].as_str()) else { return false };
     let missing = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
     if !fs::symlink_metadata(home.join("box/put-away").join(id)).is_err_and(|error| missing(&error)) { return false; }

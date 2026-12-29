@@ -11,10 +11,10 @@ use gpui::{
 use kuvo_box::accounts::said;
 use kuvo_box::plans::{Billing, Checkout, CheckoutRead, CheckoutState};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StatusMark,
+    ActiveTheme, Icon, IconName, IconSize, StatusMark, StyledType as _, TypeSize,
     button::Button,
     small::spinner,
-    theme::space,
+    theme::{scaled, space},
 };
 
 use super::{Account, sign_in::{Outcome, Sheet}};
@@ -49,17 +49,25 @@ enum Step {
     Paying { checkout: Checkout, state: CheckoutState, kept: Option<Kept>, unheard: bool, feedback: Option<Task<()>> },
     /// The box refused to read the checkout. Payment might have succeeded.
     Unconfirmed(String),
+    /// Yours now, till the sandbox is among your computers and its page opens. `late`: that takes
+    /// longer than it does as a rule. `granted`: given, so nothing was paid.
+    Arriving { late: bool, granted: bool, _wait: Task<()> },
 }
 
 pub enum PlansEvent {
-    /// Paid: a sandbox (it shows among your computers, getting ready) or the licence.
-    Paid { sandbox: bool },
+    /// A checkout for a sandbox starts: any that runs from here on may be the one it pays for.
+    Buying,
+    /// Paid: a sandbox (awaited here till it's among your computers, getting ready) or the licence.
+    Paid,
     /// A sandbox's plan was changed: back to its page.
     Changed,
 }
 
 /// How often an open checkout is read.
 const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a sandbox just paid for usually has to be among your computers by: about ten seconds,
+/// so past this it's said that it takes longer.
+const ARRIVES_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 /// The status that says it was asked too often, and perhaps when to ask again.
 const TOO_OFTEN: u16 = 429;
 
@@ -205,8 +213,24 @@ impl PlansView {
         match self.step {
             Step::Choosing => None,
             Step::SignIn(_) => Some("sign-in"),
-            Step::Opening | Step::Paying { .. } | Step::Unconfirmed(_) => Some("paying"),
+            Step::Opening | Step::Paying { .. } | Step::Unconfirmed(_) | Step::Arriving { .. } => Some("paying"),
         }
+    }
+
+    /// Whether a sandbox just paid for is awaited here, for its page to open.
+    pub fn arriving(&self) -> bool {
+        matches!(self.step, Step::Arriving { .. })
+    }
+
+    /// It's among your computers now, or nobody waits for it here any more: Plans as it was.
+    pub fn arrived(&mut self, cx: &mut Context<Self>) {
+        if !self.arriving() {
+            return;
+        }
+        self.step = Step::Choosing;
+        self.choice = None;
+        self.resubscribing = None;
+        cx.notify();
     }
 
     fn client(&self, cx: &App) -> (kuvo_box::BoxClient, bool) {
@@ -318,14 +342,17 @@ impl PlansView {
         let resubscribing = self.resubscribing.clone();
         self.step = Step::Opening;
         self.left_open = false;
+        if matches!(choice, Choice::Plan(_)) {
+            cx.emit(PlansEvent::Buying);
+        }
         cx.notify();
         self.run(move |client| match &choice {
             Choice::Plan(plan) => client.hold(plan, billing, count, resubscribing.as_deref()),
             Choice::Licence => client.licence_checkout(billing),
         }, |this, done, cx| {
             match done {
-                // Paid already (a grant): no checkout to open, straight to the sandbox.
-                Ok(checkout) if checkout.paid => this.finish_paid(cx),
+                // Paid already (a grant): no checkout to open, only the sandbox to wait for.
+                Ok(checkout) if checkout.paid => this.finish_paid(true, cx),
                 Ok(checkout) => {
                     this.open(&checkout.url, cx);
                     let kept = checkout.reservation.map(|reservation| Kept::read(reservation, None, cx.background_executor().now()));
@@ -442,7 +469,7 @@ impl PlansView {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(800)).await;
             this.update(cx, |this, cx| match &mut this.step {
-                Step::Paying { state: CheckoutState::Paid, .. } => this.finish_paid(cx),
+                Step::Paying { state: CheckoutState::Paid, .. } => this.finish_paid(false, cx),
                 Step::Paying { feedback, .. } => {
                     *feedback = None;
                     cx.notify();
@@ -452,13 +479,25 @@ impl PlansView {
         })
     }
 
-    fn finish_paid(&mut self, cx: &mut Context<Self>) {
-        let sandbox = matches!(self.choice, Some(Choice::Plan(_)));
-        self.step = Step::Choosing;
-        self.choice = None;
-        self.resubscribing = None;
+    fn finish_paid(&mut self, granted: bool, cx: &mut Context<Self>) {
+        if matches!(self.choice, Some(Choice::Plan(_))) {
+            let wait = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ARRIVES_WITHIN).await;
+                this.update(cx, |this, cx| {
+                    if let Step::Arriving { late, .. } = &mut this.step {
+                        *late = true;
+                        cx.notify();
+                    }
+                }).ok();
+            });
+            self.step = Step::Arriving { late: false, granted, _wait: wait };
+        } else {
+            self.step = Step::Choosing;
+            self.choice = None;
+            self.resubscribing = None;
+        }
         self.account.update(cx, |account, cx| account.refresh(cx));
-        cx.emit(PlansEvent::Paid { sandbox });
+        cx.emit(PlansEvent::Paid);
         cx.notify();
     }
 
@@ -481,6 +520,7 @@ impl PlansView {
                 client.release_checkout(&id).ok();
             }
         }
+        self.arrived(cx);
         self.step = Step::Choosing;
         self.poll = None;
         self.ticks = None;
@@ -567,10 +607,35 @@ impl PlansView {
                             cx.notify();
                         })))
             }
-            Step::Paying { state: Paid, .. } => {
-                let line = if matches!(self.choice, Some(Choice::Licence)) { "Updating your work licence…" } else { "Returning to your computers…" };
+            Step::Paying { state: Paid, .. } if matches!(self.choice, Some(Choice::Licence)) => {
                 let check = div().debug_selector(|| "checkout-confirmed".into()).child(StatusMark::done());
-                handoff("Payment received", line, check, self.order(cx), cx).child(privacy(cx))
+                handoff("Payment received", "Updating your work licence…", check, self.order(cx), cx).child(privacy(cx))
+            }
+            // (Paid, and the wait after it: one picture, till the sandbox's page.)
+            Step::Paying { state: Paid, .. } | Step::Arriving { .. } => {
+                let late = matches!(self.step, Step::Arriving { late: true, .. });
+                let several = self.count > 1;
+                let line = match (late, several) {
+                    (false, false) => "Its page opens as soon as your sandbox is added.",
+                    (false, true) => "The first one’s page opens as soon as your sandboxes are added.",
+                    (true, _) => "This takes longer than usual. You don’t have to wait.",
+                };
+                let adding = match (self.resubscribing.is_some(), several) {
+                    (true, _) => "Bringing your sandbox back…",
+                    (_, true) => "Adding your sandboxes…",
+                    _ => "Adding your sandbox…",
+                };
+                let check = div().debug_selector(|| "checkout-confirmed".into()).child(StatusMark::done());
+                let granted = matches!(self.step, Step::Arriving { granted: true, .. });
+                let title = if granted { "No payment needed" } else { "Payment received" };
+                handoff(title, line, check, self.order(cx), cx)
+                    // (One row whether or not it can be closed yet: the sheet stays as it is.)
+                    .child(
+                        div().debug_selector(|| "plans-arriving".into()).flex().items_center().h(scaled(kuvo_ui::ButtonSize::Medium.height())).gap(space::S2)
+                            .child(spinner("plans-arriving-spinner", IconSize::XSmall, c.text_muted))
+                            .child(div().flex_1().min_w_0().text_ui(TypeSize::Small).text_color(c.text_muted).child(adding))
+                            .children(late.then(|| close("Close"))),
+                    )
             }
             Step::Paying { state: Declined, .. } => retry(
                 handoff("Card declined", "You weren’t charged. Try a different card.", StatusMark::failed(), self.order(cx), cx), "Try Again"),
@@ -583,7 +648,7 @@ impl PlansView {
             "plans-sheet",
             card.track_focus(&self.focus),
             crate::overlay::closing(cx, |this: &mut Self, _, cx| {
-                if !matches!(this.step, Step::Opening | Step::Paying { state: Paid, .. }) {
+                if !matches!(this.step, Step::Opening | Step::Paying { state: Paid, .. } | Step::Arriving { late: false, .. }) {
                     this.close(cx);
                 }
             }),

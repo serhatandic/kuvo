@@ -539,6 +539,12 @@ impl SignIns {
         }
     }
 
+    /// The computer, where it said it doesn't know that yet and tells what changes.
+    pub(super) fn awaits_elsewhere(&self) -> Option<&BoxClient> {
+        let unknown = self.accounts.as_ref().is_some_and(|accounts| accounts.used_elsewhere == UsedElsewhere::Unknown);
+        self.client.as_ref().filter(|client| unknown && client.streams())
+    }
+
     /// Everything signed in to or going on here, by its key.
     pub fn in_use_now(&self) -> Vec<String> {
         let mut going: Vec<String> = self.attempts.keys().chain(self.stopped.keys()).chain(&self.checking).cloned().collect();

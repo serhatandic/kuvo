@@ -176,7 +176,11 @@ fn keep_allowed(
 async fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut tries = 0;
     loop {
-        match kuvo_store::files::replace_synced(from, to) {
+        let moved = {
+            let _change = kuvo_store::attachment_changes::begin();
+            kuvo_store::files::replace_synced(from, to)
+        };
+        match moved {
             Err(error)
                 if cfg!(windows)
                     && error.kind() == std::io::ErrorKind::PermissionDenied

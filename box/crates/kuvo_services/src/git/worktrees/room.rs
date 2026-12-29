@@ -33,6 +33,9 @@ pub(super) struct Moving {
     pub(super) to: To,
     /// Where its folder is meanwhile, beside `root`.
     pub(super) aside: PathBuf,
+    /// The checkout beside its place is complete, so a restart can place it as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) ready: bool,
     /// Kuvo's mark in its Git folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) mark: Option<String>,
@@ -76,7 +79,7 @@ pub(super) enum Step {
     RecordedBack,
 }
 
-/// Where a project's repository keeps what was put away.
+/// The exact name a beta gave its saved worktree in the project.
 pub(super) fn reference(root: &Path, id: &str) -> String {
     let name: String = root
         .file_name()
@@ -146,6 +149,16 @@ pub(super) fn unused_sessions(rows: &[&WorktreeConversation], unused: Duration, 
     }
 }
 
+impl Saved {
+    pub(super) fn pin(&self) -> String {
+        self.id.clone().unwrap_or_else(|| {
+            use sha2::{Digest, Sha256};
+            let name = super::snapshot_ref(&self.tree, self.snapshot.as_deref().unwrap_or_default());
+            hex::encode(Sha256::digest(name))
+        })
+    }
+}
+
 impl Owner {
     /// Puts the worktree at `root` away as `rule` says, and answers with what that freed. `rows`:
     /// this computer's conversations as last read. The worktree is as it was where it stays.
@@ -206,6 +219,7 @@ impl Owner {
         let id = new_id()?;
         let moving = Moving {
             aside: aside(&tree.root, "away", &id),
+            ready: false,
             root: tree.root.clone(),
             project: tree.project.clone(),
             id,
@@ -216,19 +230,22 @@ impl Owner {
         change(&self.home, |records| records.moving.push(noted)).await.map_err(|_| unread(()))?;
         self.at(Step::Noted).await;
         let wanted = || closed.wanted();
-        let gone = match self.take(git, &tree, &moving, &state, &survey, !goes, &wanted).await {
+        let (gone, cost) = match self.take(git, &tree, &moving, &state, &survey, !goes, &wanted).await {
             Ok(gone) => gone,
             Err(stays) => {
                 self.undo(&moving).await;
                 return Err(stays);
             }
         };
+        let admin = put_away::allocated(&state.gitdir).unwrap_or_default();
         self.at(Step::Recorded).await;
         put_away::unregister(git, &gone.project, &gone.root, gone.mark.as_deref()).await;
         // (Whoever waits for it can have it back now: the rest is about the folder set aside.)
         drop(closed);
         self.delete(&gone).await;
-        Ok(survey.bytes)
+        if !not_there(&gone.aside) { return Ok(0); }
+        let removed = survey.bytes.saturating_add(if not_there(&state.gitdir) { admin } else { 0 });
+        Ok(removed.saturating_sub(cost))
     }
 
     /// Everything until the records say it's put away. Any refusal is undone by the caller. `keep`:
@@ -243,11 +260,10 @@ impl Owner {
         survey: &Survey,
         keep: bool,
         wanted: &(dyn Fn() -> bool + Sync),
-    ) -> Result<Moving, Stays> {
+    ) -> Result<(Moving, u64), Stays> {
         let still = || if wanted() { Err(Stays::for_now("Its session goes on.")) } else { Ok(()) };
         let kept = if keep {
-            let name = reference(&tree.root, &moving.id);
-            let kept = put_away::keep(git, &self.home, &tree.project, &tree.root, &moving.id, state, survey, &name);
+            let kept = put_away::keep(git, &self.home, &tree.project, &tree.root, &moving.id, state, Some(survey));
             Some(kept.await?)
         } else {
             None
@@ -270,6 +286,7 @@ impl Owner {
         if let Some(on) = &state.on {
             saved.branch.clone_from(on);
         }
+        let cost = kept.as_ref().map_or(0, |saved| saved.bytes);
         let (end, bytes, head) = (gone.clone(), survey.bytes, state.head.clone());
         change(&self.home, move |records| {
             records.let_go(&saved);
@@ -278,6 +295,7 @@ impl Owner {
                     tree: saved,
                     head,
                     snapshot: Some(kept.commit),
+                    private: true,
                     id: Some(end.id.clone()),
                     at: Some(kuvo_store::now_ms_u64()),
                     bytes: Some(bytes),
@@ -289,7 +307,7 @@ impl Owner {
         })
         .await
         .map_err(|_| unread(()))?;
-        Ok(gone)
+        Ok((gone, cost))
     }
 
     /// Refused where a program works in the folder, which was at `was`.
@@ -321,6 +339,27 @@ impl Owner {
         }
     }
 
+    /// COMPAT(2027-03-11): the beta wrote its ref before recording the
+    /// snapshot. A stop in that gap leaves only the move and its exact name.
+    async fn undo_beta_ref(&self, moving: &Moving) -> Result<(), String> {
+        let git = Git { low: true };
+        let project = &moving.project;
+        let name = reference(&moving.root, &moving.id);
+        let found = git.text(project, &["for-each-ref", "--format=%(refname) %(objectname) %(symref)", &name]).await?;
+        if found.is_empty() { return Ok(()); }
+        let Some(commit) = found.strip_prefix(&format!("{name} ")) else { return Err(found) };
+        if !commit.bytes().all(|c| c.is_ascii_hexdigit()) { return Err(found); }
+        let subject = git.text(project, &["show", "-s", "--format=%ce %s", commit]).await?;
+        if subject != "kuvo-code@localhost A worktree Kuvo put away" {
+            return Err("The old worktree reference changed.".into());
+        }
+        if kuvo_store::kuvo_updates::on_trial(&self.home) { return Err("Update still on trial.".into()); }
+        let store = put_away::Store::new(&self.home, project, &moving.id);
+        store.pin(git, commit, None).await?;
+        git.write(project, &["update-ref", "--no-deref", "-d", &name, commit], &[]).await?;
+        Ok(())
+    }
+
     /// The worktree is where it was, and nothing says it was to go. What was kept of it goes last, and
     /// only once the whole worktree is at its place.
     async fn undo(&self, moving: &Moving) {
@@ -335,9 +374,34 @@ impl Owner {
         }
         if not_there(&moving.aside) {
             if left_empty(&moving.root) {
-                // (Someone took it away meanwhile: what was kept may be all there is.)
-                eprintln!("A worktree is gone from its place: what was kept of it stays as {}.", moving.id);
-                let _ = change(&self.home, |records| records.over(moving)).await;
+                if self.undo_beta_ref(moving).await.is_err() { return; }
+                // The surviving index can have been pruned since the stop.
+                // Recover the verified copy even if there is no longer a registration.
+                let store = put_away::Store::new(&self.home, &moving.project, &moving.id);
+                let git = Git { low: true };
+                let Ok(kept) = store.unfinished() else { return };
+                if let Some((commit, _)) = &kept
+                    && store.pin(git, commit, None).await.is_err()
+                {
+                    return;
+                }
+                if kept.is_none() && (store.drop_pin(git, None).await.is_err()
+                    || put_away::forget(&self.home, &moving.id).is_err())
+                {
+                    return;
+                }
+                let _ = change(&self.home, |records| {
+                    if let Some((snapshot, head)) = kept {
+                        let Some(tree) = records.worktrees.iter()
+                            .find(|tree| tree.root == moving.root && tree.mark == moving.mark).cloned() else { return };
+                        records.let_go(&tree);
+                        records.restorable.push(Saved {
+                            tree, head, private: true, snapshot: Some(snapshot), id: Some(moving.id.clone()),
+                            at: Some(kuvo_store::now_ms_u64()), bytes: Some(0), alone_since: None,
+                        });
+                    }
+                    records.over(moving);
+                }).await;
                 return;
             }
         } else {
@@ -349,7 +413,13 @@ impl Owner {
                 return;
             }
         }
-        self.drop_kept(&moving.project, &moving.root, &moving.id).await;
+        if self.undo_beta_ref(moving).await.is_err() { return; }
+        let store = put_away::Store::new(&self.home, &moving.project, &moving.id);
+        if store.drop_pin(Git { low: true }, None).await.is_err()
+            || put_away::forget(&self.home, &moving.id).is_err()
+        {
+            return;
+        }
         let _ = change(&self.home, |records| records.over(moving)).await;
     }
 
@@ -411,18 +481,84 @@ impl Owner {
         Ok(mark)
     }
 
-    async fn drop_kept(&self, project: &Path, root: &Path, id: &str) {
-        let _ = Git { low: true }.own(project, &["update-ref", "-d", &reference(root, id)]).await;
-        let _ = put_away::forget(&self.home, id);
+    /// COMPAT(2027-03-11): Import earlier snapshots once the update can stay.
+    /// Repeating either side of the deletion is safe. An absent project is retried
+    /// by the next sweep. Its row must outlive even the week's spare copy.
+    pub(super) async fn move_snapshots(&self) -> Result<(), kuvo_server::Refusal> {
+        if kuvo_store::kuvo_updates::on_trial(&self.home) { return Ok(()); }
+        let _one = self.away.lock().await;
+        let records = read(&self.home)?;
+        // Its project might have been offline at startup.
+        for moving in &records.moving {
+            if moving.to == To::Away && records.worktrees.iter().any(|tree| tree.root == moving.root)
+                && moving.project.is_dir() && moving.root.parent().is_some_and(Path::is_dir)
+            {
+                self.undo(moving).await;
+            }
+        }
+        // Check every base in a project with a single Git invocation.
+        let git = Git { low: true };
+        let mut listed = std::collections::BTreeMap::new();
+        self.retry_import.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, at| at.elapsed() < super::auto::AGAIN);
+        for saved in records.restorable.iter().chain(records.returned.iter().map(|row| &row.saved)) {
+            let Some(commit) = &saved.snapshot else { continue };
+            let project = &saved.tree.project;
+            if !project.is_dir() { continue; }
+            if !saved.private {
+                let pin = saved.pin();
+                if self.retry_import.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&pin) { continue; }
+                if let Err(error) = self.move_snapshot(saved).await {
+                    self.retry_import.lock().unwrap_or_else(|e| e.into_inner()).insert(pin, std::time::Instant::now());
+                    eprintln!("A saved worktree couldn't be moved yet: {error}");
+                }
+                continue;
+            }
+            if !listed.contains_key(project) {
+                listed.insert(project.clone(), put_away::Store::existing(git, project).await);
+            }
+            if let Ok(refs) = &listed[project] {
+                let store = put_away::Store::new(&self.home, project, &saved.pin());
+                if let Err(error) = store.pin(git, commit, Some(refs)).await {
+                    eprintln!("A saved worktree's base couldn't be checked: {error}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn move_snapshot(&self, saved: &Saved) -> Result<(), String> {
+        let git = Git { low: true };
+        let project = &saved.tree.project;
+        let Some(commit) = &saved.snapshot else { return Ok(()) };
+        let name = match &saved.id {
+            Some(id) => reference(&saved.tree.root, id),
+            None => super::snapshot_ref(&saved.tree, commit),
+        };
+        let store = put_away::Store::new(&self.home, project, &saved.pin());
+        store.pin(git, commit, None).await?;
+        let current = git.text(project, &["for-each-ref", "--format=%(objectname)", &name]).await?;
+        if current == *commit {
+            git.write(project, &["update-ref", "--no-deref", "-d", &name, commit], &[]).await?;
+        }
+        change(&self.home, |records| {
+            for row in records.restorable.iter_mut().chain(records.returned.iter_mut().map(|row| &mut row.saved)) {
+                if row.tree.root == saved.tree.root && row.snapshot == saved.snapshot && row.id == saved.id {
+                    row.private = true;
+                }
+            }
+        }).await.map_err(|_| "Couldn't record the move.".to_owned())
     }
 
     /// What was kept of it goes. (Never its branch.)
-    pub(super) async fn forget(&self, saved: &Saved) {
-        match (&saved.id, &saved.snapshot) {
-            (Some(id), _) => self.drop_kept(&saved.tree.project, &saved.tree.root, id).await,
-            (None, Some(commit)) => super::drop_snapshot(&saved.tree, commit).await,
-            _ => {}
+    pub(super) async fn forget(&self, saved: &Saved) -> bool {
+        let _one = self.away.lock().await;
+        if let Some(commit) = &saved.snapshot {
+            let store = put_away::Store::new(&self.home, &saved.tree.project, &saved.pin());
+            // The beta ref must be retired first wherever it could still exist.
+            if !saved.private && !store.project_gone() { return false; }
+            if store.drop_pin(Git { low: true }, Some(commit)).await.is_err() { return false; }
         }
+        saved.id.as_deref().is_none_or(|id| put_away::forget(&self.home, id).is_ok())
     }
 
     /// Puts it away, and keeps why it stays where only something about it can change that: the
@@ -492,6 +628,9 @@ impl Owner {
                 }
             }
         }
+        if saved.mark.is_some() && head.is_none() {
+            return Err(Stays::for_now("Git can’t read its last commit."));
+        }
         if head.is_none() {
             let branch = format!("refs/heads/{}^{{commit}}", tree.branch);
             head = git.text(&tree.project, &["rev-parse", "--verify", "--quiet", &branch]).await.ok();
@@ -499,13 +638,35 @@ impl Owner {
         if has_session && head.is_none() {
             return Err(Stays::until_changed("Git doesn’t have its last commit any more."));
         }
+        let mut snapshot = None;
+        let mut id = None;
+        if let (Some(gitdir), Some(_), Some(head)) = (&registered, &saved.mark, &head) {
+            if kuvo_store::kuvo_updates::on_trial(&self.home) { return Err(unread(())); }
+            let state = State::leftover(gitdir, head)?;
+            let key = new_id()?;
+            let moving = Moving {
+                root: tree.root.clone(), project: tree.project.clone(), id: key.clone(), to: To::Away,
+                aside: aside(&tree.root, "away", &key), ready: false, mark: saved.mark.clone(),
+            };
+            change(&self.home, |records| records.moving.push(moving)).await.map_err(|_| unread(()))?;
+            let kept = put_away::keep(git, &self.home, &tree.project, &tree.root, &key, &state, None).await?;
+            self.at(Step::Kept).await;
+            if !left_empty(&tree.root) || State::leftover(gitdir, head)? != state {
+                return Err(Stays::for_now("It changed while it was being put away."));
+            }
+            snapshot = Some(kept.commit);
+            id = Some(key);
+        }
         let _ = std::fs::remove_dir(&tree.root);
         let mark = saved.mark.clone();
         change(&self.home, move |records| {
             records.let_go(&saved);
+            if let Some(id) = &id {
+                records.moving.retain(|row| row.root != saved.root || row.id != *id);
+            }
             if let Some(head) = head {
                 let at = Some(kuvo_store::now_ms_u64());
-                records.restorable.push(Saved { tree: saved, head, snapshot: None, id: None, at, bytes: Some(0), alone_since: None });
+                records.restorable.push(Saved { tree: saved, head, private: snapshot.is_some(), snapshot, id, at, bytes: Some(0), alone_since: None });
             }
         })
         .await
@@ -518,6 +679,7 @@ impl Owner {
     pub(super) async fn recover(&self) {
         self.recovered
             .get_or_init(|| async {
+                let _one = self.away.lock().await;
                 let Ok(records) = read(&self.home) else { return };
                 for moving in &records.moving {
                     self.recover_one(&records, moving).await;
@@ -538,6 +700,16 @@ impl Owner {
             To::Away => self.undo(moving).await,
             To::Back => {
                 let git = Git { low: false };
+                if moving.ready && !not_there(&moving.aside) {
+                    let Some(mark) = moving.mark.as_deref() else { return };
+                    if put_away::place(git, &moving.project, &moving.aside, &moving.root, mark).await.is_err() {
+                        return;
+                    }
+                } else if not_there(&moving.aside) && !left_empty(&moving.root) && let Some(mark) = moving.mark.as_deref() {
+                    if put_away::finish_move(git, &moving.project, &moving.aside, &moving.root, mark).await.is_err() {
+                        return;
+                    }
+                }
                 // (Someone else can have made one at its place meanwhile: only the one Kuvo marked.)
                 let there = put_away::gitdir_of(git, &moving.project, &moving.root).await;
                 let mark = there.and_then(|gitdir| kuvo_engine::mark(&gitdir).ok());
@@ -549,7 +721,12 @@ impl Owner {
                 if whole {
                     let _ = self.is_back(moving, None).await;
                 } else {
-                    put_away::drop_aside(git, &moving.project, &moving.aside).await;
+                    if let Some(mark) = moving.mark.as_deref()
+                        && let Some(saved) = records.restorable.iter().find(|row| row.tree.root == moving.root)
+                        && put_away::interrupted(git, &moving.project, &moving.aside, mark, &saved.head).await.is_err()
+                    {
+                        return;
+                    }
                     let _ = change(&self.home, |records| records.over(moving)).await;
                 }
             }
@@ -569,14 +746,16 @@ impl Owner {
         };
         let here = read(&self.home).map(|records| records.worktrees).unwrap_or_default();
         if let Some(tree) = here.iter().find(|tree| inside(tree) && left_empty(&tree.root)) {
+            let _one = self.away.lock().await;
             self.set_right(&tree.root).await.map_err(|stays| stays.why)?;
-        }
-        // (Its folder was deleted by someone: it comes back as its last commit.)
-        if let Some(tree) = here.iter().find(|tree| inside(tree) && left_empty(&tree.root)) {
-            // (Empty, and nothing of it can come back: whoever goes on there works in it as it is.)
-            match self.tidy_leftover(tree, true).await {
-                Err(_) if tree.root.is_dir() => return Ok(None),
-                tidied => tidied.map_err(|stays| stays.why)?,
+            // Recovery may already have turned the last index into a saved
+            // worktree. Only tidy a checkout which is still missing.
+            let after = read(&self.home).map_err(|_| unread(()).why)?;
+            if let Some(tree) = after.worktrees.iter().find(|tree| inside(tree) && left_empty(&tree.root)) {
+                match self.tidy_leftover(tree, true).await {
+                    Err(_) if tree.root.is_dir() && put_away::registered(Git { low: true }, &tree.project, &tree.root).await.is_none() => return Ok(None),
+                    tidied => tidied.map_err(|stays| stays.why)?,
+                }
             }
         }
         let read_now = || read(&self.home).map_err(|_| "Kuvo can’t read where its worktrees are.".to_owned());
@@ -593,13 +772,19 @@ impl Owner {
         for moving in records.moving.iter().filter(|moving| moving.to == To::Back && moving.root == saved.tree.root) {
             self.recover_one(&records, moving).await;
         }
-        let Some(saved) = put_away(&read_now()?) else { return Ok(None) };
+        let records = read_now()?;
+        let Some(saved) = put_away(&records) else { return Ok(None) };
+        if records.moving.iter().any(|row| row.to == To::Back && row.root == saved.tree.root) {
+            put_away::free(&saved.tree.root)?;
+            return Err("Its folder can’t be put back just now. Its files are kept.".into());
+        }
 
-        let made = saved.id.clone().map_or_else(|| new_id().map_err(|stays| stays.why), Ok)?;
+        let made = new_id().map_err(|stays| stays.why)?;
         let moving = Moving {
             root: saved.tree.root.clone(),
             project: saved.tree.project.clone(),
             aside: aside(&saved.tree.root, "back", &made),
+            ready: false,
             mark: Some(made.clone()),
             id: made,
             to: To::Back,
@@ -612,6 +797,8 @@ impl Owner {
         .await
         .map_err(|_| "Kuvo couldn’t write down that its worktree comes back.".to_owned())?;
         let back = Back {
+            pin: saved.pin(),
+            home: &self.home,
             project: &saved.tree.project,
             root: &saved.tree.root,
             aside: &moving.aside,
@@ -623,20 +810,22 @@ impl Owner {
             marked: saved.tree.mark.as_deref(),
         };
         let git = Git { low: false };
-        let came = async {
-            let came = put_away::make(git, &back).await?;
-            self.at(Step::MadeAside).await;
-            put_away::place(git, &back).await?;
-            Ok::<_, String>(came)
-        }
-        .await;
-        let came = match came {
+        let came = match put_away::make(git, &back).await {
             Ok(came) => came,
             Err(why) => {
-                let _ = change(&self.home, |records| records.over(&moving)).await;
+                if put_away::interrupted(git, &moving.project, &moving.aside, &moving.id, &saved.head).await.is_ok() {
+                    let _ = change(&self.home, |records| records.over(&moving)).await;
+                }
                 return Err(why);
             }
         };
+        change(&self.home, |records| {
+            if let Some(row) = records.moving.iter_mut().find(|row| **row == moving) {
+                row.ready = true;
+            }
+        }).await.map_err(|_| "Kuvo couldn’t write down that its worktree is ready.")?;
+        self.at(Step::MadeAside).await;
+        put_away::place(git, &moving.project, &moving.aside, &moving.root, &moving.id).await?;
         self.at(Step::Moved).await;
         let tree = self
             .is_back(&moving, Some(&came))
@@ -682,7 +871,7 @@ impl Owner {
         self.at(Step::RecordedBack).await;
         let why = came.and_then(|came| came.off_branch.clone());
         let why = why.or_else(|| off.then(|| format!("The branch {} couldn’t be used again", tree.branch)));
-        let lost = saved.id.is_none() && saved.bytes == Some(0);
+        let lost = saved.bytes == Some(0);
         let lacks = came.cloned().unwrap_or_default();
         self.tell_back(&tree, &lacks, why.map(|why| (why, saved.head)), lost).await;
         Some(tree)
@@ -710,7 +899,7 @@ fn back_note(lacks: &put_away::Came, off: Option<(&str, &str)>, lost: bool) -> O
     }
     let day = jiff::Zoned::now().strftime("%Y-%m-%d");
     let mut note = if lost {
-        format!("The folder of this session's worktree was gone, so Kuvo made it again on {day} from its last commit. What wasn't committed isn't there.")
+        format!("The folder of this session's worktree was gone, so Kuvo made it again on {day} from what Git still had. Changes that weren't staged may be missing.")
     } else {
         format!("Kuvo had put this session's worktree away to save space, and brought it back on {day} with its changes.")
     };

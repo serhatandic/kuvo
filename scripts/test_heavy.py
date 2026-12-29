@@ -317,27 +317,109 @@ esac
                     self.assertEqual(probe(KUVO_RELEASE_BUILD="1"), WAITS)
                     self.assertEqual(probe(TEST_SPACE="40000000"), WAITS)
                     (Path(self.queue("rust-box")) / "swapping").write_text(f"{int(time.time())}\n")
+                    self.assertEqual(probe(), 0)  # a legacy waiter's light page-in
+                    (Path(self.queue("rust-box")) / "swap-rate").write_text(f"{int(time.time())}\n")
                     self.assertEqual(probe(), WAITS)
             finally:
                 owner.let_go()
 
-    def test_recent_compile_samples_avoid_sleep_but_never_ignore_new_swap(self):
+    def test_old_compiler_handoff_discovers_its_real_outputs(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 4")
+        root = Path(self.locks)
+        queue = Path(self.queue("rust-box"))
+        cargo = root / "cargo"
+        cargo.write_text('#!/bin/sh\nshift 1\nexec "$@"\n')
+        cargo.chmod(0o755)
+        # A waiter that queued before the upgrade re-opens the current script
+        # after lockf takes slot one. It has no writer record.
+        lock = self.lock("rust-box")
+        old = ["/bin/bash", "-c", 'export KUVO_HEAVY_HOLDING="$1:$$"; exec lockf -k "$1" "$2" rust-box cargo check "${@:3}"',
+               "sh", lock, HEAVY]
+        owner = Held(old, dict(self.env, CARGO_TARGET_DIR="old"))
+        try:
+            def probe(target):
+                return self.run_heavy("rust-box", "cargo", "check", "true", CARGO_TARGET_DIR=target)[0]
+            self.assertEqual(probe("old"), WAITS)
+            self.assertEqual(probe("other"), 0)
+            self.assertEqual((queue / "writer-1").read_text().split()[0], str(owner.process.pid))
+        finally:
+            owner.let_go()
+
+    def test_legacy_compile_waiter_reserves_only_the_original_slot(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 4")
+        queue = Path(self.queue("rust-box"))
+        # Simulate the view TURN sees before a pre-upgrade process takes
+        # slot one. Only a waiter reopening this very script can be checked.
+        older = "1-000000000001-8888-1"
+        current = "1-000000000002-9999-1"
+        (queue / older).touch()
+        (queue / current).touch()
+        (queue / ("outputs-" + current)).write_text("shared X X 1\n")
+        (queue / "writer-1").write_text(f"{os.getpid()} shared Y Y\n")
+        cache = Path(self.locks) / ".kuvo-code-build/heavy-rust-box-2"
+        cache.mkdir(parents=True)
+        (cache / ".seeded").touch()
+        ps = Path(self.locks) / "ps"
+        ps.write_text('#!/bin/sh\necho "$TEST_WAITER"\n')
+        ps.chmod(0o755)
+        def pick(free, command):
+            result = subprocess.run([HEAVY, "--rust-pick", free, current, "500"],
+                                    cwd=queue, env=dict(self.env, HOME=self.locks, TEST_WAITER=command),
+                                    text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+        regular = f"/bin/sh {HEAVY} rust-box /earlier/scripts/cargo-worktree.sh rust-box build --locked"
+        self.assertEqual(pick("23", regular), "2")
+        self.assertEqual(pick("123", regular), "")
+        self.assertEqual(pick("23", regular + " --release"), "")
+        self.assertEqual(pick("23", regular.replace(HEAVY, "/different/heavy.sh")), "")
+        self.assertEqual(pick("23", ""), "")
+
+    def test_compile_recognizes_only_safe_manifest_and_config_options(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 4")
+        root = Path(self.locks)
+        (root / "box").mkdir()
+        (root / "scripts").mkdir()
+        (root / "box/Cargo.toml").touch()
+        script = root / "scripts/cargo-worktree.sh"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+        cargo = root / "cargo"
+        cargo.write_text('#!/bin/sh\nshift; exec "$@"\n')
+        cargo.chmod(0o755)
+        owner = Held([HEAVY, "rust-box", "cargo", "check"], dict(self.env, CARGO_TARGET_DIR="one"))
+        try:
+            def run(*args):
+                return subprocess.run([HEAVY, "rust-box", script, "rust-box", "check", *args],
+                                      cwd=root / "box", env=dict(self.env, KUVO_HEAVY_WAIT="0"),
+                                      capture_output=True, timeout=15).returncode
+            self.assertEqual(run("--manifest-path", "./Cargo.toml"), 0)
+            self.assertEqual(run("--config=net.offline=true"), 0)
+            self.assertEqual(run("--manifest-path=../elsewhere/Cargo.toml"), WAITS)
+            self.assertEqual(run("--config", "build.target-dir='elsewhere'"), WAITS)
+        finally:
+            owner.let_go()
+
+    def test_recent_compile_samples_allow_light_page_ins_but_reject_heavy_swap(self):
         self.rust_machine()
         self.readings.write_text("12 75 1 5")
         root = Path(self.locks)
         queue = Path(self.queue("rust-box"))
         for name, body in (("cargo", 'shift; exec "$@"'),
-                           ("vm_stat", 'echo "Swapouts: 42."'),
+                           ("vm_stat", 'echo "Swapins: 20000."'),
                            ("sleep", 'if [ "$1" = 3 ]; then touch "$KUVO_HEAVY_DIR/paused"; fi; exec /bin/sleep "$@"')):
             tool = root / name
             tool.write_text("#!/bin/sh\n" + body + "\n")
             tool.chmod(0o755)
         owner = Held([HEAVY, "rust-box", "cargo", "check"], dict(self.env, CARGO_TARGET_DIR="one"))
         try:
-            for pages, expected in ((42, 0), (41, WAITS)):
+            for pages, expected in ((20000, 0), (19930, 0), (0, WAITS)):
                 (queue / "sample").write_text(f"{int(time.time()) - 1} {pages}\n")
                 code, _ = self.run_heavy("rust-box", "cargo", "check", "true",
-                                         CARGO_TARGET_DIR="two", KUVO_HEAVY_MEMORY="1")
+                                         CARGO_TARGET_DIR="two", KUVO_HEAVY_MEMORY="1", KUVO_HEAVY_MEMORY_WAIT_FOR="0")
                 self.assertEqual(code, expected)
                 self.assertFalse((root / "paused").exists())
         finally:
@@ -701,7 +783,7 @@ esac
         scripts = root / "scripts"
         scripts.mkdir()
         (root / "gpui").mkdir()
-        for name in ("heavy.sh", "build-version.sh", "build-desktop-app.sh", "assemble-desktop-app.sh"):
+        for name in ("heavy.sh", "build-version.sh", "build-desktop-app.sh", "build-mac-program.sh", "assemble-desktop-app.sh"):
             shutil.copy2(Path(HEAVY).with_name(name), scripts / name)
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt", "gpui/LICENSES-DEPS.md", "gpui/kuvo/mac/Info.plist"):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -746,7 +828,14 @@ esac
         tool("plutil", "true")
         tool("strip", "true")
         tool("lipo", "exit 1")
+        # Linux's and Windows's packs are made already: only the Mac's two are made here.
+        for cpu in ("aarch64", "x86_64"):
+            for system in ("unknown-linux-musl", "pc-windows-gnullvm"):
+                pack = root / f"made/{cpu}-{system}/box-0.0.0-{cpu}-{system}.tar.gz"
+                pack.parent.mkdir(parents=True)
+                pack.write_text("made before")
         tool("box-release.sh", """
+            case "$2" in *-apple-darwin) ;; *) exit 18 ;; esac
             mkdir "$5"
             touch "$5/box-$4-$2.tar.gz" "$5/kuvo-install-bin" "$5/kuvo-install"
         """)
@@ -754,13 +843,14 @@ esac
             if [ "$1" = -e ]; then printf '%s' "$PWD"; exit 0; fi
             test "$1" = scripts/sign-box.mjs
             test "$2" = --key-stdin
+            test "$(cat "${4%/*}"/box-0.0.0-*-linux-musl.tar.gz "${4%/*}"/box-0.0.0-*-gnullvm.tar.gz)" = "made beforemade beforemade beforemade before"
             test "$(cat)" = 'pipe-canary
 second line'
             touch "$HOME/arrived"
             exit 17
         """)
         env = dict(self.env, HOME=str(root), OUT=str(root / "build"), PATH=str(scripts) + os.pathsep + self.env["PATH"],
-                   NODE="node", RUST_PROGRAMS=str(root), KUVO_BOX_SIGNING_KEY="pipe-canary\nsecond line",
+                   NODE="node", RUST_PROGRAMS=str(root), MADE_PACKS=str(root / "made"), KUVO_BOX_SIGNING_KEY="pipe-canary\nsecond line",
                    BOX_SIGNING_KEY="inherited", BOX_KEY="pipe-canary")
         result = subprocess.run([scripts / "build-desktop-app.sh"], env=env, cwd=root, capture_output=True, text=True, timeout=30)
         if (root / "leak").exists():
@@ -2146,9 +2236,9 @@ class CacheServerTests(unittest.TestCase):
             self.assertEqual((self.root / "cargo-tmp").read_text(), session, "the build lost its own TMPDIR")
 
     def test_a_server_a_build_starts_works_after_its_session_is_gone(self):
-        app = Path(HEAVY).with_name("build-desktop-app.sh").read_text()
+        app = Path(HEAVY).with_name("build-mac-program.sh").read_text()
         # The app's own build step: what it runs in the rust lane, up to where Cargo has built.
-        step = app.split("heavy.sh rust sh -ec '", 1)[1].split("target=", 1)[0]
+        step = app.split("heavy.sh rust sh -ec '", 1)[1].split("    target=", 1)[0] + "cargo build --release"
         for name, command in (
             ("box build", [Path(HEAVY).with_name("cargo-box.sh"), "build"]),
             ("app check", [CARGO_LOCKED, "check"]),

@@ -169,7 +169,7 @@ impl StandIn {
     }
 
     /// The page as the box makes it now; none where it isn't told of.
-    pub(super) fn every_account(&self) -> Option<Value> {
+    pub(in crate::stand_in) fn every_account(&self) -> Option<Value> {
         let mut theirs = self.state().settings.every_account.clone()?;
         let mut catalog = self.accounts_catalog().unwrap_or(Value::Null);
         let down = catalog["agentsDown"].take();

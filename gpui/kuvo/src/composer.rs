@@ -1389,6 +1389,12 @@ impl Composer {
         if let Some(offered) = &mut offered {
             self.wants_sign_ins &= !offered.with_sign_ins;
             if self.model_menu.is_open() && let Some(before) = &self.models.offered {
+                // (One whose sign-in ended while it's open is among those to sign in to now: read
+                // with them, once, so that it never goes from the list.)
+                if before.with_sign_ins && !offered.with_sign_ins && offered.lost_one_of(before) {
+                    self.wants_sign_ins = true;
+                    return self.read_what_runs(cx);
+                }
                 offered.keep_sign_ins_of(before);
             }
             let choose = match &state { Some(Said::Is(state)) => state.choose, _ => false };
@@ -1553,6 +1559,11 @@ impl Composer {
     pub fn open_picker_unavailable(&self, cx: &App) -> Option<String> {
         let picker = self.model_menu.view()?.downcast::<ModelPicker>().ok()?;
         picker.read(cx).unavailable_shown().map(|why| why.to_string())
+    }
+
+    /// The picker, while it's open (tests and shots).
+    pub fn open_picker(&self) -> Option<Entity<ModelPicker>> {
+        self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok())
     }
 
     /// The models the open picker lists now, by their ids (tests).
@@ -3149,6 +3160,7 @@ impl Composer {
         // Another side's models (the engine's, or the coding agents') carry the conversation
         // over to a new session there, which this app can't do yet.
         let note = self.picker_note();
+        let signs_in = self.picker_signs_in(cx);
         let catalog_states = self.models.offered.as_ref().map(Offered::catalog_states).unwrap_or_default();
         let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
         let (current, client) = (self.model(), self.client.clone());
@@ -3201,6 +3213,7 @@ impl Composer {
             .unavailable(unavailable)
             .catalog_states(catalog_states)
             .note(note)
+            .signs_in(signs_in)
             .on_starred(Rc::new(move |starred: Vec<Starred>, cx| {
                 kept.update(cx, |this, _| {
                     if let Some(offered) = this.models.offered.as_mut() {

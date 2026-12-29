@@ -132,8 +132,11 @@ sandbox ends first, the separate licence still covers the rest of its paid perio
 | offerSandbox | whether the account is known to have no rental and work is waiting on an away computer; false when that is not known. |
 
 The account service's stable sandbox id is separate from the enrolled computer's key. A paid
-sandbox can appear as getting ready before it pairs; after its reported computerKey is known, the
-existing computer row gains the metadata (no duplicate row). Keep selection by sandbox.id or subscriptionId across that key replacement. A ready sandbox without a reachable
+sandbox can appear as getting ready before it pairs. The main computer names it as soon as it's in
+an answer from the account service, and says the key it invited it with once it has. Both are in the
+subscriptions it answers for every computer, so each lists it by that name from the start, and as one
+row while it joins. A computer uses that key only once it has it among the setup's computers. The
+existing computer row then gains the metadata (no duplicate row). Keep selection by sandbox.id or subscriptionId across that key replacement. A ready sandbox without a reachable
 pairing still has reach connecting; lifecycle and reach are deliberately separate facts. Refreshing
 the subscription snapshot does not hold up the ordinary local/peer inventory, and transient account
 failures retain its last successful value. A device that is signed out does not cause an automatic

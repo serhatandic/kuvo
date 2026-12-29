@@ -129,7 +129,7 @@ enum Item {
     /// A rented sandbox whose plan ended: when it deletes, in its box's words, with Export Data
     /// (or how its export stands) and Resubscribe where its box offers them; `here`: this app is
     /// on the computer that exports it.
-    Ended { rental: String, banner: kuvo_box::plans::Banner, export: Option<kuvo_box::plans::Export>, here: bool },
+    Ended { rental: String, banner: kuvo_box::plans::Banner, export: Option<kuvo_box::plans::Export>, here: bool, saving: bool },
     Note { key: String, words: String, busy: bool },
     End,
 }
@@ -310,8 +310,10 @@ pub struct ComputersView {
     pub opened: Option<String>,
     /// The setup's account (#5112), and Plans drawn from it.
     account: Option<Entity<crate::plans::Account>>,
-    /// The sandboxes there were as another was paid for, until its page opens.
+    /// The sandboxes that ran as another was bought, till its page opens (none: not known then).
     sandboxes_before: Option<Vec<String>>,
+    /// Whether Settings has this page open, rather than a topic of its own.
+    open: bool,
     plans: Option<Entity<crate::plans::page::PlansView>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
@@ -379,6 +381,7 @@ impl ComputersView {
             account: None,
             plans: None,
             sandboxes_before: None,
+            open: true,
             _tasks: Vec::new(),
             _subscriptions: Vec::new(),
             items: Vec::new(),
@@ -594,6 +597,9 @@ impl ComputersView {
             } else {
                 self.close_setup_code();
             }
+            if !matches!(self.shown, Shown::Plans(_)) {
+                self.open_new_sandbox(cx);
+            }
             // (What the box said of a removal is said once, on this computer's Overview.)
             if self.shown != Shown::This {
                 self.removed = None;
@@ -751,13 +757,10 @@ impl ComputersView {
         self._subscriptions.push(cx.subscribe(&plans, |this: &mut ComputersView, _, event: &crate::plans::page::PlansEvent, cx| {
             cx.emit(ComputersEvent::ReadAgain);
             match event {
+                crate::plans::page::PlansEvent::Buying => this.sandboxes_before = this.sandboxes(),
                 // (A new sandbox shows among your computers, getting ready, and its page opens once it
                 // does; a licence, where it was.)
-                crate::plans::page::PlansEvent::Paid { sandbox: true } => {
-                    this.sandboxes_before = Some(this.sandboxes());
-                    cx.emit(ComputersEvent::Select(None));
-                }
-                crate::plans::page::PlansEvent::Paid { sandbox: false } => {}
+                crate::plans::page::PlansEvent::Paid => this.open_new_sandbox(cx),
                 crate::plans::page::PlansEvent::Changed => {
                     let back = this.changing_key(cx);
                     cx.emit(ComputersEvent::Select(back));
@@ -775,22 +778,35 @@ impl ComputersView {
         self.plans.as_ref()
     }
 
-    fn sandboxes(&self) -> Vec<String> {
-        let Reading::Ready(computers) = &self.computers else { return Vec::new() };
-        computers.iter().filter_map(|computer| computer.sandbox.as_ref()).map(|sandbox| sandbox.id.clone()).collect()
+    /// The sandboxes that run (an ended one can be brought back: it's new then), where the list is known.
+    fn sandboxes(&self) -> Option<Vec<String>> {
+        let Reading::Ready(computers) = &self.computers else { return None };
+        Some(computers.iter().filter_map(|computer| computer.sandbox.as_ref()).filter(|sandbox| sandbox.state != "ended").map(|sandbox| sandbox.id.clone()).collect())
     }
 
-    /// The sandbox just paid for is among your computers now: its page, unless you went somewhere
-    /// else meanwhile.
-    fn open_new_sandbox(&mut self, cx: &mut Context<Self>) {
-        let (Some(before), Reading::Ready(computers)) = (&self.sandboxes_before, &self.computers) else { return };
-        let new = computers.iter().find(|computer| computer.sandbox.as_ref().is_some_and(|sandbox| !before.contains(&sandbox.id))).map(|computer| computer.key.clone());
-        if self.shown != Shown::This {
-            self.sandboxes_before = None;
-        } else if let Some(key) = new {
-            self.sandboxes_before = None;
-            cx.emit(ComputersEvent::Select(Some(format!("computer:{key}"))));
+    /// Settings opened this page, or turned to a topic of its own from it.
+    pub(crate) fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.open = open;
+        if !open {
+            self.open_new_sandbox(cx);
         }
+    }
+
+    /// The page of the sandbox Plans waits for, once it's among your computers: of several, the
+    /// first. Whoever went elsewhere meanwhile stays there.
+    fn open_new_sandbox(&mut self, cx: &mut Context<Self>) {
+        let Some(plans) = self.plans.clone().filter(|plans| plans.read(cx).arriving()) else { return };
+        if !self.open || !matches!(self.shown, Shown::Plans(_)) {
+            return plans.update(cx, |plans, cx| plans.arrived(cx));
+        }
+        let Some(running) = self.sandboxes() else { return };
+        // (The list wasn't known as it was bought: what it has first was there before.)
+        let before = self.sandboxes_before.get_or_insert_with(|| running.clone());
+        let Some(new) = running.into_iter().find(|id| !before.contains(id)) else { return };
+        let Some(computer) = self.paired(&format!("sandbox:{new}")) else { return };
+        self.sandboxes_before = None;
+        plans.update(cx, |plans, cx| plans.arrived(cx));
+        cx.emit(ComputersEvent::Select(Some(format!("computer:{}", computer.key))));
     }
 
     /// The page of the sandbox whose plan Plans is changing.
@@ -997,7 +1013,7 @@ impl ComputersView {
             let was = unchecked.checked.map(|at| format!("This is how it was at {}.", crate::time::when(at, self.now.unwrap_or_else(crate::time::now_ms))));
             return Head { words: was.or_else(|| computer.system.clone()).unwrap_or_default(), ..Head::default() };
         }
-        if let Some(away) = self.away_line(computer) {
+        if let Some(away) = self.away_line(computer).filter(|_| !computer.sandbox.as_ref().is_some_and(kuvo_box::plans::Rental::only_its_plan)) {
             return Head { words: away.line.clone(), ..Head::default() };
         }
         let urgent = computer.sandbox.as_ref().and_then(|sandbox| sandbox.banner.as_ref()).is_some_and(|banner| banner.heading.is_some());
@@ -1043,14 +1059,16 @@ impl ComputersView {
             return items;
         }
         // One card for how it stands: its update in the box's words, with its one way on; else that
-        // it isn't answering.
-        let behind = self.behind(&computer) && computer.reach != "away";
-        let notice = self.notice(&computer).filter(|notice| !(behind && matches!(notice, Item::Notice { key, .. } if key == "notice-behind")));
-        let updating = matches!(&notice, Some(Item::Notice { key, .. }) if key == "notice-update");
-        items.extend(notice.filter(|_| !behind || updating));
-        items.extend(self.away_item(&computer));
-        if behind && !updating {
-            items.push(self.behind_notice(&computer));
+        // it isn't answering. (An ended sandbox is stopped for good: nothing of that is anyone's to do.)
+        if !computer.sandbox.as_ref().is_some_and(kuvo_box::plans::Rental::only_its_plan) {
+            let behind = self.behind(&computer) && computer.reach != "away";
+            let notice = self.notice(&computer).filter(|notice| !(behind && matches!(notice, Item::Notice { key, .. } if key == "notice-behind")));
+            let updating = matches!(&notice, Some(Item::Notice { key, .. }) if key == "notice-update");
+            items.extend(notice.filter(|_| !behind || updating));
+            items.extend(self.away_item(&computer));
+            if behind && !updating {
+                items.push(self.behind_notice(&computer));
+            }
         }
         if let Some((on, problem)) = &self.problem
             && *on == self.shown
@@ -1126,7 +1144,7 @@ impl ComputersView {
     fn ended_item(&self, computer: &Computer) -> Option<Item> {
         let sandbox = computer.sandbox.as_ref()?;
         let banner = sandbox.banner.clone()?;
-        Some(Item::Ended { rental: sandbox.id.clone(), banner, export: sandbox.export.clone(), here: self.client.here() || !self.live })
+        Some(Item::Ended { rental: sandbox.id.clone(), banner, export: sandbox.export.clone(), here: self.client.here() || !self.live, saving: sandbox.saving_files })
     }
 
     /// A rented sandbox's plan: its price and renewal, and Change Plan while it goes on; a granted
@@ -1467,7 +1485,7 @@ impl ComputersView {
                     row.end_slot(div().debug_selector(|| "sandbox-change-plan".into()).child(Button::new("sandbox-change-plan", "Change Plan").outlined().size(ButtonSize::Row).on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(format!("plans:{subscription}"))))))))
                 })
                 .into_any_element(),
-            Item::Ended { rental, banner, export, here } => self.ended_card(rental, banner, export, here, first, cx),
+            Item::Ended { rental, banner, export, here, saving } => self.ended_card(rental, banner, export, here, saving, first, cx),
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
             Item::End => div().h(space::S10).into_any_element(),
