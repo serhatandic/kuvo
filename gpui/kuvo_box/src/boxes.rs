@@ -345,6 +345,11 @@ impl Transport for Via {
         boxes.wake_for_work(target, &self.name)
     }
 
+    fn wake_from_standby(&self) -> Option<Wake> {
+        let (boxes, target) = self.woken_by()?;
+        boxes.wake_from_standby(target, &self.name)
+    }
+
     fn later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {
         self.current().ok()?.0.later(request)
     }
@@ -483,6 +488,10 @@ impl Transport for OwnerPeer {
 
     fn wake(&self) -> Option<Wake> {
         self.current()?.wake()
+    }
+
+    fn wake_from_standby(&self) -> Option<Wake> {
+        self.current()?.wake_from_standby()
     }
 
     fn later(&self, request: &Request) -> Option<async_channel::Receiver<Result<Response>>> {

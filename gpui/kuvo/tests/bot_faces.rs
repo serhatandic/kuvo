@@ -776,11 +776,13 @@ fn a_cached_bot_page_follows_a_late_sandbox_read(cx: &mut TestAppContext) {
     assert_eq!(drawn(cx, "bot_docs"), Some(State::Asleep));
     assert!(bounds(cx, "bot-lives-devbox, asleep").is_some());
     assert!(bounds(cx, "bot-standing-Read only until devbox is back").is_none());
-    assert!(bounds(cx, "bot-avatar-edit").is_none());
+    // (A look picked while it sleeps waits here for it. Offline, nothing can be picked.)
+    assert!(bounds(cx, "bot-avatar-edit").is_some());
 
     local.computers_readable(false);
     workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert_eq!(drawn(cx, "bot_docs"), Some(State::Offline));
     assert!(bounds(cx, "bot-standing-Read only until devbox is back").is_some());
+    assert!(bounds(cx, "bot-avatar-edit").is_none());
 }

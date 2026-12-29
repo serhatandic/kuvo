@@ -5,7 +5,6 @@ use kuvo_ui::{CouldntLoad, LoadingRows, LoadingText, RowShape};
 impl BotsView {
     pub(super) fn head(&mut self, bot: &Headed, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let there = !self.unreached();
         let lives = format!("bot-lives-{}", bot.lives);
         let computer = crate::computers::icon_of(&self.client, self.owner().map(|owner| owner.computer_key.as_str()));
         let face = space::S8 + space::S6;
@@ -26,7 +25,7 @@ impl BotsView {
                     .flex_wrap()
                     .items_center()
                     .gap(space::S4)
-                    .child(self.avatar(&bot.id, bot.look.as_ref(), there, face, cx))
+                    .child(self.avatar(&bot.id, bot.look.as_ref(), true, face, cx))
                     .child(
                         div()
                             .flex_1()

@@ -2316,13 +2316,19 @@ impl ConversationView {
             self.asked_for &= !self.read;
             return;
         };
-        if !std::mem::take(&mut self.asked_for) || !(away.standby && away.missing) {
+        if !away.missing {
+            self.asked_for = false;
+            return;
+        }
+        // (Away, its box may not say yet that it sleeps: it's asked for until that's known.)
+        if !away.standby || !std::mem::take(&mut self.asked_for) {
             return;
         }
         let there = self.nearest.peer_for_owner(&away.computer.id, &away.computer.name);
         // (How it goes, and its Try Again, are said by this computer's box with the conversation.)
         cx.spawn(async move |_, _| {
-            let _ = there.wake().await;
+            // (That box's word counts: the app's list of computers may not have come yet.)
+            let _ = there.wake_from_standby().await;
         })
         .detach();
     }

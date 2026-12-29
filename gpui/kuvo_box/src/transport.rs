@@ -190,6 +190,12 @@ pub trait Transport: Send + Sync {
         None
     }
 
+    /// The same, for one the nearest box has just said sleeps: it's asked whatever the list of
+    /// computers says of it, which may not have come yet or be from before.
+    fn wake_from_standby(&self) -> Option<crate::boxes::Wake> {
+        self.wake()
+    }
+
     /// Sends `request` and reads its whole answer.
     fn send(&self, request: &Request) -> Result<Response>;
 

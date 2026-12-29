@@ -164,6 +164,15 @@ impl Boxes {
     /// Wakes the computer `key` if it sleeps, for something the user asked (none: it's up, or it
     /// isn't one that sleeps). One wake however many ask.
     pub(super) fn wake_for_work(&self, key: &str, name: &str) -> Option<Wake> {
+        self.wake_if(key, name, |state| state.sleeps(key))
+    }
+
+    /// The same for one the nearest box has just said is on standby, which counts over the list.
+    pub(super) fn wake_from_standby(&self, key: &str, name: &str) -> Option<Wake> {
+        self.wake_if(key, name, |_| true)
+    }
+
+    fn wake_if(&self, key: &str, name: &str, sleeps: impl FnOnce(&State) -> bool) -> Option<Wake> {
         let nearest = self.nearest().or_else(|| self.lister())?;
         let (tell, told) = async_channel::bounded(1);
         {
@@ -172,7 +181,7 @@ impl Boxes {
                 waiting.push(tell);
                 return Some(Wake::told_by(told));
             }
-            if !state.sleeps(key) {
+            if !sleeps(&state) {
                 return None;
             }
             state.waking.insert(key.to_owned(), vec![tell]);

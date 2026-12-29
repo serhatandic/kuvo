@@ -466,7 +466,16 @@ impl BoxClient {
         }
     }
 
-    /// The same, waited for on this thread: before something done there that reads first.
+    /// Wakes one the nearest box has just said sleeps, for something the user opened that isn't kept
+    /// here ([`Transport::wake_from_standby`]).
+    pub async fn wake_from_standby(&self) -> Result<()> {
+        match self.transport.wake_from_standby() {
+            Some(wake) => wake.ready().await,
+            None => Ok(()),
+        }
+    }
+
+    /// The same as [`Self::wake`], waited for on this thread: before something done there that reads first.
     pub fn up(&self) -> Result<()> {
         self.transport.wake().map_or(Ok(()), |wake| wake.wait())
     }

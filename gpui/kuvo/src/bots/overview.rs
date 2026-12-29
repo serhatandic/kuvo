@@ -146,6 +146,11 @@ impl BotsView {
         }
     }
 
+    /// Whether the page shows a bot whose computer sleeps.
+    pub fn asleep(&self) -> bool {
+        self.reach() == Reach::Asleep
+    }
+
     /// Whether nothing can be read from its computer now.
     pub(super) fn unreached(&self) -> bool {
         self.reach() != Reach::There
@@ -197,9 +202,12 @@ impl BotsView {
 
     // MARK: Waking
 
-    /// Whether the computer `bot` lives on sleeps, or is on its way back.
+    /// Whether the computer `bot` lives on sleeps, or is on its way back, as either list says: one
+    /// that fell asleep a moment ago may be in the computers' before the bots'.
     pub(super) fn sleeps(&self, bot: &str) -> bool {
-        self.listed_there(bot).is_some_and(|owner| matches!(self.reach_of(owner), Reach::Asleep | Reach::Waking))
+        self.listed_there(bot).is_some_and(|owner| {
+            matches!(self.reach_of(owner), Reach::Asleep | Reach::Waking) || self.client.peer_for_owner(&owner.computer_key, &owner.computer).asleep()
+        })
     }
 
     /// Who takes a change to the bot shown that can wait: this computer's box while the bot's own
@@ -246,16 +254,14 @@ impl BotsView {
     }
 
     /// Wakes the computer of a page the user opened that was never read here: there's nothing to
-    /// show of it otherwise. The bots' list says once it's back, and it's read then.
+    /// show of it otherwise. The bots' list says it sleeps, whether or not the computers' has come,
+    /// and says once it's back: it's read then.
     fn wake_to_read(&mut self, computer: String, cx: &mut Context<Self>) {
         let client = self.owner_client();
-        if !client.asleep() {
-            return;
-        }
         self.waking.insert(computer.clone());
         let key = format!("wake/{computer}");
         let task = cx.spawn(async move |this, cx| {
-            let awake = client.wake().await;
+            let awake = client.wake_from_standby().await;
             this.update(cx, |this, cx| {
                 this.woke(computer, awake.is_ok(), cx);
                 this.rebuild(cx);

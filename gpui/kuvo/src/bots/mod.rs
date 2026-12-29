@@ -1144,7 +1144,7 @@ impl BotsView {
                 return;
             }
         }
-        if self.unreached() && matches!(act, Act::SetModel(_) | Act::SetPersonality(_) | Act::SetEffort(_)) || self.read_only() && act == Act::Rename {
+        if self.unreached() && matches!(act, Act::SetModel(_) | Act::SetEffort(_)) || matches!(act, Act::SetPersonality(_)) && !self.takes_picks() || self.read_only() && act == Act::Rename {
             return;
         }
         match act {
@@ -1198,9 +1198,16 @@ impl BotsView {
         self.templates()?.personalities.iter().find(|choice| choice.custom && &choice.id == id)
     }
 
-    /// Whether its look or personality can be picked now, from what its computer offers.
+    /// Whether its computer takes a look or a personality now, or this one keeps it until that's
+    /// awake.
+    fn takes_picks(&self) -> bool {
+        matches!(self.reach(), overview::Reach::There | overview::Reach::Asleep | overview::Reach::Waking)
+    }
+
+    /// Whether its look or personality can be picked now, from what its computer offers (or last
+    /// offered, for one that sleeps).
     fn can_open_editor(&self) -> bool {
-        !self.unreached() && self.can_delete()
+        self.takes_picks() && self.can_delete()
     }
 
     fn can_delete(&self) -> bool {
