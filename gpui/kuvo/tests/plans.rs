@@ -804,6 +804,53 @@ fn overview_groups_a_failed_renewal_with_the_plan(cx: &mut TestAppContext) {
     assert!(shown(cx, "notice-sandbox-renewal_failed-action") && shown(cx, "sandbox-change-plan"));
 }
 
+/// A sandbox whose plan ended is that plan alone, from the moment it ends and whichever of its tabs
+/// was open: no tabs, no switch for work from elsewhere, nothing of a server's, its files said to be
+/// saved, then exported. Brought back, the tab picked before is there again.
+#[gpui::test]
+fn an_ended_sandboxs_page_is_its_plan_alone(cx: &mut TestAppContext) {
+    // (One with a computer behind it: its tabs are that one's.)
+    let cloud = |state, reach: &str, said: serde_json::Value| {
+        let mut sandbox = Sandbox::new("devbox", "pro", "monthly", state, "2027-01-02T00:00:00.000Z").saying(said, serde_json::json!({ "reach": reach, "atWork": [], "working": 0, "actions": [] }));
+        sandbox.key = Some("key_devbox".into());
+        Cloud::signed_in(vec![sandbox], Licence::Included)
+    };
+    let running = || cloud("ready", "connected", serde_json::json!({}));
+    let ended = |said: serde_json::Value| cloud("ended", "away", said);
+    let saving = serde_json::json!({ "planOnly": true, "savingFiles": true, "line": { "words": "Ended · Saving files…", "tone": "quiet" },
+        "banner": { "title": "Plan ended for Sandbox", "exportNote": "Kuvo is saving your files for export.", "deletesAt": "", "fileName": "" } });
+    let ready = serde_json::json!({ "planOnly": true, "line": { "words": "Ended · 3 days to export", "tone": "quiet" },
+        "banner": { "title": "Plan ended — Sandbox deletes on 18 December 2026 (3 days left)", "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-15.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
+    let mut before = ready.clone();
+    before.as_object_mut().unwrap().remove("planOnly");
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
+    stand_in.cloud(running());
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    for tab in ["overview", "projects", "advanced"] {
+        let place = format!("box/key_devbox/{tab}");
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_setting(&place, window, cx));
+        cx.run_until_parked();
+        assert!(shown(cx, "settings-tab-overview") && shown(cx, "settings-tab-advanced"), "{tab}: it runs");
+        // (The last: a computer from before it said so.)
+        for (said, saves) in [(&saving, true), (&ready, false), (&before, false)] {
+            stand_in.cloud(ended(said.clone()));
+            page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+            cx.run_until_parked();
+            assert!(shown(cx, "sandbox-ended") && shown(cx, "computer-head-name"), "{tab}: {said}");
+            assert!(!shown(cx, "settings-tab-overview") && !shown(cx, "settings-tab-advanced"), "{tab}: {said}");
+            assert_eq!((shown(cx, "sandbox-saving"), shown(cx, "sandbox-export"), shown(cx, "sandbox-resubscribe")), (saves, !saves, !saves), "{tab}: {said}");
+            assert!(!shown(cx, "computer-menu") && !shown(cx, "settings-away"), "{tab}: {said}");
+            assert!(!shown(cx, "row-other-computers"), "{tab}: {said}");
+        }
+        stand_in.cloud(running());
+        page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+        cx.run_until_parked();
+        assert!(!shown(cx, "sandbox-ended") && shown(cx, "settings-tab-overview"), "{tab}: it's back");
+        let at = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).selected().map(str::to_owned)));
+        assert_eq!(at, Some(place));
+    }
+}
+
 /// A granted plan draws no button whose only behaviour is an error: no Change Plan, only its one
 /// plain line. It's cancelled as a paid one is, from its page.
 #[gpui::test]

@@ -129,7 +129,7 @@ enum Item {
     /// A rented sandbox whose plan ended: when it deletes, in its box's words, with Export Data
     /// (or how its export stands) and Resubscribe where its box offers them; `here`: this app is
     /// on the computer that exports it.
-    Ended { rental: String, banner: kuvo_box::plans::Banner, export: Option<kuvo_box::plans::Export>, here: bool },
+    Ended { rental: String, banner: kuvo_box::plans::Banner, export: Option<kuvo_box::plans::Export>, here: bool, saving: bool },
     Note { key: String, words: String, busy: bool },
     End,
 }
@@ -1013,7 +1013,7 @@ impl ComputersView {
             let was = unchecked.checked.map(|at| format!("This is how it was at {}.", crate::time::when(at, self.now.unwrap_or_else(crate::time::now_ms))));
             return Head { words: was.or_else(|| computer.system.clone()).unwrap_or_default(), ..Head::default() };
         }
-        if let Some(away) = self.away_line(computer) {
+        if let Some(away) = self.away_line(computer).filter(|_| !computer.sandbox.as_ref().is_some_and(kuvo_box::plans::Rental::only_its_plan)) {
             return Head { words: away.line.clone(), ..Head::default() };
         }
         let urgent = computer.sandbox.as_ref().and_then(|sandbox| sandbox.banner.as_ref()).is_some_and(|banner| banner.heading.is_some());
@@ -1059,14 +1059,16 @@ impl ComputersView {
             return items;
         }
         // One card for how it stands: its update in the box's words, with its one way on; else that
-        // it isn't answering.
-        let behind = self.behind(&computer) && computer.reach != "away";
-        let notice = self.notice(&computer).filter(|notice| !(behind && matches!(notice, Item::Notice { key, .. } if key == "notice-behind")));
-        let updating = matches!(&notice, Some(Item::Notice { key, .. }) if key == "notice-update");
-        items.extend(notice.filter(|_| !behind || updating));
-        items.extend(self.away_item(&computer));
-        if behind && !updating {
-            items.push(self.behind_notice(&computer));
+        // it isn't answering. (An ended sandbox is stopped for good: nothing of that is anyone's to do.)
+        if !computer.sandbox.as_ref().is_some_and(kuvo_box::plans::Rental::only_its_plan) {
+            let behind = self.behind(&computer) && computer.reach != "away";
+            let notice = self.notice(&computer).filter(|notice| !(behind && matches!(notice, Item::Notice { key, .. } if key == "notice-behind")));
+            let updating = matches!(&notice, Some(Item::Notice { key, .. }) if key == "notice-update");
+            items.extend(notice.filter(|_| !behind || updating));
+            items.extend(self.away_item(&computer));
+            if behind && !updating {
+                items.push(self.behind_notice(&computer));
+            }
         }
         if let Some((on, problem)) = &self.problem
             && *on == self.shown
@@ -1142,7 +1144,7 @@ impl ComputersView {
     fn ended_item(&self, computer: &Computer) -> Option<Item> {
         let sandbox = computer.sandbox.as_ref()?;
         let banner = sandbox.banner.clone()?;
-        Some(Item::Ended { rental: sandbox.id.clone(), banner, export: sandbox.export.clone(), here: self.client.here() || !self.live })
+        Some(Item::Ended { rental: sandbox.id.clone(), banner, export: sandbox.export.clone(), here: self.client.here() || !self.live, saving: sandbox.saving_files })
     }
 
     /// A rented sandbox's plan: its price and renewal, and Change Plan while it goes on; a granted
@@ -1483,7 +1485,7 @@ impl ComputersView {
                     row.end_slot(div().debug_selector(|| "sandbox-change-plan".into()).child(Button::new("sandbox-change-plan", "Change Plan").outlined().size(ButtonSize::Row).on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(format!("plans:{subscription}"))))))))
                 })
                 .into_any_element(),
-            Item::Ended { rental, banner, export, here } => self.ended_card(rental, banner, export, here, first, cx),
+            Item::Ended { rental, banner, export, here, saving } => self.ended_card(rental, banner, export, here, saving, first, cx),
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
             Item::End => div().h(space::S10).into_any_element(),

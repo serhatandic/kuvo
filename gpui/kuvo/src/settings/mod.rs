@@ -725,8 +725,15 @@ impl SettingsView {
     pub fn section(&self) -> &str {
         match self.side {
             Side::Yours => &self.yours,
+            Side::Computer if self.only_its_plan() => OVERVIEW,
             Side::Computer => &self.section,
         }
+    }
+
+    /// Whether the computer shown is a sandbox whose plan ended: its page is its plan alone,
+    /// whichever of its tabs was picked. (That's kept, for when it's brought back.)
+    fn only_its_plan(&self) -> bool {
+        self.side == Side::Computer && self.shown_computer().and_then(|computer| computer.sandbox.as_ref()).is_some_and(kuvo_box::plans::Rental::only_its_plan)
     }
 
     /// The setup's account: Settings › Account draws it.
@@ -765,7 +772,7 @@ impl SettingsView {
 
     /// A computer's Overview, drawn with its page from your computers' view.
     fn embeds_computer_page(&self) -> bool {
-        self.side == Side::Computer && self.section == OVERVIEW && self.computers_page.is_some()
+        self.side == Side::Computer && self.section() == OVERVIEW && self.computers_page.is_some()
     }
 
     /// Your computers' view, where it's the page open: Add a Computer, Plans, or a computer's
@@ -773,7 +780,7 @@ impl SettingsView {
     pub fn computers_page(&self) -> Option<&Entity<crate::computers::ComputersView>> {
         let shown = match self.side {
             Side::Yours => self.yours == "add" || self.yours == "plans" || self.yours.starts_with("plans:"),
-            Side::Computer => self.section == OVERVIEW,
+            Side::Computer => self.section() == OVERVIEW,
         };
         self.computers_page.as_ref().filter(|_| shown && !self.is_searching())
     }
@@ -802,7 +809,7 @@ impl SettingsView {
         if self.is_searching() {
             return "Search".into();
         }
-        if self.side == Side::Computer && !self.shows_page() {
+        if self.side == Side::Computer && (!self.shows_page() || self.only_its_plan()) {
             return self.computer_name().into();
         }
         let id = self.section();
@@ -844,6 +851,9 @@ impl SettingsView {
         let before = self.shown_computer().and_then(|row| row.sandbox.clone());
         self.computers = computers;
         let rental_changed = before.as_ref() != self.shown_computer().and_then(|row| row.sandbox.as_ref());
+        if rental_changed {
+            self.show_on_computers_page(cx);
+        }
         // One that's no longer among them (removed), or the window's own picked by its key: the
         // window's, read afresh (nothing of the one that left stays under the window's name).
         let gone = self.forget_missing_computer();
@@ -1632,6 +1642,7 @@ impl SettingsView {
         let unreached = line.clone().filter(crate::stale::Line::unreached);
         // (Its Overview is its page, whatever it stands: its head is always there.)
         let embed = self.embeds_computer_page() && !searching;
+        let only_its_plan = embed && self.only_its_plan();
         // This computer's own page while its Kuvo doesn't answer: how that stands, and its rows as they
         // were, which its head says; nothing in them can be pressed.
         let silent = embed && !self.elsewhere() && self.unchecked(cx).is_some();
@@ -1646,14 +1657,14 @@ impl SettingsView {
         let permissions = open == "permissions" && !searching && picks.is_none();
         let head = (picks.is_none() && self.side == Side::Computer && (self.shows_page() || embed || wake.is_some()) && !searching).then(|| Head {
             name: name.clone(),
-            tabs: self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect(),
+            tabs: if only_its_plan { Vec::new() } else { self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect() },
             open: open.clone(),
-            line: line.clone().filter(|_| !says_away).filter(|line| !line.unreached() && (wake.is_none() || line.retry.is_some())).map(|line| (line, self.fresh.is_retrying())),
+            line: line.clone().filter(|_| !says_away && !only_its_plan).filter(|line| !line.unreached() && (wake.is_none() || line.retry.is_some())).map(|line| (line, self.fresh.is_retrying())),
         });
         if head != self.head {
             self.head = head;
         }
-        if self.settle_plans(embed && !silent, cx) {
+        if self.settle_plans(embed && !silent && !only_its_plan, cx) {
             items.push(Item::Plans);
         }
         if embed {
@@ -1664,6 +1675,7 @@ impl SettingsView {
             // While searching, what's found on all of them (`search.rs`).
             _ if searching => items = self.found_items(),
             _ if let Some(picks) = picks => items = picks,
+            _ if only_its_plan => {}
             _ if silent && !matches!(self.pages.get("computer"), Some(Reading::Ready(_))) => {}
             _ if let Some(line) = wake => {
                 if line.retry.is_none() {
@@ -1785,7 +1797,7 @@ impl SettingsView {
             }
         }
         // Nothing of it was read before: what it keeps for itself is still here to change.
-        if embed && !self.shows_page() {
+        if embed && !only_its_plan && !self.shows_page() {
             let count = aways.len();
             items.extend(aways.into_iter().enumerate().map(|(ix, mut row)| {
                 row.apart = ix == 0;
