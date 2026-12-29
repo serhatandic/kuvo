@@ -55,6 +55,14 @@ async fn codex_recovery_orders() {
         }
         let child = if order[0] == Attach { "child" } else { "direct" };
         for step in &order {
+            if *step == Child {
+                // A new child announces its input capability independently of
+                // the saved child's finish. Both belong to the same parent.
+                agent.say(&json!({"method":"thread/started","params":{"thread":{
+                    "id":"new","canAcceptDirectInput":true,
+                    "source":{"subAgent":{"thread_spawn":{"parent_thread_id":"a"}}}
+                }}}).to_string()).await;
+            }
             let line = match step {
                 Ask => json!({"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"a"}}),
                 Answer => json!({"id":19,"error":{"code":-1,"message":"refused"}}),
@@ -77,6 +85,12 @@ async fn codex_recovery_orders() {
             }
         }
         for expected in order.iter().filter(|s| **s != Attach) {
+            if *expected == Child {
+                assert!(matches!(a.try_recv(), Ok(Event::Notification { method, params, .. })
+                    if method == "thread/started" && params["thread"]["id"] == "new"
+                        && params["thread"]["canAcceptDirectInput"] == true),
+                    "missing child input capability in {order:?}");
+            }
             let seen = match tokio::time::timeout(Duration::from_secs(3), a.recv()).await {
                 Ok(Some(Event::Request { id, .. })) if id == 7 => Ask,
                 Ok(Some(Event::StartAnswer { request, .. })) if request == 19 => Answer,
