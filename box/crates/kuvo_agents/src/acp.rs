@@ -382,39 +382,25 @@ impl Adoption for Acp {
         record: &'a Record,
     ) -> AdapterCall<'a, ()> {
         Box::pin(async move {
-            let key = record.meta.get("key").and_then(Value::as_str).unwrap_or("");
-            let process = self
-                .shared
-                .running()
-                .await
-                .into_iter()
-                .find(|process| process.key == key);
-            let (Some(process), Some(sessions)) = (
-                process,
-                record.meta.get("sessions").and_then(Value::as_object),
-            ) else {
+            let Some(sessions) = record.meta.get("sessions").and_then(Value::as_object) else {
                 return Ok(());
             };
-            let turns = record.turns().unwrap_or_default();
+            let turns = record.turns()?;
             for (native, note) in sessions {
-                let Some(session) = note["session"].as_str() else {
-                    continue;
+                let Some(session) = note["session"].as_str() else { continue };
+                if turns.contains_key(native) { continue; }
+                let Some(process) = self.shared.mail.process(session) else { continue };
+                let restored = match store.context(session, &self.shared.provider).await {
+                    Ok(Some(context)) if context.state.get("acpSession").and_then(Value::as_str) == Some(native) =>
+                        self.thread(context).await.restore_idle(process.clone(), note.clone()).await.is_ok(),
+                    _ => false,
                 };
-                if turns.contains_key(native) {
-                    continue;
+                if restored {
+                    self.shared.listen(process.id, session);
+                } else {
+                    self.shared.discard_mail(&process, native, session).await;
                 }
-                let Some(context) = store.context(session, &self.shared.provider).await? else {
-                    continue;
-                };
-                if context.state.get("acpSession").and_then(Value::as_str) != Some(native) {
-                    continue;
-                }
-                self.thread(context)
-                    .await
-                    .restore_idle(process.clone(), note.clone())
-                    .await?;
             }
-            process.ready("background");
             Ok(())
         })
     }

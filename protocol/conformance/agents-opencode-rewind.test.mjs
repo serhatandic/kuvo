@@ -61,6 +61,10 @@ for (const mode of ["edit", "undo", "crash"]) test(`OpenCode preserves native co
     await send("msg_later", "Discard these later words");
     await settled("msg_later", 3);
     const original = heard().find(row => row.kind === "created").session;
+    const retained = [
+      {id: "msg_keep", type: "user", text: "Retain these words"},
+      {id: "asst_1", type: "assistant", nativeToolResult: "native result for msg_keep", parentID: "msg_keep", outcome: "succeeded"},
+    ];
     if (mode === "crash") write(log + ".lose-ack", "");
     if (mode !== "undo") {
       const edit = await call("POST", route + "/edit-resend", {messageID: "msg_cut", id: "msg_replacement", text: "Replacement"});
@@ -89,10 +93,7 @@ for (const mode of ["edit", "undo", "crash"]) test(`OpenCode preserves native co
       const first = heard().find(row => row.kind === "prompt" && ["msg_replacement", "msg_afterRestart"].includes(row.id));
       assert.equal(continued.session, original);
       assert.equal(first.session, original);
-      assert.deepEqual(first.context, [
-        {id: "msg_keep", type: "user", text: "Retain these words"},
-        {id: "asst_1", type: "assistant", nativeToolResult: "native result for msg_keep"},
-      ]);
+      assert.deepEqual(first.context, retained);
       assert.equal(heard().filter(row => row.kind === "commit").length, 1);
       assert.equal(heard().filter(row => row.kind === "stage").length, 1);
       return;
@@ -105,10 +106,7 @@ for (const mode of ["edit", "undo", "crash"]) test(`OpenCode preserves native co
       {kind: "commit", session: original, cut: "msg_cut"},
     ]);
     assert.equal(submitted.session, original);
-    assert.deepEqual(submitted.context, [
-      {id: "msg_keep", type: "user", text: "Retain these words"},
-      {id: "asst_1", type: "assistant", nativeToolResult: "native result for msg_keep"},
-    ]);
+    assert.deepEqual(submitted.context, retained);
     assert.equal(submitted.text, "Replacement", "The kept rows weren't fed back as a fresh prompt");
   } finally {
     let pid;

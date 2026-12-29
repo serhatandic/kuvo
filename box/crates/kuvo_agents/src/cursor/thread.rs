@@ -1229,15 +1229,17 @@ impl Actor {
                     _ => {}
                 }
             }
-            Incoming::Stray {
-                id,
-                answer: Err(err),
-            } if self
+            Incoming::Stray { id, answer } if self
                 .live
                 .as_ref()
                 .is_some_and(|l| l.request_id.is_some() && l.request_id == id.as_u64()) =>
             {
+                let Err(err) = answer else {
+                    self.live.as_mut().expect("live").request_id = None;
+                    return;
+                };
                 let mut live = self.live.take().expect("live");
+                live.sink.refused();
                 let err_val = err
                     .data
                     .unwrap_or_else(|| json!({ "message": err.message }));
@@ -1480,6 +1482,68 @@ mod tests {
     struct NoTools;
     impl ToolSource for NoTools {
         fn tools(&self, _: &str) -> Option<Tools> { None }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn grok_build_replays_a_refused_send_without_an_ended_notification() {
+        use crate::hold::{Directory, Replay, stand_in::Wire};
+        use crate::session::{Answer, AskSink, PermissionAsk, PermissionReply, Preflight, QuestionAsk};
+        struct Sink(mpsc::UnboundedSender<TurnResult>);
+        impl AskSink for Sink {
+            fn preflight(&self, _: PermissionAsk, _: bool) -> AdapterCall<'_, Preflight> { unreachable!() }
+            fn permission(&self, _: PermissionAsk) -> AdapterCall<'_, PermissionReply> { unreachable!() }
+            fn question(&self, _: QuestionAsk) -> AdapterCall<'_, Answer> { unreachable!() }
+            fn cancel_ask<'a>(&'a self, _: &'a str) -> AdapterCall<'a, ()> { unreachable!() }
+        }
+        impl TurnSink for Sink {
+            fn event(&self, event: EventEnvelope) -> AdapterCall<'_, ()> {
+                if let TurnEvent::Finished(end) = event.event { self.0.send(end).unwrap(); }
+                Box::pin(async { Ok(()) })
+            }
+            fn save_state(&self, _: VendorState) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
+        }
+        let (wire, mut agent) = Wire::start().await;
+        let controller = wire.holders.adopt(&agent.record(), Replay::Idle).await.unwrap();
+        let (rpc, incoming) = Rpc::over(controller, RpcOptions { first_id: 37, ..Default::default() });
+        let turns = json!({"native":{"session":"ses_try","turn":"msg_try","from":0,"state":{"cursorRun":2}}});
+        let meta = Metadata::from_iter([("turns".into(), turns)]);
+        let (_, pending) = rpc.queue_request("send", Some(json!({"agent":"native","run":2})), None,
+            Some(("native", meta))).await.unwrap();
+        let request = agent.hear().await;
+        drop(pending);
+        drop((incoming, rpc));
+        let record = agent.record();
+        let note = record.turns().unwrap().remove("native").unwrap();
+        agent.say(r#"{"id":36,"error":{"code":-1,"message":"unrelated"}}"#).await;
+        agent.say(&json!({"id":request["id"],"error":{"code":-1,"message":"refused"}}).to_string()).await;
+        let controller = wire.holders.adopt(&record, Replay::Recover(0)).await.unwrap();
+        let recovery = Recovery::new(controller, Some(note.clone()), record.meta, false, None);
+        let scratch = tempfile::tempdir().unwrap();
+        let home = kuvo_store::home::Home::new(scratch.path().join("home")).unwrap();
+        let shared = Arc::new(Shared {
+            holders: Directory::for_home(&home), home, holder_binary:"unused".into(),
+            provider:"cursor".into(), account_folder:scratch.path().to_owned(), managed:false,
+            relay:None, feed:None, catalog_refresh:Default::default(),
+        });
+        let context = SessionContext {
+            session_id:note.session.clone(), directory:scratch.path().to_owned(), state:Default::default(),
+            background:Default::default(), person_waits:Default::default(), own_turns:Default::default(),
+            completion_inbox:None,
+        };
+        let thread = Conversation::spawn(shared, context, Some(recovery));
+        let (send, mut heard) = mpsc::unbounded_channel();
+        let _turn = thread.start(TurnInput {
+            id:"msg_try".into(), kind:TurnKind::Recover {note},
+            model:ModelRef {provider:"cursor".into(),id:"test".into(),variant:None},
+            instructions:String::new(), permissions:PermissionMode::AskFirst, plan:false,
+            start_cancel:CancellationToken::new(), bot:false,
+        }, Arc::new(Sink(send))).await.unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(5), heard.recv()).await.unwrap().unwrap();
+        assert!(matches!(end.outcome, Outcome::Failed(error) if error.message.contains("refused")));
+        assert!(!end.took_prompt);
+        assert!(agent.heard.try_recv().is_err());
+        agent.finish().await;
     }
 
     /// The computer's servers as the host has them now.

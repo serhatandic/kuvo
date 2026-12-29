@@ -6,6 +6,18 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- After a reconnect, OpenCode restores missing reply text and permission requests from subagents.
+- Stop can interrupt a long OpenCode history check. If Kuvo can’t confirm that a subagent stopped, it tells you within three minutes.
+- OpenCode keeps the last words of a long reply when a child finishes or the connection drops.
+- A busy OpenCode subagent can work as long as it needs. An earlier reply finishing can no longer hide a later failure.
+- Kuvo checks that OpenCode has finished the latest message. If it can’t tell after three minutes, it says so and lets you send another message.
+- Stopping one conversation or opening another no longer sends a subagent’s reply to the wrong conversation or hides its permission request.
+- Signing in to Codex no longer holds up other conversations while the list of models loads.
+- After a restart, a subagent can no longer stall a different conversation or send it a reply while its own conversation is being cancelled.
+- You can archive or delete a conversation even if Kuvo can’t recover a message edit after a restart.
+- If Kuvo can’t reopen a conversation after a restart, it tells you after three minutes. You can still archive or delete it.
+- After an update from beta 105 or 106, a Codex message that never started stops showing as working.
+- After a restart, Kuvo keeps each conversation’s questions and replies in order, even when another conversation takes longer to open.
 
 - A bot’s scheduled jobs resume even if the computer that edited the bot goes offline.
 - A sandbox remembers when to wake for later jobs while it checks for bot edits.

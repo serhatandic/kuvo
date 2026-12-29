@@ -281,7 +281,15 @@ impl RunningTurn {
         moments.facts = Some(crate::turn_facts::TurnFacts::new(&moments.session, &attempt.input));
         let (publish, state) = watch::channel(State::Starting(control.clone()));
         let stop = attempt.input.start_cancel.clone();
-        let waiting_start = Arc::new(AtomicBool::new(writer.awaiting_start()));
+        // COMPAT(2027-03-11): 105/106 could save a Codex start without
+        // either a request number or an outstanding handoff. Its stray
+        // refusal has no safe owner. Use the normal silent-start deadline.
+        let unnumbered = matches!(&attempt.input.kind, TurnKind::Recover { note }
+            if note.request.is_none()
+                && note.state.as_ref().is_none_or(|state| state["codexTurn"].is_null())
+                && crate::accounts::Provider::of_model(&attempt.input.model.provider)
+                    .is_some_and(|p| p.kind == crate::accounts::AgentKind::Codex));
+        let waiting_start = Arc::new(AtomicBool::new(writer.awaiting_start() || unnumbered));
         let retries = Retries::new(watch::channel(RetryGate::default()).0);
         let making_way = CancellationToken::new();
         let superseded = Arc::new(AtomicBool::new(false));

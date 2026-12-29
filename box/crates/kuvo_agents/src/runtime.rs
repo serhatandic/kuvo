@@ -60,6 +60,12 @@ pub trait Adoption: Send + Sync {
     fn carried_turns(&self) -> AdapterCall<'_, Vec<TurnNote>> {
         Box::pin(async { Ok(Vec::new()) })
     }
+
+    /// Check each saved turn at the point its conversation can attach.
+    /// An error leaves it reserved for another check, without starting work.
+    fn resume_turn<'a>(&'a self, _turn: &'a TurnNote) -> AdapterCall<'a, bool> {
+        Box::pin(async { Ok(true) })
+    }
 }
 
 #[derive(Clone)]
@@ -276,6 +282,19 @@ impl Runtime {
                 Replay::Recover,
             );
         let mut controller = self.holders.adopt(&record, replay).await?;
+        // The previous controller's last frame can land between listing
+        // the record and fencing it. The welcome includes that frame. If
+        // the listing was idle, it may also have skipped the agent's reply.
+        if record.meta.get("turns") != controller.welcome.meta.get("turns") {
+            record.meta = controller.welcome.meta.clone();
+            turns = record.turns()?;
+            if let Some(from) = turns.values().map(|turn| turn.from).min()
+                && from < controller.cursor && !controller.welcome.gap
+            {
+                record.generation = controller.welcome.generation;
+                controller = self.holders.adopt(&record, Replay::Recover(from)).await?;
+            }
+        }
         if !record.bounded_journal() {
             // The old process cannot learn the new journal policy. Release its
             // existing reservation immediately; adapters retire it when quiet.

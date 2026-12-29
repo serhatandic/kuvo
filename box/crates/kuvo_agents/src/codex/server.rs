@@ -27,7 +27,7 @@ use crate::{
 };
 
 use super::{
-    account::{Account, Heard},
+    account::Account,
     program::{LaunchSettings, Program, fingerprint},
 };
 
@@ -70,10 +70,6 @@ pub(super) struct Server {
     children: Plain<HashMap<String, String>>,
     /// The conversations with commands left running in it, as its holder keeps them.
     background: Plain<serde_json::Map<String, Value>>,
-    /// Taken up from its holder: what it says waits until the turns taken up in it are ready.
-    waiting: Plain<std::collections::HashSet<String>>,
-    gate: tokio::sync::watch::Sender<bool>,
-    changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl Server {
@@ -207,6 +203,35 @@ impl Server {
             .await;
     }
 
+    fn owner(&self, method: &str, params: &Value) -> Option<String> {
+        let mut children = lock(&self.children);
+        if method == "thread/started" {
+            let thread = &params["thread"];
+            if let (Some(child), Some(parent)) = (thread["id"].as_str(),
+                thread.pointer("/source/subAgent/thread_spawn/parent_thread_id").and_then(Value::as_str))
+            {
+                let root = children.get(parent).cloned().unwrap_or_else(|| parent.into());
+                children.insert(child.into(), root.clone());
+                return Some(root);
+            }
+        }
+        let native = params["threadId"].as_str().or_else(|| params["conversationId"].as_str())?;
+        let root = children.get(native).cloned().unwrap_or_else(|| native.into());
+        if matches!(method, "item/started" | "item/completed") {
+            let item = &params["item"];
+            if item["type"] == "collabAgentToolCall" && item["tool"] == "spawnAgent" {
+                for child in item["receiverThreadIds"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    children.insert(child.into(), root.clone());
+                }
+            } else if item["type"] == "subAgentActivity" && item["kind"] == "started"
+                && let Some(child) = item["agentThreadId"].as_str()
+            {
+                children.insert(child.into(), root.clone());
+            }
+        }
+        Some(root)
+    }
+
     /// Where the earliest turn under way in it began: what the next resident replays from.
     pub fn earliest_turn(&self) -> Option<u64> {
         let parent = lock(&self.turns)
@@ -221,29 +246,15 @@ impl Server {
         parent.into_iter().chain(children).min()
     }
 
-    /// A turn taken up in it is ready for its lines (or let go): once all are, they come.
-    pub fn ready(&self, thread: &str) {
-        let mut waiting = lock(&self.waiting);
-        if waiting.remove(thread) && waiting.is_empty() {
-            self.open_gate();
-            // The replay gate may have opened on its timeout, before recovery was done.
-            self.changes.send_modify(|n| *n = n.wrapping_add(1));
-        }
-    }
-
-    fn open_gate(&self) {
-        if self.gate.send_if_modified(|open| {
-            let changed = !*open;
-            *open = true;
-            changed
-        }) {
-            self.changes.send_modify(|n| *n = n.wrapping_add(1));
-        }
-    }
 }
 
-/// What a thread hears from the app-server it's in.
 pub(super) enum Event {
+    Gap,
+    StartAnswer {
+        server: u64,
+        request: Value,
+        answer: Result<Value, RpcError>,
+    },
     Notification {
         server: u64,
         method: String,
@@ -291,6 +302,7 @@ pub(super) struct Shared {
     slot: Mutex<Slot>,
     /// Takes the slot's lock to start: one start at a time, the others wait for it.
     starting: Mutex<()>,
+    pub(super) mail: crate::mailbox::Mailboxes<Server, Event>,
     pub routes: Plain<HashMap<String, Route>>,
     pub account: Account,
     next: AtomicU64,
@@ -307,6 +319,7 @@ impl Shared {
             program,
             slot: Mutex::default(),
             starting: Mutex::new(()),
+            mail: Default::default(),
             routes: Plain::default(),
             account: Account::new()?,
             next: AtomicU64::new(0),
@@ -362,7 +375,7 @@ impl Shared {
     /// Quiet enough to stop, with the routes lock held through the decision.
     fn quiet(&self, server: &Server, routes: &HashMap<String, Route>) -> bool {
         !self.account.signing_in()
-            && lock(&server.waiting).is_empty()
+            && !self.mail.pending(server.id)
             && !routes
                 .values()
                 .any(|route| route.server == Some(server.id) && route.busy.load(Ordering::Relaxed))
@@ -484,6 +497,10 @@ impl Shared {
     /// A saved turn may be on a retired app-server; never start new work
     /// there, but recover its actual turn on that process until it finishes.
     pub(super) async fn for_turn(&self, native: &str, session: &str) -> Option<Arc<Server>> {
+        if let Some(server) = self.mail.process(session)
+            && lock(&server.turns).contains_key(native) {
+            return Some(server);
+        }
         self.all_running().await.into_iter().find(|server| {
             lock(&server.turns)
                 .get(native)
@@ -492,6 +509,7 @@ impl Shared {
     }
 
     pub(super) async fn for_background(&self, session: &str) -> Option<Arc<Server>> {
+        if let Some(server) = self.mail.process(session) { return Some(server); }
         self.all_running()
             .await
             .into_iter()
@@ -534,7 +552,7 @@ impl Shared {
             1,
             Default::default(),
             Default::default(),
-        );
+        ).await;
         let initialize = server.rpc.starting(
             "initialize",
             json!({
@@ -628,7 +646,7 @@ impl Shared {
         };
         let server = self.serve(
             controller, compaction, identity, first, turns, settled_questions,
-        );
+        ).await;
         // Also releases the replay reservation on a predecessor that
         // could otherwise stop draining its app-server when the journal fills.
         server.rpc.unpin().await;
@@ -706,7 +724,7 @@ impl Shared {
         });
     }
 
-    fn serve(
+    async fn serve(
         self: &Arc<Self>,
         controller: Controller,
         compaction: String,
@@ -731,7 +749,7 @@ impl Shared {
         // tell the adopted server again, including clearing its old roots.
         let current_roots = kept_skills.is_empty().then(Vec::new);
         let resume_from = controller.welcome.gap.then_some(controller.cursor);
-        let (rpc, mut incoming) = Rpc::over(
+        let (rpc, mut incoming, start) = Rpc::before_reading(
             controller,
             Options {
                 framing: Framing::Bare,
@@ -739,11 +757,32 @@ impl Shared {
                 filter: None,
             },
         );
-        let mut waiting: std::collections::HashSet<String> = turns.keys().cloned().collect();
-        if !background.is_empty() {
-            waiting.insert("background".into());
+        let mut requests = crate::mailbox::requests(&turns);
+        let mut roots: HashMap<_, _> = turns.iter().filter_map(|(native, note)| {
+            Some((note["session"].as_str()?.to_owned(), native.clone()))
+        }).collect();
+        for session in background.keys() {
+            roots.entry(session.clone()).or_insert_with(|| session.clone());
         }
-        let (gate, mut open) = tokio::sync::watch::channel(waiting.is_empty());
+        // A direct follow-up can arrive before its parent's first replayed
+        // line. The child may be known only in the portable agent slot.
+        let mut children = HashMap::new();
+        if !roots.is_empty() {
+            let store = crate::session_store::SessionStore::new(self.program.home.root().join("agents/sessions"));
+            for (session, native) in &mut roots {
+                if let Ok(Some(state)) = store.saved_state(session, &self.program.provider).await {
+                    if !turns.contains_key(native) && let Some(thread) = state.get("codexThread").and_then(Value::as_str) {
+                        *native = thread.into();
+                    }
+                    if let Some(known) = state.get("codexSubagents").and_then(Value::as_object) {
+                        children.extend(known.keys().map(|child| (child.clone(), native.clone())));
+                    }
+                }
+                if let Some(saved) = background.get(session) {
+                    children.extend(super::thread::child_checkpoints(saved).into_iter().map(|c| (c.native, native.clone())));
+                }
+            }
+        }
         let server = Arc::new(Server {
             id: self.next.fetch_add(1, Ordering::Relaxed) + 1,
             holder_id,
@@ -763,111 +802,133 @@ impl Shared {
             turns: Plain::new(turns),
             notes: Mutex::new(()),
             pending_replay: Plain::default(),
-            children: Plain::default(),
+            children: Plain::new(children),
             background: Plain::new(background),
-            waiting: Plain::new(waiting),
-            gate,
-            changes: self.idle_changes.clone(),
         });
+        for (session, native) in roots {
+            self.mail.reserve(server.id, &server, &native, &session);
+        }
+        // Sign-in and plan changes must stay in order, but can read files
+        // and ask this very RPC connection for models. Keep draining it.
+        let (accounts, mut changes) = mpsc::unbounded_channel::<(Incoming, Use)>();
+        let account = Arc::downgrade(self);
+        let source = server.clone();
+        tokio::spawn(async move {
+            while let Some((change, _used)) = changes.recv().await {
+                let Some(shared) = account.upgrade() else { return };
+                let Incoming::Notification { method, params, sequence } = change else { continue };
+                if let Some(mark) = shared.account.heard(&shared, &source, &method, &params).await {
+                    for route in shared.routes().values().filter(|r| r.server == Some(source.id)) {
+                        let _ = route.events.send(Event::Notification {
+                            server: source.id, method: method.clone(), params: params.clone(), sequence,
+                            sign_in: Some(mark.clone()),
+                        });
+                    }
+                }
+            }
+        });
+        start();
         let shared = Arc::downgrade(self);
         let own = server.clone();
         tokio::spawn(async move {
-            // (Taken up: its turns' threads are ready for what it says first.)
-            let _ =
-                tokio::time::timeout(Duration::from_secs(60), open.wait_for(|open| *open)).await;
-            // Dispatch goes on after this bound. An outdated server still waits for
-            // explicit recovery or release of its saved turns before it can stop.
-            own.open_gate();
             while let Some(message) = incoming.recv().await {
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };
-                shared.dispatch(&own, message).await;
+                if matches!(&message, Incoming::Notification { method, .. } if method.starts_with("account/")) {
+                    let _ = accounts.send((message, shared.using()));
+                    continue;
+                }
+                let thread = match &message {
+                    Incoming::Stray { id, .. } => requests.remove(id),
+                    Incoming::Notification { method, params, .. } | Incoming::Request { method, params, .. } =>
+                        own.owner(method, params).or_else(|| {
+                            let id = params.get("requestId")?;
+                            shared.mail.question(own.id, |e| matches!(e, Event::Request { id: q, .. } if q == id))
+                        }),
+                    _ => None,
+                };
+                shared.dispatch(&own, thread, message).await;
             }
         });
         server
     }
 
-    async fn dispatch(self: &Arc<Self>, server: &Arc<Server>, message: Incoming) {
+    pub(super) fn listen(&self, id: u64, session: &str) {
+        if let Some(route) = self.routes().get(session) {
+            self.mail.attach(id, session, &route.events);
+        }
+        self.note_activity();
+    }
+
+    pub(super) async fn discard_mail(&self, id: u64, session: &str) {
+        let dropped = {
+            let mut routes = self.routes();
+            if let Some(route) = routes.get_mut(session).filter(|r| r.server == Some(id)) {
+                route.server = None;
+            }
+            self.mail.take(id, session)
+        };
+        for event in dropped { Self::decline(event).await; }
+        self.note_activity();
+    }
+
+    async fn decline(event: Event) {
+        if let Event::Request { server, id, method, sequence, .. } = event {
+            let answer = if method == "mcpServer/elicitation/request" {
+                Ok(json!({"action":"decline"}))
+            } else {
+                Err(RpcError::new(-32601, format!("No session for {method}.")))
+            };
+            server.rpc.answer(Asked { id, sequence }, answer).await;
+        }
+    }
+
+    fn deliver(&self, id: u64, native: &str, event: Event) -> Option<Event> {
+        let routes = self.routes();
+        let route = routes.iter().find(|(_, r)| r.server == Some(id) && r.native.as_deref() == Some(native));
+        let output = |event: &Event| match event {
+            Event::Notification { method, params, .. } if !matches!(method.as_str(),
+                "thread/started" | "serverRequest/resolved" | "error")
+                && params["item"]["type"] != "userMessage"
+                => Some(method.len() + params.to_string().len()),
+            _ => None,
+        };
+        let decision = |event: &mut Event| {
+            let Event::Notification { method, params, .. } = event else { return false };
+            if matches!(method.as_str(), "turn/started" | "turn/completed") {
+                if let Some(turn) = params["turn"].as_object_mut() { turn.remove("items"); }
+                return true;
+            }
+            if method != "item/completed" && !matches!(params["item"]["type"].as_str(),
+                Some("subAgentActivity" | "collabAgentToolCall")) { return false; }
+            let Some(item) = params["item"].as_object_mut() else { return false };
+            item.retain(|key, _| matches!(key.as_str(), "id" | "type" | "status" | "kind" | "tool" |
+                "agentThreadId" | "receiverThreadIds" | "agentsStates" | "exitCode" | "durationMs"));
+            if let Some(agents) = item.get_mut("agentsStates").and_then(Value::as_object_mut) {
+                for state in agents.values_mut() {
+                    if let Some(fields) = state.as_object_mut() { fields.retain(|key, _| key == "status"); }
+                }
+            }
+            true
+        };
+        let event = self.mail.post_output(id, native, event, output, decision, Event::Gap)?;
+        let Some((session, route)) = route else { return Some(event) };
+        // An idle parent's saved child may name only the portable session.
+        let event = self.mail.post_output(id, session, event, output, decision, Event::Gap)?;
+        route.events.send(event).err().map(|failed| failed.0)
+    }
+
+    async fn dispatch(self: &Arc<Self>, server: &Arc<Server>, thread: Option<String>, message: Incoming) {
         match message {
             Incoming::Notification {
                 method,
                 params,
                 sequence,
             } => {
-                if method == "thread/started" {
-                    let thread = &params["thread"];
-                    if let (Some(child), Some(parent)) = (
-                        thread["id"].as_str(),
-                        thread
-                            .pointer("/source/subAgent/thread_spawn/parent_thread_id")
-                            .and_then(Value::as_str),
-                    ) {
-                        let root = {
-                            let mut children = lock(&server.children);
-                            let root = children
-                                .get(parent)
-                                .cloned()
-                                .unwrap_or_else(|| parent.to_owned());
-                            children.insert(child.to_owned(), root.clone());
-                            root
-                        };
-                        if let Some(route) = self
-                            .routes()
-                            .values()
-                            .find(|route| route.native.as_deref() == Some(&root))
-                        {
-                            let _ = route.events.send(Event::Notification {
-                                server: server.id,
-                                method,
-                                params,
-                                sequence,
-                                sign_in: None,
-                            });
-                        }
-                        return;
-                    }
-                }
-                let heard = self.account.heard(self, server, &method, &params).await;
-                if matches!(heard, Heard::Taken) {
-                    return;
-                }
-                let native = params["threadId"].as_str();
-                let thread = native.map(|native| {
-                    lock(&server.children)
-                        .get(native)
-                        .cloned()
-                        .unwrap_or_else(|| native.to_owned())
-                });
-                // A spawn result can identify a child before its thread/started notification.
-                if matches!(method.as_str(), "item/started" | "item/completed")
-                    && let Some(parent) = &thread
-                {
-                    let item = &params["item"];
-                    let mut children = lock(&server.children);
-                    if item["type"] == "collabAgentToolCall" && item["tool"] == "spawnAgent" {
-                        for child in item["receiverThreadIds"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                        {
-                            children.insert(child.into(), parent.clone());
-                        }
-                    } else if item["type"] == "subAgentActivity"
-                        && item["kind"] == "started"
-                        && let Some(child) = item["agentThreadId"].as_str()
-                    {
-                        children.insert(child.into(), parent.clone());
-                    }
-                }
-                // For whoever's at work: each conversation with a turn under way hears it.
-                let sign_in = match heard {
-                    Heard::Everyone(mark) => Some(mark),
-                    _ => None,
-                };
-                let everyone = sign_in.is_some()
-                    || thread.is_none()
+                // owner() has already recorded any spawned thread.
+                if method == "thread/started" { return; }
+                let everyone = thread.is_none()
                         && matches!(
                             method.as_str(),
                             "warning"
@@ -876,19 +937,15 @@ impl Shared {
                                 | "mcpServer/startupStatus/updated"
                                 | "serverRequest/resolved"
                         );
-                let routes = self.routes();
-                for route in routes.values() {
-                    if everyone
-                        || (thread.is_some() && route.native.as_deref() == thread.as_deref())
-                    {
-                        let _ = route.events.send(Event::Notification {
-                            server: server.id,
-                            method: method.clone(),
-                            params: params.clone(),
-                            sequence,
-                            sign_in: sign_in.clone(),
-                        });
+                let event = || Event::Notification {
+                    server: server.id, method: method.clone(), params: params.clone(), sequence, sign_in: None,
+                };
+                if everyone {
+                    for route in self.routes().values().filter(|r| r.server == Some(server.id)) {
+                        let _ = route.events.send(event());
                     }
+                } else if let Some(native) = thread {
+                    self.deliver(server.id, &native, event());
                 }
             }
             Incoming::Request {
@@ -900,48 +957,23 @@ impl Shared {
                 // A tool of the app's: it gives Codex none.
                 if method == "item/tool/call" {
                     let answer = json!({"success":false,"contentItems":[{"type":"inputText","text":"Kuvo has no such tool."}]});
-                    return server.rpc.answer(Asked { id, sequence }, Ok(answer)).await;
+                    let rpc = server.rpc.clone();
+                    tokio::spawn(async move { rpc.answer(Asked { id, sequence }, Ok(answer)).await; });
+                    return;
                 }
-                let thread = params["threadId"]
-                    .as_str()
-                    .or_else(|| params["conversationId"].as_str())
-                    .map(str::to_owned);
-                let route = thread.and_then(|thread| {
-                    let thread = lock(&server.children)
-                        .get(&thread)
-                        .cloned()
-                        .unwrap_or(thread);
-                    self.routes()
-                        .values()
-                        .find(|route| route.native.as_deref() == Some(&thread))
-                        .map(|route| route.events.clone())
-                });
-                let unsent = match route {
-                    Some(events) => events
-                        .send(Event::Request {
-                            server: server.clone(),
-                            id,
-                            method,
-                            params,
-                            sequence,
-                        })
-                        .err()
-                        .and_then(|failed| match failed.0 {
-                            Event::Request { id, method, .. } => Some((id, method)),
-                            _ => None,
-                        }),
-                    None => Some((id, method)),
+                let event = Event::Request { server: server.clone(), id, method, params, sequence };
+                let unsent = match thread {
+                    Some(native) => self.deliver(server.id, &native, event),
+                    None => Some(event),
                 };
-                if let Some((id, method)) = unsent {
-                    let answer = if method == "mcpServer/elicitation/request" {
-                        Ok(json!({"action":"decline"}))
-                    } else {
-                        Err(RpcError::new(-32601, format!("No session for {method}.")))
-                    };
-                    server.rpc.answer(Asked { id, sequence }, answer).await;
+                if let Some(event) = unsent { tokio::spawn(Self::decline(event)); }
+            }
+            Incoming::Stray { id, answer } => {
+                if let Some(native) = thread {
+                    self.deliver(server.id, &native, Event::StartAnswer { server: server.id, request: id, answer });
                 }
             }
-            Incoming::Stray { .. } | Incoming::Answer { .. } => {}
+            Incoming::Answer { .. } => {}
             Incoming::Exited { signal, .. } => {
                 {
                     let mut slot = self.slot.lock().await;
@@ -956,23 +988,17 @@ impl Shared {
                 }
                 self.account.server_stopped(server.id);
                 self.note_activity();
-                for route in self.routes().values() {
-                    if route.server == Some(server.id) {
+                let gap = (signal.as_deref() == Some("replay-gap")).then(|| {
+                    server.rpc.stderr().lines().last().unwrap_or("Some agent output could not be replayed.").to_owned()
+                });
+                let routes = self.routes();
+                let stopped = || Event::Stopped { server: server.id, gap: gap.clone() };
+                let waiting = self.mail.broadcast(server.id, stopped);
+                for (session, route) in routes.iter() {
+                    if route.server == Some(server.id) && !waiting.contains(session) {
                         route.background.send_replace(None);
+                        let _ = route.events.send(stopped());
                     }
-                    let gap = (signal.as_deref() == Some("replay-gap")).then(|| {
-                        server
-                            .rpc
-                            .stderr()
-                            .lines()
-                            .last()
-                            .unwrap_or("Some agent output could not be replayed.")
-                            .to_owned()
-                    });
-                    let _ = route.events.send(Event::Stopped {
-                        server: server.id,
-                        gap,
-                    });
                 }
             }
         }
@@ -1071,7 +1097,7 @@ impl Shared {
                             || here.users.any()
                             || here.account.signing_in()
                             || on_it
-                            || !*server.gate.borrow()
+                            || here.mail.pending(server.id)
                         {
                             slot.release_at = None;
                             (None, None)
@@ -1150,12 +1176,17 @@ impl Shared {
     /// A turn taken up that no conversation here goes on with: stopped in Codex, and the lines of
     /// the others come.
     pub async fn let_go(&self, turn: &crate::hold::TurnNote) -> io::Result<()> {
-        for server in self.all_running().await {
+        let servers = match self.mail.process(&turn.session) {
+            Some(server) => vec![server],
+            None => self.all_running().await,
+        };
+        for server in servers {
             let thread = lock(&server.turns)
                 .iter()
                 .find(|(_, note)| note["session"] == turn.session.as_str())
                 .map(|(thread, _)| thread.clone());
             let Some(thread) = thread else { continue };
+            self.discard_mail(server.id, &turn.session).await;
             server.note_turn(&thread, None).await;
             if let Some(codex) = turn
                 .state
@@ -1171,7 +1202,6 @@ impl Shared {
                     )
                     .await;
             }
-            server.ready(&thread);
         }
         Ok(())
     }

@@ -116,7 +116,7 @@ enum Command {
     },
     Retire {
         session: String,
-        reply: Reply<Option<Live>>,
+        reply: Reply<(Option<Live>, bool)>,
     },
     /// `Retire`, for `session` and its side chats `sides` together, only if nothing of theirs
     /// goes on or waits, `sides` are all it has, and each was last changed when it says
@@ -127,7 +127,7 @@ enum Command {
         sides: BTreeMap<String, Option<u64>>,
         held: BTreeSet<String>,
         decided: Decided,
-        reply: Reply<bool>,
+        reply: Reply<Option<BTreeSet<String>>>,
     },
     Release {
         session: String,
@@ -427,9 +427,12 @@ struct Conversation {
     child_inputs: BTreeSet<String>,
     relays: BTreeMap<String, line::Relay>,
     retired: bool,
-    /// Its saved changes couldn't be read yet. Keep the handover until
-    /// recovery succeeds, before touching its line.
+    /// Its startup transaction couldn't be read yet. Keep even an adopted turn
+    /// here until the transaction is resolved, before touching its line.
     recovering: Option<Box<Update>>,
+    /// Kept across attempts, including ones that read the header but fail later.
+    recovery_wait: Option<(Instant, Duration)>,
+    recovery_failed: bool,
     /// A deferred child still belongs to the replay that claimed it at startup.
     replay_with_parent: bool,
     waiting_files: Vec<Command>,
@@ -1810,13 +1813,11 @@ impl SessionRuns {
                 reply,
             })
             .await?;
-        if !retired {
-            return Ok(None);
-        }
+        let Some(failed) = retired else { return Ok(None) };
         let mut gone = BTreeSet::new();
         // (Its side chats first: stopped partway, it's still there to delete again.)
         for side in sides.into_keys() {
-            match Box::pin(self.take_out(side.clone(), true, None)).await {
+            match Box::pin(self.take_out(side.clone(), true, None, failed.contains(&side))).await {
                 Ok(true) => {
                     gone.insert(side);
                 }
@@ -1824,7 +1825,7 @@ impl SessionRuns {
                 Err(error) => eprintln!("Kuvo could not delete side chat {side} with its conversation: {error}"),
             }
         }
-        if Box::pin(self.take_out(session.clone(), true, None)).await? {
+        if Box::pin(self.take_out(session.clone(), true, None, failed.contains(&session))).await? {
             gone.insert(session);
         }
         Ok(Some(gone))
@@ -1843,17 +1844,17 @@ impl SessionRuns {
             };
             let _ = tokio::time::timeout(self.stop_grace, stopped).await;
         }
-        let live = self
+        let (live, recovering) = self
             .call(|reply| Command::Retire {
                 session: session.clone(),
                 reply,
             })
             .await?;
-        self.take_out(session, native, live).await
+        self.take_out(session, native, live, recovering).await
     }
 
     /// A retired conversation's turn stopped, and it and its subagents' conversations removed.
-    async fn take_out(&self, session: String, native: bool, live: Option<Live>) -> io::Result<bool> {
+    async fn take_out(&self, session: String, native: bool, live: Option<Live>, recovering: bool) -> io::Result<bool> {
         let deleted = async {
             if let Some(live) = live {
                 // One that doesn't stop is given up on: what it says after
@@ -1889,7 +1890,7 @@ impl SessionRuns {
                 }
             }
             if native {
-                self.store.delete_with_native(&session,
+                self.store.delete_retired(&session, recovering,
                     crate::opencode::delete_native(&self.store, &self.agents, &session)).await
             } else {
                 self.store.retire_moved(&session).await
@@ -2069,13 +2070,6 @@ impl Service {
             for header in headers {
                 let session = header.id();
                 if let Err(error) = self.recover_saved(session, header.parent().is_some()).await {
-                    if update.adopted.iter().any(|turn| turn.note.session == session) {
-                        // A live agent still owns this turn. Leave its release
-                        // to take_up, never run it as a queued message.
-                        eprintln!("Kuvo could not recover an interrupted edit in {session}: {error}");
-                        state.conversation(session).retired = true;
-                        continue;
-                    }
                     eprintln!("Kuvo will retry recovering {session}: {error}");
                     let pending = update.for_later(session);
                     state.conversation(session).recovering = Some(Box::new(pending));
@@ -2083,7 +2077,10 @@ impl Service {
                 }
             }
         }
-        let (resumed, retried) = self.take_up(&mut state, update, true).await;
+        let (mut resumed, retried) = self.take_up(&mut state, update, true).await;
+        // Their children may still be replayed too.
+        resumed.extend(state.conversations.iter().filter(|(_, c)| c.recovering.as_ref()
+            .is_some_and(|pending| !pending.adopted.is_empty())).map(|(id, _)| id.clone()));
         if let Ok(headers) = self.store.headers().await {
             self.wake_saved(&mut state, &resumed, &retried, headers).await;
         }
@@ -2167,20 +2164,32 @@ impl Service {
             return Box::pin(self.run_command(state, command)).await;
         };
         let session = session.to_owned();
-        if state.conversations.get(&session).is_some_and(|c| c.recovering.is_some()) {
-            let busy = || io::Error::new(ErrorKind::WouldBlock, "Kuvo is still recovering this conversation. Try again in a moment.");
+        if state.conversations.get(&session).is_some_and(|c| c.recovery_failed)
+            && matches!(&command, Command::Line(_) | Command::MoveProject { .. } | Command::Revert { .. } | Command::EditResend { .. })
+            && !matches!(&command, Command::Line(line::Request::ArchiveIdle { .. }))
+            && let Ok(Some(header)) = self.store.read(&session).await
+            && self.recover_saved(&session, header.parent().is_some()).await.is_ok()
+            && self.store.line_after_restart(&session).await.is_ok()
+        {
+            state.conversation(&session).recovery_failed = false;
+            self.store.repair_when_needed([session.clone()]);
+        }
+        if state.conversations.get(&session).is_some_and(|c| c.recovering.is_some() || c.recovery_failed) {
+            let failed = state.conversation(&session).recovery_failed;
+            let busy = || if failed {
+                io::Error::other("Kuvo couldn’t reopen this conversation. Check that its files are readable and try again.")
+            } else {
+                io::Error::new(ErrorKind::WouldBlock, "Kuvo is still recovering this conversation. Try again in a moment.")
+            };
             match command {
                 Command::MoveProject { reply, .. } | Command::Revert { reply, .. } | Command::EditResend { reply, .. } => {
                     let _ = reply.send(Err(busy()));
                     return;
                 }
+                Command::Line(line::Request::ArchiveIdle { .. }) => {}
                 Command::Line(request) => {
                     line::forget_relay(state, &request);
                     request.while_unavailable(busy);
-                    return;
-                }
-                Command::Retire { reply, .. } => {
-                    let _ = reply.send(Err(busy()));
                     return;
                 }
                 _ => {}
@@ -2342,9 +2351,9 @@ impl Service {
         updated: Option<u64>,
         sides: &BTreeMap<String, Option<u64>>,
         held: &BTreeSet<String>,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Option<BTreeSet<String>>> {
         if state.closing {
-            return Ok(false);
+            return Ok(None);
         }
         let headers = self.store.headers().await?;
         let beside = headers
@@ -2353,25 +2362,27 @@ impl Service {
             .map(|header| header.id())
             .collect::<BTreeSet<_>>();
         if beside != sides.keys().map(String::as_str).collect::<BTreeSet<_>>() {
-            return Ok(false);
+            return Ok(None);
         }
         let all = || std::iter::once((session, updated)).chain(sides.iter().map(|(id, updated)| (id.as_str(), *updated)));
         for (id, updated) in all() {
             // (Each read by itself: as it's on disk now.)
             let Some(header) = self.store.read(id).await? else {
-                return Ok(false);
+                return Ok(None);
             };
             let now = header.shared_fields().get("time").and_then(|time| time["updated"].as_u64());
             if now != updated || held.contains(id) || self.at_work(state, id).await? {
-                return Ok(false);
+                return Ok(None);
             }
         }
+        let mut failed = BTreeSet::new();
         for (id, _) in all() {
+            if state.conversation(id).recovery_failed { failed.insert(id.to_owned()); }
             state.disarm_idle(id);
             self.asks.forget_allowances(id);
             state.conversation(id).retired = true;
         }
-        Ok(true)
+        Ok(Some(failed))
     }
 
     /// Whether anything of `session` goes on, or waits to: its turn (one starting, or an earlier
@@ -2393,8 +2404,9 @@ impl Service {
             })
             || !self.store.background().children_of(session).is_empty()
             || self.asks.pending().borrow().keys().any(|key| key.session == session)
-            || self.store.open_turn(session).await?.is_some()
-            || self.store.line(session).await?.is_some_and(|line| !line.is_empty()))
+            || (!conversation.is_some_and(|c| c.recovery_failed)
+                && (self.store.open_turn(session).await?.is_some()
+                    || self.store.line(session).await?.is_some_and(|line| !line.is_empty()))))
     }
 
     /// Why nothing may rewrite `session` or its place now, where a message in it waits for the
@@ -2668,16 +2680,19 @@ impl Service {
                         .push(Command::Retire { session, reply });
                     return;
                 }
+                let c = state.conversation(&session);
+                let recovering = c.recovery_wait.is_some() || c.recovery_failed;
+                self.release_recovery(state, &session);
                 state.disarm_idle(&session);
                 self.asks.forget_allowances(&session);
                 let conversation = state.conversation(&session);
                 conversation.retired = true;
                 conversation.waiting = None;
-                let _ = reply.send(Ok(conversation.doing.live().cloned()));
+                let _ = reply.send(Ok((conversation.doing.live().cloned(), recovering)));
             }
             Command::RetireIdle { session, updated, sides, held, decided, reply } => {
                 let retired = self.retire_idle(state, &session, updated, &sides, &held).await;
-                decided(matches!(retired, Ok(true)));
+                decided(matches!(retired, Ok(Some(_))));
                 let _ = reply.send(retired);
             }
             Command::Release { session } => {

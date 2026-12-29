@@ -122,8 +122,8 @@ struct Places {
 impl OpenCodeFactory {
     /// `server`: the computer's one, where OpenCode is set up ([`Server::for_home`]).
     pub fn new(home: Home, server: Option<Server>) -> Self {
-        let carried = Arc::new(carried::Carried::load(&home.run().join("agents/opencode")));
         let store = crate::session_store::SessionStore::new(home.root().join("agents/sessions"));
+        let carried = Arc::new(carried::Carried::load_for(&home.run().join("agents/opencode"), Some(&store)));
         let mut titles = Vec::new();
         let mut place = |server: &Server| {
             titles.push(titles::Titles::follow(server.clone(), store.clone()));
@@ -795,11 +795,13 @@ impl Adoption for OpenCode {
     /// The next box doesn't go on with it: it's stopped on the server.
     fn let_go<'a>(&'a self, turn: &'a TurnNote) -> AdapterCall<'a, ()> {
         Box::pin(async move {
-            self.carried.ended(&turn.session);
             if let Some(server) = &self.server
                 && let Some(under) = carried::Under::of(turn)
             {
                 thread::stop_left(server, &under).await;
+                self.carried.finished(&turn.session, &under.first);
+            } else {
+                self.carried.ended(&turn.session);
             }
             Ok(())
         })
@@ -807,6 +809,21 @@ impl Adoption for OpenCode {
 
     fn carried_turns(&self) -> AdapterCall<'_, Vec<TurnNote>> {
         Box::pin(async { Ok(self.carried.all()) })
+    }
+
+    fn resume_turn<'a>(&'a self, note: &'a TurnNote) -> AdapterCall<'a, bool> {
+        Box::pin(async move {
+            let Some(under) = carried::Under::of(note) else { return Ok(false) };
+            let server = self.server.as_ref().ok_or_else(not_set_up)?;
+            let owner = if under.held { server.held().ok_or_else(not_set_up)? } else { server };
+            let running = owner.adopted().await?;
+            if !running {
+                // The note predates the POST. With the old process gone,
+                // leave the input to the line's ordinary receipt check.
+                self.carried.finished(&note.session, &under.first);
+            }
+            Ok(running)
+        })
     }
 }
 
@@ -1013,13 +1030,25 @@ mod tests {
 
         let replaced = Server::new(scratch.path(), program());
         let making_way = agent(&replaced);
-        running(&making_way);
+        running(&making_way).unwrap();
         making_way.prepare_replacement().await.unwrap();
         assert!(notes.is_file(), "left for the next box");
 
+        let record = folder.join("server.json");
+        std::fs::create_dir(&record).unwrap();
+        let reading = Server::new(scratch.path(), program());
+        let next = agent(&reading);
+        let pending = next.carried_turns().await.unwrap();
+        assert!(next.resume_turn(&pending[0]).await.is_err());
+        assert_eq!(carried::Carried::load(&folder).all().len(), 1, "read error lost the live journal");
+        assert_eq!(pending.len(), 1, "the conversation must wait for its own server");
+        std::fs::remove_dir(record).unwrap();
+        assert!(!next.resume_turn(&pending[0]).await.unwrap(), "now it is known gone");
+        assert!(carried::Carried::load(&folder).all().is_empty());
+
         let ended = Server::new(scratch.path(), program());
         let stopping = agent(&ended);
-        running(&stopping);
+        running(&stopping).unwrap();
         // (One left earlier goes too.)
         stopping.carried.keep().unwrap();
         ended.end().await;

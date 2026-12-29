@@ -28,6 +28,17 @@ pub(crate) struct SessionUpdate {
 }
 
 impl SessionUpdate {
+    pub(super) fn bytes(&self) -> usize {
+        self.session.as_ref().map_or(0, String::len) + serde_json::to_vec(&self.update).map_or(0, |v| v.len())
+    }
+
+    pub(super) fn keep_end(&mut self) -> bool {
+        let Update::Tool(fields) = &mut self.update else { return false };
+        if !matches!(fields.get("status").and_then(Value::as_str), Some("completed" | "failed")) { return false; }
+        fields.retain(|key, _| matches!(key.as_str(), "sessionUpdate" | "toolCallId" | "status" | "kind"));
+        true
+    }
+
     pub fn read(params: &Value) -> Self {
         Self {
             session: params["sessionId"].as_str().map(str::to_owned),
@@ -38,13 +49,13 @@ impl SessionUpdate {
 }
 
 /// A to-do entry of the agent's plan.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Todo {
     pub content: Value,
     pub status: Value,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub(crate) enum Update {
     /// Its words, or thinking (`thought`), as content.
     Chunk {

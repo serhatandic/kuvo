@@ -512,20 +512,24 @@ impl SessionStore {
         id: &str,
         edit: impl FnOnce(&mut Map<String, Value>) + Send + 'static,
     ) -> io::Result<bool> {
-        let session = id.to_owned();
-        self.mutate_existing(id, move |folder| {
-            let mut header = read_header(folder, &session)?
-                .ok_or_else(|| {
-                    io::Error::new(ErrorKind::NotFound, "The coding-agent session is gone.")
-                })?
-                .into_fields();
+        self.change_header_only(id, false, edit).await
+    }
+
+    async fn change_header_only(
+        &self,
+        id: &str,
+        archive: bool,
+        edit: impl FnOnce(&mut Map<String, Value>) + Send + 'static,
+    ) -> io::Result<bool> {
+        Ok(self.mutate_existing_with_access(id, archive, move |folder, header| {
+            let mut header = header.into_fields();
             edit(&mut header);
             files::write_atomic_confirmed(
                 &folder.join("session.json"),
                 &serde_json::to_vec(&FORMAT.encode(header))?,
             )
         })
-        .await
+        .await?.is_some())
     }
 
     /// Save just the conversation's own summary limit, preserving all other fields.
@@ -565,10 +569,14 @@ impl SessionStore {
         id: &str,
         patch: SessionPatch,
     ) -> io::Result<Option<Map<String, Value>>> {
+        // Archive and unarchive only change session.json. The edit journal
+        // owns messages, agent state and the queue. Leave it intact.
+        let archive = patch.title.is_none() && patch.permissions.is_none()
+            && patch.metadata.as_ref().is_some_and(|m| m.contains_key("kuvo.archived"));
         let now = crate::turn_projection::now();
         let (send, updated) = std::sync::mpsc::channel();
         let changed = self
-            .change_header(id, move |header| {
+            .change_header_only(id, archive, move |header| {
                 let SessionPatch {
                     title,
                     permissions,
