@@ -239,17 +239,17 @@ impl Two {
         tokio::time::resume();
     }
 
-    /// Each once both have said what they say every minute.
+    /// Only a running pair exchanges a heartbeat each minute.
     async fn minutes(&self, minutes: usize) -> Vec<(usize, String, usize)> {
         let mut said = vec![];
         for _ in 0..minutes {
             let begins = self.clock.load(Ordering::SeqCst);
             for half in 0..2 {
                 self.half_a_minute().await;
-                if half == 1 {
+                if half == 1 && self.residents.iter().all(Option::is_some) {
                     self.until(|| {
                         let beats = *self.link.beats.lock().unwrap();
-                        match (0..2).find(|side| self.residents[*side].is_some() && beats[*side] <= begins) {
+                        match beats.iter().position(|beat| *beat <= begins) {
                             Some(side) => Err(format!("{} said nothing this minute (connected: {})", NAMES[side], self.at(side).reader().view().relay_connected)),
                             None => Ok(()),
                         }
@@ -563,7 +563,17 @@ async fn a_computer_back_after_hours_gets_what_changed() {
         let lists = lists("studio", 10 + n, &[(n, Some(&title))]);
         two.at(0).local(lists.clone()).await;
         studio = Some(lists);
-        two.minutes(1).await;
+        if n == 0 {
+            // This relay reports Lab missing only when Studio first tries to send.
+            // Drain that attempt before counting the minutes Studio knows Lab is away.
+            let reader = two.at(0).reader();
+            let key = public(KEYS[1]);
+            two.until(|| reader.view().away(&key).then_some(())
+                .ok_or_else(|| "Studio hasn't learned that Lab is away".into())).await;
+            two.settled().await;
+        }
+        let said = two.minutes(1).await;
+        assert!(said.is_empty(), "Studio sent to an absent Lab: {said:?}");
     }
     two.passes(5 * 3_600_000);
     *two.link.longest.lock().unwrap() = Duration::ZERO;
