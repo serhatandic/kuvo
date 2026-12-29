@@ -584,3 +584,38 @@ test("a sleeping bot offers its sessions on the first look and rechecks the exac
   for (const id of ["ses_two", "ses_unrelated"]) assert.ok(fs.existsSync(path.join(guest.home, "agents/sessions", id, "session.json")));
   assert.equal(leases.wakes, 1);
 });
+
+for (const kind of ["chat", "bot"]) test(`an agent previews a sleeping ${kind} without waking its computer`, { timeout: 240000 }, async t => {
+  const id = kind === "bot" ? root : "ses_sleep";
+  const { desk, guest, leases, sleep, waking } = await pair(t, (desk, guest) => {
+    desk.agents.seed("ses_lead", { title: "Lead" });
+    if (kind === "bot") return seedTripBot(guest, desk);
+    const directory = path.join(guest.home, "chats");
+    fs.mkdirSync(directory, { recursive: true });
+    guest.agents.seed(id, { directory, title: "Trip", updated: Date.now(), metadata: { kuvo: { chat: directory } } });
+  });
+  const logs = () => desk.process.log() + guest.process.log();
+  const route = "kuvo/moves/places?kind=" + kind + "&id=" + (kind === "bot" ? bot : id) + "&from=" + guest.key;
+  // The roster alone has destinations. Wait for the conversation itself
+  // to have reached Desk before disconnecting its owner.
+  await until(async () => (await desk.ask("GET", route)).json?.places?.some(p =>
+    p.key === desk.key && p.ok && p.confirm?.title.includes("Trip")), logs, 45000);
+  await sleep();
+  const before = leases.wakes;
+  const asks = "kuvo/sessions/ses_lead/asks";
+  for (const answer of ["reject", "once"]) {
+    const shown = await desk.ask("POST", "kuvo/agent-tools", {
+      name: "move_session", arguments: { session: id, computer: "Desk" }, session: "ses_lead",
+    });
+    assert.equal(leases.wakes, before, shown.text);
+    assert.equal(shown.json?.isError, false, shown.text);
+    const card = await until(async () => (await desk.ask("GET", asks)).json.asks.find(row => row.proposal?.accept), logs, 15000);
+    assert.match(card.shown.title, /Trip/);
+    assert.equal(leases.wakes, before);
+    const decide = () => desk.ask("POST", asks + "/" + card.id, { answer, version: card.proposal.version });
+    const result = answer === "once" ? await waking(decide) : await decide();
+    assert.equal(result.status, 200, result.text);
+  }
+  await until(() => fs.existsSync(path.join(desk.home, "agents/sessions", id, "session.json")), logs, 60000);
+  assert.equal(leases.wakes, before + 1);
+});

@@ -244,7 +244,7 @@ impl Request {
         let action = self.args.get("do").and_then(Value::as_str);
         match self.tool {
             Tool::ListSessions | Tool::ListModels | Tool::ListProjects | Tool::StopWork => false,
-            Tool::Computers => matches!(action, Some("place" | "move")),
+            Tool::Computers => action == Some("move"),
             // Undo's "check" also cancels a creation that hasn't arrived.
             // A "result" lookup after an uncertain delivery is only a read.
             Tool::Bots if action == Some("requested") => matches!(
@@ -1535,7 +1535,7 @@ mod tests {
         use Tool::*;
         for (tool, action, wakes) in [
             (ListSessions, "", false), (ListProjects, "", false), (ListModels, "", false),
-            (Bots, "read", false), (Settings, "read", false), (Computers, "stands", false),
+            (Bots, "read", false), (Settings, "read", false), (Computers, "stands", false), (Computers, "place", false),
             (StartSession, "", true), (ResumeSession, "", true), (Computers, "move", true),
             (Bots, "delete", true), (Settings, "apply", true),
         ] {
