@@ -69,7 +69,7 @@ impl Sleeping {
 }
 
 impl State {
-    fn sleeps(&self, key: &str) -> bool {
+    pub(super) fn sleeps(&self, key: &str) -> bool {
         self.sleeping.asleep.contains(key)
             || self.areas.cloud.as_ref().is_some_and(|cloud| cloud.sandboxes.iter().any(|sandbox| sandbox.key.as_deref() == Some(key) && sandbox.said.get("standby").is_some()))
     }

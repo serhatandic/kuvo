@@ -636,6 +636,13 @@ fn has_billing(owner: &StandIn) {
     owner.put_file("/home/sam/billing/README.md", b"# Billing".to_vec());
 }
 
+/// Invoices was read here before devbox slept: its last copy is kept.
+fn keeps_invoices(here: &StandIn) {
+    here.finish_wake(DEVBOX);
+    kuvo::conversation::read_now(&BoxClient::new(here.clone()), "ses_invoices").expect("the conversation");
+    here.peer_asleep(DEVBOX);
+}
+
 /// Invoices open, on devbox, as its box says it.
 fn open_invoices(cx: &mut TestAppContext, here: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
     let (workspace, cx) = open(cx, here);
@@ -704,6 +711,7 @@ fn a_tab_opened_on_a_sleeping_computer_wakes_it_once_and_opens(cx: &mut TestAppC
     for tab in TABS {
         let (here, owner) = sleeping();
         has_billing(&owner);
+        keeps_invoices(&here);
         let mut cx = cx.clone();
         let (workspace, cx) = open_invoices(&mut cx, here.clone());
         assert_eq!(here.wakes_asked(DEVBOX), 0, "{tab}: opening its conversation from what's kept wakes nothing");
@@ -753,6 +761,7 @@ fn a_tab_from_last_time_wakes_nothing_until_its_opened(cx: &mut TestAppContext) 
         }
         let (here, owner) = sleeping();
         has_billing(&owner);
+        keeps_invoices(&here);
         let (workspace, cx) = open_kept(&mut cx, &path, here.clone());
         assert!(shown(cx, "side-panel"), "{tab}: open, as it was");
         assert_eq!(here.wakes_asked(DEVBOX), 0, "{tab}");

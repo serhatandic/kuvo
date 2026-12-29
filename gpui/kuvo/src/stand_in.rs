@@ -5823,6 +5823,11 @@ impl StandIn {
                     Some((since, false)) => away["lastSeen"] = json!(since),
                     None => {}
                 }
+                // (A rented one asleep is on standby, not away, as its box says it.)
+                if self.state().sleeps(&computer) {
+                    away["standby"] = json!(true);
+                    if kept.is_none() { away["missing"] = json!(true); }
+                }
                 answer(200, json!({ "data": kept.unwrap_or_else(|| json!([])), "away": away }))
             }
             ("GET", ["kuvo", "data", "messages", id]) => {

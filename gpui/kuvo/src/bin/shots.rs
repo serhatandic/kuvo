@@ -1280,8 +1280,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asleep-move-sessions-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // The side panel beside a sleeping sandbox's conversation, and Runs on with it.
     Screen { slug: "standby-panel-open", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(standby_panel_open) },
-    Screen { slug: "standby-panel-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(standby_panel_waking) },
-    Screen { slug: "standby-panel-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(standby_panel_failed) },
+    Screen { slug: "standby-panel-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "standby-panel-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "standby-runs-on", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(runs_on_open) },
     Screen { slug: "asleep-remove-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-remove-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -4328,22 +4328,29 @@ fn r5065_wake_failed(workspace: &mut Workspace, _: &mut Window, cx: &mut Context
 /// Beside a sleeping sandbox's conversation: the tab that's there as the panel opens.
 fn standby_panel_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     workspace.open_read_at_once("ses_invoices", window, cx);
+    workspace.panel().clone().update(cx, |panel, cx| panel.restore_tab(Kind::Terminal(0), cx));
     workspace.toggle_panel(cx);
 }
 /// A terminal opened there while its conversation wakes it, and once that couldn't be done.
-fn standby_panel(workspace: &mut Workspace, wake: Option<kuvo_box::messages::RentalWake>, window: &mut Window, cx: &mut Context<Workspace>) {
+fn standby_panel(workspace: &mut Workspace, stand_in: &StandIn, slug: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let owner = kuvo_box::BoxClient::new(stand_in.peer_box("key_devbox").expect("devbox"));
     workspace.open_read_at_once("ses_invoices", window, cx);
     let view = workspace.conversation().expect("the conversation").clone();
-    let mut conversation = kuvo::conversation::read_now(view.read(cx).client(), "ses_invoices").expect("its last copy");
-    conversation.wake = wake;
+    // (Read as it stood before it slept.)
+    stand_in.finish_wake("key_devbox");
+    let mut conversation = kuvo::conversation::read_now(&owner, "ses_invoices").expect("the conversation");
+    devbox_away(stand_in, true);
+    conversation.away = Some(kuvo_box::messages::Away {
+        computer: kuvo_box::messages::AwayComputer { id: "key_devbox".into(), name: "devbox".into() },
+        last_seen: None,
+        updating: false,
+        back_at: None,
+        standby: true,
+        missing: false,
+    });
+    conversation.wake = if slug.ends_with("-failed") { r5065_wake("retry", "Couldn’t wake devbox", Some("Try Again")) } else { r5065_wake("starting", "Waking devbox…", None) };
     view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
     workspace.show_panel(Kind::Terminal(0), cx);
-}
-fn standby_panel_waking(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    standby_panel(workspace, r5065_wake("starting", "Waking devbox…", None), window, cx);
-}
-fn standby_panel_failed(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    standby_panel(workspace, r5065_wake("retry", "Couldn’t wake devbox", Some("Try Again")), window, cx);
 }
 /// Its Files and terminal tabs say it wakes as its conversation does.
 fn r5065_files_waking(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
@@ -8538,6 +8545,8 @@ fn main() -> anyhow::Result<()> {
             "settings-a-unreached" => stand_in.forget_peers(),
             _ if screen.slug.starts_with("standby-") => {
                 stand_in.share_setup_lists();
+                // (Its conversation was read here before it slept.)
+                kuvo::conversation::read_now(&kuvo_box::BoxClient::new(stand_in.clone()), "ses_invoices").expect("the conversation");
                 devbox_away(&stand_in, true);
                 stand_in.hold_wakes();
             },
@@ -9839,6 +9848,18 @@ fn main() -> anyhow::Result<()> {
                     root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| bot_move_sessions_states(workspace, &stand_in, screen.slug, window, cx));
                     window.refresh();
                 })?;
+                cx.run_until_parked();
+            }
+            if matches!(screen.slug, "standby-panel-waking" | "standby-panel-failed") {
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| standby_panel(workspace, &stand_in, screen.slug, window, cx));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+                // (Its waiting words come after a moment, on the real clock.)
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                cx.run_until_parked();
+                cx.update_window(any, |_, window, _| window.refresh())?;
                 cx.run_until_parked();
             }
             if screen.slug.starts_with("asleep-") {

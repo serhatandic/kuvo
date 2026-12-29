@@ -465,6 +465,12 @@ impl SidePanel {
         self.from_last_time = false;
     }
 
+    /// The tab showing as it was last time (shots).
+    #[cfg(feature = "stand-in")]
+    pub fn restore_tab(&mut self, kind: Kind, cx: &mut Context<Self>) {
+        self.restore_selection(&Selection::Tab(kind), cx);
+    }
+
     /// The tab showing.
     pub fn active(&self) -> Option<&Tab> {
         self.strip().map(Strip::active)
