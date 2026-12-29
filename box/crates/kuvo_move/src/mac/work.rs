@@ -67,7 +67,7 @@ impl<'a> LegacyBot<'a> {
                     json!(self.fields["job"].as_str().unwrap_or_default()),
                 ),
             ]);
-            for key in ["created", "look", "material", "model"] {
+            for key in ["created", "look", "material", "paint", "model"] {
                 if let Some(value) = self.fields.get(key) {
                     next.insert(key.into(), value.clone());
                 }

@@ -68,7 +68,7 @@ fn push(fields: &mut Fields, field: Field) {
 }
 
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
-    let face = shape(json!({"object": {"bot": "string", "color": "string", "shape": "string", "face": "string", "material?": "string"}}))?;
+    let face = shape(json!({"object": {"bot": "string", "color": "string", "shape": "string", "face": "string", "material?": "string", "paint?": "string"}}))?;
     let model_provider = shape(json!({"object": {
         "id":"string", "name":"string",
         "group?":{"object":{"id":"string", "name":"string", "heading":"string"}},

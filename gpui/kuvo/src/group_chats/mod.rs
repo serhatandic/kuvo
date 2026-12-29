@@ -345,7 +345,7 @@ fn icon(i: I, cx: &App) -> Icon {
 }
 fn bot_look(p: &Person) -> Option<kuvo_box::areas::Look> {
     p.look.as_ref().map(|look| kuvo_box::areas::Look {
-        color: look.color.clone(),
+        color: kuvo_protocol::bot_look::meant(&look.color, look.paint.as_deref()).to_owned(),
         shape: look.shape.clone(),
         face: look.face.clone(),
         material: look.material.clone(),

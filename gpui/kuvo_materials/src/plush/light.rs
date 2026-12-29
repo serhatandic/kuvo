@@ -89,7 +89,8 @@ impl Light {
         let (nx, ny, nz) = (nx * long, ny * long, nz * long);
         let dot = |l: Rgb| nx * l[0] + ny * l[1] + nz * l[2];
         let broad = ((dot(self.key) + 0.48) * (1. / 1.48)).sat() - 0.639;
-        let rim = (1. - nz).sat().powf(2.4);
+        let away = (1. - nz).sat();
+        let rim = away.powf(2.4);
         let back = dot(self.fill).sat();
         let nh = dot(self.half);
         let k = (nh + self.half[2]) / (1. + nz);
@@ -104,7 +105,8 @@ impl Light {
         let scatter = mix(0.44, 1., back) * (rim + thin * (1. - self.nap));
         let light = broad * self.between(1.185, 0.896) - surface[3] * self.between(0.209, 0.125)
             + glint * self.between(0.073, 0.039)
-            + scatter * self.between(0.44, 0.32);
+            + scatter * self.between(0.44, 0.32) * (1. - self.dye.turned);
+        let light = mix(light, v(TURNED), away * away * away * self.dye.turned);
         self.dye.lit(light, (height - 0.525) * self.between(1.78, 1.6))
     }
 }
@@ -126,7 +128,14 @@ struct Dye {
     chroma: f32,
     room: (f32, f32),
     bend: Rgb,
+    /// How dark white fur gets where it turns away, on a page as light as it is.
+    turned: f32,
 }
+
+/// White fur's shade is a cool one, and on a light page its edge turns into it, as dark on every side,
+/// where other fur has the light from behind.
+const COOL: Rgb = [-0.1, -0.02, 0.12];
+const TURNED: f32 = -2.3;
 
 impl Dye {
     fn new(color: Rgb) -> Dye {
@@ -138,6 +147,7 @@ impl Dye {
         let luma: f32 = (0..3).map(|i| color[i] * LUMA[i]).sum();
         let (low, high) = (r.min(g).min(b), r.max(g).max(b));
         let weight = ease(0.6, 1., high - low);
+        let white = whiteness(color);
         let left: f32 = (0..3).map(|i| LUMA[i] * color[i] * (1. - color[i])).sum();
         let recovery = weight * (0.4 + 3. * left).min(0.95);
         Dye {
@@ -148,10 +158,12 @@ impl Dye {
             contrast: 1. + 0.3 * weight,
             chroma: ease(0.87, 1., high) * lerp(1.7, 0.8, weight),
             room: (1. / (luma - low).max(1e-6), 1. / (high - luma).max(1e-6)),
-            bend: color.map(|c| {
+            bend: std::array::from_fn(|i| {
+                let c = color[i];
                 let axis = (2. * c - luma - 0.5 * (high + low)).clamp(-1., 1.);
-                recovery * lerp(axis, axis * axis * axis, 0.7)
+                recovery * lerp(axis, axis * axis * axis, 0.7) + COOL[i] * white
             }),
+            turned: white * ease(0.92, 0.98, low),
         }
     }
 

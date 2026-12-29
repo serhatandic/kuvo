@@ -22,6 +22,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A bot’s scheduled jobs resume even if the computer that edited the bot goes offline.
 - A sandbox remembers when to wake for later jobs while it checks for bot edits.
 - If a sandbox wakes while a message is waiting for another try, Kuvo sends it as soon as the sandbox answers.
+- Keeping plan limits open uses less data while other computers are offline. They get the latest readings when they return.
 - Messages for a computer that went offline wait here and go in order when it comes back, saving data while it’s away.
 - After a disconnect, Kuvo checks whether a sleeping sandbox received a message before asking it to start again. Messages stay in order even if the first one takes a long time to confirm.
 - If an agent’s message may have arrived, Kuvo says it couldn’t confirm delivery. It asks the recipient for the receipt when it reconnects.
@@ -58,6 +59,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Plan usage keeps updating on every computer when the provider moves a reset time slightly earlier or later.
 
 - New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
+- Bots can be white: pick it beside graphite, in flat colour or any material. A computer that hasn’t been updated yet shows the bot in graphite and keeps its white.
 
 - Your computers check for changes to sandbox plans without asking each other for the whole list every few seconds.
 - Paid sandboxes stay listed through a temporary outage after restarting. Opening Plans checks current prices and which upgrades are available.

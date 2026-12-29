@@ -22,7 +22,7 @@ pub(crate) fn made_at(ms: f64) -> String {
 /// How many can be pinned.
 const MOST_PINS: usize = 9;
 
-const COLORS: &[&str] = &["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite"];
+const COLORS: &[&str] = &["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite", "white"];
 const SHAPES: &[&str] = &["round", "squircle", "pebble", "gem", "bloom", "loaf", "capsule", "dome"];
 const FACES: &[&str] = &["calm", "happy", "sleepy", "wink", "curious", "bright"];
 const MATERIALS: &[&str] = &["flat", "plush", "sticker", "matrix"];
@@ -785,6 +785,9 @@ impl Bots {
                 "look" => {
                     let material = value.get("material").or(bot["look"].get("material")).filter(|material| **material != json!("flat")).cloned();
                     bot["look"] = json!({ "color": value["color"], "shape": value["shape"], "face": value["face"] });
+                    if value["color"] == "graphite" && value["paint"] == "white" {
+                        bot["look"]["paint"] = "white".into();
+                    }
                     if let Some(material) = material {
                         bot["look"]["material"] = material;
                     }

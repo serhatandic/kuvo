@@ -68,6 +68,10 @@ struct Print {
     dyed: f32,
     /// How much of the foil's own colours play over it.
     foil: f32,
+    /// How much of it is white, or white fading as nothing reaches it: mother-of-pearl, not a silver,
+    /// and how bright.
+    pearl: f32,
+    bright: f32,
 }
 
 impl Print {
@@ -91,6 +95,8 @@ impl Print {
             strength: lerp(lerp(0.595, 0.812, spread), 0.98, whole),
             dyed: lerp(step(0., 0.16, spread), 1., whole),
             foil: 1. - whole,
+            pearl: step(0.7, 0.8, low) * (1. - step(0.05, 0.09, spread)),
+            bright: step(0.6, 0.9, low),
         }
     }
 
@@ -106,6 +112,7 @@ impl Print {
         std::array::from_fn(|i| {
             let silver = [0.69, 0.72, 0.79][i];
             let metal = mix(mix(foil[i], WHITE[i], self.ink), mix(silver, foil[i], 0.32), self.silver) + self.tone;
+            let metal = mix(metal, mix(WHITE[i] * lerp(0.7, 1., self.bright), foil[i], 0.26 * self.bright), self.pearl);
             let pigment = (self.neutral + cos * self.along[i] + sin * self.aside[i]).sat();
             let dye = mix(mix(WHITE[i], pigment, strength), foil[i], 0.074 * self.foil);
             mix(metal, dye, self.dyed)

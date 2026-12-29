@@ -1605,7 +1605,9 @@ impl Fleet {
             return Ok(false);
         }
         if !setup.has_list() && !setup.main_here {
-            if let Ok(host) = self.main(&setup) {
+            if let Ok(host) = self.main(&setup)
+                && !self.peers.view().away(&host.key)
+            {
                 let setup_id = setup.id.clone();
                 let seen = blocking(resident, move |vault| vault.had_fleet_catalogue(&setup_id))
                     .await
@@ -1621,6 +1623,8 @@ impl Fleet {
                     .roster
                     .members
                     .iter()
+                    // An absent member still owes its vote. Ask when it returns.
+                    .filter(|peer| peers.relay_connected && !peers.away(&peer.key))
                     .filter(|peer| {
                         !votes
                             .get(&peer.key)
@@ -2003,7 +2007,7 @@ impl Fleet {
                     peer.address,
                     view.advertises(&peer.key, FEATURE),
                     COPY_FEATURES.iter().any(|feature| view.lacks(&peer.key, feature)),
-                    !view.standing(peer.key, self.peers.now()).away(),
+                    !view.away(&peer.key) && !view.standing(peer.key, self.peers.now()).away(),
                 )
             })
             .collect();

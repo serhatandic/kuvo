@@ -29,12 +29,13 @@ pub(super) struct Description {
     created: Option<String>,
     look: Option<Value>,
     material: Option<Value>,
+    paint: Option<Value>,
 }
 
 impl Bot {
     fn assignee(&self) -> Value {
         let mut row = json!({"kind": "bot", "id": self.info.id, "name": self.info.name});
-        if let Some(look) = kuvo_peers::directory::Look::kept(self.info.look.as_ref(), self.info.material.as_ref()) {
+        if let Some(look) = kuvo_peers::directory::Look::kept(self.info.look.as_ref(), self.info.material.as_ref(), self.info.paint.as_ref()) {
             row["look"] = look;
         }
         row

@@ -364,6 +364,21 @@ fn avatars(cx: &App) -> impl IntoElement {
             .children(State::ALL.iter().map(|&state| face_of(Material::Matrix, state, "mira", "violet", "round", AvatarSize::Small.pixels())))
             .into_any_element(),
         line()
+            .child(label("White", cx))
+            .children(State::ALL.iter().map(|&state| face_in(state, "mira", "white", "round", px(72.))))
+            .children(State::ALL.iter().map(|&state| face_in(state, "mira", "white", "round", AvatarSize::Small.pixels())))
+            .children(Material::ALL.iter().flat_map(|&material| [px(72.), AvatarSize::Small.pixels()].map(|size| face_of(material, State::Idle, "mira", "white", "round", size))))
+            .into_any_element(),
+        line()
+            .child(label("Colours to pick", cx))
+            .child(kuvo_ui::bot::swatch_rows(
+                ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite", "white"]
+                    .map(|color| kuvo_ui::bot::swatch(Shape::Round, color, &c.art.bot, px(22.)).into_any_element())
+                    .into(),
+                space::S3,
+            ))
+            .into_any_element(),
+        line()
             .child(label("Frames", cx))
             .child(AvatarFrame::blank(AvatarSize::Medium))
             .child(AvatarFrame::new(AvatarSize::Large).disc().child(kuvo_ui::Icon::new(IconName::Bot).color(c.icon)))

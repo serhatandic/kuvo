@@ -93,17 +93,49 @@ added 21 peer frames and 6,677 bytes.
 In `protocol/conformance/relay-targets.test.mjs` the owner leaves the real
 local relay before ten 12 KiB drafts are queued. Over ten minutes the
 sender's outgoing WebSocket mail went from 137 frames and 1,610,241 bytes
-(including 125 large frames) to 11 frames and 1,744 bytes of other traffic.
-The test requires zero delivery requests and zero address checks while
-the departure is known, then all ten messages once in order on return.
+(including 125 large frames) to 11 frames and 1,744 bytes after the draft
+change alone. Skipping directory and reading traffic to absent computers
+brought that to zero frames and zero bytes. The test requires zero delivery
+requests and zero address checks while the departure is known, then all ten
+messages once in order on return.
 
 If reach is unknown, one check sends a 17-byte empty addressed frame between
 two 44-byte self echoes, 105 bytes before WebSocket framing. The relay returns
 both echoes and either delivers the 17 bytes or returns a 17-byte unreachable
 answer. A fresh unreachable answer starts the first five-second wait itself.
 After a failed empty check the interval grows from five seconds to five
-minutes per computer. The stale unreachable case in `engine-delivery.test.mjs` counts these checks
-even when the owner returns without a visible announcement.
+minutes per computer. The stale unreachable case in
+`engine-delivery.test.mjs` counts these checks even when the owner returns
+without a visible announcement.
+
+### One limits reader with four computers away
+
+`protocol/conformance/usage-cards.test.mjs` starts six Mac debug residents on
+the loopback relay. The main and a member stay connected. The member has
+eight synthetic accounts and keeps the limits feed open. Each absent computer
+has one old reset count. Set `KUVO_TEST_QUIET_HOUR=1` for the full hour
+and allow at least 70 minutes in the test runner. These are complete outgoing
+WebSocket frames addressed to the four absent computers, including framing.
+
+| Sender in one quiet hour | Beta 106 frames | Beta 106 bytes | Frames | Bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Member with the limits feed | 472 | 1,614,264 | 0 | 0 |
+| Main | 268 | 65,964 | 0 | 0 |
+| Both | 740 | 1,680,228 | 0 | 0 |
+
+The member’s first two minute ticks each sent four 6,825-byte limits
+requests. Each request carried the member’s local readings. The drafts
+change alone left this burst intact. Of the member’s hourly total, 232
+limits frames took 1,577,784 bytes. Each connected computer also sent
+240 directory questions of 152 bytes. A separate run caught a main with
+a missing Vault catalogue vote asking an absent voter every five seconds,
+287 bytes per request. That vote is still required.
+
+The short regression covers a full minute tick, a manual refresh while the
+four are away and a single changed reading sent to the one that returns.
+The returning computer’s first limits request signals that it can read the
+answer. If that request goes missing, ordinary publication resumes within
+one minute of seeing the computer again.
 
 ### Account plans
 

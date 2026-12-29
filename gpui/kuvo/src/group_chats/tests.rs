@@ -1652,3 +1652,13 @@ fn what_you_paste_in_a_message_is_marked(cx: &mut TestAppContext) {
     let (start, end) = (sent["pasted"][0]["start"].as_u64().unwrap() as usize, sent["pasted"][0]["end"].as_u64().unwrap() as usize);
     assert_eq!(text[start..end].trim(), log);
 }
+
+#[test]
+fn a_white_bot_is_white_in_its_group_chats_too() {
+    let mut person = fixture()["members"][0]["person"].clone();
+    person["look"] = json!({ "color": "graphite", "paint": "white", "shape": "gem", "face": "calm" });
+    let color = |person: &Value| super::bot_look(&serde_json::from_value(person.clone()).unwrap()).unwrap().color;
+    assert_eq!(color(&person), "white");
+    person["look"].as_object_mut().unwrap().remove("paint");
+    assert_eq!(color(&person), "graphite");
+}

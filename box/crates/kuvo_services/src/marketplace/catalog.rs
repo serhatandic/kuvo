@@ -49,7 +49,7 @@ pub struct CatalogLook { pub color: String, pub shape: String, pub face: String 
 
 impl CatalogLook {
     fn valid(&self) -> bool {
-        matches!(self.color.as_str(), "mint" | "sky" | "indigo" | "violet" | "pink" | "coral" | "orange" | "amber" | "lime" | "graphite")
+        kuvo_protocol::bot_look::COLORS.contains(&self.color.as_str())
             && matches!(self.shape.as_str(), "round" | "squircle" | "pebble" | "gem" | "bloom" | "loaf" | "capsule" | "dome")
             && matches!(self.face.as_str(), "calm" | "happy" | "sleepy" | "wink" | "curious" | "bright")
     }

@@ -502,7 +502,8 @@ impl BotsView {
                     let named = crate::queue::marks::color_name(color);
                     move |_, cx| kuvo_ui::menu::Tooltip::new(named.clone()).build(cx)
                 })
-                .child(div().size(px(22.)).rounded(radius::PILL).bg(kuvo_ui::bot::face_fill(kuvo_ui::bot::Shape::of(&look.shape), color, &tone)))
+                .child(kuvo_ui::bot::swatch(kuvo_ui::bot::Shape::of(&look.shape), color, &tone, px(22.)))
+                .into_any_element()
         });
         let colors: Vec<_> = colors.collect();
         // One to pick, shown on the bot's own look.
@@ -552,7 +553,7 @@ impl BotsView {
             .gap(space::S3)
             .child(div().debug_selector(|| "look-preview".into()).flex().justify_center().py(space::S2).child(bot_face(&id, look, px(72.))))
             .child(label("Colour"))
-            .child(div().flex().flex_wrap().gap(space::S1).children(colors))
+            .child(div().flex().child(kuvo_ui::bot::swatch_rows(colors, space::S0_5)))
             .child(div().pt(space::S1).child(label("Shape")))
             .child(div().flex().flex_wrap().gap(space::S2).children(shapes))
             .when(!materials.is_empty(), |d| {

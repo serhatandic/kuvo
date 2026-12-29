@@ -165,6 +165,7 @@ pub(super) fn advertised(
         "bots.job-fields",
         "bots.material",
         "bots.now",
+        "bots.paint",
         "bots.peer-activity",
         "bots.wake-ups",
     ]);

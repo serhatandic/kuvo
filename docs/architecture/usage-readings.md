@@ -62,6 +62,10 @@ neither the desktop app nor another computer receives the credentials. See [agen
   account once, in turn, and a second press joins that round. Claude's idle grant check never
   launches a CLI just for a reset deadline. A limits feed a client opened may request a full
   reading when a known account has no reading, only turn data or stale limits.
+- **Other computers’ readings.** Keep the last reading when a computer goes
+  away. Before picking a holder for a reading or a reset count, exclude
+  computers the relay has reported away. Another connected holder can still
+  answer. Reading changes and reset decisions wait for that computer’s return.
 - **Last usage before standby.** A query's latest summary and the last complete record
   copy can arrive at different times. Use the summary time only for its own query.
   A draining guest offers its tail once to each connected personal reader that

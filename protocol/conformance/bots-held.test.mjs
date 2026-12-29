@@ -162,6 +162,37 @@ test("another computer sees what a bot is made of and changes it, now or once an
   }
 });
 
+test("white picked for a bot on another computer arrives there, now or once an older one is updated", { timeout: 240000, skip }, async t => {
+  const { computer, leases } = await bench(t, { agents: true });
+  const studio = await computer("Studio", other);
+  const lab = await computer("Lab");
+  bot(studio, "bot_far1", "Far");
+  const file = path.join(studio.home, "bots", "bot_far1", "bot.json");
+  const plain = { color: "graphite", shape: "gem", face: "wink" };
+  const studioAsk = studio.connect(await studio.start().ready());
+  const setup = await studioAsk("GET", "kuvo/setup");
+  const invite = await studioAsk("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.json.setup), "The main did not claim its relay lease.");
+  const joined = await lab.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const ask = asApp(lab.connect(await lab.start().ready()));
+  const far = async () => (await listed(ask)).elsewhere?.find(each => each.id === "bot_far1");
+  await until(async () => (await far())?.look, "Lab never listed Studio's bot.", 90000, 500);
+  const made = await ask("PATCH", "kuvo/bots/bot_far1", { look: { ...plain, paint: "white" } });
+  assert.ok([200, 202].includes(made.status), made.text);
+  assert.deepEqual((await until(async () => { const now = await far(); return now.look.paint && now; }, "White never showed.", 60000, 250)).look, { ...plain, paint: "white" });
+  if ((await studioAsk("GET", "kuvo/info")).json.features.includes("bots.paint")) {
+    await until(() => readJSON(file).paint === "white", "Studio never kept white.", 60000, 250);
+    await until(async () => (await listed(ask)).held.length === 0, "Lab still held the change.", 60000, 250);
+    assert.deepEqual(readJSON(file).look, plain);
+  } else {
+    const [held] = (await listed(ask)).held;
+    assert.match(held.waits, /Studio needs an update before it takes the color white/);
+    assert.equal(readJSON(file).look.color, "sky");
+  }
+});
+
 async function heldPair(t, second = false) {
   const { computer, leases, relay } = await bench(t, { agents: true });
   const studio = await computer("Studio");

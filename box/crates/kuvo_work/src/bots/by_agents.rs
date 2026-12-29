@@ -192,7 +192,7 @@ impl Bots {
         }
         plan["look"] = match args.get("look").filter(|look| kit.looks.fits(Some(look))) {
             Some(look) => look.clone(),
-            None => json!({ "color": pick(&kit.looks.colors), "shape": pick(&kit.looks.shapes), "face": pick(&kit.looks.faces) }),
+            None => json!({ "color": pick(&kit.looks.given_colors()), "shape": pick(&kit.looks.shapes), "face": pick(&kit.looks.faces) }),
         };
         if let Some(wanted) = text(args, "personality") {
             let (id, name) = self.personality_named(wanted)?;

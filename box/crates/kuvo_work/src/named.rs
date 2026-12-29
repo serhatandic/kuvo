@@ -29,6 +29,7 @@ impl BotFace {
             shape: "round".into(),
             face: "calm".into(),
             material: None,
+            paint: None,
         });
         Self { id, look }
     }
