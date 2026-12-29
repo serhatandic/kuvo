@@ -371,6 +371,7 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
       const rows=(await ask('GET','kuvo/computers')).json?.computers??[];
       const now=rows.filter(row=>!row.here).map(row=>[row.name,row.key.startsWith('sandbox:')?'getting ready':'joined',row.sandbox?.id===rental]);
       if(JSON.stringify(now)!==JSON.stringify(seen.at(-1)))seen.push(now);
+      // Looks again until told to stop: what's wanted is every state the row went through.
       await new Promise(resolve=>setTimeout(resolve,50));
     }})();
     const guest=await computer('Rental',{...machine.env,KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_RENTAL_BROKER:serviceBase(),KUVO_TEST_RENTAL_IDLE_MS:'10000'},true);

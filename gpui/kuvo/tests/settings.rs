@@ -1917,6 +1917,7 @@ fn heard(cx: &mut VisualTestContext, what: &str, mut so: impl FnMut(&mut VisualT
         cx.run_until_parked();
         if so(cx) { return; }
         assert!(std::time::Instant::now() < deadline, "waited too long for {what}");
+        // Between two looks at the condition: the line's own thread answers meanwhile.
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
