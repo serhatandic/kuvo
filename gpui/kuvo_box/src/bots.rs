@@ -500,7 +500,7 @@ impl NewBot {
             body.insert("name".into(), json!(self.first_words.clone().unwrap_or_else(|| kuvo_protocol::new_bot::name_from(words))));
         }
         if let Some(words) = &self.first_words {
-            body.insert("firstWords".into(), json!(if self.name.is_empty() { words.as_str() } else { "" }));
+            body.insert("firstWords".into(), json!(if body.contains_key("name") { "" } else { words.as_str() }));
         }
         body.insert("request".into(), json!(self.request));
         if let Some(look) = &self.look {

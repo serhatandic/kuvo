@@ -2478,7 +2478,10 @@ What a client must know that the routes don't say.
 - **A bot without a name** (`bots.make.unnamed`). `POST kuvo/bots` takes one with no `name`: a template's
   has the template's, any other is called after the start of its `job`, with a number where one of your
   bots is called that already, and is asked to name itself. An empty `name` is still refused (`400`).
-  Without `startJob`, a bot with a job is told nothing yet: send it its first message yourself.
+  An app sending the first chat message separately can pass `firstWords` in place of `job` for
+  free text. This gives a provisional name (empty if already named) and suppresses the greeting.
+  Older computers ignore it. The app sends the message once as usual.
+  Without `startJob`, a bot with a job is told nothing yet. Send it its first message yourself.
 - **Pinned** (`bots.pins`). `kuvo/bots` and its events say `pins`: the bots and group chats pinned on
   top of the sidebar, in `order`, by id, the same on every computer, and how many can be (`most`). Without it
   they couldn't be read: say that, not that nothing is pinned. An id a client doesn't know yet is of a

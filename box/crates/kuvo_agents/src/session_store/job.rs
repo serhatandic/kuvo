@@ -48,6 +48,42 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[tokio::test]
+    async fn the_starting_job_belongs_to_new_bots_and_only_the_first_three_personal_messages() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let bot = home.join("bots/bot_a");
+        std::fs::create_dir_all(&bot).unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        std::fs::write(home.join("bin/bot-words.json"), br#"{"jobNotes":{"starting":"Given","empty":"Empty","fifth":"Last"}}"#).unwrap();
+        let store = SessionStore::new(home.join("agents/sessions"));
+        let id = "ses_test";
+        std::fs::write(bot.join("session"), id).unwrap();
+        let header = json!({"id":id,"time":{"created":1},"location":{"directory":home},"metadata":{"kuvo":{"bot":"bot_a"}}});
+        store.create(header.as_object().unwrap().clone()).await.unwrap();
+        let describe = |fields: Value| std::fs::write(bot.join("bot.json"), fields.to_string()).unwrap();
+        describe(json!({"job":"Watch releases"}));
+        assert!(store.job_note(home, id).await.is_none(), "existing bot");
+        describe(json!({"startingJob":true,"job":"Watch releases"}));
+        store.write_messages(id, vec![
+            json!({"type":"synthetic","id":"hello","text":"Greet the user."}),
+            json!({"type":"user","id":"made","text":"Watch releases","metadata":{"kuvo":{"person":true,"jobStart":true}}}),
+            json!({"type":"user","id":"agent","text":"Check that","metadata":{"kuvo":{"person":false}}}),
+            json!({"type":"user","id":"wake","text":"[Wake-up] Time","metadata":{"kuvo":{"wake":{"summary":"Time"}}}}),
+        ]).await.unwrap();
+        for n in 1..=4 {
+            assert_eq!(store.job_note(home, id).await.as_deref(), (n <= 3).then_some("Given"));
+            let msg = format!("msg_{n}");
+            assert!(!store.starting_job(home, id, &msg).await);
+            store.write_messages(id, vec![json!({"type":"user","id":msg,"text":"Help","metadata":{"kuvo":{"person":true}}})]).await.unwrap();
+            assert_eq!(store.starting_job(home, id, &msg).await, n <= 3);
+        }
+        assert!(!store.starting_job(home, id, "made").await);
+        describe(json!({"startingJob":false,"job":""}));
+        assert_eq!(store.job_note(home, id).await.as_deref(), Some("Last"));
+        assert!(!store.starting_job(home, id, "msg_1").await);
+    }
+
     #[test]
     fn only_the_persons_delivered_messages_count_toward_a_job() {
         let sent = json!({"type":"user","text":"Watch releases","metadata":{"kuvo":{"person":true}}});

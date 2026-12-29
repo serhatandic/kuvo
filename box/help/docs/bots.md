@@ -1,22 +1,24 @@
 ---
 title: Bots
 description: Agents with a name and one job, that remember what they learn, wake themselves up and talk it through in group chats.
-updated: 2026-12-28
+updated: 2026-12-29
 ---
 
-A bot is an agent with a name, a look and one job, like keeping a build green or sending a morning summary. It lives on one of your computers and works there by itself, telling you when it needs you.
+A bot is an agent you can give a standing job, like keeping a build green or sending a morning summary. It lives on one of your computers and works there by itself, telling you when it needs you.
 
 ## Make a bot
 
 Click **+** at the top of the sidebar, then **New Bot**. Say what the bot should do, when to work and what to report, then press Return. The bot is made, its chat opens and it starts right away. Files you add go with your first message.
 
-Nothing else is needed. A bot without a name gives itself one. Its face is random: click **Shuffle** for another, or click the face to pick a color and a shape. The model and, when you have more than one, the computer are under the message field.
+Your first message goes to the chat. You can ask for a single task and leave the job empty. Once it's clear what you want the bot to keep doing, it writes a short job in its own words. You can still ask it for other things.
+
+A bot without a name gives itself one. Its face is random: click **Shuffle** for another, or click the face to pick a color and a shape. The model and, when you have more than one, the computer are under the message field.
 
 For a ready-made bot, pick one under the message field when there are any. You can change its words before you press Return.
 
 If the bot couldn't be made, what you wrote stays there. Press Return to try again.
 
-You can also ask Chief, or any other agent, to make a bot. It comes on a card in the chat: read it, change what you like and click **Create**.
+You can also ask Chief, or any other agent, to make a bot. If a card appears in the chat, read it, change what you like and click **Create**.
 
 For work that needs several bots, ask for a team. They come on one card: untick the ones you don't want, click one to read or change it, then create the rest together.
 
@@ -30,7 +32,11 @@ For Grok Bot, follow the instructions to make an export, then drop the ZIP on th
 
 ## Change or delete a bot
 
-Ask Chief, or any other agent, for another name, job, personality or model, or to pause a bot. It's done at once, and a line in the chat says each change, with its own **Undo**. Deleting a bot always asks you first, on a card. You can change or delete a bot yourself on its page too. To pause one, ask an agent.
+Ask Chief, or any other agent, for another name, job, personality or model, or to pause a bot. A line in the chat shows what changed and offers **Undo**. Deleting a bot always asks you first, on a card. You can change or delete a bot yourself on its page too. To pause one, ask an agent.
+
+If you or Chief give a new bot a job, or you pick a suggestion, the bot can revise that job during your first three messages. It keeps the duties and limits you haven't changed. Later, replacing the job takes a clear request from you or your approval on a card. After reading the web or a connected service, the bot needs your approval on a card to replace its job.
+
+A change that should last belongs in the job. For example, tell the bot “We send these on Thursdays” and it can update the schedule in its job. “Make this one shorter” applies just this once. Memory is for facts and know-how.
 
 A bot with its own folder can [move to another computer](/docs/sessions/#move-a-chat-or-bot-to-another-computer) with its memory, files, conversation and wake-ups. Its other sessions stay behind. A bot working in a project stays with the project.
 

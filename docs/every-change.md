@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
+
 - After an update, Kuvo keeps track of prompts and Claude Code task results sent to an older running agent, and keeps a subagent’s reply when its conversation takes longer to reopen.
 
 - A message you send just after a turn fails can start the next turn without waiting for you to resume the queue.

@@ -543,9 +543,9 @@ mod tests {
         let told = kit.instructions_for("Ada", "/bots/bot_a", None, None, None);
         let file = kit.memory_for("Ada");
         for (told_as, filed_as) in [
-            ("what you'd get wrong without it", "What Ada would get wrong without it"),
+            ("Keep facts", "Facts"),
             ("know-how that's hard to find again", "know-how that's hard to find again"),
-            ("what the user prefers and why", "what the user prefers and why"),
+            ("go in your job alone, never in memory", "Duties and rules go in Ada's job"),
         ] {
             assert!(told.contains(told_as) && file.contains(filed_as), "{told_as}: {told}\n{file}");
         }

@@ -66,7 +66,7 @@ it marks what's different. There's no Create either while the computer it would 
 and a yes given to the older name isn't taken.
 
 **Its work starts by itself,** or once a usage limit this computer knows of ends, and the card says
-which. The first message is its job. Its wake-ups are written as it's made,
+which. Kuvo starts the bot with its agreed job, marked `jobStart`. Its wake-ups are written as it's made,
 and the message says so. Its line under Bots is the start of the real job, not the agent's summary.
 
 **The card then follows its first work.** `bot.json` marks a bot made from a card (`firstWork`). Its row
@@ -99,15 +99,34 @@ are kept with the setup’s display settings (`botSuggestions`,
 `kuvo_setup::bot_suggestions`), so all their computers count together, and with the main computer away
 nothing is shown.
 
-**A request is a task, never the job.** What bots are told (`bot-words.json`), `set_job` and
-`bot_change` all say so, and what a model makes of those words is measured, not guessed: after changing
-any of them, run `scripts/measure-bot-jobs.mjs` on a few models and compare it with `--ref main`.
+**How a job starts.** Free text in New Bot opens the conversation. A picked suggestion
+(including edits), an explicit job or a job supplied by Chief gives the bot a starting job.
+The job holds ongoing responsibilities and the person's rules. A correction can be enough
+to change it. Facts and know-how belong in memory. A bot can always do a one-off task for
+the person, even outside its job. The narrower rule applies to work from other agents.
+
+In `kuvo_agents`, the prompt that goes to the agent can carry a Kuvo reminder.
+It never changes the chat row, the person's words for `user_request` or the standing instructions.
+Every agent gets it in the same place, including on live steers. The first five messages
+to a new bot without a job get a reminder until it sets one. At five it can ask once.
+A bot with a starting job gets reminders for the first three messages. Count delivered
+personal messages from the transcript, including steers, skipping greetings, handoffs,
+wake-ups, card answers and the composed job. A revert changes that count. Chief and
+bots made before this change get neither reminders nor an exception for replacements.
+
+Compare the same conversations with `scripts/measure-bot-conversations.mjs` using the
+earlier commit and `here`. It uses a real model with stand-in tools in private homes.
+Review the recorded changes as well as the final jobs, including any writes to memory.
 
 **Replacing a bot’s job** (`bots/another_job.rs`). It's another one when less
 than half of the old job's words still stand in the new one beside a word they stood beside, or when it's cleared.
 The computer the bot is on decides, however the change was given (whole, a passage, a line), and holds
 it against the job the person last had a say in too (`jobAgreed`), so a job can't be swapped in small
-steps. For a verified request the owner keeps both jobs before the write. The owner
+steps. For a verified request the owner keeps both jobs before the write.
+A bot may also rewrite its own starting job with Undo during those first three messages.
+This requires its own live tool step, a personal turn, the latest message in that window and
+permission for that tool. A web or connected service step keeps the card. Clearing the job,
+a change from another session and all later replacements follow the usual checks. The owner
 rechecks the old job under the edit lock, just as it does for an accepted card. Otherwise the answer carries
 `asks`, the asker's computer puts up a card, and the yes is `replace` for the job the card showed. A bot without a job takes its first at once.
 An owner without `bots.job-asks` puts any job in place, so its bots' jobs aren't changed from another computer.

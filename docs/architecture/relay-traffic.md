@@ -302,6 +302,15 @@ times for all that: the removal, that it's done, and that both are gone. "A lost
 in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
 long as it ran.
 
+## New Bot
+
+Free text goes once in the chat. In the creation request it contributes only `firstWords`,
+a provisional name or an empty string when a name was supplied. The New Bot test
+`return_makes_a_bot_that_names_itself_opens_its_chat_and_starts_it` measures 33 JSON
+bytes for “Every Monday at 9” including the key and separator, down from 80 for the same
+message as a job. An empty name hint takes 16 bytes. The field is independent of list size
+or chat history. Job reminders never go over a peer link.
+
 ## A requested bot on another computer
 
 `kuvo_peers::calls::tests::requested_bot_mail_cost` budgets the four mail envelopes of a

@@ -70,10 +70,12 @@ async function conversation({ id, kind, messages, n, ref }) {
     fs.mkdirSync(dir);
     const note = words.kit.jobNotes;
     let job = kind === "new" ? (note ? null : { line: messages[0].split(". ")[0].replace(/\.$/, ""), details: messages[0] })
-      : id === "twenty" ? twenty : duties;
+      : kind === "chief" ? null : id === "twenty" ? twenty : duties;
     const instructions = kind === "chief" ? words.bots.chief : words.told("Scout", job);
     const bot = path.join(home, "bot.md"), offer = path.join(home, "offer.json");
-    fs.writeFileSync(offer, JSON.stringify(words.offer));
+    const state = path.join(home, "job.json");
+    fs.writeFileSync(state, JSON.stringify({ name: kind === "chief" ? "Chief" : "Scout", line: "", details: "", ...job }));
+    fs.writeFileSync(offer, JSON.stringify({ ...words.offer, bot: state }));
     fs.writeFileSync(bot, instructions);
     const only = [{ action: "*", resource: "*", effect: "deny" }, { action: "kuvo_*", resource: "*", effect: "allow" }];
     fs.writeFileSync(path.join(dir, "opencode.json"), JSON.stringify({
@@ -95,8 +97,8 @@ async function conversation({ id, kind, messages, n, ref }) {
         throw Error("Missing session or response. Events: " + events.map(e => e.type).slice(0, 9).join(","));
       }
       session = current;
-      turns.push({ message, reminder, calls, reply: reply.slice(0, 450) });
-      if (calls.some(({ name, args }) => name === "set_job" || (name === "bot_change" && (args.job || args.add)))) job = true;
+      turns.push({ message, reminder, calls, reply: reply.slice(0, 450), job: JSON.parse(fs.readFileSync(state)) });
+      if (calls.some(({ name, args, refused }) => !refused && (name === "set_job" || (name === "bot_change" && (args.job || args.add))))) job = true;
     }
     return { ref, model, id, n, initial, turns };
   } finally {

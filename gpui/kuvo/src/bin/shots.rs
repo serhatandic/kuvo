@@ -3618,7 +3618,12 @@ fn bot_job(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
 fn bot_job_setup(stand_in: &StandIn, state: &str) {
     let owner = if state == "away" { mira_on_devbox(stand_in) } else { stand_in.clone() };
     if state == "none" {
-        owner.set_bot_job("bot_mira", "", NOW);
+        let empty = kuvo_box::bots::BotChange {
+            job_line: Some(String::new()), job_details: Some(String::new()), ..Default::default()
+        };
+        BoxClient::new(owner.clone()).change_bot("bot_mira", &empty).expect("Mira without a job");
+        owner.set_bot_work("bot_mira", Vec::new());
+        owner.set_bot_now("bot_mira", serde_json::json!({ "working": 0, "asking": 0, "state": "idle", "since": NOW }));
     } else {
         owner.shop_job("bot_mira");
     }

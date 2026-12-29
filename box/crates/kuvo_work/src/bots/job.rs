@@ -512,6 +512,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn first_assignment_and_clearing_a_starting_job_both_end_the_notes() {
+        let job = Job { line: "Releases".into(), details: "Watch the board.".into() };
+        for given in [true, false] {
+            let mut bot = Map::from_iter([("startingJob".to_owned(), json!(given))]);
+            let empty = Job::default();
+            set_job(&mut bot, if given { &job } else { &empty });
+            assert_eq!(bot["startingJob"], given);
+            set_job(&mut bot, if given { &empty } else { &job });
+            assert!(!bot.contains_key("startingJob"));
+            set_job(&mut bot, &job);
+            assert!(!bot.contains_key("startingJob"));
+        }
+    }
+
+    #[test]
     fn a_job_from_a_memory_from_before() {
         let memory =
             "# Ada\n\n## Job\n- **Keeps the build green.** Every morning.\n\nMore.\n\n## Notes\nx";

@@ -124,6 +124,14 @@ fn return_makes_a_bot_that_names_itself_opens_its_chat_and_starts_it(cx: &mut Te
     assert_eq!(sent.len(), 1);
     assert!(sent[0].get("job").is_none(), "the first message must stay in the chat");
     assert_eq!(sent[0]["firstWords"], "Every Monday at 9");
+    // Only the name travels with creation, even for a long opening message.
+    let bytes = |body: &Value| serde_json::to_vec(body).unwrap().len();
+    let mut base = sent[0].clone();
+    base.as_object_mut().unwrap().remove("firstWords");
+    assert_eq!(bytes(&sent[0]) - bytes(&base), 33);
+    let plain = bytes(&base);
+    base["job"] = json!({ "details": WORDS });
+    assert_eq!(bytes(&base) - plain, 80);
     assert_eq!(sent[0]["look"], json_of(&face), "the face shown is the one it has");
     for left_out in ["name", "startJob", "template", "personality", "project"] {
         assert!(sent[0].get(left_out).is_none(), "{left_out}: {}", sent[0]);

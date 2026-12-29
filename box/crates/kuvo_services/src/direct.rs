@@ -130,12 +130,7 @@ fn quoted<'a>(rows: &'a [Value], turn: &str, quote: &str) -> Option<&'a str> {
 }
 
 fn written(row: &Value) -> Option<String> {
-    let marks = &row["metadata"]["kuvo"];
-    if !bot_turns::yours(row) || marks["steerPending"] == true || marks["withNext"] == true
-        || marks["jobStart"] == true || marks["goesOn"] == true || !marks["notice"].is_null() || !marks["proposal"].is_null()
-    {
-        return None;
-    }
+    if !bot_turns::job_message(row) { return None; }
     turn_origin::typed(row)
 }
 
