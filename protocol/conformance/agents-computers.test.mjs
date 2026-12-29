@@ -801,6 +801,39 @@ test("a bot taking a project still asks separately for local settings", { timeou
   assert.deepEqual(lab.agents.inputs(), []);
 });
 
+test("a changed move answer drops settings picked before a failed start", { timeout: 180000 }, async t => {
+  const pair = await companions(t, { settings: true });
+  const { studio, lab, parent, logs } = pair;
+  const asker = "ses_asks";
+  await pair.asksToMove({ session: parent, computer: "Lab", take_sessions: true }, asker);
+  const first = await pair.card(asker);
+  const saved = () => readJSON(path.join(studio.home, "run/proposals", first.id + ".json")).payload;
+  const ticket = saved().ticket;
+  // An existing stage refuses the start after the proposal has saved the selection.
+  const stage = path.join(studio.home, "run/moves", ticket);
+  fs.mkdirSync(stage, { recursive: true });
+  const picked = [parent, "companions"];
+  const stopped = await pair.answer(asker, first, "once", [...picked, "settings_ses_project"]);
+  assert.equal(stopped.status, 409, stopped.text);
+  assert.deepEqual(saved().takeSettings, ["ses_project"]);
+  fs.rmdirSync(stage);
+  const yes = await pair.answer(asker, await pair.card(asker), "once", picked);
+  assert.equal(yes.status, 200, yes.text);
+  await until(() => kept(lab, parent) && !kept(studio, parent), logs, 90000);
+  const folder = readJSON(path.join(lab.home, "agents/sessions/ses_project/session.json")).location.directory;
+  assert.ok(!fs.existsSync(path.join(folder, ".env")), "the second answer left settings unticked");
+  assert.equal(fs.readFileSync(path.join(folder, "index.html"), "utf8"), "local edits");
+  assert.equal((await pair.ask("GET", "kuvo/moves/receipt?id=" + ticket, undefined, app)).status, 404);
+});
+
+test("a bot card counts only the sessions going and explains who stays", { timeout: 90000 }, async t => {
+  const pair = await companions(t);
+  await pair.asksToMove({ session: pair.parent, computer: "Lab" }, "ses_asks");
+  const { proposal } = await pair.card("ses_asks");
+  assert.equal(proposal.rows.find(row => row.id === "companions").title, "Also take 2 of its 3 sessions");
+  assert.match(proposal.changes[0].now, /Build.*command running/);
+});
+
 test("a bot saved after packing stays intact across a break before acknowledgement", { timeout: 150000 }, async t => {
   const id = "ses_saved";
   let page;
