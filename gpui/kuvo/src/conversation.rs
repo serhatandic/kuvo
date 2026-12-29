@@ -22,6 +22,7 @@ use gpui::{
 };
 use kuvo_box::asks::Asks;
 use kuvo_box::messages::StopAction;
+use kuvo_box::plans::EndedDoes;
 use kuvo_box::queue::{Item, ItemDelivery, Queue, Reading, Waiting};
 use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
@@ -291,7 +292,7 @@ pub struct ConversationView {
     rentals: Vec<(String, kuvo_box::plans::Rental)>,
     /// Resubscribe, on a rented computer whose plan ended: brings back that sandbox, by its id, as
     /// its own page's Resubscribe does.
-    resubscribe: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    bring_back: Option<Rc<dyn Fn(EndedDoes, &str, &mut Window, &mut App)>>,
     /// The box's Try Again under way (its coding agents started again).
     taking_action: bool,
     earlier_failed: Option<String>,
@@ -532,7 +533,7 @@ impl ConversationView {
             project_place: crate::project_place::new(nearest.clone(), live, cx),
             moves: None,
             rentals: Vec::new(),
-            resubscribe: None,
+            bring_back: None,
             taking_action: false,
             earlier_failed: None,
             back: None,
@@ -798,8 +799,8 @@ impl ConversationView {
         }
     }
 
-    pub fn set_resubscribe(&mut self, resubscribe: Rc<dyn Fn(&str, &mut Window, &mut App)>) {
-        self.resubscribe = Some(resubscribe);
+    pub fn set_bring_back(&mut self, bring_back: Rc<dyn Fn(EndedDoes, &str, &mut Window, &mut App)>) {
+        self.bring_back = Some(bring_back);
     }
 
     /// The rented computer it's on, where that one's plan ended: its banner.
@@ -4099,28 +4100,34 @@ impl ConversationView {
     }
 
     /// Over a conversation on a rented computer whose plan ended: its one calm banner, in its box's
-    /// words, with Export Data where this app can export it.
+    /// words: its one way back, and Export Data where this app can export it.
     fn ended_banner(&self) -> Option<AnyElement> {
         let (_, rental, banner) = self.ended()?;
         let export = banner.export_label.clone().filter(|_| self.nearest.here() || !self.live).filter(|_| rental.export.as_ref().is_none_or(|export| export.state == "saved"));
         let (client, id, name) = (self.nearest.clone(), rental.id.clone(), banner.file_name.clone());
-        let words = rental.export.as_ref().filter(|export| export.state != "saved").map(|export| export.words.clone());
-        let resubscribe = banner.resubscribe_label.clone().zip(self.resubscribe.clone());
+        let words = rental.export.as_ref().filter(|export| export.state != "saved").map(|export| export.words.clone()).or_else(|| banner.words.clone());
+        // (Without a price: its page and Plans say it.)
+        let does = [(&banner.resubscribe_label, EndedDoes::Resubscribe), (&banner.billing_label, EndedDoes::Billing)];
+        let back = does.into_iter().find_map(|(label, does)| Some((label.clone()?, does))).zip(self.bring_back.clone());
+        let alone = back.is_none();
         // Its notice, standing on its own over the conversation's column.
         let actions = div()
             .flex()
             .items_center()
             .gap(space::S2)
             .children(export.map(|label| {
-                div().debug_selector(|| "conversation-sandbox-export".into()).flex_none().child(Button::new("conversation-sandbox-export", label).size(ButtonSize::Small).primary().on_click(move |_, _, cx| {
+                let button = Button::new("conversation-sandbox-export", label).size(ButtonSize::Small);
+                let button = if alone { button.primary() } else { button.ghost() };
+                div().debug_selector(|| "conversation-sandbox-export".into()).flex_none().child(button.on_click(move |_, _, cx| {
                     crate::computers::rental::export(client.clone(), id.clone(), name.clone(), false, cx);
                 }))
             }))
-            .children(resubscribe.map(|(label, resubscribe)| {
+            .children(back.map(|((label, does), bring_back)| {
                 let sandbox = rental.id.clone();
-                div().debug_selector(|| "conversation-sandbox-resubscribe".into()).flex_none().child(Button::new("conversation-sandbox-resubscribe", label).size(ButtonSize::Small).on_click(move |_, window, cx| resubscribe(&sandbox, window, cx)))
+                let selector = match does { EndedDoes::Resubscribe => "conversation-sandbox-resubscribe", EndedDoes::Billing => "conversation-sandbox-billing" };
+                div().debug_selector(move || selector.into()).flex_none().child(Button::new(selector, label).size(ButtonSize::Small).primary().on_click(move |_, window, cx| bring_back(does, &sandbox, window, cx)))
             }));
-        let notice = kuvo_ui::Notice::inline("conversation-sandbox-ended", Tone::Warning, banner.title.clone()).detail_opt(words).callout().trailing(actions);
+        let notice = kuvo_ui::Notice::inline("conversation-sandbox-ended", Tone::Info, banner.title.clone()).icon(IconName::Cloud).detail_opt(words).callout().wraps().trailing(actions);
         Some(div().flex_none().w_full().flex().justify_center().px(space::S8).pt(space::S3).child(div().w_full().max_w(px(entries::COLUMN)).child(notice)).into_any_element())
     }
 

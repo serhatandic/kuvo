@@ -7,6 +7,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a sandbox’s plan ends, its page shows the bots asleep on it and until when everything is kept, with one button to bring it all back at its price. Exporting your files is right under it.
+- Over a chat with a bot on a sandbox whose plan ended, Resubscribe is the main button. If its last payment failed, you can pay it from there.
+- Kuvo Account lists a sandbox whose plan ended and until when it’s kept.
+- The mails about an ended sandbox say that everything on it is kept, for how many days, and that resubscribing brings it back as it was.
 - When a session’s turn fails, a long reason wraps inside the chat instead of running past both edges, and you can select and copy it.
 - New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
 

@@ -1577,7 +1577,14 @@ pub async fn run(
             }
         });
         account_plans.follow_plans(peers.clone());
-        let read: kuvo_peers::routes::RentalRead = std::sync::Arc::new(move || account_plans.rentals());
+        let bots = bots.clone();
+        let read: kuvo_peers::routes::RentalRead = std::sync::Arc::new(move || {
+            let mut rentals = account_plans.rentals()?;
+            for rental in &mut rentals {
+                rental_shown::name_bots(rental, |key, most| bots.living_on(key, most));
+            }
+            Some(rentals)
+        });
         Some(read)
     } else { None };
     kuvo_peers::routes::register(

@@ -950,7 +950,7 @@ impl View {
         });
         let left: Vec<_> = left.filter_map(|(id, bot)| announced_bot(id, bot, bot.name.clone()?)).collect();
         agents.splice(0..0, left);
-        agents.truncate(120);
+        agents.truncate(crate::directory::MOST_TOLD);
         agents
     }
 
