@@ -1718,9 +1718,11 @@ pub fn stale(areas: &Areas, more: Vec<Value>, now: f64, query: &dyn Fn(&str) -> 
                     "words": if never { stands.to_owned() } else { format!("{stands} · Showing last known settings") }});
                 if never {
                     line["detail"] = json!(format!("Shows once {name} is awake."));
+                    line["retry"] = json!("Wake");
                 }
                 if let Some(waking) = waking {
                     line["words"] = waking.clone();
+                    line.as_object_mut().expect("a line").remove("retry");
                 } else if query("tried").as_deref() == Some("1") {
                     line["words"] = json!(format!("Couldn’t wake {name}"));
                     line["retry"] = json!("Retry");

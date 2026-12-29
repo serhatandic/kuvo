@@ -4423,15 +4423,31 @@ fn a_sandbox_says_its_behind_only_where_its_update_failed(cx: &mut TestAppContex
     assert!(shown(cx, "notice-behind") && shown(cx, "notice-behind-action"));
 }
 
+/// Looking at a sleeping sandbox's page never wakes it, whichever tab and however often it's
+/// opened: what was never read says so, with the one button that wakes it.
 #[gpui::test]
-fn sleeping_sandbox_wakes_to_read_a_missing_tab(cx: &mut TestAppContext) {
+fn opening_a_sleeping_sandboxs_page_wakes_nothing(cx: &mut TestAppContext) {
     let home = StandIn::at(Replies::Never, NOW).with_projects();
     sandbox_reach(&home, "away");
     let (workspace, cx) = open(cx, home.clone());
     section(&workspace, cx, "Worktrees");
     pick(&workspace, cx, "devbox");
-    assert_eq!(home.seen_at("POST", WAKE).len(), 1);
     assert!(shown(cx, "row-unread") && !shown(cx, "page-loading"));
+    for tab in ["overview", "storage", "advanced", "projects"] {
+        click(cx, &format!("settings-tab-{tab}"));
+    }
+    pick(&workspace, cx, "This Mac");
+    pick(&workspace, cx, "devbox");
+    cx.executor().advance_clock(std::time::Duration::from_secs(600));
+    park(cx);
+    assert!(home.seen_at("POST", WAKE).is_empty(), "looking wakes nothing");
+    let view = settings(&workspace, cx);
+    let line = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.head_said(cx)).expect("its head").words;
+    assert_eq!(line(cx), "Asleep");
+    click(cx, "row-unread-wake");
+    assert_eq!(home.seen_at("POST", WAKE).len(), 1);
+    assert_eq!(line(cx), "Waking devbox…");
+    assert!(!shown(cx, "row-unread-wake"));
     sandbox_reach(&home, "connected");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
@@ -4479,11 +4495,66 @@ fn sleeping_sandbox_overview_keeps_its_tabs_until_an_unread_one_needs_it(cx: &mu
     assert!(home.seen_at("POST", WAKE).is_empty());
     click(cx, "settings-tab-projects");
     assert!(shown(cx, "row-unread") && !shown(cx, "page-loading"));
+    assert!(home.seen_at("POST", WAKE).is_empty());
+    click(cx, "row-unread-wake");
     assert_eq!(home.seen_at("POST", WAKE).len(), 1);
     sandbox_reach(&home, "connected");
     workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
     park(cx);
     assert!(shown(cx, "row-fetches-switch"));
+}
+
+/// A sandbox that was awake once shows its page while it sleeps, also after the app restarts: read
+/// here before or not, from what's kept on this device. Nothing is asked of it, and nothing that
+/// was read is read again as it wakes.
+#[gpui::test]
+fn a_sleeping_sandboxs_page_is_there_after_a_restart(cx: &mut TestAppContext) {
+    use kuvo::settings::copies;
+    let folder = tempfile::tempdir().unwrap();
+    let kept = folder.path().join(copies::FOLDER);
+    cx.update(|cx| copies::init(Some(kept.clone()), cx));
+    let home = StandIn::at(Replies::Never, NOW).with_projects();
+    let peer = home.peer_box("key_devbox").unwrap();
+    let asked = |peer: &StandIn| peer.seen().iter().filter(|seen| seen.path.starts_with("kuvo/settings")).count();
+    sandbox_reach(&home, "connected");
+    {
+        // Awake while the app is open, and its page never opened.
+        let (workspace, cx) = open(cx, home.clone());
+        workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+        park(cx);
+        let once = asked(&peer);
+        assert!((1..=4).contains(&once), "its list and three tabs: {once}");
+        // Asleep and awake again: it's asked nothing more.
+        for reach in ["away", "connected", "away"] {
+            sandbox_reach(&home, reach);
+            workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+            park(cx);
+        }
+        assert_eq!(asked(&peer), once);
+        cx.update(|window, _| window.remove_window());
+        park(cx);
+    }
+    let bytes: u64 = std::fs::read_dir(kept.join("key_devbox")).unwrap().map(|file| file.unwrap().metadata().unwrap().len()).sum();
+    assert!((500..16_000).contains(&bytes), "what's read once of a sandbox: {bytes} bytes");
+    let before = asked(&peer);
+    let (workspace, cx) = open(cx, home.clone());
+    section(&workspace, cx, "Computer");
+    pick(&workspace, cx, "devbox");
+    let view = settings(&workspace, cx);
+    assert!(shown(cx, "row-storage") && shown(cx, "row-other-computers:key_devbox") && !shown(cx, "row-storage-wake"));
+    assert!(view.read_with(cx, |view, _| view.row_detail("row-storage")).is_some_and(|words| words.contains("free")));
+    assert_eq!(view.read_with(cx, |view, cx| view.head_said(cx)).unwrap().words, "Asleep · Showing last known settings");
+    click(cx, "settings-tab-projects");
+    assert_eq!(view.read_with(cx, |view, _| view.row_changes("row-fetches")), Some(true));
+    assert_eq!(asked(&peer), before, "nothing is asked of it");
+    assert!(home.seen_at("POST", WAKE).is_empty());
+    // Changed as it sleeps: shown as made, and it's woken once to take it.
+    click(cx, "row-fetches-switch");
+    assert_eq!(home.seen_at("POST", WAKE).len(), 1);
+    sandbox_reach(&home, "connected");
+    workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+    park(cx);
+    assert_eq!(bodies(&peer, "PATCH", "kuvo/settings/worktrees").len(), 1);
 }
 
 /// The settings file can't be read: every page read from it says so once, in one card, with what

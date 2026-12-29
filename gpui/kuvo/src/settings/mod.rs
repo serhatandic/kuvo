@@ -13,6 +13,7 @@
 //! changes (the box's facts, the search, a change on its way), then a virtual list that lays out
 //! only the rows on screen. Each group of rows is one card.
 
+pub mod copies;
 mod defaults;
 mod described;
 mod old_sign_ins;
@@ -237,22 +238,8 @@ struct Confirm {
     calm: bool,
 }
 
-/// How a page came up: a computer that sleeps is woken once for one the user opened, where nothing
-/// of it is kept here, and never for one the window opened by itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Opening {
-    ByItself,
-    Asked,
-    /// Its wake was asked for: another try is Try Again's.
-    Woken,
-}
-
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
-    /// How the page open came up, for one its computer has to be woken for.
-    opening: Opening,
-    /// What's shown now is shown by the window itself ([`SettingsView::set_by_itself`]).
-    by_itself: bool,
     projects: projects::Permissions,
     /// Your computers' view: a computer's Overview is its page, and Add a Computer and Plans are
     /// pages of your own.
@@ -329,6 +316,8 @@ pub struct SettingsView {
     analytics: Reading<kuvo_box::settings::Analytics>,
     /// What your computers that are away keep for themselves, as the window's computer has it.
     aways: Reading<Page>,
+    /// What's kept on this device of the computer shown was looked for since it went away.
+    recalled: bool,
     /// Your accounts on all your computers, as the window's own last told them.
     accounts: Reading<Page>,
     /// Rows with a change on its way, and what they say meanwhile.
@@ -614,8 +603,6 @@ impl SettingsView {
             TextFieldEvent::Submit(_) => {}
         });
         let mut view = SettingsView {
-            opening: Opening::Asked,
-            by_itself: false,
             projects: Default::default(),
             computers_page: None,
             drawn_unchecked: (false, false),
@@ -657,6 +644,7 @@ impl SettingsView {
             tray: Reading::NotYet,
             analytics: Reading::NotYet,
             aways: Reading::NotYet,
+            recalled: false,
             accounts: Reading::NotYet,
             unsaved: HashMap::new(),
             busy: Vec::new(),
@@ -923,7 +911,11 @@ impl SettingsView {
                 _ => {}
             }
             // (Back: nothing of how it was away is said over its reading.)
-            if reached { self.fresh.reached(); }
+            if reached {
+                self.fresh.reached();
+                self.recalled = false;
+            }
+            self.recall(cx);
             // (Away now: what was read stays, with the box's line.)
             if self.elsewhere() && self.away() && (rental_changed || !self.fresh.needs_again()) {
                 self.fresh.ask_again();
@@ -1091,6 +1083,7 @@ impl SettingsView {
         let left = self.left.remove(&key);
         self.sections = Reading::NotYet;
         self.fresh = Default::default();
+        self.recalled = false;
         self.tabs_read.clear();
         if let Some(left) = left {
             self.sections = left.sections;
@@ -1116,11 +1109,6 @@ impl SettingsView {
         // first.)
         let open = if self.side == Side::Computer { self.section.clone() } else { layout::FIRST_TAB.to_owned() };
         self.left.get(computer.unwrap_or_default()).map_or(open, |left| left.section.clone())
-    }
-
-    /// Whether what's shown from now on is shown by the window itself, not as the user picks it.
-    pub(crate) fn set_by_itself(&mut self, by_itself: bool) {
-        self.by_itself = by_itself;
     }
 
     /// Shows the place `key` names: one of your own sections, or a computer's. A section's name
@@ -1182,7 +1170,6 @@ impl SettingsView {
 
     /// What follows a move to another place, from `before`.
     fn placed(&mut self, before: String, cx: &mut Context<Self>) {
-        self.opening = if self.by_itself { Opening::ByItself } else { Opening::Asked };
         if self.place() != before { self.stop_tab(); }
         if self.reveal.as_ref().is_some_and(|(place, _)| *place != self.place()) {
             self.reveal = None;
@@ -1209,6 +1196,7 @@ impl SettingsView {
         }
         // (Another computer's tab while it's away: the line for what this tab has to show.)
         if self.elsewhere() && self.away() {
+            self.recall(cx);
             self.fresh.ask_again();
             if !self.fresh.is_retrying() && self.computer.as_ref().is_some_and(|key| self.drafts.contains_key(key)) {
                 self.fresh.tried(self.open_has_data());
@@ -1236,7 +1224,6 @@ impl SettingsView {
     /// The area came on screen: the page open is read again, and the editors on this Mac.
     pub fn shown(&mut self, cx: &mut Context<Self>) {
         self.visible = true;
-        self.wake_unread_tab(cx);
         self.follow_analytics(cx);
         self.shortcuts = shortcuts::read(cx);
         self.rebuild(cx);
@@ -2073,14 +2060,24 @@ impl SettingsView {
         self.elsewhere() && self.away() && self.fresh.line().is_some_and(|line| line.state == "standby" && line.writes)
     }
 
-    /// A wake is asked for once, only for a page without a copy the user opened. Searches, a page
-    /// opened again at launch and background updates of the computer list aren't opens.
-    fn wake_unread_tab(&mut self, cx: &mut Context<Self>) {
-        if self.opening == Opening::Asked && self.visible && !self.is_searching() && self.elsewhere() && self.away() && !self.open_has_data()
-            && self.fresh.line().is_some_and(|line| line.state == "wake" && line.retry.is_none())
-        {
-            self.try_again(cx);
+    /// The computer shown is away: what it last said, kept on this device, where this window hasn't
+    /// read it itself ([`copies`]). Looking at it asks nothing of it.
+    fn recall(&mut self, cx: &mut Context<Self>) {
+        if !self.elsewhere() || !self.away() || std::mem::replace(&mut self.recalled, true) {
+            return;
         }
+        let Some(copy) = self.computer.as_ref().and_then(|key| copies::Copies::of(cx).read(key)) else { return };
+        if !matches!(self.sections, Reading::Ready(_)) {
+            self.sections = Reading::Ready(copy.sections);
+        }
+        for tab in copy.tabs {
+            if self.tabs_read.insert(tab.id) {
+                for page in tab.sections {
+                    self.put_page(page.id.clone(), Reading::Ready(page), cx);
+                }
+            }
+        }
+        self.fresh.recalled(copy.read_at);
     }
 
     /// The connect acknowledgement only accepts the wake. The computers list tells us
@@ -2238,15 +2235,17 @@ impl SettingsView {
                 }),
                 Err(_) => None,
             };
-            // (Opened again by the window: it says it sleeps, and Retry is the user's to press.)
+            // COMPAT(2027-06-30): boxes up to 0.8.0-beta.107 say it's waking, for the app that wakes it
+            // as its page opens. It sleeps until the user presses Wake.
+            let wakes = this.shown_computer().and_then(|row| row.sandbox.as_ref()?.bot_status.as_ref()).is_some_and(|status| !status.asleep);
             let line = line.map(|mut line| {
-                if this.opening == Opening::ByItself && line.state == "wake" && line.retry.is_none() {
+                if line.state == "wake" && line.retry.is_none() && !wakes {
+                    line.words = "Asleep".into();
                     line.retry = Some("Wake".into());
                 }
                 line
             });
             this.fresh.take(&ask, line);
-            this.wake_unread_tab(cx);
         }, cx);
     }
 
@@ -2310,7 +2309,6 @@ impl SettingsView {
         if !self.elsewhere() || self.fresh.is_retrying() {
             return;
         }
-        self.opening = Opening::Woken;
         self.fresh.retrying();
         self.rebuild(cx);
         if self.client.is_none() {
@@ -2469,6 +2467,9 @@ impl SettingsView {
             move |this, read: kuvo_box::Result<Vec<Section>>, cx| {
                 this.reading_sections = false;
                 this.heard(&read, cx);
+                if let (Ok(sections), Some(key)) = (&read, this.computer.as_ref().filter(|_| other)) {
+                    copies::Copies::of(cx).keep_sections(key, sections);
+                }
                 this.sections = match (read, &this.sections) {
                     (Ok(sections), _) => Reading::Ready(sections),
                     (Err(_), Reading::Ready(sections)) => Reading::Ready(sections.clone()),
@@ -2792,6 +2793,9 @@ impl SettingsView {
                 // Older computers reported a deadline as a finished warning page.
                 // Keep any last good copy and follow again for the missing section.
                 self.tasks.remove("tab-again");
+                if let Some(key) = self.computer.as_ref().filter(|_| self.elsewhere()) {
+                    copies::Copies::of(cx).keep_tab(key, &answer);
+                }
                 let legacy = answer.sections.iter().any(|page| page.timed_out);
                 for page in answer.sections {
                     if page.timed_out { continue; }

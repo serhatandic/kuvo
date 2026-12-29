@@ -66,6 +66,11 @@ impl Fresh {
         self.slow = false;
     }
 
+    /// What it said before, at `at`, was kept on this device: that's what's shown.
+    pub fn recalled(&mut self, at: f64) {
+        self.read_at.get_or_insert(at);
+    }
+
     /// It's reached again: how it was away is over, before its first answer. What was read stays.
     pub fn reached(&mut self) {
         *self = Fresh { read_at: self.read_at, ..Fresh::default() };

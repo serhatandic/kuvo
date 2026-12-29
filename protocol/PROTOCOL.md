@@ -1702,8 +1702,9 @@ The computer's own page says it in the line's `away`, where the box gives it: `l
 and its button. Without `check` nothing is wrong there (it's asleep).
 
 For a named sandbox, a Settings line in state `standby` allows editing the last copy.
-State `wake` asks for the missing tab when opened. Use `POST kuvo/computers/:key/connect`
-for that read or a pending edit. Show `retrying` while waiting for that computer to connect,
+State `wake` means the tab was never read: opening it wakes nothing. `retry` is then the word on the
+one button that does. Use `POST kuvo/computers/:key/connect`
+for that button or a pending edit. Show `retrying` while waiting for that computer to connect,
 then submit the edit once with its original revision. On failure keep the input and ask for
 the line with `tried=1` to show `retry`. The general offline list still omits standby.
 Its `words` say how it stands (asleep, waking, couldn't be woken), for one line under its name,

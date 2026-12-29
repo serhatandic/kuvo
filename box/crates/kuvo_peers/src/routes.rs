@@ -389,7 +389,8 @@ fn rented_line(row: &GetKuvoComputersStatus200ComputersItem, seen: crate::stale:
         "state": if missing { "wake" } else { "standby" }, "retrying": WakeStatus::Starting.words(name).1,
     });
     if missing { line["detail"] = json!(format!("Shows once {name} is awake.")); }
-    if failed { line["retry"] = json!("Retry"); }
+    // (Looking never wakes it: what isn't here is asked for on purpose.)
+    if failed { line["retry"] = json!("Retry"); } else if missing && waking.is_none() { line["retry"] = json!("Wake"); }
     Some(line)
 }
 
@@ -1819,7 +1820,7 @@ mod stale_tests {
             assert_eq!(line["writes"], seen != "never");
             assert_eq!(line["words"], if seen == "never" { "On standby" } else { "On standby · Showing last known settings" });
             assert_eq!(line["detail"].as_str(), (seen == "never").then_some("Shows once Sandbox is awake."));
-            assert!(line["retry"].is_null());
+            assert_eq!(line["retry"].as_str(), (seen == "never").then_some("Wake"));
             let failed = stale_lines(&format!("?computer=k_standby&seen={seen}&tried=1"), &rows, &HashMap::new(), now).ok().unwrap();
             assert!(failed["lines"][0]["retry"].is_string());
             assert!(lines(&format!("&computer=k_ended&seen={seen}")).is_empty(), "ended, {seen}");
