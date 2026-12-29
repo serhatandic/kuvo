@@ -30,14 +30,17 @@ Cursor is now called Grok Build. Your sign-in, bots and conversations go on. The
 #### Bots
 
 - Pin up to nine bots and group chats at the top of the sidebar.
+- Give each bot a face you like: flat, plush, sticker or matrix, in twelve colors.
 - Read and edit a bot’s job and memory as pages.
 - A bot that changes its job says so in its chat, with Undo.
 - Ask any agent for a new bot, and it shows you one to approve.
 - Bring bots over from other apps, from + in the sidebar.
+- Move a bot to another computer, together with its sessions.
 
 #### Sessions
 
 - Edit a message you sent, and the session goes on from there.
+- Move a session to another computer while it works. Its files and changes come along.
 - Let Kuvo suggest what to write next. You turn it on in Settings.
 
 #### Permissions
