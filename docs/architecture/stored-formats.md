@@ -876,3 +876,11 @@ Existing `rate_counters` rows with rule `feedback_received` have an empty subjec
 a UTC minute and a count, retained for 30 days. Browser challenges use `web_`
 IDs. Browser session hashes use the `web:` prefix, expire after 12 hours and
 cannot authenticate as app tokens. Existing challenges and sessions keep their format.
+
+## Starts for queued work
+
+One `wake-delay-v1` copy in each sleeping computer’s `run/peers/<key>/copies.db`
+records the backoff step (at most seven), local request time and earliest next
+try in milliseconds. New work or later contact starts the sequence over.
+Older releases ignore this copy. Removing the computer removes it. It contains
+no work and cannot request a start on its own.

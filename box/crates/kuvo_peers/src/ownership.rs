@@ -28,6 +28,7 @@ use crate::{
 };
 
 mod earlier;
+mod wake_delay;
 
 const MAX_SCOPED_BODY: usize = 128 * 1024;
 const MAX_ADDRESSED_BODY: usize = 5 * 1024 * 1024;
