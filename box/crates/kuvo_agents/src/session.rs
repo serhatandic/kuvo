@@ -840,6 +840,8 @@ pub enum TurnEvent {
         block: Option<String>,
         delta: String,
     },
+    /// Authoritative contents of a native block, including any missed stream pieces.
+    TextSnapshot { kind: TextKind, block: String, text: String },
     /// The structured questions that belong to an agent message, after its text has streamed.
     Questions {
         id: String,
@@ -894,6 +896,8 @@ pub enum TurnEvent {
     CompactionEnded {
         succeeded: bool,
     },
+    /// The adapter found only a suffix of the turn while replaying it.
+    ReplayGap,
     ReplayCaughtUp,
     /// The title its agent gave the conversation, for one still without one.
     Titled(String),

@@ -6,10 +6,10 @@
 
 use gpui::{App, Bounds, PathBuilder, Pixels, Point, Window, point, px};
 
-use super::look::body;
+use super::look::{body, edge};
 use super::material::Drawing;
 use super::motion::{Pose, Spring};
-use super::paint::{eyes, radius};
+use super::paint::{eyes, fill_body, radius};
 use super::picture::{Pace, Wears, paint_made};
 use crate::theme::ActiveTheme;
 
@@ -196,18 +196,19 @@ impl Face {
         let size = f32::from(bounds.size.width);
         let (center, r) = (bounds.center(), radius(size));
         let place = |(x, y): (f32, f32)| -> Point<Pixels> { center + point(px(x * r), px((y + down) * r)) };
-        let fill = |points: &[(f32, f32)], ink: gpui::Hsla, window: &mut Window| {
+        let fill = |points: &[Point<Pixels>], ink: gpui::Hsla, window: &mut Window| {
             let mut path = PathBuilder::fill();
-            path.move_to(place(points[0]));
-            points[1..].iter().for_each(|p| path.line_to(place(*p)));
+            path.move_to(points[0]);
+            points[1..].iter().for_each(|p| path.line_to(*p));
             path.close();
             if let Ok(path) = path.build() {
                 window.paint_path(path, ink);
             }
         };
         let outline: Vec<(f32, f32)> = shape.outline().iter().map(|(x, y)| (x * squash.0, y * squash.1)).collect();
-        fill(&outline, body(shape, color, tone, pose.color), window);
-        eyes(shape, color, &pose, size, |points, _| fill(&points, tone.eye, window));
+        let outline: Vec<_> = outline.into_iter().map(place).collect();
+        fill_body(&outline, body(shape, color, tone, pose.color), edge(color, tone, pose.color), &mut |points, ink| fill(points, ink, window));
+        eyes(shape, color, &pose, size, |points, _| fill(&points.into_iter().map(place).collect::<Vec<_>>(), tone.eye, window));
     }
 }
 

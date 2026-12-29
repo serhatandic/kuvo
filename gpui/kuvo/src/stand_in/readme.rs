@@ -116,7 +116,7 @@ impl StandIn {
             there.sessions.insert("ses_prices".into(), session_facts("/srv/plant-shop", "Prices with tax", now - 3. * HOUR, now - HOUR, false, None));
         }
         self.state().peers.clear();
-        self.state().peers.insert(SERVER.0.into(), server);
+        self.add_peer(SERVER.0, server);
         self.state().sync_bots();
         self.state().model_states.insert(LEAD.1.into(), json!({ "model": { "providerID": "claude-code", "id": "opus", "variant": "high" }, "name": "Opus 5.6", "provider": "claude-code", "runs": true }));
         self.state().models.insert(LEAD.1.into(), json!({ "providerID": "claude-code", "id": "opus", "variant": "high" }));

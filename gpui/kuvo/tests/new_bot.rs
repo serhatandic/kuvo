@@ -88,6 +88,12 @@ fn look(new: &Entity<NewBotPage>, cx: &mut VisualTestContext) -> Look {
 
 fn json_of(look: &Look) -> Value {
     let mut value = json!({ "color": look.color, "shape": look.shape, "face": look.face });
+    // (As it's told: what an older Kuvo knows, with the colour itself beside it.)
+    let (color, paint) = kuvo_protocol::bot_look::told(&look.color);
+    value["color"] = json!(color);
+    if let Some(paint) = paint {
+        value["paint"] = json!(paint);
+    }
     if let Some(material) = &look.material {
         value["material"] = json!(material);
     }
@@ -155,6 +161,10 @@ fn a_name_a_face_and_a_model_are_yours_to_pick(cx: &mut TestAppContext) {
     // Pressed, its face shows its colors and shapes; it changes as they're picked.
     click(cx, "new-face");
     assert!(shown(cx, "new-looks-card"));
+    // Its colours in even rows, white beside graphite.
+    let tops: Vec<_> = kuvo_protocol::bot_look::COLORS.iter().map(|color| bounds(cx, &format!("new-color-{color}")).unwrap()).collect();
+    assert!(tops.iter().all(|at| tops.iter().filter(|other| other.top() == at.top()).count() > 3), "none left alone");
+    assert_eq!((tops[10].top(), tops[10].left() > tops[9].left()), (tops[9].top(), true));
     click(cx, "new-color-pink");
     click(cx, "new-shape-gem");
     assert_eq!((look(&new, cx).color.as_str(), look(&new, cx).shape.as_str()), ("pink", "gem"));

@@ -173,6 +173,7 @@ impl Service {
         &self,
         now: u64,
         stale_only: bool,
+        available: impl Fn(&str) -> bool,
     ) -> BTreeMap<String, Vec<String>> {
         let answer = self.answer(now);
         let state = self.state.lock().expect("limits lock");
@@ -211,10 +212,10 @@ impl Service {
                     for w in &stale {
                         for g in given.iter().filter(|g| g.limit_key() == w.limit_key()) {
                             let span = w.minutes.unwrap_or(0);
-                            if g.read == w.read {
+                            if w.same_observation(g) {
                                 exact = exact.max((span, g.read));
                             }
-                            if g.resets_at == w.resets_at {
+                            if same_reset(g.resets_at, w.resets_at) {
                                 same_period = same_period.max((span, g.read));
                             }
                             latest = latest.max((g.resets_at.unwrap_or(0), g.read));
@@ -232,7 +233,7 @@ impl Service {
                     .iter()
                     .filter(|b| b["here"] != true && b["away"] != true)
                     .filter_map(|b| {
-                        let key = b["key"].as_str()?;
+                        let key = b["key"].as_str().filter(|key| available(key))?;
                         let peer = book.peers.get(key)?;
                         let readings = peer
                             .accounts
@@ -252,8 +253,8 @@ impl Service {
                 }
                 boxes
                     .iter()
-                    .find(|b| b["away"] != true)
-                    .or_else(|| boxes.first())
+                    .filter(|b| b["key"].as_str().is_some_and(&available))
+                    .min_by_key(|b| b["away"] == true)
                     .and_then(|b| b["key"].as_str())
             });
             if let Some(peer) = holder {
@@ -281,7 +282,7 @@ impl Service {
             let mut peers = book
                 .peers
                 .iter()
-                .filter(|(id, _)| book.roster.contains_key(*id))
+                .filter(|(id, _)| book.roster.contains_key(*id) && available(id))
                 .collect::<Vec<_>>();
             peers.sort_by_key(|(id, peer)| (now.saturating_sub(peer.heard) > AWAY, *id));
             for (id, peer) in peers {

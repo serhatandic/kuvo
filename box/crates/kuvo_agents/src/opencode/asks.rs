@@ -122,8 +122,6 @@ pub(super) struct Asking {
     taken: HashMap<String, String>,
     /// Sessions seen asking while another run is under way: whether each is that run's subagent.
     pub others: HashMap<String, bool>,
-    /// Its events had a gap since it last looked.
-    gap: bool,
     next: Instant,
 }
 
@@ -133,7 +131,6 @@ impl Asking {
             ledger,
             taken: HashMap::new(),
             others: HashMap::new(),
-            gap: false,
             next: Instant::now() + SOON,
         }
     }
@@ -155,23 +152,12 @@ impl Asking {
             .collect()
     }
 
-    /// Its events had a gap: an ask can have come in it.
-    pub fn missed(&mut self) {
-        self.gap = true;
-        self.next = Instant::now();
-    }
-
-    pub fn after_gap(&self) -> bool {
-        self.gap
-    }
-
     pub fn due(&self) -> bool {
         Instant::now() >= self.next
     }
 
     /// It looked: at everything (`whole`), or some of it couldn't be read.
     pub fn looked(&mut self, whole: bool) {
-        self.gap &= !whole;
         self.next = Instant::now() + if whole { AGAIN } else { SOON };
     }
 }

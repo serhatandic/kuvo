@@ -103,6 +103,8 @@ impl Work {
                 Went::Older => Err(older()),
                 Went::Offline { .. } => Err(self.offline_words(&name)),
                 Went::Away { sent: true, .. } if changes => Err(format!("{name} didn’t answer in time, so it may be done already. Look at how it is there before you try again.")),
+                Went::Away { why: super::calls::Unanswered::Sandbox, .. } =>
+                    Err(format!("{name} is on standby. Its current settings aren’t kept here.")),
                 Went::Away { why, .. } => Err(format!("{name} isn’t answering ({why}), so its settings can’t be read or changed now, and nothing is kept for later. Try again once it’s back.")),
             }
         })

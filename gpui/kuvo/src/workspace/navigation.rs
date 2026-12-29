@@ -937,7 +937,7 @@ impl Workspace {
         self.restoring_now = true;
         for area in [Area::Bots, Area::Queue, Area::Settings] {
             let (Some(picked), Some(view)) = (spot.picked.get(area.slug()), self.area_view(area).cloned()) else { continue };
-            view.update(cx, |view, cx| view.select(Some(picked.clone()), cx));
+            view.update(cx, |view, cx| view.select_kept(Some(picked.clone()), cx));
             self.restoring.picks.push((area, picked.clone()));
         }
         self.last_settings_place = spot.settings.clone();

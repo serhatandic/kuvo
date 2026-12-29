@@ -913,6 +913,7 @@ mod wording_tests {
         let tools = Definitions::current().unwrap().tools;
         let fields = |name: &str| &tools.iter().find(|tool| tool["name"] == name).unwrap()["inputSchema"]["properties"];
         let look = &fields("bot_change")["look"];
+        assert_eq!(look["properties"]["color"]["enum"], json!(kuvo_protocol::bot_look::COLORS));
         assert_eq!(look, &fields("bot_propose")["look"]);
         assert_eq!(look, &fields("bot_propose")["bots"]["items"]["properties"]["look"]);
         for part in ["color", "shape", "face", "material"] {

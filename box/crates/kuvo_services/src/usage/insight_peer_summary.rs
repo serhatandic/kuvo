@@ -117,6 +117,17 @@ impl Service {
         Some(request)
     }
 
+    /// A screen summary may be newer than the record copy. Only use its time
+    /// for the exact filter that received it, never to mark the full copy current.
+    pub(super) fn screen_times(&self, q: &Query) -> BTreeMap<String, i64> {
+        let book = self.peer_summaries.lock().expect("peer summaries");
+        let key = q.screen_key();
+        q.sheets.keys().filter_map(|id| {
+            let part = book.received.get(&(id.clone(), key.clone()))?;
+            part.ready.then(|| (id.clone(), part.at))
+        }).collect()
+    }
+
     pub(super) fn sheets(&self, q: &Query) -> (BTreeMap<String, Arc<Sheet>>, BTreeSet<String>) {
         let book = self.peer_summaries.lock().expect("peer summaries");
         let mut sheets = BTreeMap::new();

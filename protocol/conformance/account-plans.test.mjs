@@ -149,7 +149,7 @@ for (const remote of [false, true]) test((remote ? "peer " : "") + "rental expor
 
 test("an ended sandbox keeps its name and only its plan while its files are saved", { timeout: 60000 }, async t => {
   const service = await accountStandIn(t);
-  const { computer, leases } = await bench(t);
+  const { computer, leases } = await bench(t, { agents: true });
   const config = () => ({ KUVO_TEST_ACCOUNT_URL: service.url });
   const a = await computer("Main", undefined, config);
   const b = await computer("Sandbox 2", undefined, config);
@@ -159,8 +159,20 @@ test("an ended sandbox keeps its name and only its plan while its files are save
   const invite = await ask("POST", "kuvo/computers/add/code", {}, app);
   await until(() => leases.leaseFor(setup.setup), "main lease");
   assert.equal((await b.join(invite.json.code)).code, 0);
-  const guest = b.connect(await b.start().ready());
+  // Seven bots live on the sandbox, the later ones used last.
+  const look = { color: "sky", shape: "gem", face: "wink" };
+  const names = ["Ada", "Iris", "Milo", "Otto", "Scout", "Wren", "Juno"];
+  for (const [at, name] of names.entries()) {
+    const id = `bot_asleep${at}`, folder = path.join(b.home, "bots", id);
+    b.agents.seed(`ses_Asleep${at}`, { title: name, directory: folder, created: 1000 + at, updated: 1000 + at });
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id, name, job: "Read notes", look, created: "2026-10-01T09:00:00Z", updated: "2026-10-01T09:00:00Z" }));
+    fs.writeFileSync(path.join(folder, "session"), `ses_Asleep${at}`);
+  }
+  const sandboxBox = b.start();
+  const guest = b.connect(await sandboxBox.ready());
   const key = (await guest("GET", "kuvo/setup")).json.you.key;
+  await until(async () => (await ask("GET", "kuvo/bots")).json?.elsewhere?.filter(row => row.box === key).length === names.length, "Main heard of its bots", 30000);
   const start = await ask("POST", "kuvo/account/signin/start", {email: "test@example.invalid"}, app);
   assert.equal((await ask("POST", "kuvo/account/signin/verify", {challengeId: start.json.challengeId, code: "ABCD1234"}, app)).status, 200);
   const hold = await ask("POST", "kuvo/account/holds", {plan:"starter", billing:"monthly"}, app);
@@ -168,6 +180,11 @@ test("an ended sandbox keeps its name and only its plan while its files are save
   service.ready(key);
   const row = async () => (await ask("GET", "kuvo/computers")).json.computers.find(r => r.key === key);
   await until(async () => (await row())?.sandbox?.state === "ready", "sandbox joined");
+  // It stops with its plan: from here on nothing can be asked of it.
+  await sandboxBox.stop();
+  // One is deleted while the sandbox can't hear of it: it isn't counted any more.
+  const deleted = await ask("DELETE", "kuvo/bots/bot_asleep0", undefined, app);
+  assert.ok(deleted.status < 300, deleted.text);
   for (const saving of [true, false]) {
     service.endRental(saving ? {savingFiles:true, exportUntil:null} : {savingFiles:false, exportUntil:new Date(Date.now()+86400000).toISOString()});
     await ask("GET", "kuvo/account/subscriptions", undefined, app);
@@ -181,10 +198,21 @@ test("an ended sandbox keeps its name and only its plan while its files are save
     assert.equal(current.sandbox.planOnly, true);
     assert.deepEqual(current.actions, []);
     if (saving) {
-      assert.match(current.sandbox.banner.title, /Plan ended/);
-      assert.match(current.sandbox.banner.exportNote, /saving/i);
+      assert.match(current.sandbox.line.words, /Saving its files/);
       assert.equal(current.sandbox.banner.exportLabel, undefined);
-    } else assert.equal(current.sandbox.banner.exportLabel, "Export Data");
+      assert.equal(current.sandbox.banner.page.export.ready, false);
+    } else {
+      assert.equal(current.sandbox.banner.exportLabel, "Export Data");
+      assert.equal(current.sandbox.banner.page.export.ready, true);
+      // Its page has the bots it last told of, though it's gone: the one used last first, and all counted.
+      const page = current.sandbox.banner.page;
+      assert.equal(page.title, "Juno, Wren, Scout and 3 more are asleep");
+      assert.deepEqual([page.bots.map(bot => bot.name), page.botCount], [["Juno", "Wren", "Scout", "Otto", "Milo"], 6]);
+      assert.deepEqual(page.bots[0].look, look);
+      assert.deepEqual(service.requests.filter(request => /\/wake/.test(request.route)), [], "nothing is woken");
+      const paid = (await ask("GET", "kuvo/account/subscriptions", undefined, app)).json.subscriptions[0].sandbox.paid;
+      assert.match(paid.words, /^Ended\. Kept until /);
+    }
   }
 });
 

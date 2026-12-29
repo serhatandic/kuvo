@@ -94,7 +94,7 @@ fn conversation(slug: &str, now: f64) -> Conversation {
                 "line": { "step": "s10", "verb": "Checking", "object": "the code", "running": true, "look": "work", "nods": 8, "timed": "{}", "from": 10_000, "elapsed": 72_000 } } } }));
     }
     if slug == "away" {
-        conversation.away = Some(Away { computer: AwayComputer { id: "key_pc".into(), name: "Office PC".into() }, last_seen: Some(now - 600_000.), updating: false, back_at: None, standby: false });
+        conversation.away = Some(Away { computer: AwayComputer { id: "key_pc".into(), name: "Office PC".into() }, last_seen: Some(now - 600_000.), updating: false, back_at: None, standby: false, missing: false });
     }
     conversation
 }

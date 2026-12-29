@@ -123,10 +123,12 @@ pub struct Art {
     pub logo_plate: Hsla,
 }
 
-/// The ten saved colours in picker order, plus Sky on Loaf.
+/// The saved colours in picker order, with Sky on Loaf before the last, white.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BotTone {
-    pub palette: [Hsla; 11],
+    pub palette: [Hsla; 12],
+    /// The shade along a flat white body: what it stands out by where the page is as light as it is.
+    pub white_edge: Hsla,
     pub eye: Hsla,
     pub offline_lightness: f32,
     pub selected_row: Hsla,
@@ -380,10 +382,11 @@ fn art(dark: bool, p: &Palette) -> Art {
         chart_grid: if dark { white().opacity(0.06) } else { black().opacity(0.055) },
         bot: BotTone {
             palette: if dark {
-                [0x25dba1, 0x32bfff, 0x8292ff, 0xbb88ff, 0xff77b9, 0xff7661, 0xff963a, 0xf7c12e, 0xa2d640, 0x9ca9be, 0x5c9fff]
+                [0x25dba1, 0x32bfff, 0x8292ff, 0xbb88ff, 0xff77b9, 0xff7661, 0xff963a, 0xf7c12e, 0xa2d640, 0x9ca9be, 0x5c9fff, 0xe7eaf1]
             } else {
-                [0x10b181, 0x00a9ec, 0x6675fc, 0xac6bee, 0xef509c, 0xff614f, 0xf57b1d, 0xd89500, 0x7bb426, 0x868fa0, 0x388afa]
+                [0x10b181, 0x00a9ec, 0x6675fc, 0xac6bee, 0xef509c, 0xff614f, 0xf57b1d, 0xd89500, 0x7bb426, 0x868fa0, 0x388afa, 0xfcfcfe]
             }.map(hex),
+            white_edge: hex(if dark { 0xaab2c3 } else { 0xb4bccb }),
             eye: hex(0x150f21),
             offline_lightness: if dark { 0.69 } else { 0.65 },
             selected_row: p.sidebar.blend(p.selected),

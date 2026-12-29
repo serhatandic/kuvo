@@ -2,8 +2,9 @@
 //! this only runs while a resident is linked, and never asks a provider on a timer.
 use kuvo_os::timer_fires::{self, Timer};
 use kuvo_peers::{
+    directory::Member,
     relay::{RelayEvent, RelayHandle},
-    setup_lists::Reader,
+    setup_lists::{Reader, View},
 };
 use kuvo_services::usage::{
     limits::{self, Service},
@@ -12,9 +13,9 @@ use kuvo_services::usage::{
     resets::{PeerTransport, ResetMail, Resets},
 };
 use kuvo_setup::SetupHandle;
-use kuvo_wire::{keys::encode, mail::Envelope};
+use kuvo_wire::{keys::{Host, encode}, mail::Envelope};
 use serde_json::{Map, Value, json};
-use std::{collections::{BTreeMap, BTreeSet}, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 struct Told {
     at: u64,
@@ -79,6 +80,23 @@ pub(super) async fn at_deadline(timer: Timer, at: Option<u64>) {
     }
 }
 
+// The age of a cached reading says nothing about the relay connection.
+// Keep every member's readings, but only approach holders still within reach.
+fn target(view: &View, member: &Member) -> Option<Host> {
+    member.host().filter(|_| view.relay_connected && !view.away(&member.key))
+}
+
+fn targets(view: &View) -> BTreeMap<String, Host> {
+    view.roster.members.iter().filter_map(|member| {
+        target(view, member).map(|host| (encode(&member.key), host))
+    }).collect()
+}
+
+fn target_by_id(view: &View, id: &str) -> Option<Host> {
+    let member = view.roster.members.iter().find(|m| encode(&m.key) == id)?;
+    target(view, member)
+}
+
 pub async fn follow_limits(
     service: Service,
     mut directory: Reader,
@@ -93,6 +111,10 @@ pub async fn follow_limits(
     let mut refreshes = service.remote_refreshes();
     let mut told = BTreeMap::<String, Told>::new();
     let mut answered = BTreeMap::<String, u64>::new();
+    // A returning resident announces its directory before it starts reading
+    // limits. Its initial reading asks for ours. Sending at the first directory
+    // packet can both lose the change and duplicate the answer.
+    let mut waiting = BTreeMap::<String, Option<u64>>::new();
     let mut reset_told = BTreeMap::<(String, String), (u64, u64)>::new();
     let mut connected = false;
     loop {
@@ -106,9 +128,12 @@ pub async fn follow_limits(
             .collect::<BTreeMap<_, _>>();
         service.peer_roster(&names, scope.as_deref(), limits::now());
         told.retain(|id, _| names.contains_key(id));
-        answered.retain(|id, _| names.contains_key(id));
+        let mut hosts = targets(&view);
+        answered.retain(|id, _| hosts.contains_key(id));
         if view.relay_connected && !connected {
             told.clear();
+            answered.clear();
+            waiting.clear();
             reset_told.clear();
         }
         reset_told.retain(|(computer, _), _| names.contains_key(computer));
@@ -116,15 +141,29 @@ pub async fn follow_limits(
         let mut deadline = None;
         let mut wake = |at: u64| deadline = Some(deadline.map_or(at, |old: u64| old.min(at)));
         if connected {
-            if let Some(at) = service.peer_expiry(limits::now()) {
+            // A lost first reading must not block the ordinary refresh forever.
+            let now = limits::now();
+            waiting.retain(|id, deadline| {
+                if !names.contains_key(id) {
+                    return false;
+                }
+                if !hosts.contains_key(id) {
+                    *deadline = None;
+                    return true;
+                }
+                let until = *deadline.get_or_insert_with(|| now.saturating_add(60_000));
+                if until <= now {
+                    return false;
+                }
+                wake(until);
+                true
+            });
+            if let Some(at) = service.peer_expiry(now) {
                 wake(at);
             }
+            hosts.retain(|id, _| !waiting.contains_key(id));
             let decisions = resets.decisions().await;
-            for member in &view.roster.members {
-                let Some(host) = member.host() else {
-                    continue;
-                };
-                let id = encode(&member.key);
+            for (id, host) in &hosts {
                 for decision in &decisions {
                     let mark = (id.clone(), decision.row.clone());
                     let now = limits::now();
@@ -145,16 +184,12 @@ pub async fn follow_limits(
                 }
             }
         }
-        if connected && !names.is_empty() {
+        if !hosts.is_empty() {
             let at = limits::now();
             let snapshot = service.peer_snapshot(scope.clone(), at);
             let contents = contents(&snapshot);
             let checked = checks(&service, &snapshot);
-            for member in &view.roster.members {
-                let Some(host) = member.host() else {
-                    continue;
-                };
-                let id = encode(&member.key);
+            for (id, host) in hosts {
                 let old = told.get(&id);
                 if let Some(when) =
                     old.and_then(|old| old.wait_until(&contents, &checked, scope.as_deref(), at))
@@ -194,10 +229,12 @@ pub async fn follow_limits(
                 let view=directory.view();
                 let scope=setup.config_receipt_scope().map(|(id,_)|id);
                 let now=limits::now();
-                let mut refresh=service.peer_refresh_targets_for(now, !manual);
-                let mut counts=service.peer_count_asks(now, manual);
-                for id in refresh.keys().chain(counts.keys()).cloned().collect::<BTreeSet<_>>() {
-                    if let Some(host)=view.roster.members.iter().find(|m|encode(&m.key)==id).and_then(|m|m.host()){
+                let hosts = targets(&view);
+                let available = |id: &str| hosts.contains_key(id) && !waiting.contains_key(id);
+                let mut refresh=service.peer_refresh_targets_for(now, !manual, available);
+                let mut counts=service.peer_count_asks(now, manual, available);
+                for (id, host) in hosts {
+                    if refresh.contains_key(&id) || counts.contains_key(&id) {
                         let mut snapshot=service.peer_snapshot(scope.clone(),now);
                         snapshot.refresh=refresh.remove(&id).unwrap_or_default();
                         snapshot.count_within=counts.remove(&id).unwrap_or_default();
@@ -207,7 +244,13 @@ pub async fn follow_limits(
                 }
             },
             event=mail.recv()=>match event {
-                Ok(event)=> if let RelayEvent::Mail{key,envelope,..}=event.as_ref() {
+                Ok(event)=> if let RelayEvent::Gone{address,replaced:false}=event.as_ref() {
+                    if let Some(peer) = directory.view().roster.at_address(*address) {
+                        let id = encode(&peer.key);
+                        answered.remove(&id);
+                        waiting.insert(id, None);
+                    }
+                } else if let RelayEvent::Mail{key,envelope,..}=event.as_ref() {
                     let view=directory.view();
                     let Some(member)=view.roster.member(key) else {continue;};
                     if let Some(value)=envelope.0.get(kuvo_peers::parts::PEER_MAIL).filter(|value|value["kind"]=="reset") {
@@ -223,6 +266,7 @@ pub async fn follow_limits(
                     let now=limits::now();
                     let Some(reading)=Reading::from(value, now, scope.as_deref()) else {continue;};
                     let id=encode(key);
+                    waiting.remove(&id);
                     let ask=reading.ask;
                     let counts=reading.count_within.clone();
                     service.take_peer(&id,&member.name,reading,now);
@@ -246,7 +290,7 @@ pub async fn follow_limits(
     }
 }
 
-async fn send(relay: &RelayHandle, host: kuvo_wire::keys::Host, snapshot: Reading) -> bool {
+async fn send(relay: &RelayHandle, host: Host, snapshot: Reading) -> bool {
     let envelope = Envelope(Map::from_iter([
         ("limits".into(), snapshot.wire()),
         ("at".into(), json!(snapshot.at)),
@@ -272,13 +316,7 @@ impl PeerTransport for ResetTransport {
             .any(|m| encode(&m.key) == key)
     }
     fn reachable(&self, key: &str) -> bool {
-        let view = self.directory.view();
-        view.relay_connected
-            && view
-                .roster
-                .members
-                .iter()
-                .any(|m| encode(&m.key) == key && m.host().is_some())
+        target_by_id(&self.directory.view(), key).is_some()
     }
     fn send<'a>(
         &'a self,
@@ -286,22 +324,14 @@ impl PeerTransport for ResetTransport {
         mail: ResetMail,
     ) -> futures_core::future::BoxFuture<'a, bool> {
         Box::pin(async move {
-            let host = self
-                .directory
-                .view()
-                .roster
-                .members
-                .iter()
-                .find(|m| encode(&m.key) == key)
-                .and_then(|m| m.host());
-            match host {
+            match target_by_id(&self.directory.view(), key) {
                 Some(host) => send_reset(&self.relay, host, mail).await,
                 None => false,
             }
         })
     }
 }
-async fn send_reset(relay: &RelayHandle, host: kuvo_wire::keys::Host, mail: ResetMail) -> bool {
+async fn send_reset(relay: &RelayHandle, host: Host, mail: ResetMail) -> bool {
     let at = mail.at;
     let Ok(value) = serde_json::to_value(mail) else {
         return false;

@@ -41,8 +41,8 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Letters, receipts and calls | `run/outbox/`, `run/{letters-seen,refusals,told,served,sent,rows}.json`, `run/work-queue/{acted.json,forward/}` | Folder. A request to another computer that isn't about the Work Queue (Marketplace, Library, a conversation's archive or waiting messages) keeps its note in `run/work-queue/forward/<id>.json` on the computer that asks, and its receipt in `run/work-queue/acted.json` on the one that answers (both v1), beside `queue.db` so they work while that is opening or can't be read. A receipt goes once its `until` has passed, never sooner. They stay on their computer. Letter IDs and timestamps give deduplication and replay protection; the exchange is peer-mail v1, a long letter in `letterPart`s only to a box announcing `letters.parts`. What tells a message that's sent again is in [the messages' database](#the-messages-database) (`done`). Beta only, and gone before 0.8.0 is out: `run/{draft,prompt}-receipts/<hash of conversation and message>.json` (v1), whole while an update is on trial, taken in after it. |
 | Pending work and work status | `run/work/work.db`, `run/work/background/<place>.<session>.json`, `run/{asks,answers,awaited,decided,homes,oversight,reviews,started-elsewhere,stopped,unanswering}.json`, session notes; `run/vault-asks.json`; `run/notices/{told,failures}.json`, `box/vault/copy-intents-v1/`, `run/work/{asks,stalls}.json` | Folder. Shell and helper readers also read some of these. `run/work/asks.json` keeps what tools ask before they act (a project, a limit reset) with `late: true`, since the tool has returned; a version before that leaves out resets and still tells a project’s answer. The optional `why` is the asker’s explanation for the card, ignored by older readers. `run/work/stalls.json` maps each stalled session to its stall (`reason`, `since`, `at`, `words`, `warning`, optional `command` and `commandId`) for the session list; the box writes it afresh as it starts, readers ignore unknown fields and a missing `warning` is false. `run/work/work.db` holds lists that grow with the work, each a table of rows (`part`, `key`, `place`, `json`) that reads as one document and saves only the rows that changed (`kuvo_store::work`): `told`, and `worktree` (Projects and worktrees). 0.7.2 and the betas kept each in a file of its own (`run/work/told.json`, `box/worktrees.json`), taken in once, and again only where that version ran and changed it since (then only what it changed counts), and removed once the update can't go back. `run/work/background/` has a file for each session with something running, with only the session that changed written, true only while the box is up: it starts empty. `told` keeps, for each session while it's here, what its starter was told. Its optional `through` (the turn's end everything up to was dealt with) says what's news, and its optional `open` is a request told of with something still running, or as failed, and still to finish. An older version drops both and may tell that request once more. Its optional `askHandedOn` (ask IDs, the latest 40) are the asks its starter is done with unanswered, the person’s from then on: an older version drops them and goes by its own minute. For the same 20 asks as `askNews`, `askReminder` holds the second message ID and `askLetters` the current peer, letter and turn status for a starter elsewhere. A batch starting with an ask waits in `told.askBatches` by starter until sent or dropped. A waiting ask line with `reminder` is its second delivery. On the starter’s computer, `askTurns` keeps the peer, session, starter and prompt by letter until the turn ends or can’t run and its receipt is queued. Older readers ignore these fields. Older versions also kept only the latest 400 sessions: `allKept` says since when none was let go of (`from`), and holds only while its `since` is the file's own, which an older version moves on without it. `run/work/wakes.json` keeps each line until its message is known to be there, with the message's id in `tried`; its optional `reports` say what's to be noted in `told` of each report, finished as the box starts, and its optional `ended` when each line's session ended, so one that's a week old is dropped (without it, when `told` last told of that session, else `since`). `tried` has the time it was first sent (`at`; 0 where an older version sent it). Older versions ignore them. A letter in `run/outbox/sending` that's made of such news has it in `news` (`text`, optional `ended`), which stays on this computer; an older version sends its `text` as it is. Empty markers in `run/agents/plan-refusals/` record a refused plan by the SHA-256 of its provider ID on this computer. Older versions ignore them. Older boxes ignore failures.json, which stores only digests of reported failures. Vault requests carry version 1 while all are bots’, version 2 while one is a conversation’s own (no `bot`), and version 3 while one is to save something (`kind: "save"`); a version before that reports them as unread. `words`, a keyed mark of what the agent wrote, is optional. A reader refuses a field it doesn’t know, so any further one needs a new version. A damaged or newer journal is reported as unread and left untouched. Writers hold `run/vault-asks.lock` and refuse to replace a journal whose bytes differ from the last successful load or save. Restored requests confer no consent and delivered messages contain no secret values. An interrupted Vault request save uses the existing informational answer. The optional `inlineKey` flag travels only to a main with `vault.request-key`. Its sealed intent sets `before` to the new revision so even older readers can only settle a published copy. |
 | macOS permission requests | `run/mac-asks/*.json` | v1, one `mac_<id>` per waiting conversation and permission, one decision by permission. Unknown versions are skipped. Kuvo retries delivery to unavailable conversations for up to a day after the decision. Not Now quiets that permission for a day or until Kuvo sees it allowed. |
-| Proposals waiting on the person | `run/proposals/{prp,und,wait}_*.json`, `run/undone/<session>.json` | v1, one file each: what an agent proposes (a skill, a setting, a bot, a move, a report) with its kind's own `payload`, until the person answers or three days have passed. A declined or unanswered one (`answered.left`) is kept a month, to open again. With `answered.then` it's kept until what was said yes to is over: `goes_on` is followed to its end, and `begins` is only begun once its conversation has the answer (a move that takes the conversation away); with `next_turn` nobody is woken and its agent reads it with its next message. All of a conversation's go when it's deleted, a bot's when the bot is. A `wait_` file holds the request ids of a change awaiting its owner, for up to a month on the same cleanup schedule as Undo. Confirmation renames it to `und_`. An `und_` file is the same record for a change an agent made to a bot at once: how to undo it, for a month. `run/undone/<session>.json` (v1) holds what an Undo or Edit of messages takes back with them: those records, a bot's memory files and its wake-ups, as they were on both sides. It's written before anything changes and removed once Redo, the next message or the edit has settled it, also at the next start; one of an unknown version, or damaged, is put aside as `<session>.unread`, and what it names stays as it is. A version it doesn't know, or a damaged file, is left untouched and not shown. |
-| Bot metadata and edits | `bots/<id>/{bot,settings,kit,job,import-link}.json`, `run/{bots-held-taken,bots-left,deleted-there,edited}.json`, `run/bots-made/<id>` | An empty `run/bots-made/<id>` says a bot an agent proposed was made here, so a repeated Create doesn't make it again; an older box ignores it. `bot.json` and the kit carry `kuvo:1`. An old `takesWorkFrom` in bot.json is kept and read by nothing: a computer from before 0.8.0-beta.104 still goes by it. Optional `primaryNamed` says a former Chief kept after joining a setup was already considered for its computer's name, so it's asked once, and that it's no setup's Chief any more. Optional `jobEditedBy` (`name`, `at`) names the bot that last changed the job, and counts only while `at` is the time `edited` has for it. Optional `startingJob` marks a new bot made with a job (true) or without one (false). It is absent on older bots and Chief. The first job on an empty bot or clearing a starting job removes it. The transcript determines which messages qualify, so no counter is kept. Older readers ignore it. Optional `jobAgreed` (`details`, `left`) is the job the person last had a say in while agents change it, and counts only while `left` is the digest of the job as it is. Chief's job is kept behind the role an older Kuvo reads there (`KEPT_ROLE` in `bots/primary.rs`), whose text never changes. Optional `provisionalName` is what one made without a name is called until it names itself, and counts only while `name` is still that. Optional `firstWork` marks one an agent proposed, with the start of its first answer once there is one (`result`): its card shows it. Optional `freeModel` (`id`, `name`, `learns`) in Chief's is the model he was given for want of an agent, and counts only while `model` is still that one. Optional `material` is what the bot is made of (`plush`, `sticker`, `matrix`, or a word of a newer version; none is flat colour). It's beside `look` and not in it, as versions up to 0.8.0-beta.105 write `look` anew with its other three parts. Older computers ignore and keep them. The edit and spool state is unmarked and merges by field timestamps. The import link is folder-versioned. Its optional `wake_stamps` holds digests of the source identity, routine and saved wake-up per imported wake ID. Older releases ignore this map and can drop it on re-import. |
+| Proposals waiting on the person | `run/proposals/{prp,und,wait}_*.json`, `run/undone/<session>.json` | v1, one file each: what an agent proposes (a skill, a setting, a bot, a move, a report) with its kind's own `payload`, until the person answers or three days have passed. A direct move begins as an answered and delivered proposal. Its optional move ticket, choices and next step end with that move. The source journal keeps the ticket as its id, the destination name and the cut turn until settlement. The next step travels in the existing queue format. Earlier versions ignore these extra fields. A declined or unanswered one (`answered.left`) is kept a month, to open again. With `answered.then` it's kept until what was said yes to is over: `goes_on` is followed to its end, and `begins` is only begun once its conversation has the answer (a move that takes the conversation away); with `next_turn` nobody is woken and its agent reads it with its next message. All of a conversation's go when it's deleted, a bot's when the bot is. A `wait_` file holds the request ids of a change awaiting its owner, for up to a month on the same cleanup schedule as Undo. Confirmation renames it to `und_`. An `und_` file is the same record for a change an agent made to a bot at once: how to undo it, for a month. `run/undone/<session>.json` (v1) holds what an Undo or Edit of messages takes back with them: those records, a bot's memory files and its wake-ups, as they were on both sides. It's written before anything changes and removed once Redo, the next message or the edit has settled it, also at the next start; one of an unknown version, or damaged, is put aside as `<session>.unread`, and what it names stays as it is. A version it doesn't know, or a damaged file, is left untouched and not shown. |
+| Bot metadata and edits | `bots/<id>/{bot,settings,kit,job,import-link}.json`, `run/{bots-held-taken,bots-left,deleted-there,edited}.json`, `run/bots-made/<id>` | An empty `run/bots-made/<id>` says a bot an agent proposed was made here, so a repeated Create doesn't make it again; an older box ignores it. `bot.json` and the kit carry `kuvo:1`. An old `takesWorkFrom` in bot.json is kept and read by nothing: a computer from before 0.8.0-beta.104 still goes by it. Optional `primaryNamed` says a former Chief kept after joining a setup was already considered for its computer's name, so it's asked once, and that it's no setup's Chief any more. Optional `jobEditedBy` (`name`, `at`) names the bot that last changed the job, and counts only while `at` is the time `edited` has for it. Optional `startingJob` marks a new bot made with a job (true) or without one (false). It is absent on older bots and Chief. The first job on an empty bot or clearing a starting job removes it. The transcript determines which messages qualify, so no counter is kept. Older readers ignore it. Optional `jobAgreed` (`details`, `left`) is the job the person last had a say in while agents change it, and counts only while `left` is the digest of the job as it is. Chief's job is kept behind the role an older Kuvo reads there (`KEPT_ROLE` in `bots/primary.rs`), whose text never changes. Optional `provisionalName` is what one made without a name is called until it names itself, and counts only while `name` is still that. Optional `firstWork` marks one an agent proposed, with the start of its first answer once there is one (`result`): its card shows it. Optional `freeModel` (`id`, `name`, `learns`) in Chief's is the model he was given for want of an agent, and counts only while `model` is still that one. Optional `material` is what the bot is made of (`plush`, `sticker`, `matrix`, or a word of a newer version; none is flat colour). It's beside `look` and not in it, as versions up to 0.8.0-beta.105 write `look` anew with its other three parts. Optional `paint`, beside it for the same reason, is a color versions up to 0.8.0-beta.106 don't know (`white`); `look` then says `graphite`, which they show, and it counts only while `look` still does. Older computers ignore and keep them. The edit and spool state is unmarked and merges by field timestamps. The import link is folder-versioned. Its optional `wake_stamps` holds digests of the source identity, routine and saved wake-up per imported wake ID. Older releases ignore this map and can drop it on re-import. |
 | Bot text and ownership markers | `bots/<id>/{MEMORY.md,memory/,memory-brought,memory-sort,memory-tidied,memory-copies/,notes.md,session,directory,via}`, workspace, skills; `trash/notes/<id>/{<note>.md,removed.json}` | Folder. User Markdown and workspace files are external: the user and their tools own those bytes. A note removed on its bot's page is moved to the trash as it is; `removed.json` beside it carries `kuvo:1` (the bot, the note, when, its items of `MEMORY.md`). One of another version is neither put back nor swept; the rest are swept 30 days after. `memory-tidied` carries `kuvo:1`; while it is another version, the bot isn't asked to tidy its memory. `memory-copies/<ms>/` holds the memory's files as they were. An older box ignores both. |
 | Wake-ups and watches | `wakes/wakes.db{,-wal,-shm}`, `wakes/{timezone,zoneinfo}`, `trash/**/wakes.json` | SQLite, `user_version` 1. A newer version closes only the wake-ups, and leaves the file as it is. The running Kuvo is its only writer; setup reads it as it was last saved. `wakes.json` is `formatVersion` 1, additive: all that a deleted bot or an ended conversation had, in the trash. One made or moved takes them along so too. A folder that brings those or the older files is taken in. One that waits for the person has no due time, and gets its time once they're back. See [the wake-ups' database](#the-wake-ups-database). |
 | Whether the person is at a computer | `run/at-computer.json` | v1. The last word of this computer (`own`) and of each other one (`others`, by key): here, away or closed with since when, unknown, or no app, with the clock's seconds east of UTC. Never which app, what for or where. A newer version is left out and said again over the next connection. |
@@ -308,6 +308,19 @@ A list's number is the relay's term of its main (`relayTerm` in the leadership; 
 
 ### Turns still being saved
 
+An ACP holder's turn can list its native child session IDs in `state.children`.
+The list ends with the turn. Earlier holders ignore it. When the list is missing,
+the resident can read those IDs from the open turn's subagent tool calls.
+The optional holder field `cancelling` keeps discarded prompt IDs until their
+answers arrive or the process ends. A single null covers older prompts without
+an ID. Earlier residents ignore the field.
+
+`run/agents/opencode/turn-v1-<session>.journal` starts with one turn note, followed by
+newline-delimited JSON changes for each new message ID, child call or change of server.
+An incomplete final line is ignored. The journal lasts until the turn ends. Older residents
+read and write `turns.json` at handover. Its turns are taken into journals on the next start.
+If both versions carried the same native turn, the journal also takes any missing message IDs.
+
 When another writer holds a subagent's database, `agents/sessions/<id>/child-end-v1.json`
 keeps just the unsaved transcript rows through the idle row. The idle ID makes replay safe
 after a second crash. Once the rows are saved the file goes. A damaged file is moved to
@@ -424,6 +437,54 @@ usual checkpoint on close.
 Reading a model's context window for display does not publish a session header. Up to 64
 recent hints can wait for a turn's outcome. An agent's own measurement wins, and a different
 conversation or model cannot inherit the hint.
+
+### Approving a move
+
+The source publishes one journal (v2 for projects, v1 otherwise) in `run/moves/mov_<id>.json` before waking the destination.
+The attempt id stays the same through retries of that operation. A fresh press after a failure
+gets a fresh id. Optional `reservation` holds the explicit settings choice and file names,
+the destination and continuation for a tool move, waiting message ids in dispatch order per
+session, and any self-move answer until it is in the transcript. An empty list in `waiting`
+reserves an idle conversation’s line for input that can still arrive during the copy.
+An idle subagent’s line belongs to its parent. `sessions` names the family,
+`trip.sessions` the project roots and `turns` the active input ids. The journal references the
+immutable companion selection and the current file generation. It contains no private file contents.
+
+A source reservation holds new work even during `wake`, `check` and the first copy. The initial
+project entry has no phase until its settings are frozen. Recovery can reuse a matching frozen
+choice. An idle row written during repair carries the optional `metadata.kuvo.interruptedTurn`
+of the open turn. Only its matching recorded input or an explicit cut can supply the stable
+continuation ahead of the queue. On failure the source releases that queue. Otherwise the
+destination activates it under the same decision as the staged files. Existing journals
+without a reservation retain their earlier admission and continuation rules.
+
+### Bot originals
+
+An outgoing bot's v1 move journal and its cleanup row in `run/moves/left.json` can carry
+`botProof`, the local SHA-256 of the bot's ordered tar entries before compression. It travels
+with neither the manifest nor any notice. The sender compares the folder with that proof
+before switching and again before removing its original on return or expiry. A changed or
+unverifiable original stays in the trash. For these backups the saved transcript sits beside
+the original in the same trash entry, under `<bot>.conversation`, so the bot can have its own
+`conversation` folder. An older reader ignores the optional proof.
+The receiver checks extracted bytes against the bundle, then seals the installed folder
+with a local `botProof` after rebinding the workspace and agent. It checks that seal before
+accepting ownership. A new source generation replaces a held copy before the decision.
+On a visiting project or bot the destination saves the `verify` step with the pending
+activation. It repeats verification after a restart until it records the decision to
+claim the copy. A returning project retains its own durable landing decision.
+
+### Sessions taken with a bot
+
+The source stages `run/moves/<move>/companions.json` once, as a v1 additive object with
+the bot conversation id, selected items, reasons to stay and approved settings names and
+identities. It contains no settings contents. The parent move journal’s optional `selection`
+identifies the list, `cursor` and `child` name the current ordinary move, and `taken` and
+`stayed` are its partial result. The optional `movingSession` line is saved and cleared
+with `child`. A computer watching the move can keep it as optional `progress` in the
+existing `elsewhere.json` notice. A changed or unknown selection stops the batch. The source
+removes the file with the move’s staging directory. Only the short `companions` result
+goes in the bot bundle and destination journal.
 
 ### The messages' database
 
@@ -739,7 +800,15 @@ snapshots, pack receipts and staged data. The move can resume from these
 records after a restart. Older versions ignore the directory. A new version
 stops when the record is newer. A move cancellation is an empty marker.
 A transfer has at most six numbered passes. Its first-N.json snapshots
-and pass-N.json receipts stay until the admission decision. sending.json
+and pass-N.json receipts stay until the admission decision. Optional revisions-N.json
+records the local identity, size and times of files in that snapshot. On return, the
+last pass holds the local comparison and the revisions of the private incoming files.
+A missing revision
+forces a fresh read. Both sides use the same cleanup as for first-N.json. The source journal's
+`projectPass` and the v4 manifest's optional `trip.pass` bind a finished pass number to its
+pack digest. A save before switching extends the last pass with a numbered delta. Each
+side preserves the previous base before advancing. An older receiver may refuse that
+extra pass, leaving the session and its edits on the source. sending.json
 records the next pass. pending.json pins the identity of the first private
 checkout across a rename. Partial packs in parts/ are kept by digest for
 one day. Each recipient has a separate grant beside the shared pack.
@@ -831,6 +900,34 @@ Before removing the first original, the source records both the completed backup
 - A payload-bearing or prepared-removal move needs a peer that acknowledges byte verification and format-aware relocation. The destination re-checks bytes at activation and on replay after a lost reply, and an interrupted import clears only its own files.
 - Wipe readiness binds the current names and bytes, and is re-checked by a fresh check just before erasure; a missing or changed file withholds the erase, and an incomplete export stops in review without a wipe grant. The readiness hash has its own domain. An updated primary withdraws unversioned grants rather than resending them; the withdrawn generation still accepts a late authenticated completion, while cancel and revise stay closed because the grant may have reached the source.
 
+## Letters posted without a relay
+
+An ordinary pending letter in `run/outbox/sending/<id>.json` can ask for a
+start, including one saved by a previous version. This uses the existing ID
+and save time. The sender ignores earlier `wakeOnConnect` and `.woken` markers.
+Read requests, replies and notices wait for normal presence.
+
+After 24 hours an ordinary letter with `sentTo` waits only for confirmation
+from that computer. The sender keeps the existing record for up to 48 hours
+from publication, then retires it with the usual completion mark. A peer
+that understands `letterReceipt` answers by ID from its existing receipts.
+An older peer ignores the question. An unconfirmed letter never asks for
+a start or resends its body.
+
+## Read marks on standby
+
+`run/peers/<key>/copies.db` keeps `read-turns-v1` in the existing row format.
+Each session has one end time and an applied flag. The limit is 50,000 sessions
+per computer. A newer end replaces the previous one. A receipt covers only the
+end it answered. Applied rows go when the owner's list catches up, and all rows
+go with computer removal. Older releases leave this named copy alone.
+
+Peers advertising `sandbox.read-marks` accept a memory request for
+`POST sessions/read` containing at most 128 session IDs and their unread end
+times. Only a matching live unread turn is marked. A failed receipt retries
+independently while the guest is connected. No read state goes in the check
+for pending bot edits before scheduled work.
+
 ## Insights origins
 
 Each quarter-hour total in `insight_rollup` already names its computer. `insight_folded` keeps the
@@ -855,6 +952,10 @@ blocks stale copies here until a local observation replaces it or the call ages 
 from `at`. The tables and triggers stay in the version 1 file. Neither parts nor marks travel
 in peer mail.
 
+- `sandbox.work` peers can finish a guest copy with a temporary `closing` token on Insights
+  mail. The offer (`action: closing`), pulls, pages and final `closed` receipt share that
+  token. Use the existing page format and cursor transaction. Neither token nor receipt
+  is kept on disk. Earlier versions receive only ordinary Insights mail.
 - Each Insights event keeps its original key, computer and observed account, so a retired computer's history survives. The link publishes historical origin keys and labels from accepted computer history; removal saves the display name (older retirements fall back to a rename, a removal record, or the key prefix). Coverage and plan-limit readings, the peer envelope and every page sender still need current membership.
 - A change in the historical origin set restarts each peer stream at zero. The optional SQLite state key `export-epoch` keeps the previous release’s stream epoch for the same index, setup, local identity and historical origins. Adding another reader starts only its own copy at zero. Older senders ignore the key and can replay history after a roster change. A `pull` says `packed` if its sender reads packed pages (compressed records); a release before them never says so and gets plain ones, and nothing packed is stored. An accepted origin wins a duplicate-key conflict, historical copies prefer complete observations, and an observed account, once set, stays pinned.
 - An Insights detail asks the box for the conversation's current destination (accepted ownership, moves, current roster); a backup match alone does not prove a conversation was restored.
@@ -965,8 +1066,9 @@ permissions, peer replies and older readers are unchanged.
 
 A sealed held edit can carry `change.look.agentBase`, the original look and at most one unacknowledged replacement, inside the
 existing change map. It waits for `bots.agent-look`. The owner checks it under the edit lock
-and saves only the usual look and material. The existing Undo payload includes `flat` explicitly
-so restoring it clears a material. No new file is kept.
+and saves the usual look, material and paint. The original and replacement looks use the same
+color and paint as Undo. Explicit `flat` and `paint: "graphite"` let Undo clear a material
+or restore graphite. No new file is kept.
 
 ### Held bot edits during a change of computer identity
 
@@ -991,3 +1093,20 @@ the new state is saved and all rows go with the conversation. The existing
 `claudeSubagents` and `codexSubagents` objects are still read, kept inline on
 older transcripts during a trial, and always packed inline when moving to
 another computer, including beta 105 and 106.
+
+## Starts for queued work
+
+One `wake-delay-v1` copy in each sleeping computer’s `run/peers/<key>/copies.db`
+records the backoff step (at most seven), the highest queue number covered,
+last contact, local request time and earliest next try in milliseconds. A new
+publication or later contact starts the sequence over. An older record covers
+unnumbered work. A clock rollback moves the delay to the new clock once.
+Older releases ignore this copy. Removing the computer removes it. It contains
+no work and cannot request a start on its own.
+
+The unsigned decimal counter in `run/outbox/order` assigns one publication
+number to a remote draft or outgoing message. The kernel lock on
+`run/outbox/order.lock` spans publication. Gaps are safe. The optional
+`queueNumber` lives only in the draft or letter on this computer. Earlier
+readers ignore it. Older letters without numbers keep their timestamp order
+ahead of new letters. Neither a retry nor an edit assigns a new number.

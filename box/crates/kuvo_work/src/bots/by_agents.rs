@@ -5,7 +5,7 @@
 
 use kuvo_engine::folded;
 use kuvo_peers::directory::FLAT;
-use kuvo_protocol::bot_words;
+use kuvo_protocol::{bot_look, bot_words};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -40,16 +40,48 @@ struct State {
     fields: Map<String, Value>,
 }
 
+fn color_word(look: &Value) -> Option<&str> {
+    Some(bot_look::meant(look["color"].as_str()?, look["paint"].as_str()))
+}
+
+/// Normalize both partial tool inputs and complete looks from listings, including
+/// a graphite from an earlier computer with no paint beside it.
+fn told_look(mut look: Value) -> Value {
+    if let Some(word) = color_word(&look) {
+        let (color, paint) = bot_look::told(word);
+        let (color, paint) = (json!(color), paint.map(Value::from));
+        look["color"] = color;
+        if let Some(paint) = paint {
+            look["paint"] = paint;
+        } else {
+            look.as_object_mut().unwrap().remove("paint");
+        }
+    }
+    look
+}
+
 /// Undo must name flat explicitly. An omitted material means "leave it alone".
 pub(super) fn full_look(mut look: Value) -> Value {
     if look.is_object() && look.get("material").is_none() {
         look["material"] = json!(FLAT);
     }
-    look
+    told_look(look)
+}
+
+/// A patch already uses the wire form. Color and paint are a single choice.
+fn apply_look(look: &mut Value, given: &Value) {
+    if given.get("color").is_some() {
+        look.as_object_mut().unwrap().remove("paint");
+        if let Some(paint) = given.get("paint") { look["paint"] = paint.clone(); }
+    }
+    for part in ["color", "shape", "face", "material"] {
+        if let Some(value) = given.get(part) { look[part] = value.clone(); }
+    }
 }
 
 fn look_words(look: &Value) -> String {
-    ["color", "shape", "face", "material"].map(|part| look[part].as_str().unwrap_or("unknown")).join(", ")
+    [color_word(look), look["shape"].as_str(), look["face"].as_str(), look["material"].as_str()]
+        .map(|word| word.unwrap_or("unknown")).join(", ")
 }
 
 impl Bots {
@@ -157,8 +189,12 @@ impl Bots {
         format!("look: {}\nChoices for look:\n{choices}\n", look_words(&full_look(look.clone())))
     }
 
-    pub(crate) fn check_look(&self, given: &Value) -> Result<(), String> {
-        self.kit().ok_or(super::kit::NO_KIT)?.looks.apply(&mut json!({}), given).map_err(|(_, why)| why)
+    /// Validate at the tool boundary, before planning, saving or asking a peer.
+    pub(crate) fn prepare_look(&self, args: &mut Map<String, Value>) -> Result<(), String> {
+        if let Some(look) = args.get_mut("look") {
+            *look = told_look(self.kit().ok_or(super::kit::NO_KIT)?.looks.agent_parts(look)?);
+        }
+        Ok(())
     }
 
     fn changed_look(&self, mut look: Value, given: &Value) -> Told {
@@ -166,7 +202,8 @@ impl Bots {
         if !kit.looks.fits(Some(&look)) {
             return no(409, "Kuvo couldn’t read the current look. Check Bot Settings.");
         }
-        kit.looks.apply(&mut look, given)?;
+        apply_look(&mut look, given);
+        if !kit.looks.fits(Some(&look)) { return no(400, kit.looks.options()); }
         Ok(look)
     }
 
@@ -245,16 +282,16 @@ impl Bots {
             plan["id"] = json!(id);
         }
         let mut look = args.get("previousLook").cloned().unwrap_or_else(|| json!({
-            "color": pick(&kit.looks.colors), "shape": pick(&kit.looks.shapes), "face": pick(&kit.looks.faces)
+            "color": pick(&kit.looks.given_colors()), "shape": pick(&kit.looks.shapes), "face": pick(&kit.looks.faces)
         }));
         if !look.is_object() { return no(400, "Kuvo couldn’t read the earlier look."); }
         if let Some(given) = args.get("look") {
-            kit.looks.apply(&mut look, given)?;
+            apply_look(&mut look, given);
         }
         if !kit.looks.fits(Some(&look)) {
             return no(400, format!("Choose a look.\n{}", kit.looks.options()));
         }
-        plan["look"] = look;
+        plan["look"] = told_look(look);
         if let Some(wanted) = text(args, "personality") {
             let (id, name) = self.personality_named(wanted)?;
             plan["personality"] = json!(id);
@@ -652,6 +689,19 @@ fn job_from(details: &str) -> Result<Job, (u16, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looks_from_older_computers_compare_like_explicit_colors() {
+        for color in bot_look::COLORS {
+            let (base, paint) = bot_look::told(color);
+            let mut listed = json!({"color":base,"face":"wink","shape":"gem"});
+            if base != *color { listed["paint"] = json!(color); }
+            let mut explicit = json!({"color":base,"face":"wink","shape":"gem","material":"flat"});
+            if let Some(paint) = paint { explicit["paint"] = json!(paint); }
+            assert_eq!(full_look(listed), explicit);
+            assert_eq!(look_words(&explicit), format!("{color}, gem, wink, flat"));
+        }
+    }
 
     /// The app's Job page saves only the text of a job.
     #[test]

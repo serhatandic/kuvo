@@ -1110,12 +1110,10 @@ impl Actor {
             .native
             .clone()
             .ok_or_else(|| io::Error::other("This conversation has no session in its agent."))?;
-        let process = self
-            .shared
-            .running()
-            .await
-            .into_iter()
-            .find(|process| process.turn_note(&native).is_some())
+        let process = match self.shared.mail.process(&self.session) {
+            Some(process) => Some(process),
+            None => self.shared.running().await.into_iter().find(|process| process.turn_note(&native).is_some()),
+        }
             .ok_or_else(|| stopped(self.shared.name()))?;
         if let Some(saved) = process.session_note(&native) {
             self.setup = Setup::read(&saved["setup"]);
@@ -1183,7 +1181,7 @@ impl Actor {
             }
         }
         self.set_busy();
-        process.ready(&native);
+        self.shared.listen(process.id, &self.session);
         Ok(())
     }
 
@@ -1292,6 +1290,11 @@ impl Actor {
                     && self.shared.flavour.reports_prompt_usage()
                 {
                     active.projection.answered(answer);
+                }
+            }
+            Event::Gap => {
+                if let Some(active) = &self.active {
+                    active.sink.event(envelope(TurnEvent::ReplayGap)).await?;
                 }
             }
             Event::Stopped { process, exit } => self.stopped(process, exit).await?,
@@ -2163,7 +2166,7 @@ impl Actor {
                 note["state"]["recordMark"] = json!(record.mark);
                 note["state"]["recordFrom"] = json!(record.from);
             }
-            active.process.note_turn(native, Some(note)).await;
+            active.process.note_turn(native, note).await;
         }
         Ok(())
     }
@@ -2294,7 +2297,7 @@ impl Actor {
         self.person_waits.take_words(&self.session);
         let native = self.native.clone().unwrap_or_default();
         if !active.process.closed() {
-            active.process.close_children(&self.session);
+            active.process.close_children(&native);
         }
         // The instructions went with a message it took.
         let failed = matches!(outcome, Outcome::Failed(_) | Outcome::AgentExited(_));
@@ -2358,7 +2361,7 @@ impl Actor {
             active.sink.event(envelope(event)).await?;
         }
         if !active.process.closed() {
-            active.process.note_turn(&native, None).await;
+            active.process.end_turn(&native, active.request.as_ref()).await;
             active.process.touch();
         }
         self.set_busy();

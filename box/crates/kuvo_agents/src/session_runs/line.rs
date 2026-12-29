@@ -504,11 +504,13 @@ impl Service {
                     if state.closing || external_waiting() || state.conversations.get(&session).is_some_and(|c| c.retired) {
                         return Ok(None);
                     }
+                    let recovering = state.conversations.get(&session).is_some_and(|c|
+                        c.recovery_wait.is_some() || c.recovery_failed);
                     // This actor also admits native prompts. Check active identities only,
                     // walking their current stored ancestry rather than scanning every chat.
                     held.extend(state.conversations.iter().filter(|(_, c)|
                         !matches!(c.doing, Doing::Idle) || c.editing || c.recovered.is_some()
-                        || c.own.is_some() || c.checking
+                        || c.own.is_some() || (c.checking && c.recovery_wait.is_none())
                         || !c.handing.is_empty() || !c.child_inputs.is_empty())
                         .map(|(id, _)| id.clone()));
                     held.extend(self.store.background().work(false).into_keys());
@@ -543,13 +545,13 @@ impl Service {
                     if last != activity || metadata["kuvo.pinned"] == true
                         || metadata["kuvo.archived"] == true
                         || metadata["kuvo"]["archived"] == true
-                        || self.store.open_turn(&session).await?.is_some()
-                        || !self.store.line(&session).await?.is_some_and(|line| line.is_empty())
+                        || (!recovering && (self.store.open_turn(&session).await?.is_some()
+                            || !self.store.line(&session).await?.is_some_and(|line| line.is_empty())))
                     {
                         return Ok(None);
                     }
                     for entry in self.agents.roster().all() {
-                        if entry.agent.keeps_working(&session).await? {
+                        if !recovering && entry.agent.keeps_working(&session).await? {
                             return Ok(None);
                         }
                     }
@@ -558,7 +560,12 @@ impl Service {
                     {
                         return Ok(None);
                     }
-                    self.store.update(&session, patch).await
+                    let saved = self.store.update(&session, patch).await?;
+                    if recovering && saved.is_some() {
+                        self.release_recovery(state, &session);
+                        state.conversation(&session).recovery_failed = true;
+                    }
+                    Ok(saved)
                 }.await;
                 let _ = reply.send(answer);
             }
@@ -888,7 +895,7 @@ impl Service {
         };
         let conversation = state.conversation(session);
         if closing || conversation.retired || conversation.editing || conversation.own.is_some()
-            || conversation.decline_own
+            || conversation.decline_own || self.store.move_holds_line(session).await.unwrap_or(true)
         {
             return false;
         }
@@ -914,7 +921,11 @@ impl Service {
     /// what it does), its asks with it.
     async fn start_own(&self, state: &mut State, session: &str, own: OwnStart) {
         let provider = own.model.provider.clone();
-        if self.begin_own(state, session, own).await.is_none() {
+        // The provider may have offered this turn while the previous
+        // one was still running, before the move was approved.
+        if self.store.move_holds_line(session).await.unwrap_or(true)
+            || self.begin_own(state, session, own).await.is_none()
+        {
             self.discard_own(session, &provider).await;
         }
     }
@@ -1190,7 +1201,8 @@ impl Service {
             // A late arrival must follow the same order as the handover.
             let (line, held, in_turn) = self.store.admitted_line(session).await?
                 .ok_or_else(|| missing(session))?;
-            (line, held, handover && in_turn)
+            let keep_queued = handover && (in_turn || line.is_empty() && self.store.move_holds_line(session).await?);
+            (line, held, keep_queued)
         } else {
             (self.store.line(session).await?.ok_or_else(|| missing(session))?, Vec::new(), false)
         };
@@ -2236,16 +2248,35 @@ impl Service {
         }
     }
 
+    pub(super) fn release_recovery(&self, state: &mut State, session: &str) {
+        let conversation = state.conversation(session);
+        if conversation.recovery_wait.take().is_none() { return; }
+        conversation.checking = false;
+        conversation.unrestored = false;
+        conversation.replay_with_parent = false;
+        super::update::stopped_restoring(&self.restoring, session);
+        if let Some(pending) = conversation.recovering.take() {
+            for turn in pending.adopted { self.let_go(turn); }
+        }
+    }
+
     pub(super) fn check_steers_soon(&self, state: &mut State, session: &str) {
         let conversation = state.conversation(session);
         if conversation.checking {
             return;
         }
+        let delay = if conversation.recovering.is_some() || conversation.unrestored {
+            let now = tokio::time::Instant::now();
+            let (until, delay) = conversation.recovery_wait.get_or_insert((now + Duration::from_secs(180), CHECK_STEERS));
+            let wait = (*delay).min(until.saturating_duration_since(now));
+            *delay = (*delay * 2).min(Duration::from_secs(15));
+            wait
+        } else { CHECK_STEERS };
         conversation.checking = true;
         let commands = self.commands.clone();
         let session = session.to_owned();
         tokio::spawn(async move {
-            tokio::time::sleep(CHECK_STEERS).await;
+            tokio::time::sleep(delay).await;
             // (A resident that has stopped leaves it to the next.)
             if let Some(commands) = commands.upgrade() {
                 let _ = commands.send(Command::CheckSteers { session }).await;
@@ -2256,6 +2287,23 @@ impl Service {
     /// What `check_steers_soon` waited for, by the turn there is now: one that has started since,
     /// or is still starting after a restart, has what its agent took.
     pub(super) async fn check_steers(&self, state: &mut State, session: String) {
+        let Some(c) = state.conversations.get(&session).filter(|c| c.checking) else { return };
+        if c.recovery_wait.is_some_and(|(until, _)| tokio::time::Instant::now() >= until) && !state.closing {
+            self.release_recovery(state, &session);
+            state.conversation(&session).recovery_failed = true;
+            let text = "Kuvo couldn’t reopen this conversation after restarting. Check that its files are readable and try again.";
+            // A system row cannot itself become an unfinished prompt on
+            // the next restart. Show the notice even if the disk still fails.
+            if let Ok(id) = crate::session_store::SessionStore::make_id("msg") {
+                let row = serde_json::json!({"type":"system","id":id,"text":text,
+                    "time":{"created":kuvo_store::now_ms_u64()},"metadata":{"kuvo":{"notice":true}}});
+                let _ = self.store.write_messages(&session, vec![row]).await;
+            }
+            self.agents.feed().emit_from("session.synthetic", serde_json::json!({
+                "sessionID":session,"text":text,"metadata":{"kuvo":{"notice":true}}
+            }), None);
+            return;
+        }
         if state.conversation(&session).recovering.is_some() {
             let conversation = state.conversation(&session);
             conversation.checking = false;
@@ -2270,6 +2318,8 @@ impl Service {
             }
             let pending = state.conversation(&session).recovering.take().expect("pending recovery");
             let (mut resumed, retried) = self.take_up(state, *pending, false).await;
+            if state.conversation(&session).recovering.is_some() { return; }
+            state.conversation(&session).recovery_wait = None;
             if std::mem::take(&mut state.conversation(&session).replay_with_parent) {
                 resumed.insert(session.clone());
             }
@@ -2390,6 +2440,7 @@ impl Service {
             return false;
         }
         state.conversation(session).unrestored = false;
+        state.conversation(session).recovery_wait = None;
         self.store.repair_when_needed([session.to_owned()]);
         true
     }

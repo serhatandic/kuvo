@@ -15,6 +15,7 @@ use std::{
 
 use kuvo_engine::{BotEngine, NoteEdits};
 use kuvo_peers::directory::FLAT;
+use kuvo_protocol::bot_look::{STAND_IN, told};
 use kuvo_services::marketplace::{catalog::CatalogStore, routes::MarketplaceService};
 use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, watch};
@@ -60,18 +61,29 @@ pub(crate) fn bot_model(model: &Value) -> Option<Value> {
     Some(kept)
 }
 
-/// A look as a bot keeps it: its own three fields.
+/// A look as a bot keeps it: its own three fields, its color one every version knows.
 pub fn bot_look(look: &Value) -> Value {
-    json!({"color": look["color"], "shape": look["shape"], "face": look["face"]})
+    let color = look["color"].as_str().map(|color| told(color).0);
+    json!({"color": color, "shape": look["shape"], "face": look["face"]})
 }
 
-/// Keeps what `look` is made of beside a bot's look (`Look::kept`). One that doesn't say, from an
-/// app before materials, leaves it as it was.
-pub(super) fn keep_material(described: &mut Map<String, Value>, look: &Value) {
-    match look.get("material").and_then(Value::as_str) {
-        None => {}
-        Some(FLAT) => drop(described.remove("material")),
-        Some(material) => drop(described.insert("material".into(), json!(material))),
+/// Keeps what `look` is made of and its paint beside a bot's look (`Look::kept`). One that says
+/// neither, from an app before them, leaves them as they were: to it a white bot is graphite.
+pub(super) fn keep_extras(described: &mut Map<String, Value>, look: &Value) {
+    let word = |part: &str| look.get(part).and_then(Value::as_str);
+    let color = word("color").unwrap_or_default();
+    let paint = match word("paint") {
+        Some(paint) if color == STAND_IN => Some(paint),
+        // (Another color, or a newer one by its own name.)
+        _ if color != STAND_IN => Some(told(color).1.unwrap_or(STAND_IN)),
+        _ => None,
+    };
+    for (part, word, none) in [("material", word("material"), FLAT), ("paint", paint, STAND_IN)] {
+        match word {
+            None => {}
+            Some(word) if word == none => drop(described.remove(part)),
+            Some(word) => drop(described.insert(part.into(), json!(word))),
+        }
     }
 }
 
@@ -371,7 +383,7 @@ impl Bots {
             given["look"].clone()
         } else {
             json!({
-                "color": pick(&kit.looks.colors),
+                "color": pick(&kit.looks.given_colors()),
                 "shape": pick(&kit.looks.shapes),
                 "face": pick(&kit.looks.faces),
             })
@@ -667,7 +679,7 @@ impl Bots {
         }
         described.insert("kuvo".into(), json!(DESCRIPTION));
         described.insert("look".into(), bot_look(look));
-        keep_material(&mut described, look);
+        keep_extras(&mut described, look);
         described.insert("model".into(), model.clone());
         described.insert("name".into(), json!(name));
         if provisional {

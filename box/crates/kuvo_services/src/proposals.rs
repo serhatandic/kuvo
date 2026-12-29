@@ -59,6 +59,12 @@ pub trait ProposalKind: Send + Sync {
     fn view<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<View, String>>;
     /// The person said yes. A refusal is shown on the card, which stays to try again.
     fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>>;
+    /// When this action takes its own conversation away, the owner must
+    /// reserve it with the answered card before acknowledging the press.
+    fn begin_with_answer<'a>(&'a self, _payload: &'a Value, _answer: Value) -> Later<'a, Result<Value, Refusal>> {
+        Box::pin(async { Err(Refusal::new(StatusCode::CONFLICT, UNREAD)) })
+    }
+
     /// What was said yes to goes on after its answer (`Done::then`): a step of it, after a restart
     /// too. `Some`: it isn't over, so it's kept with this payload and this comes again soon.
     fn go_on<'a>(&'a self, _payload: &'a Value) -> Later<'a, Option<Value>> {
@@ -312,8 +318,7 @@ pub enum Then {
     Nothing,
     /// It goes on: the kind follows it to its end (`ProposalKind::go_on`).
     GoesOn,
-    /// It's only begun then, by `ProposalKind::go_on`, and nobody is woken by the answer: it takes
-    /// the conversation away.
+    /// Its own journal takes the answer with it. Older proposals may still need go_on to begin.
     Begins,
     /// Nobody is woken by it: its conversation shows it, and the agent reads it with its next
     /// message.
@@ -586,16 +591,22 @@ impl Proposals {
 
     /// Kept for the person to answer. The agent goes on.
     pub async fn propose(&self, asker: Asker, draft: Draft) -> Result<Proposed, String> {
-        self.put(asker, draft, None).await
+        self.put(asker, draft, None, false)
     }
 
     /// In place of the open one it was made from, as `open_with` read it: only while that's still
     /// how it is. One the person has answered since, also where carrying it out was cut short, stays.
     pub async fn propose_instead(&self, asker: Asker, draft: Draft, of: &Open) -> Result<Proposed, String> {
-        self.put(asker, draft, Some(of)).await
+        self.put(asker, draft, Some(of), false)
     }
 
-    async fn put(&self, asker: Asker, draft: Draft, of: Option<&Open>) -> Result<Proposed, String> {
+    /// A direct request needs the same durable follow-up as an answered
+    /// proposal. It never has an open card or sends an answer to the agent.
+    pub fn follow(&self, asker: Asker, draft: Draft) -> Result<Proposed, String> {
+        self.put(asker, draft, None, true)
+    }
+
+    fn put(&self, asker: Asker, draft: Draft, of: Option<&Open>, direct: bool) -> Result<Proposed, String> {
         let unsaved = |error: std::io::Error| format!("Couldn't keep the proposal: {error}");
         let made = {
             let _writing = self.0.writing.lock().expect("proposals");
@@ -627,12 +638,15 @@ impl Proposals {
                 name: asker.name,
                 payload: draft.payload,
                 offer: false,
-                answered: None,
+                answered: direct.then(|| Answered {
+                    accepted: true, line: String::new(), told: String::new(), at: now_ms(),
+                    card: Value::Null, delivered: true, left: false, then: Then::Begins,
+                }),
             }).map_err(unsaved)?;
             Proposed { id, replaced }
         };
-        self.changed();
-        self.0.answered.notify_one();
+        if !direct || made.replaced { self.changed(); }
+        if direct { self.0.going.notify_one(); } else { self.0.answered.notify_one(); }
         Ok(made)
     }
 
@@ -967,13 +981,20 @@ impl Proposals {
                 view = View { line: done.brief.or(view.line), look: view.look, rows: done.rows, ..View::default() };
             }
             let card = kept_card(&record, &view, shown);
-            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered: false, left, then: done.then }
+            let delivered = done.then == Then::Begins;
+            if delivered {
+                record.payload = kind.begin_with_answer(&record.payload, json!({"line":done.line,"card":card}))
+                    .await.inspect_err(|_| self.changed())?;
+            }
+            Answered { accepted: true, line: done.line, told: done.told, at, card, delivered, left, then: done.then }
         };
+        let following = answered.delivered && answered.then.goes_on();
         record.answered = Some(answered);
         {
             let _writing = self.0.writing.lock().expect("proposals");
             self.write(&record).map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Your answer couldn't be kept: {error}")))?;
         }
+        if following { self.0.going.notify_one(); }
         self.changed();
         self.0.answered.notify_one();
         Ok(())
@@ -1261,12 +1282,12 @@ fn edited(view: &View, given: &Value) -> Result<BTreeMap<String, String>, Refusa
     Ok(edited)
 }
 
-/// The rows the person's yes is for: all they can pick, where their app doesn't say.
+/// A client that omits picks only confirms the rows selected by default.
 fn picked(view: &View, given: &Value) -> Result<Vec<String>, Refusal> {
     let refuse = |words: &str| Err(Refusal::new(StatusCode::BAD_REQUEST, words));
     let theirs: Vec<&str> = view.rows.iter().filter(|row| row.picked.is_some()).map(|row| row.id.as_str()).collect();
     let picked = match given {
-        Value::Null => theirs.iter().map(|id| (*id).to_owned()).collect(),
+        Value::Null => view.rows.iter().filter(|row| row.picked == Some(true)).map(|row| row.id.clone()).collect(),
         Value::Array(ids) if ids.iter().all(|id| id.as_str().is_some_and(|id| theirs.contains(&id))) => {
             theirs.iter().filter(|id| ids.iter().any(|given| given == **id)).map(|id| (*id).to_owned()).collect::<Vec<_>>()
         }

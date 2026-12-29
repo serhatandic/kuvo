@@ -205,6 +205,7 @@ impl Link {
 
     async fn question(&self, peer: ComputerKey, contents: Value, within: Duration) -> Result<Answer, Unanswered> {
         let view = self.reader.view();
+        if view.on_standby(&peer, self.reader.now()) { return Err(Unanswered::Away); }
         let member = view.roster.member(&peer).ok_or(Unanswered::Unknown)?;
         let host = member.host().ok_or(Unanswered::Unknown)?;
         let said = view.announced.get(&kuvo_wire::keys::encode(&peer));
@@ -262,22 +263,17 @@ impl Link {
     pub fn reader(&self) -> &Reader { &self.reader }
 
     /// Rented computers on standby are woken through `rentals` for what the person asks of their
-    /// projects ([`Link::wake_for`]).
+    /// projects ([`Link::before_work`]).
     pub fn with_rentals(mut self, rentals: crate::ownership::Handle) -> Self {
         self.rentals = Some(rentals);
         self
     }
 
-    /// `peer`, where it's a rented computer on standby, woken for what the person asks of it now
-    /// (its projects to start in, its changes brought back, an action on a project there) and
-    /// waited for until it takes projects again, at most as long as work sent there waits. Any
-    /// other goes at once; one that doesn't wake in time is then asked as an away one is.
-    pub async fn wake_for(&self, peer: &ComputerKey) {
-        if let Some(rentals) = &self.rentals
-            && rentals.sleeping_rental(peer)
-        {
-            rentals.wake_and_wait(*peer, &[FEATURE], crate::ownership::WakeStatus::WORK_WAITS).await;
+    pub async fn before_work(&self, peer: &ComputerKey) -> Result<(), crate::ownership::WakeFailed> {
+        if let Some(rentals) = &self.rentals {
+            rentals.before_work(*peer, &[FEATURE]).await?;
         }
+        Ok(())
     }
 }
 

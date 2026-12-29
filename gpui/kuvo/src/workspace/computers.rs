@@ -697,13 +697,28 @@ impl Workspace {
 
     /// A place of your computers', in Settings: Plans (`plans`, `plans:<subscription>`), Add a
     /// Computer (`add`), or a computer's Overview (`this`, `computer:<key>`); or Plans paying to
-    /// bring an ended sandbox back (`resubscribe:<sandbox>`).
+    /// bring an ended sandbox back (`resubscribe:<sandbox>`), or that one's page with billing opening
+    /// in the browser, where its last payment is due (`pay:<sandbox>`).
     pub fn show_in_computers(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.area_view(Area::Settings).cloned() {
             if let Some(sandbox) = key.strip_prefix("resubscribe:") {
                 if let Some(page) = view.read(cx).computers_page().cloned() {
                     page.update(cx, |page, cx| page.resubscribe(sandbox.to_owned(), cx));
                 }
+                self.show_area(Area::Settings, window, cx);
+                return;
+            }
+            if let Some(sandbox) = key.strip_prefix("pay:") {
+                let computer = self.rentals().into_iter().find(|(_, rental)| rental.id == sandbox).map(|(key, _)| key);
+                view.update(cx, |view, cx| {
+                    let page = view.computers_page().cloned();
+                    if let Some(place) = page.as_ref().zip(computer).map(|(page, computer)| page.read(cx).place_of(&computer)) {
+                        view.select(Some(place), cx);
+                    }
+                    if let Some(page) = page {
+                        page.update(cx, |page, cx| page.open_billing(sandbox.to_owned(), cx));
+                    }
+                });
                 self.show_area(Area::Settings, window, cx);
                 return;
             }

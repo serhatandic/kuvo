@@ -243,7 +243,19 @@ impl Disk {
     }
 }
 
+/// Revisions are local to a pass. Only a file observed in that same snapshot
+/// may lend its digest. A replacement with the same size and time is a miss.
+type Revisions = BTreeMap<String, kuvo_os::files::FileStamp>;
+
 pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot> {
+    capture_pass(folder, cache, disk, None, &mut Revisions::new())
+}
+
+fn capture_pass(
+    folder: &Path, cache: &Path, disk: &Disk,
+    prior: Option<(&Snapshot, &Revisions)>, current: &mut Revisions,
+) -> io::Result<Snapshot> {
+    let started = std::time::SystemTime::now();
     if !disk.git {
         return Err(io::Error::other(
             "The other computer needs Git to take this project.",
@@ -255,7 +267,8 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
     fs::create_dir_all(cache)?;
     let mut left = BTreeSet::new();
     if folder.join(".git").try_exists()? {
-        let trees = git::capture(folder, cache, disk, &mut left)?;
+        let trees = git::capture(folder, cache, disk, &mut left, prior, current)?;
+        current.retain(|_, stamp| stamp.predates_scan(started));
         return Ok(Snapshot {
             git: Some(trees),
             files: BTreeMap::new(),
@@ -306,17 +319,36 @@ pub fn capture(folder: &Path, cache: &Path, disk: &Disk) -> io::Result<Snapshot>
             } else {
                 "100644"
             };
-            let digest = pack::digest_of(&entry.path())?;
-            let content = cache.join(&digest);
-            if !content.try_exists()? {
+            let stamp = kuvo_os::files::file_stamp(&entry.path())?;
+            let reusable = prior.and_then(|(shot, stamps)| {
+                shot.files.get(&path).filter(|_| stamps.get(&path) == Some(&stamp))
+            });
+            let digest = if let Some(old) = reusable {
+                old.digest.clone()
+            } else {
+                use sha2::{Digest, Sha256};
+                use std::io::{Read, Write};
                 let mut src = kuvo_os::files::open_plain(&entry.path())?;
                 let mut tmp = tempfile::NamedTempFile::new_in(cache)?;
-                io::copy(&mut src, &mut tmp)?;
-                if !pack::verified(tmp.path(), &digest)? {
-                    return Err(damaged());
+                let mut hash = Sha256::new();
+                let mut buf = vec![0; 65536];
+                loop {
+                    let n = src.read(&mut buf)?;
+                    if n == 0 { break; }
+                    hash.update(&buf[..n]);
+                    tmp.write_all(&buf[..n])?;
                 }
-                tmp.persist_noclobber(content).map_err(|e| e.error)?;
-            }
+                if kuvo_os::files::opened_file_stamp(&src)? != stamp {
+                    return Err(io::Error::other("The project changed while Kuvo was copying it. Try again."));
+                }
+                let digest = hex::encode(hash.finalize());
+                let content = cache.join(&digest);
+                if !content.try_exists()? {
+                    tmp.persist_noclobber(content).map_err(|e| e.error)?;
+                }
+                digest
+            };
+            if stamp.predates_scan(started) { current.insert(path.clone(), stamp); }
             files.insert(
                 path,
                 File {

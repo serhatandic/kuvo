@@ -14,6 +14,7 @@ use kuvo_box::BoxClient;
 use kuvo_box::follow::ConversationUpdate;
 use kuvo_box::messages::Message;
 use kuvo_box::parts::Pasted;
+use kuvo_ui::selection::UnitId;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
 
@@ -205,4 +206,80 @@ fn the_line_of_a_switched_model_stays_inside_the_chat_at_the_narrowest_window(cx
     let said = bounds(cx, "quiet-line-words").expect("its words");
     assert!(line.right() <= px(720.) && said.left() >= line.left() && said.right() <= line.right(), "{said:?} in {line:?}");
     assert!(height(cx, "quiet-line") > one_line, "what doesn't fit goes on below, whole");
+}
+
+/// A failed turn's words, as an agent sent them: long, with a word and a link no line can hold.
+fn refusal() -> String {
+    format!("This request was refused because it may break the usage policy. If you think that's a mistake, change what you asked and try again, or read how requests are checked before they reach the model. Help: https://example.com/{} Reference: {} (end)", "requests/checked/".repeat(12), "a1b2c3d4".repeat(30))
+}
+
+/// How a turn of `session` ended, in its box's words.
+fn ended(line: &str, outcome: &str, tone: &str) -> serde_json::Value {
+    json!({ "type": "idle", "id": "end", "time": { "created": NOW - 1_000. }, "outcome": outcome, "line": line, "tone": tone })
+}
+
+/// How far across the words of `row` reach, from their first letter to the end of their widest line.
+fn reach(view: &Entity<ConversationView>, row: &str, cx: &mut VisualTestContext) -> (Pixels, Pixels) {
+    view.read_with(cx, |view, _| {
+        let (_, units) = view.units().into_iter().find(|(key, _)| key.as_ref() == row).expect("its words can be selected");
+        let unit = units.first().expect("its words");
+        let across: Vec<Pixels> = (0..=unit.text.len()).filter(|at| unit.text.is_char_boundary(*at))
+            .filter_map(|at| view.selection().point_for(&UnitId::new(row.to_owned(), &unit.path), at)).map(|point| point.x).collect();
+        (across.iter().copied().reduce(Pixels::min).expect("drawn"), across.iter().copied().reduce(Pixels::max).expect("drawn"))
+    })
+}
+
+/// A turn that failed says why in lines of the conversation's own width, however long it is.
+#[gpui::test]
+fn why_a_turn_failed_stays_inside_the_chat_however_long(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_message(HERE, ended("It broke", "failed", "danger"));
+    let (_, short) = open(cx, stand_in, HERE);
+    let one_line = height(short, "entry-end");
+
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_message(HERE, ended(&refusal(), "failed", "danger"));
+    let (view, cx) = open(cx, stand_in, HERE);
+    for (width, tall) in [(1200., 800.), (720., 480.)] {
+        cx.simulate_resize(size(px(width), px(tall)));
+        cx.run_until_parked();
+        assert!(height(cx, "entry-end") > one_line * 2., "it goes on below at {width}");
+        // (The message box is as wide as the conversation's column.)
+        let (notice, composer) = (bounds(cx, "ended-end").expect("a notice"), bounds(cx, "composer-card").unwrap());
+        assert!(notice.left() >= composer.left() - px(1.) && notice.right() <= composer.right() + px(1.), "{notice:?} over {composer:?}");
+        assert!(notice.bottom() <= composer.top(), "above the message box");
+        let (from, to) = reach(&view, "end", cx);
+        assert!(from >= notice.left() && to <= notice.right() + px(1.), "{from:?} to {to:?} in {notice:?}");
+    }
+}
+
+/// How a turn ended otherwise is a quiet line in the middle, in as many lines as it takes.
+#[gpui::test]
+fn how_a_turn_ended_stays_in_the_middle_however_long(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_message(HERE, ended(&refusal(), "interrupted", "quiet"));
+    let (_, cx) = open(cx, stand_in, HERE);
+    for (width, tall) in [(1200., 800.), (720., 480.)] {
+        cx.simulate_resize(size(px(width), px(tall)));
+        cx.run_until_parked();
+        assert!(height(cx, "entry-end") > 40., "it goes on below at {width}");
+        let (row, words) = (bounds(cx, "entry-end").unwrap(), bounds(cx, "quiet-line-words").expect("its words"));
+        assert!(words.left() >= row.left() && words.right() <= row.right(), "{words:?} in {row:?}");
+        assert!((words.center().x - row.center().x).abs() <= px(1.), "in the middle");
+        assert!(bounds(cx, "ended-end").is_none(), "nothing went wrong");
+    }
+}
+
+/// Why it stopped is said once: by the message it stopped in, or by the turn's end.
+#[gpui::test]
+fn why_a_turn_failed_is_said_and_copied_once(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_message(HERE, json!({ "type": "assistant", "id": "now", "time": { "created": NOW - 3_000., "completed": NOW - 2_000. }, "agent": "build", "finish": "error",
+        "error": { "type": "provider", "message": "The model is overloaded." }, "content": [{ "type": "text", "text": "Looking." }],
+        "metadata": { "kuvo": { "stopped": { "title": "Stopped", "line": "The model is overloaded." } } } }));
+    stand_in.add_message(HERE, ended("The turn didn’t finish", "failed", "danger"));
+    let (view, cx) = open(cx, stand_in, HERE);
+    assert!(bounds(cx, "ended-end").is_none(), "said above");
+    let copied = view.read_with(cx, |view, _| view.units().into_iter().flat_map(|(_, units)| units).map(|unit| unit.text.to_string()).collect::<Vec<_>>());
+    assert!(copied.iter().any(|text| text == "The model is overloaded.") && !copied.iter().any(|text| text.contains("didn’t finish")), "{copied:?}");
 }

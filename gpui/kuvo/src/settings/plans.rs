@@ -158,7 +158,7 @@ impl SettingsView {
                     let name = if computer.here { &self.this_box } else { &computer.name };
                     MenuPick {
                         label: format!("On {name}"),
-                        icon: Some(super::IconName::Computer),
+                        icon: Some(if computer.sandbox.is_some() { super::IconName::Cloud } else { super::IconName::Computer }),
                         act: why.is_none().then(|| plans((!computer.here).then(|| computer.key.clone()))),
                         divider: false,
                         heading: None,

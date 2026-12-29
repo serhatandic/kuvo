@@ -79,20 +79,21 @@ impl Looks {
 
     /// An agent names only the parts to replace. A stored material can be
     /// newer than the picker, but a newly chosen one must be on its list.
-    pub(super) fn apply(&self, look: &mut Value, given: &Value) -> Result<(), (u16, String)> {
+    pub(super) fn agent_parts(&self, given: &Value) -> Result<Value, String> {
+        let mut look = json!({});
         let Some(parts) = given.as_object().filter(|parts| !parts.is_empty()) else {
-            return Err((400, format!("Choose at least one part of the look.\n{}", self.options())));
+            return Err(format!("Choose at least one part of the look.\n{}", self.options()));
         };
         for (part, value) in parts {
             let Some((_, choices)) = self.choices().into_iter().find(|(key, _)| *key == part.as_str()) else {
-                return Err((400, format!("Choose from these parts of the look.\n{}", self.options())));
+                return Err(format!("Choose from these parts of the look.\n{}", self.options()));
             };
             let Some(word) = value.as_str().and_then(|word| choices.iter().find(|item| item.eq_ignore_ascii_case(word.trim()))) else {
-                return Err((400, format!("Choose a {part} from {}.", choices.join(", "))));
+                return Err(format!("Choose a {part} from {}.", choices.join(", ")));
             };
             look[part] = json!(word);
         }
-        Ok(())
+        Ok(look)
     }
 
     /// Whether `look` is one a bot can have.
@@ -105,7 +106,7 @@ impl Looks {
                 .and_then(Value::as_str)
                 .is_some_and(|value| list.iter().any(|each| each == value))
         };
-        has(&self.colors, "color") && has(&self.shapes, "shape") && has(&self.faces, "face") && kuvo_peers::directory::Look::material_fits(look)
+        has(&self.colors, "color") && has(&self.shapes, "shape") && has(&self.faces, "face") && kuvo_peers::directory::Look::extras_fit(look)
     }
 
     pub(super) fn value(&self) -> Value {
@@ -114,6 +115,11 @@ impl Looks {
             said["materials"] = json!(self.materials);
         }
         said
+    }
+
+    /// The colors a bot can get without anyone picking one.
+    pub(super) fn given_colors(&self) -> Vec<String> {
+        self.colors.iter().filter(|color| kuvo_protocol::bot_look::given_by_itself(color)).cloned().collect()
     }
 }
 
@@ -420,6 +426,17 @@ mod tests {
             },
         )
         .expect("the words")
+    }
+
+    #[test]
+    fn random_colors_are_the_ones_given_by_themselves() {
+        let looks = kit(true, true).looks;
+        assert_eq!(looks.colors, kuvo_protocol::bot_look::COLORS);
+        let random = looks.given_colors();
+        for color in &looks.colors {
+            assert_eq!(random.contains(color), kuvo_protocol::bot_look::given_by_itself(color));
+        }
+        assert!(looks.agent_parts(&json!({"color":"graphite","paint":"white"})).is_err());
     }
 
     /// A bot that another agent gave something to do once told the person "I'll check…", as it was

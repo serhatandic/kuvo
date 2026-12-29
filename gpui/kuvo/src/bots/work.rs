@@ -274,11 +274,12 @@ impl BotsView {
         let (key, shown, bot) = (format!("{id}/{what}"), self.shown.clone(), id.clone());
         self.set_busy(&key, "Saving…");
         self.problem = None;
-        self.run_awake(
+        self.run_there(
             &id,
             self.owner_client(),
             key.clone(),
             move |client| change(client, &bot),
+            Err,
             move |this, result, cx| {
                 this.done(&key);
                 if this.shown == shown {

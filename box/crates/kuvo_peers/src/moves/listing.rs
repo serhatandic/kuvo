@@ -10,7 +10,7 @@ use kuvo_store::format::{self, ObjectFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Journal, ROUTING_FOR, Role, Shown, Stage, departures, journals, move_id};
+use super::{Journal, ROUTING_FOR, Role, Shown, Stage, batch::Plan, departures, journals, move_id};
 use crate::{
     directory::Roster,
     reach::Millis,
@@ -31,13 +31,15 @@ pub(super) struct WithWords {
 }
 
 impl Shown {
-    pub(super) fn with_words(self, peer: Option<&str>, destination: Option<&str>) -> WithWords {
+    pub(super) fn with_words(mut self, peer: Option<&str>, destination: Option<&str>) -> WithWords {
         let place = place_name(peer);
         let to = match self.role {
             Role::From => &place,
             Role::To => destination.unwrap_or("this computer"),
         };
-        let progress = if let Some(t) = &self.trip {
+        let progress = if let Some(current) = self.progress.take() {
+            current
+        } else if let Some(t) = &self.trip {
             match t.phase.as_str() {
                 "checking" => format!("Checking {to}…"),
                 "copying" => format!("Copying the project to {to}…"),
@@ -262,6 +264,14 @@ impl Report {
     }
 }
 
+pub(super) fn child_receipt(view: &View, run: &Path, id: &str) -> io::Result<Option<Value>> {
+    match report(view, run, id) {
+        Ok(report) => Ok(Some(report.public())),
+        Err(error) if error.status() == StatusCode::NOT_FOUND => Ok(None),
+        Err(_) => Err(io::Error::other("Couldn’t read the session’s move.")),
+    }
+}
+
 fn report(view: &View, run: &Path, id: &str) -> Result<Report, Refusal> {
     let record = journals(run)
         .map_err(format_refusal)?
@@ -405,7 +415,98 @@ pub(super) fn save_outcome(
     )
 }
 
-#[derive(Serialize)]
+struct MoveQuestion<'a> {
+    kind: super::Kind,
+    what: &'a str,
+    source: &'a str,
+    trash: &'a str,
+    waits: &'a str,
+    sides: usize,
+    stays: &'a Stays,
+    companions: Option<&'a Plan>,
+}
+
+impl MoveQuestion<'_> {
+    // A look taken here for a sleeping source and a look by the source
+    // itself must ask the same question for the same known selection.
+    fn for_place(&self, view: &View, place: &mut Value, missing_account: Option<&str>) {
+        let name = place["name"].as_str().unwrap_or_default();
+        let companions = self.companions.and_then(|plan| {
+            let key = place["key"].as_str()?;
+            let peer = kuvo_wire::keys::decode_exact::<32>(key)?;
+            let takes = if view.roster.here == Some(peer) {
+                view.features().contains(&super::TOOL_MOVES)
+            } else {
+                view.advertises(&peer, super::TOOL_MOVES)
+            };
+            (takes && !plan.items.is_empty()).then(|| plan.preview(key))
+        });
+        let (kind, what, source, trash, waits) = (self.kind, self.what, self.source, self.trash, self.waits);
+        let first=if kind==super::Kind::Bot{"Its memory, files, wake-ups and conversation move with it."}else{"Its conversation and wake-ups move with it."};
+        let mut message = first.to_owned();
+        match self.sides {
+            0 => {}
+            1 => message.push_str(" Its side chat moves with it too and opens beside it there."),
+            count => message.push_str(&format!(" Its {count} side chats move with it too and open beside it there.")),
+        }
+        message.push_str(&format!("{waits} New messages and wake-ups wait during the move."));
+        if let Some(agent)=self.stays.starts_over {message.push_str(&format!(" {agent} starts a new conversation there with what was said so far."));}
+        if self.stays.agent==Some(true){message.push_str(&format!(" A copy of the coding agent’s conversation stays on {source} until a week after it first runs on {name}."));}
+        if self.stays.sessions != 0 {
+            let which = if companions.is_some() { "Unless you take them too, sessions" } else { "Sessions" };
+            message.push_str(&format!(" {which} it started stay on {source}. It can still reach them from {name}."));
+        }
+        if self.stays.asks != 0 {
+            message.push_str(&format!(" Its unanswered questions stay on {source}."));
+        }
+        message.push_str(&format!(" Vault items, integrations and browser sign-ins stay on {source}. The original goes to {trash} on {source}."));
+        if let Some(account) = missing_account {
+            message.push_str(&format!(" {account} isn’t signed in on {name} yet, so {what} waits there until you sign in."));
+        }
+        let title = if kind == super::Kind::Bot { format!("Move “{what}” to {name}?") }
+            else { format!("Move {what} to {name}?") };
+        place["confirm"] = json!({"title":title, "label":"Move", "message":message});
+        if let Some(preview) = companions { place["companions"] = preview; }
+    }
+}
+
+fn kept_subject(
+    view: &View, source: &crate::directory::Member, kind: super::Kind, id: &str,
+) -> Option<(String, Stays, Option<Plan>)> {
+    let copy = view.lists.get(&source.key);
+    let sessions = copy.map(|copy| copy.value.sessions.as_slice()).unwrap_or_default();
+    let (what, row, root) = match kind {
+        super::Kind::Bot => {
+            // A session it started may carry the same bot id in its facts.
+            let bot = view.announced.get(&kuvo_wire::keys::encode(&source.key)).and_then(|entry| {
+                entry.list.iter().find(|bot| bot.kind == crate::directory::AgentKind::Bot
+                    && bot.id.as_deref() == Some(id))
+            });
+            let root = copy.and_then(|copy| copy.value.bots.as_ref()?.get(id))
+                .map(|bot| bot.session.as_str())
+                .or_else(|| bot.map(|bot| bot.session.as_str()))
+                .filter(|session| !session.is_empty())
+                .or_else(|| sessions.iter().find(|s| s.facts.kind == crate::lists::Kind::Bot
+                    && s.facts.bot.as_deref() == Some(id)).map(|s| s.id.as_str()));
+            let row = root.and_then(|root| sessions.iter().find(|s| s.id == root));
+            (bot.map(|bot| bot.name.clone()).unwrap_or_else(|| "this bot".into()), row, root)
+        }
+        super::Kind::Chat => {
+            let row = sessions.iter().find(|s| s.id == id)?;
+            if row.facts.kind != crate::lists::Kind::Chat || row.facts.project.is_some() { return None; }
+            (super::driver::chat_name(&json!({"title":row.facts.title})), Some(row), Some(row.id.as_str()))
+        }
+        super::Kind::Group => return None,
+    };
+    let mut stays = Stays::default();
+    if let Some(provider) = row.and_then(|s| s.agent.as_deref()) { stays.agent_lane(provider); }
+    let plan = root.map(|root| Plan::kept(root, sessions));
+    stays.sessions = plan.as_ref().map_or(0, |plan| plan.items.len());
+    let companions = plan.filter(|_| kind == super::Kind::Bot && view.advertises(&source.key, super::TOOL_MOVES));
+    Some((what, stays, companions))
+}
+
+#[derive(Default, Serialize)]
 struct Stays {
     #[serde(skip_serializing_if = "zero")]
     sessions: usize,
@@ -415,6 +516,15 @@ struct Stays {
     agent: Option<bool>,
     #[serde(rename = "startsOver", skip_serializing_if = "Option::is_none")]
     starts_over: Option<&'static str>,
+}
+
+impl Stays {
+    fn agent_lane(&mut self, provider: &str) {
+        use kuvo_agents::accounts::{AgentKind, Provider};
+        self.starts_over = Provider::of_model(provider).and_then(|p|
+            (!matches!(p.kind, AgentKind::Claude | AgentKind::Codex)).then_some(p.kind.display_name()));
+        if self.starts_over.is_none() { self.agent = Some(true); }
+    }
 }
 
 fn zero(count: &usize) -> bool {
@@ -436,32 +546,7 @@ struct WorkAsk {
 
 fn stays_here(view: &View, run: &Path, root: &str) -> Stays {
     let sessions = view.local.list.as_ref().map_or(0, |list| {
-        list.sessions
-            .keys()
-            .filter(|id| {
-                let mut above = id.as_str();
-                for _ in 0..20 {
-                    let Some(row) = list.sessions.get(above).filter(|row| {
-                        row.facts.parent.is_none()
-                            && row.facts.archived != Some(true)
-                            && row.facts.away != Some(true)
-                    }) else {
-                        break;
-                    };
-                    let Some(line) = &row.facts.line else {
-                        break;
-                    };
-                    if line.iter().any(|id| id == root) {
-                        return true;
-                    }
-                    let Some(starter) = line.last() else {
-                        break;
-                    };
-                    above = starter;
-                }
-                false
-            })
-            .count()
+        super::batch::started_here(list, root).count()
     });
     let asks = crate::kept::read::<WorkAsks>(&run.join("work/asks.json")).map_or(0, |book| {
         book.asks
@@ -531,6 +616,7 @@ pub(crate) fn register_start(
     );
     let look = peers.clone();
     let mover = driver.clone();
+    let for_post = engine.clone();
     registry.register::<get_kuvo_moves_places::Spec, _, _>(Access::Any, move |call| {
         let look = look.clone();
         let engine = engine.clone();
@@ -541,6 +627,43 @@ pub(crate) fn register_start(
             let (Some(id), Some(kind)) = (id, kind) else {
                 return Err(Refusal::new(StatusCode::BAD_REQUEST, "Say what: ?kind=bot|chat&id=…"));
             };
+            // The owner rechecks after confirmation. Never guess a project's
+            // settings or which other sessions and files would travel with it.
+            if let Some(from) = query(&call.request.path, "from") {
+                let view = look.view();
+                let source = kuvo_wire::keys::decode_exact::<32>(&from)
+                    .and_then(|key| view.roster.member(&key))
+                    .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, "That computer is no longer in your setup."))?;
+                let mut places = Vec::new();
+                if let Some(here) = view.roster.here {
+                    let kind = if is_mac(&look.run) { "mac" } else { "machine" };
+                    places.push(json!({"key":kuvo_wire::keys::encode(&here),"name":plain_name(&view.roster.name),"kind":kind,"ok":true}));
+                }
+                for peer in view.roster.members.iter().filter(|peer| peer.key != source.key) {
+                    let key = kuvo_wire::keys::encode(&peer.key);
+                    let name = plain_name(&peer.name);
+                    let why = if view.lacks(&peer.key, "moves") {
+                        Some(needs_update(&name))
+                    } else if view.peer_is_away(&key, look.now()) && !mover.sleeping_rental(&key) {
+                        Some(format!("{name} isn’t connected. Connect to it, then try again."))
+                    } else { None };
+                    let mut place = json!({"key":key,"name":name,"kind":peer.kind,"ok":why.is_none()});
+                    if let Some(why) = why { place["why"] = why.into(); }
+                    places.push(place);
+                }
+                if let Some((what, stays, companions)) = kept_subject(&view, source, kind, &id) {
+                    let source_name = plain_name(&source.name);
+                    let trash = if source.kind == crate::session::ComputerKind::Mac { "the Trash" } else { "Kuvo’s trash folder" };
+                    let question = MoveQuestion {
+                        kind, what: &what, source: &source_name, trash, waits: "", sides: 0, stays: &stays,
+                        companions: companions.as_ref(),
+                    };
+                    for place in places.iter_mut().filter(|p| p["ok"] == true) {
+                        question.for_place(&view, place, None);
+                    }
+                }
+                return Ok(RouteReply::json::<200>(route_shape(json!({"places":places}))?));
+            }
             let super::driver::Subject {
                 root, name: what, lane, model, sides, in_project: project, folder_refusal,folder,
             } = mover.subject(&engine, &look.run, kind, &id).await?;
@@ -553,8 +676,7 @@ pub(crate) fn register_start(
             let mut stays = stays_here(&view, &look.run, &root);
             if lane {
                 let provider=model.as_ref().map(|model|model.provider.as_str()).unwrap_or_default();
-                stays.starts_over=kuvo_agents::accounts::Provider::of_model(provider).and_then(|provider|(!matches!(provider.kind,kuvo_agents::accounts::AgentKind::Claude|kuvo_agents::accounts::AgentKind::Codex)).then_some(provider.kind.display_name()));
-                if stays.starts_over.is_none(){stays.agent=Some(true);}
+                stays.agent_lane(provider);
             }
             let busy=lane && { let agents=engine.agent_move().expect("agent conversation"); family.iter().any(|id| agents.running(id)) };
             let waits = if busy { super::TURN_RUNS } else { "" };
@@ -568,6 +690,12 @@ pub(crate) fn register_start(
                 match places.trips().inspect(folder,Vec::new()).await {
                     Ok(value)=>preview=value,
                     Err(e)=>{issue=Some(e.to_string());preview.name=folder.file_name().unwrap_or_default().to_string_lossy().into_owned();}
+                }
+                // A tool approval is for this move only, even if a previous
+                // Runs on choice would have included these files.
+                if preview.copying_settings && query(&call.request.path, "askSettings").as_deref() == Some("1") {
+                    preview.env = std::mem::take(&mut preview.remembered_files);
+                    preview.copying_settings = false;
                 }
                 let others=engine.agent_move().ok_or_else(result_unavailable)?.project_sessions().await.map_err(|_| result_unavailable())?;
                 let mut sessions=Vec::new();
@@ -600,6 +728,9 @@ pub(crate) fn register_start(
                 fit_project(&mut about,count);
                 details=Some(about);
             }
+            let companions = if kind == super::Kind::Bot && stays.sessions != 0 && view.local.knows_its_own() {
+                Some(Plan::read(&look, &mover, &engine, &root).await?)
+            } else { None };
             let accounts = view.accounts(look.now());
             let mut places: Vec<_> = view.roster.members.iter().filter(|peer| Some(peer.key) != view.roster.here).map(|peer| {
                 let key = kuvo_wire::keys::encode(&peer.key);
@@ -634,36 +765,17 @@ pub(crate) fn register_start(
                 if let Some((why, note)) = why {
                     json!({"key":key,"name":name,"kind":peer.kind,"ok":false,"why":why,"note":note})
                 } else {
-                    let first=if kind==super::Kind::Bot{"Its memory, files, wake-ups and conversation move with it."}else{"Its conversation and wake-ups move with it."};
-                    let mut message = first.to_owned();
-                    match sides.len() {
-                        0 => {}
-                        1 => message.push_str(" Its side chat moves with it too and opens beside it there."),
-                        count => message.push_str(&format!(" Its {count} side chats move with it too and open beside it there.")),
-                    }
-                    message.push_str(&format!("{waits} New messages and wake-ups wait during the move."));
-                    if let Some(agent)=stays.starts_over {message.push_str(&format!(" {agent} starts a new conversation there with what was said so far."));}
-                    if stays.agent==Some(true){message.push_str(&format!(" A copy of the coding agent’s conversation stays on {source} until a week after it first runs on {name}."));}
-                    if stays.sessions != 0 {
-                        message.push_str(&format!(" Sessions it started stay on {source}. It can still reach them from {name}."));
-                    }
-                    if stays.asks != 0 {
-                        message.push_str(&format!(" Its unanswered questions stay on {source}."));
-                    }
-                    message.push_str(&format!(" Vault items, integrations and browser sign-ins stay on {source}. The original goes to {trash} on {source}."));
                     let nobody = view.lists.get(&peer.key).is_some_and(|copy| copy.value.agent_signed_in == Some(false));
                     let need = accounts.iter().find(|t| t.origin.computer.id == key && !t.checking && !t.older
                         && view.advertises(&peer.key, "sign-in.waits") && !t.origin.standing.away())
                         .and_then(|t| t.accounts.as_ref())
                         .and_then(|accounts| model.iter().chain(sides.iter().filter_map(|side| side.model.as_ref()))
                             .find_map(|model| accounts.need_for_move(&view.local, &model.provider, &model.id, nobody)));
-                    if let Some(need) = &need {
-                        message.push_str(&format!(" {} isn’t signed in on {name} yet, so {what} waits there until you sign in.", need.account.name));
-                    }
-                    let mut place = json!({"key":key,"name":name,"kind":peer.kind,"ok":true,"confirm": {
-                        "title":if kind==super::Kind::Bot{format!("Move “{what}” to {name}?")}else{format!("Move {what} to {name}?")}, "label":"Move",
-                        "message":message,
-                    }});
+                    let mut place = json!({"key":key,"name":name,"kind":peer.kind,"ok":true});
+                    MoveQuestion {
+                        kind, what: &what, source: &source, trash, waits, sides: sides.len(), stays: &stays,
+                        companions: companions.as_ref(),
+                    }.for_place(&view, &mut place, need.as_ref().map(|n| n.account.name.as_str()));
                     if let Some(need) = need {
                         place["needs"] = need.shown(false, None, None);
                     }
@@ -677,7 +789,12 @@ pub(crate) fn register_start(
                     if place["ok"]!=true {continue}
                     let name=place["name"].as_str().unwrap_or("the other computer");
                     let others=info["sessionCount"].as_u64().map_or_else(||info["sessions"].as_array().map_or(0,Vec::len),|n|n as usize);
-                    let mut message=format!("The conversation and a copy of {} go to {name}. Local .env files stay here.",preview.name);
+                    let mut message=format!("The conversation and a copy of {} go to {name}.",preview.name);
+                    if preview.copying_settings {
+                        message.push_str(" The local settings you approved go with this project.");
+                    } else {
+                        message.push_str(" Local .env files stay here.");
+                    }
                     if others!=0 {message.push_str(&format!(" Other sessions working here stay here ({others})."));}
                     if info["stopCount"].is_number() || info["stops"].as_array().is_some_and(|v|!v.is_empty()) {message.push_str(" Its running commands stop.");}
                     if let Some(account) = place["needs"]["account"]["name"].as_str() {
@@ -700,12 +817,14 @@ pub(crate) fn register_start(
     registry.register::<post_kuvo_moves::Spec, _, _>(Access::Any, move |call| {
         let peers = peers.clone();
         let driver = driver.clone();
+        let engine = for_post.clone();
         async move {
-            let request: super::driver::Request = serde_json::from_slice(&call.request.body).map_err(|_| Refusal::new(
+            let mut request: super::driver::Request = serde_json::from_slice(&call.request.body).map_err(|_| Refusal::new(
                 StatusCode::BAD_REQUEST,
                 r#"Say what moves where: {"kind": "bot" | "chat", "id": …, "to": <its computer's key>}."#,
             ))?;
             let immediate = request.receipt;
+            request.select(&peers, &driver, &engine).await?;
             let row = driver.begin(request).await?;
             if immediate {
                 let move_view = show(&row, &peers.view()).ok_or_else(result_unavailable)?;

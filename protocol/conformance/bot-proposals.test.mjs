@@ -142,7 +142,9 @@ test("without the person’s words an agent on full access can’t make or delet
   let card = await d.card();
   assert.deepEqual([card.kind, card.title, card.dismiss], ["other", "Scout", true]);
   assert.deepEqual([card.proposal.kind, card.proposal.accept, card.proposal.reject], ["bot", "Create", "Not Now"]);
-  assert.deepEqual(Object.keys(card.proposal.look).sort(), ["color", "face", "shape"]);
+  const { paint, ...random } = card.proposal.look;
+  assert.deepEqual(Object.keys(random).sort(), ["color", "face", "shape"]);
+  assert.equal(paint, random.color === "graphite" ? "graphite" : undefined);
   assert.equal(by(card.proposal.changes, "job").now, JOB, "the real job, not a summary of it");
   assert.equal(by(card.proposal.changes, "job").first, 2, "its first lines, with the rest a press away");
   const when = by(card.proposal.changes, "when");
@@ -194,7 +196,7 @@ test("without the person’s words an agent on full access can’t make or delet
   const [id] = d.bots();
   assert.deepEqual([record.open, record.line, record.changes], [`bot:${id}`, "Weekdays at 09:00", []], "a line of what it is, not the whole card again");
   const bot = await d.bot(id);
-  assert.deepEqual([bot.name, bot.jobDetails, bot.look], ["Ranger", JOB, card.proposal.look]);
+  assert.deepEqual([bot.name, bot.jobDetails, bot.look], ["Ranger", JOB, random]);
   await until(() => wakesOf(d.box.home, id).wakes.filter(wake => wake.repeat === "weekdays@0900").length === 1, "It has no wake-up.");
   const [first, ...more] = await d.begun(bot);
   assert.ok(first.text.startsWith(JOB) && /Start now/.test(first.text) && /set already[^]*Weekdays at 09:00/.test(first.text), first.text);
@@ -1142,6 +1144,53 @@ test("a job a bot changed while the person edits it is asked about by the bot's 
 const original = { color: "sky", shape: "gem", face: "wink" };
 const plush = { color: "mint", shape: "loaf", face: "bright", material: "plush" };
 
+const graphite = { ...original, color: "graphite" };
+const white = { ...graphite, paint: "white" };
+const whitePlush = { ...plush, color: "white" };
+const toldPlush = { ...whitePlush, color: "graphite", paint: "white" };
+
+test("the first typed request in a new bot’s chat changes its look immediately", { timeout: 120000 }, async t => {
+  const d = await desk(t);
+  const made = await d.call("POST", "kuvo/bots", { name: "Scout", firstWords: "be pink", look: original }, app, 30000);
+  assert.equal(made.status, 201, made.text);
+  const { id, session } = made.json.bot;
+  const [changed] = await d.message(session, "be pink", ["bot_change", { look: { color: "pink" } }]);
+  assert.equal(changed.isError, false, changed.text);
+  assert.deepEqual((await d.bot(id)).look, { ...original, color: "pink" });
+  assert.deepEqual(await d.cards(session), []);
+  const lines = (await d.rows(session)).flatMap(row => row.content ?? []).findLast(step => step.changed).changed;
+  assert.deepEqual(lines.map(line => line.undo), ["Undo"]);
+});
+
+test("white and graphite change and undo as distinct colors", { timeout: 180000 }, async t => {
+  const d = await desk(t);
+  await d.agent(propose({ look: { ...original, color: "white" } }));
+  assert.deepEqual((await d.card()).proposal.look, white);
+  await d.agent(propose({ look: { material: "flat" } }));
+  const card = await d.card();
+  assert.deepEqual(card.proposal.look, { ...white, material: "flat" });
+  assert.equal((await d.yes(card)).status, 200);
+  await d.record("Created.");
+  const [id] = d.bots();
+  const check = async (look, word, expected, restored) => {
+    const [changed] = await d.agent(["bot_change", { bot: id, look }]);
+    assert.equal(changed.isError, false, changed.text);
+    const [line] = await d.step();
+    assert.equal(line.words, "New look · " + word);
+    assert.deepEqual((await d.bot(id)).look, expected);
+    const [read] = await d.agent(["bot_read", { bot: id }]);
+    assert.ok(read.text.includes("look: " + word), read.text);
+    assert.equal((await d.answer(line, { answer: "undo" })).status, 200);
+    assert.deepEqual((await d.bot(id)).look, restored);
+  };
+  await check({ color: "sky" }, "sky, gem, wink, flat", original, white);
+  await check({ material: "plush" }, "white, gem, wink, plush", { ...white, material: "plush" }, white);
+  await d.agent(["bot_change", { bot: id, look: { color: "graphite" } }]);
+  assert.deepEqual((await d.bot(id)).look, graphite);
+  assert.deepEqual((await d.step())[0].look, { ...graphite, paint: "graphite", material: "flat" });
+  await check({ color: "white" }, "white, gem, wink, flat", white, graphite);
+});
+
 test("a bot's look changes one part at a time or all at once with one Undo", { timeout: 240000 }, async t => {
   const d = await desk(t);
   const [bad] = await d.agent(propose({ look: { face: "unknown" } }));
@@ -1222,11 +1271,13 @@ test("a look waits for a sleeping sandbox without asking for a wake", { timeout:
   await resident.stop();
   await plan(true);
   await until(async () => (await d.call("GET", "kuvo/computers")).json.computers.some(row => row.sandbox?.standby), "No standby.", 45000);
-  const change = ["bot_change", { bot: id, look: { material: "plush" } }];
+  const change = ["bot_change", { bot: id, look: { color: "white", material: "plush" } }];
   const [read, held] = await d.agent(["bot_read", { bot: id }], change);
   assert.match(read.text, /sky, gem, wink/);
   assert.match(held.text, /wait/i);
-  assert.equal((await here()).look.material, "plush");
+  assert.deepEqual((await here()).look, { ...white, material: "plush" });
+  const [pending] = await d.agent(["bot_read", { bot: id }]);
+  assert.match(pending.text, /white, gem, wink, plush/);
   const [step] = await d.step();
   assert.equal((await d.answer(step, { answer: "undo" })).status, 200);
   assert.deepEqual((await here()).look, original);
@@ -1250,7 +1301,10 @@ test("a look waits for a sleeping sandbox without asking for a wake", { timeout:
       lastSeen = { held: listing.held, refused: listing.refused, look: (await there())?.look };
       return lastSeen.look?.material === "plush";
     }, () => "The look never arrived. " + JSON.stringify(lastSeen), 60000);
-    assert.deepEqual((await there()).look, { ...original, material: "plush" });
+    assert.deepEqual((await there()).look, { ...white, material: "plush" });
+    const receipts = path.join(guest.home, "run", "bots-held-taken.json");
+    await until(() => fs.existsSync(receipts), "Missing guest receipt.", 30000);
+    assert.equal(Object.keys(readJSON(receipts)).length, 1);
     assert.ok((await here()).waiting);
     assert.equal((await d.answer(last, { answer: "undo" })).status, 200);
   } finally {
@@ -1396,7 +1450,7 @@ test("after reading the web, creating and changing a bot elsewhere still takes t
   const { lab, ask, resident } = await add(d, "Lab");
   let asked;
   const user_request = "Create Scout on Lab to watch the release board.";
-  await until(async () => ([asked] = await d.message(SESSION, user_request, [...propose({ computer: "Lab", user_request }), afterReading]), !asked.isError), () => `Never proposed for Lab: ${asked?.text}`, 90000, 500);
+  await until(async () => ([asked] = await d.message(SESSION, user_request, [...propose({ computer: "Lab", user_request, look: original }), afterReading]), !asked.isError), () => `Never proposed for Lab: ${asked?.text}`, 90000, 500);
   const card = await d.card();
   // (Another computer than this one is said at once, not behind Details.)
   const runsOn = by(card.proposal.changes, "computer");
@@ -1417,9 +1471,9 @@ test("after reading the web, creating and changing a bot elsewhere still takes t
   assert.equal(undone.status, 200, undone.text);
   assert.equal((await there()).name, "Scout");
 
-  const [look] = await d.agent(["bot_change", { bot: id, look: plush }]);
+  const [look] = await d.agent(["bot_change", { bot: id, look: whitePlush }]);
   assert.equal(look.isError, false, look.text);
-  assert.deepEqual((await there()).look, plush);
+  assert.deepEqual((await there()).look, toldPlush);
   const [avatar] = await d.step();
   assert.equal((await d.answer(avatar, { answer: "undo" })).status, 200);
   assert.deepEqual((await there()).look, card.proposal.look);
@@ -1475,16 +1529,19 @@ for (const variable of ["KUVO_CONFORMANCE_BETA105_BOX_BIN", "KUVO_CONFORMANCE_BE
   }, async t => {
     const d = await desk(t);
     const { ask, lab, resident } = await add(d, "Lab", await previous.load());
-    const made = await ask("POST", "kuvo/bots", { name: "Parcel", look: original, request: "make-a-bot-on-lab" }, app, 30000);
+    const made = await ask("POST", "kuvo/bots", { name: "Parcel", look: graphite, request: "make-a-bot-on-lab" }, app, 30000);
     assert.equal(made.status, 201, made.text);
     const { id } = made.json.bot;
     await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.some(row => row.id === id), "Missing older bot.", 60000);
-    const [mixed, plan] = await d.agent(["bot_change", { bot: id, name: "Half", look: plush }], propose({ computer: "Lab", look: plush }));
+    const [mixed, plan] = await d.agent(["bot_change", { bot: id, name: "Half", look: whitePlush }], propose({ computer: "Lab", look: whitePlush }));
     for (const answer of [mixed, plan]) assert.ok(answer.isError && /update/i.test(answer.text), answer.text);
-    const [held] = await d.agent(["bot_change", { bot: id, look: plush }]);
+    const [held] = await d.agent(["bot_change", { bot: id, look: whitePlush }]);
     assert.match(held.text, /waiting.*update/i);
     const pending = (await d.call("GET", "kuvo/bots", undefined, app)).json.held.find(row => row.bot === id);
     assert.match(pending.waits, /update/);
+    assert.deepEqual(pending.change.look, toldPlush);
+    const kept = readJSON(path.join(d.box.home, "run", "bots-held", id + ".json"));
+    assert.deepEqual(kept.change.look.agentBase, [{ ...graphite, paint: "graphite", material: "flat" }]);
     const unchanged = (await ask("GET", "kuvo/bots", undefined, app)).json.bots.find(row => row.id === id);
     assert.deepEqual([unchanged.name, unchanged.look], [made.json.bot.name, made.json.bot.look]);
     await resident.stop();
@@ -1492,7 +1549,7 @@ for (const variable of ["KUVO_CONFORMANCE_BETA105_BOX_BIN", "KUVO_CONFORMANCE_BE
     const back = lab.connect(await current.ready());
     const there = async () => (await back("GET", "kuvo/bots", undefined, app)).json.bots.find(row => row.id === id);
     await until(async () => (await there())?.look?.material === "plush", "The look never arrived after updating.", 60000);
-    assert.deepEqual((await there()).look, plush);
+    assert.deepEqual((await there()).look, toldPlush);
   });
 }
 
@@ -1553,7 +1610,7 @@ test("Lab owns the requested bot, checks its work before Undo and restores its j
   ]);
   const user_request = "Create Scout on Lab and check the release board every weekday.";
   const wake_ups = [{ when: "2026-01-05T09:00", every: "weekdays", note: "Check the board." }];
-  const create = propose({ computer: "Lab", user_request, wake_ups, look: plush });
+  const create = propose({ computer: "Lab", user_request, wake_ups, look: whitePlush });
   const [made] = await d.message(SESSION, user_request, create, create);
   assert.equal(made.isError, false, made.text);
   assert.deepEqual(await d.cards(), []);
@@ -1562,7 +1619,7 @@ test("Lab owns the requested bot, checks its work before Undo and restores its j
   assert.equal(line.undo, "Undo");
   const owners = async call => (await call("GET", "kuvo/bots", undefined, app)).json.bots.filter(row => row.name === "Scout");
   const [scout] = await owners(ask);
-  assert.deepEqual(scout.look, plush);
+  assert.deepEqual(scout.look, toldPlush);
   assert.equal(line.open, "bot:" + scout.id);
   assert.equal((await owners(ask)).length, 1);
   assert.equal(wakesOf(lab.home, scout.id).wakes.length, 1);

@@ -3,7 +3,7 @@
 use super::{
     limits::{Account, Fact, Provider, Sign, Signs},
     plan_facts::{Balance, Extra, Facts, Problem, ProblemKind},
-    readings::{NoticeState, Source, Trail, Window, equivalent_trail},
+    readings::{NoticeState, Source, Trail, Window, equivalent_trail, same_reset},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -705,7 +705,7 @@ impl Book {
                 if let Some(existing) = current.as_mut() {
                     if let Some(candidate) = Trail::new(window) {
                         existing.know_reset(used);
-                        existing.merge_for(&account.service, &candidate, now);
+                        existing.merge_for(&account.service, candidate, now);
                     }
                 } else {
                     current = Trail::new(window);
@@ -741,7 +741,7 @@ impl Book {
                 n.row == row
                     && trail
                         .get(&n.window)
-                        .is_some_and(|t| t.current.resets_at == n.resets_at)
+                        .is_some_and(|t| same_reset(t.current.resets_at, n.resets_at))
             });
             let states = std::mem::take(&mut account.notice_state);
             for (id, state) in states {

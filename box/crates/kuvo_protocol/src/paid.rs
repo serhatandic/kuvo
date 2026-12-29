@@ -40,6 +40,8 @@ pub fn licence(paid: &Paid) -> Value {
 pub fn sandbox(paid: &Paid, state: &str) -> Value {
     let warns = |words: &str| json!({ "words": words, "warning": true });
     match state {
+        // (No longer kept, as far as is known here: only that it ended. See `ended`.)
+        "ended" => json!({ "words": "Ended." }),
         "starting" => json!({ "words": sentence(paid.price.map(str::to_owned).into_iter().chain(["getting ready".into()])) }),
         "failed" => warns("It couldn’t be made."),
         "renewal_failed" => warns("Its renewal didn’t go through."),
@@ -47,6 +49,27 @@ pub fn sandbox(paid: &Paid, state: &str) -> Value {
         _ if paid.status == "scheduled_cancel" => json!({ "words": paid.day.map_or("It isn’t renewed.".into(), |day| format!("Works until {day}, and isn’t renewed.")) }),
         _ => json!({ "words": renewing(paid) }),
     }
+}
+
+/// A sandbox whose plan ended, while it's still kept.
+pub enum Ended<'a> {
+    /// Until this day, as people read it.
+    Kept(&'a str),
+    /// Its files are being saved, for as long as that takes.
+    Saving,
+    /// Past its day, as it's still its owner's main computer.
+    StillMain,
+}
+
+/// What a sandbox whose plan ended says: until when it's kept, never a price or a renewal.
+/// (`ended`: a client from before lists only those that go on.)
+pub fn ended(ended: &Ended) -> Value {
+    let words = match ended {
+        Ended::Kept(day) => format!("Ended. Kept until {day}."),
+        Ended::Saving => "Ended. Its files are being saved.".into(),
+        Ended::StillMain => "Ended. It’s still your main computer.".into(),
+    };
+    json!({ "words": words, "ended": true })
 }
 
 /// The plan line on a sandbox's page. Both pending fields can be present even when
@@ -102,6 +125,11 @@ mod tests {
         assert_eq!(licence(&paid("scheduled_cancel")), json!({ "words": "Active until 14 January 2027, and not renewed." }));
         assert_eq!(sandbox(&paid("active"), "starting")["words"], "$12 a month, getting ready.");
         assert_eq!(sandbox(&paid("past_due"), "renewal_failed")["warning"], true);
+        assert_eq!(ended(&Ended::Kept("17 November 2026")), json!({ "words": "Ended. Kept until 17 November 2026.", "ended": true }));
+        for (state, said) in [("ended", sandbox(&paid("active"), "ended")), ("saving", ended(&Ended::Saving)), ("main", ended(&Ended::StillMain))] {
+            let words = said["words"].as_str().unwrap();
+            assert!(words.starts_with("Ended.") && !words.contains("renews") && !words.contains('$'), "{state}: {words}");
+        }
         // What isn't known isn't said.
         let unknown = Paid { price: None, status: "active", day: None };
         assert_eq!((licence(&unknown)["words"].clone(), sandbox(&unknown, "ready")["words"].clone()), (json!(""), json!("")));

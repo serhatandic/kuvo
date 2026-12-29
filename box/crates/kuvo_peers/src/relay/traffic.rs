@@ -14,7 +14,8 @@ const ABOUT: [&str; 15] = [
 ];
 
 /// What a message in `workQueue` says, the first of these it has: the ones about the queue itself.
-const QUEUE: [&str; 13] = [
+const QUEUE: [&str; 16] = [
+    "custodyCheck", "ownerRequest", "ownerReply",
     "part", "steps", "queue", "check", "ask", "held", "copyState", "copyHas", "copyGive", "copyGiven",
     "copyMerge", "copyMerged", "copyDeletes",
 ];

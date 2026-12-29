@@ -131,7 +131,7 @@ enum Item {
     /// A rented sandbox whose plan ended: when it deletes, in its box's words, with Export Data
     /// (or how its export stands) and Resubscribe where its box offers them; `here`: this app is
     /// on the computer that exports it.
-    Ended { rental: String, banner: kuvo_box::plans::Banner, export: Option<kuvo_box::plans::Export>, here: bool, saving: bool },
+    Ended { rental: String, file_name: String, page: Box<kuvo_box::plans::EndedPage>, export: Option<kuvo_box::plans::Export>, here: bool },
     Note { key: String, words: String, busy: bool },
     End,
 }
@@ -251,6 +251,8 @@ pub struct ComputersView {
     client: BoxClient,
     /// Run against a live box (off this thread), else at once (tests and shots).
     live: bool,
+    /// Its window is low: an ended sandbox's page keeps its button in view with smaller gaps.
+    low: bool,
     computers: Reading<Vec<Computer>>,
     /// Machines still joining, as the box listed them beside your computers.
     joining: Vec<Computer>,
@@ -356,6 +358,7 @@ impl ComputersView {
             confirm: None,
             confirm_focus: cx.focus_handle(),
             focus_confirm: false,
+            low: false,
             this_box: crate::launch::HERE.into(),
             this_kind: String::new(),
             this_mac,
@@ -487,7 +490,7 @@ impl ComputersView {
     fn cancels(&self, computer: &Computer) -> Option<HeadAction> {
         let sandbox = computer.sandbox.as_ref().filter(|sandbox| sandbox.banner.is_none())?;
         let cancel = sandbox.cancel.clone().filter(|_| sandbox.subscription_id.is_some())?;
-        let confirm = Confirm { title: cancel.title, message: cancel.message, label: cancel.label.clone(), named: None };
+        let confirm = Confirm { title: cancel.title, message: cancel.message, label: cancel.label.clone(), named: None, kept: false };
         let cancelling = self.busy.contains_key(&(sandbox.id.clone(), What::CancelSandbox.row()));
         let act = (!cancelling).then_some(Manage { what: What::CancelSandbox, key: sandbox.id.clone(), confirm: Some(confirm), does: None });
         Some(HeadAction { id: What::CancelSandbox.row(), label: format!("{}…", cancel.label), why: None, removes: true, act })
@@ -522,6 +525,14 @@ impl ComputersView {
     /// Whether the page's line under its name is red (tests).
     pub fn shown_line_urgent(&self) -> bool {
         self.items.iter().any(|item| matches!(item, Item::Head(head) if head.urgent))
+    }
+
+    /// The title and the words of the page of a sandbox whose plan ended (tests).
+    pub fn ended_words(&self) -> Option<(String, String)> {
+        self.items.iter().find_map(|item| match item {
+            Item::Ended { page, .. } => Some((page.title.clone(), page.words.clone())),
+            _ => None,
+        })
     }
 
     pub fn said(&self, key: &str) -> Option<(String, String)> {
@@ -1002,11 +1013,11 @@ impl ComputersView {
         if computer.sandbox.as_ref().is_some_and(|sandbox| sandbox.getting_ready()) {
             return "Getting ready…".into();
         }
-        // A sandbox's own line, as its box says it: on standby. Once its plan ended, its banner says
-        // it under this: only what its box puts under its name (its last days).
+        // A sandbox's own line, as its box says it: how long it's kept once its plan ended, or on
+        // standby.
         if let Some(sandbox) = &computer.sandbox {
             if let Some(banner) = &sandbox.banner {
-                return banner.heading.clone().unwrap_or_default();
+                return banner.page().line.words;
             }
             if let Some(line) = &sandbox.line {
                 return line.words.clone();
@@ -1045,7 +1056,7 @@ impl ComputersView {
         if let Some(away) = self.away_line(computer).filter(|_| !computer.sandbox.as_ref().is_some_and(kuvo_box::plans::Rental::only_its_plan)) {
             return Head { words: away.line.clone(), ..Head::default() };
         }
-        let urgent = computer.sandbox.as_ref().and_then(|sandbox| sandbox.banner.as_ref()).is_some_and(|banner| banner.heading.is_some());
+        let urgent = computer.sandbox.as_ref().and_then(|sandbox| sandbox.banner.as_ref()).is_some_and(|banner| banner.page().line.urgent());
         if computer.sandbox.is_some() {
             return Head { words: self.head_line(computer), urgent, ..Head::default() };
         }
@@ -1104,10 +1115,14 @@ impl ComputersView {
         {
             items.push(Item::Notice { key: "manage-problem".into(), tone: Tone::Attention, title: "That couldn’t be done".into(), words: problem.clone(), action: None });
         }
-        // Keep a sandbox's billing warning with its plan. An ended plan has its own
-        // export and resubscribe actions in place of the renewal row.
+        // A sandbox whose plan ended is that alone: what's kept, until when, and the ways on.
+        if let Some(ended) = self.ended_item(&computer) {
+            items.extend([ended, Item::End]);
+            return items;
+        }
+        // Keep a sandbox's billing warning with its plan.
         let warning = self.sandbox_notice(&computer);
-        let plan = self.ended_item(&computer).or_else(|| self.plan_item(&computer));
+        let plan = self.plan_item(&computer);
         if warning.is_some() || plan.is_some() {
             items.push(Item::Group("Plan".into()));
             items.extend(warning);
@@ -1169,11 +1184,11 @@ impl ComputersView {
         Some(Item::Notice { key: format!("notice-sandbox-{}", sandbox.state), tone: Tone::Attention, title: notice.title.clone(), words: notice.words.clone(), action })
     }
 
-    /// A rented sandbox whose plan ended: its banner, as its box says it, with its export.
+    /// A rented sandbox whose plan ended: its page, as its box says it, with its export.
     fn ended_item(&self, computer: &Computer) -> Option<Item> {
         let sandbox = computer.sandbox.as_ref()?;
-        let banner = sandbox.banner.clone()?;
-        Some(Item::Ended { rental: sandbox.id.clone(), banner, export: sandbox.export.clone(), here: self.client.here() || !self.live, saving: sandbox.saving_files })
+        let banner = sandbox.banner.as_ref()?;
+        Some(Item::Ended { rental: sandbox.id.clone(), file_name: banner.file_name.clone(), page: Box::new(banner.page()), export: sandbox.export.clone(), here: self.client.here() || !self.live })
     }
 
     /// A rented sandbox's plan: its price and renewal, and Change Plan while it goes on; a granted
@@ -1412,7 +1427,7 @@ impl ComputersView {
         let overview = matches!(self.shown, Shown::This | Shown::Computer(_));
         // A header or space separates Overview cards. Adjacent notices share their edges
         // with one another and the plan that follows.
-        let continues = |item: &Item| matches!(item, Item::Notice { .. } | Item::Plan { .. } | Item::Ended { .. });
+        let continues = |item: &Item| matches!(item, Item::Notice { .. } | Item::Plan { .. });
         let previous = ix.checked_sub(1).and_then(|i| self.items.get(i));
         let first = !previous.is_some_and(continues);
         let last = !self.items.get(ix + 1).is_some_and(continues);
@@ -1514,7 +1529,10 @@ impl ComputersView {
                     row.end_slot(div().debug_selector(|| "sandbox-change-plan".into()).child(Button::new("sandbox-change-plan", "Change Plan").outlined().size(ButtonSize::Row).on_click(cx.listener(move |_, _, _, cx| cx.emit(ComputersEvent::Select(Some(format!("plans:{subscription}"))))))))
                 })
                 .into_any_element(),
-            Item::Ended { rental, banner, export, here, saving } => self.ended_card(rental, banner, export, here, saving, first, cx),
+            Item::Ended { rental, file_name, page, export, here } => {
+                let paying = self.busy.contains_key(&(rental.clone(), What::Billing.row()));
+                self.ended_page(rental, file_name, *page, export, here, paying, cx)
+            }
             Item::Note { key, words, busy: true } => kuvo_ui::small::LoadingLabel::new(gpui::SharedString::from(key), words).into_any_element(),
             Item::Note { key, words, .. } => kuvo_ui::Empty::new(gpui::SharedString::from(key), words).line().into_any_element(),
             Item::End => div().h(space::S10).into_any_element(),
@@ -1567,6 +1585,12 @@ pub fn system_icon(computer: &Computer) -> IconName {
         "windows" => IconName::Windows,
         _ => IconName::Computer,
     }
+}
+
+/// The icon of the computer `key` beside its name, where only that is known (none: this one's): a
+/// cloud for a rented sandbox, else a monitor.
+pub(crate) fn icon_of(client: &BoxClient, key: Option<&str>) -> IconName {
+    if key.is_some_and(|key| client.rented(key)) { IconName::Cloud } else { IconName::Computer }
 }
 
 /// What's said of a computer whose Kuvo is older than this app: its title and what follows, as the
@@ -1765,6 +1789,7 @@ pub(crate) fn dot_words(computer: &Computer) -> String {
 impl Render for ComputersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = cx.theme().colors.clone();
+        self.low = window.viewport_size().height < px(600.);
         if self.shown == Shown::Add {
             let page = match self.join.clone().filter(|join| join.read(cx).shown()) {
                 Some(join) => join.into_any_element(),

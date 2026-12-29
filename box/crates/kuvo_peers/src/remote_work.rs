@@ -104,14 +104,6 @@ impl WorkHandle {
         self
     }
 
-    /// Wait for the requested service to announce itself again before sending a call or letter.
-    pub async fn wake_for(&self, key: ComputerKey, feature: &str) -> bool {
-        if let Some(rentals) = &self.rentals && rentals.sleeping_rental(&key) {
-            return rentals.wake_and_wait(key, &[feature], crate::ownership::WakeStatus::WORK_WAITS).await;
-        }
-        true
-    }
-
     /// The caller supplies its locally resolved lead and rules. Use `keep` for mutations whose
     /// answer can go to the lead's queue when the calling tool has gone away.
     pub async fn call(
@@ -123,10 +115,12 @@ impl WorkHandle {
         quiet: bool,
     ) -> io::Result<Outcome> {
         // Quiet calls search for a session whose owner isn't known. Never wake every computer.
-        let direct = !quiet && request.needs_computer();
-        let feature = request.tool.feature();
-        if direct {
-            self.wake_for(key, feature).await;
+        let direct = !quiet && request.needs_computer() && !(keep && request.waits_for_presence());
+        let feature = request.feature();
+        if direct && let Some(rentals) = &self.rentals
+            && let Err(error) = rentals.before_work(key, &[feature]).await
+        {
+            return Ok(Outcome::Failed(error.to_string()));
         }
         let rentals = self.rentals.as_ref().filter(|r| direct && r.is_rental(&key));
         let (wake, held) = oneshot::channel();
@@ -153,7 +147,7 @@ impl WorkHandle {
         if let Some(rentals) = rentals {
             let wake_if_held = async {
                 if held.await.is_ok() {
-                    rentals.wake_and_wait(key, &[feature], crate::ownership::WakeStatus::WORK_WAITS).await;
+                    let _ = rentals.after_fence(key, &[feature]).await;
                 }
             };
             tokio::select! {
@@ -592,17 +586,9 @@ impl Owner {
 
     fn offer(&mut self, view: &View, now: Millis, offer: Offer) -> io::Result<()> {
         if offer.cancelled.load(Ordering::Acquire) { return Ok(()); }
-        let name = encode(&offer.key);
-        let supported = view
-            .announced
-            .get(&name)
-            .and_then(|entry| entry.features.as_ref())
-            .is_some_and(|features| {
-                features
-                    .iter()
-                    .any(|feature| feature == offer.request.tool.feature())
-            });
-        let status = admitted_state(view, offer.key);
+        let supported = view.advertises(&offer.key, offer.request.feature());
+        let status = if view.on_standby(&offer.key, now) { PeerState::Away }
+            else { admitted_state(view, offer.key) };
         if !supported || matches!(status, PeerState::Unknown | PeerState::Removed) {
             let _ = offer.reply.send(Ok(Outcome::Older));
             return Ok(());
@@ -666,6 +652,7 @@ impl Owner {
             view.relay_connected,
             // (One mid-handover of the coding agents' bridge, or this one on a trial, waits.)
             |key| match admitted_state(view, key) {
+                _ if view.on_standby(&key, now) => PeerState::Held,
                 PeerState::Online | PeerState::Away if !self.reader.work_announced_to(&key) => PeerState::Held,
                 state => state,
             },
@@ -934,7 +921,7 @@ fn peer_state(view: &View, key: ComputerKey) -> PeerState {
         .is_none()
     {
         PeerState::Unknown
-    } else if view.reach.away_since(&encode(&key)).is_some() {
+    } else if view.away(&key) {
         PeerState::Away
     } else {
         PeerState::Online

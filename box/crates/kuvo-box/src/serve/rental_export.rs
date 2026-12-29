@@ -539,11 +539,11 @@ pub(super) fn size(bytes: u64) -> String {
     if value >= 100.0 { format!("{value:.0} {unit}") } else { format!("{value:.1} {unit}") }
 }
 
-/// Two sizes in the larger one's unit: "1.4 / 4.2 GB".
+/// Two sizes in the larger one's unit: "1.4 of 4.2 GB".
 fn sizes(done: u64, total: u64) -> String {
     let (unit, scale) = [("GB", 1e9), ("MB", 1e6), ("KB", 1e3)].into_iter().find(|(_, scale)| total as f64 >= *scale).unwrap_or(("bytes", 1.0));
-    if scale == 1.0 { return format!("{done} / {total} bytes"); }
-    format!("{:.1} / {:.1} {unit}", done as f64 / scale, total as f64 / scale)
+    if scale == 1.0 { return format!("{done} of {total} bytes"); }
+    format!("{:.1} of {:.1} {unit}", done as f64 / scale, total as f64 / scale)
 }
 
 /// The words a client shows of an export, as it stands.
@@ -558,7 +558,7 @@ fn shown(job: &Job) -> Shown {
         } else {
             (ShownState::Saved, format!("✓ Saved ({}, verified)", size(job.total)), "Exported".into())
         },
-        State::Failed => (ShownState::Failed, "Download failed".into(), "Export failed".into()),
+        State::Failed => (ShownState::Failed, "The export stopped before it was done.".into(), "Export failed".into()),
     };
     Shown {
         state,
@@ -604,7 +604,7 @@ mod tests {
             assert_eq!(job.run, run);
             (job.state, job.total, job.sent) = (State::Verifying, 4096, Some(Instant::now()));
         }
-        assert_eq!(exports.saved("sbx_1", 4000, None).map(|shown| shown.words).as_deref(), Some("Download failed"), "fewer bytes than sent");
+        assert_eq!(exports.saved("sbx_1", 4000, None).map(|shown| shown.words).as_deref(), Some("The export stopped before it was done."), "fewer bytes than sent");
         exports.lock().get_mut("sbx_1").expect("the job").state = State::Verifying;
         assert_eq!(exports.saved("sbx_1", 4096, Some("/tmp/x.tar".into())).map(|shown| shown.retry_label.is_none() && shown.words.starts_with("✓ Saved")), Some(true));
         assert!(exports.cancel("sbx_1") && exports.shown("sbx_1").is_none());
@@ -619,7 +619,7 @@ mod tests {
             let job = jobs.get_mut("sbx_2").expect("the job");
             (job.state, job.total, job.sent) = (State::Verifying, 4096, Instant::now().checked_sub(SAVE_WITHIN));
         }
-        assert_eq!(exports.shown("sbx_2").map(|shown| shown.words).as_deref(), Some("Download failed"));
+        assert_eq!(exports.shown("sbx_2").map(|shown| shown.words).as_deref(), Some("The export stopped before it was done."));
         assert!(exports.reserve("sbx_2").is_some(), "and can be tried again");
     }
 
@@ -743,7 +743,7 @@ mod tests {
         }
         assert!(failed && sent < total);
         drop(stream);
-        assert_eq!(exports.shown("sbx_1").map(|shown| shown.words).as_deref(), Some("Download failed"));
+        assert_eq!(exports.shown("sbx_1").map(|shown| shown.words).as_deref(), Some("The export stopped before it was done."));
     }
 
     #[test]
@@ -771,7 +771,7 @@ mod tests {
 
     #[test]
     fn sizes_read_in_one_unit() {
-        assert_eq!(sizes(1_400_000_000, 4_200_000_000), "1.4 / 4.2 GB");
+        assert_eq!(sizes(1_400_000_000, 4_200_000_000), "1.4 of 4.2 GB");
         assert_eq!(size(4_200_000_000), "4.2 GB");
         assert_eq!(size(880_000_000), "880 MB");
         assert_eq!(size(512), "512 bytes");

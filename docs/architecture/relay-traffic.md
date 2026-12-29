@@ -30,6 +30,113 @@ limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to
 1 GB again. Nothing changes on the first offer or at rest. The transfer test
 `a_restart_receipt_is_constant_size_even_after_a_gigabyte` holds the limit.
 
+### Drafts held for a sleeping computer
+
+With a full 24 KiB sealed payload, the signed JSON body is 33,158 bytes.
+A second draft sharing the start adds 15 bytes to its own body for
+`wake: false`. Asking again after a refusal while the first draft is still
+held costs 318 bytes and carries no message. The test
+`a_hold_without_a_start_costs_only_the_flag` measures the serialized HTTP bodies.
+The queue number and retry schedule stay on the sending computer.
+
+The sender checks for a sealed decision before retrying a held start.
+For a 20,000-byte draft, the signed acknowledgment with an acceptance
+takes 966 bytes. A signed lookup takes 376 bytes and the answer 610 bytes.
+`only_the_owner_decision_for_this_request_can_finish_it` measures these
+HTTP bodies. For an agent letter among 12,001 receipts,
+`one_late_receipt_asks_only_for_its_id` measures 136 bytes for the
+question and 149 for the answer, including the sealed mail frames.
+
+The custody cases in `relay/test/rust-rental.test.mjs` use two debug residents, the
+local relay and ten 12 KiB drafts. Set `KUVO_TEST_CUSTODY_TEN_MINUTES=1` for
+the long run. Each request and response body counts once, plus addressed
+custody notices. The count includes checks for an owner's sealed answer and
+requests to start the computer. It excludes HTTP headers, TLS and ordinary
+peer mail. The Mac run compares five-second resends with the shared wake
+schedule and an in-memory hold deadline.
+
+In the short restart case on relay `0d79e5252e` with signed receipt lookup, the ten drafts
+uploaded once each (173,555 bytes). Dropping a hold, a take and an
+acknowledgment reply and restarting both computers and the relay cost
+12 lookups (4,512 bytes) and 12 answers (480 bytes). Before recovering
+the later holds by ID, nine duplicate uploads cost 156,213 bytes.
+
+On the older relay at `aca46fbf56`, a sender that missed the decision and
+restarted after expiry got HTTP 400 for its receipt lookup (376 bytes out,
+2 back). The sender offered the same operation again. That cost one extra
+start. The recipient kept one user message and returned its original decision.
+
+| Owner over ten minutes | Earlier frames | Earlier bytes | Frames | Bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Sleeping | 3,615 | 27,999,380 | 68 | 353,734 |
+| Absent | 3,606 | 27,929,672 | 68 | 353,734 |
+| Back halfway | 1,916 | 15,248,177 | 125 | 539,880 |
+
+The first two runs each uploaded ten drafts twice, once per five-minute hold.
+The uploads took 347,125 bytes and their replies 1,157. Twelve checks for a
+decision and two separate start requests, including replies, took 4,782 and
+670 bytes respectively. On return the owner downloaded ten payloads, down
+from 46. The ten questions by ID and their replies were another 20 peer
+frames and 6,373 bytes. The short
+run bounds those at 3,200 and 3,800 bytes respectively. An older owner still
+needs one same-ID request with the draft for each answer. No idle computer
+asks for a receipt.
+
+For the ten-minute restart case the owner comes back at 225 seconds so the
+interrupted take is within a live hold. Even with the three lost replies,
+the relay received just ten uploads and the owner took ten drafts in order.
+Custody cost 107 frames and 367,445 bytes. The interrupted owner exchange
+added 21 peer frames and 6,677 bytes.
+
+### Drafts for an ordinary computer
+
+In `protocol/conformance/relay-targets.test.mjs` the owner leaves the real
+local relay before ten 12 KiB drafts are queued. Over ten minutes the
+sender's outgoing WebSocket mail went from 137 frames and 1,610,241 bytes
+(including 125 large frames) to 11 frames and 1,744 bytes after the draft
+change alone. Skipping directory and reading traffic to absent computers
+brought that to zero frames and zero bytes. The test requires zero delivery
+requests and zero address checks while the departure is known, then all ten
+messages once in order on return.
+
+If reach is unknown, one check sends a 17-byte empty addressed frame between
+two 44-byte self echoes, 105 bytes before WebSocket framing. The relay returns
+both echoes and either delivers the 17 bytes or returns a 17-byte unreachable
+answer. A fresh unreachable answer starts the first five-second wait itself.
+After a failed empty check the interval grows from five seconds to five
+minutes per computer. The stale unreachable case in
+`engine-delivery.test.mjs` counts these checks even when the owner returns
+without a visible announcement.
+
+### One limits reader with four computers away
+
+`protocol/conformance/usage-cards.test.mjs` starts six Mac debug residents on
+the loopback relay. The main and a member stay connected. The member has
+eight synthetic accounts and keeps the limits feed open. Each absent computer
+has one old reset count. Set `KUVO_TEST_QUIET_HOUR=1` for the full hour
+and allow at least 70 minutes in the test runner. These are complete outgoing
+WebSocket frames addressed to the four absent computers, including framing.
+
+| Sender in one quiet hour | Beta 106 frames | Beta 106 bytes | Frames | Bytes |
+| --- | ---: | ---: | ---: | ---: |
+| Member with the limits feed | 472 | 1,614,264 | 0 | 0 |
+| Main | 268 | 65,964 | 0 | 0 |
+| Both | 740 | 1,680,228 | 0 | 0 |
+
+The member’s first two minute ticks each sent four 6,825-byte limits
+requests. Each request carried the member’s local readings. The drafts
+change alone left this burst intact. Of the member’s hourly total, 232
+limits frames took 1,577,784 bytes. Each connected computer also sent
+240 directory questions of 152 bytes. A separate run caught a main with
+a missing Vault catalogue vote asking an absent voter every five seconds,
+287 bytes per request. That vote is still required.
+
+The short regression covers a full minute tick, a manual refresh while the
+four are away and a single changed reading sent to the one that returns.
+The returning computer’s first limits request signals that it can read the
+answer. If that request goes missing, ordinary publication resumes within
+one minute of seeing the computer again.
+
 ### Account plans
 
 `account-traffic.test.mjs` runs debug residents with a local relay and a stand-in
@@ -174,7 +281,26 @@ running this once with `renew` and once with `pass`.
   1,080 with it. Its steps send nothing, and each computer waits two seconds by itself
   before showing it (`bots/still.rs`). `bots-why.test.mjs` holds this.
 - **Mail about the Work Queue is packed** where that's shorter (`line.mail-packed`, `kuvo_wire::mail`).
-- **Usage on demand.** It goes while somebody looks, and once a day (`usage-readings.md`).
+- **Usage on demand.** It goes while somebody looks, once a day and once at rental drain
+  (`usage-readings.md`). A reader sends its actual cursor. Each new page travels once.
+  A completed drain with one new call has a 2,048-byte budget including offer, pull,
+  packed reply and receipt. A drain at an unchanged cursor has a 1,280-byte budget
+  and zero records. After 12,185 calls the sealed exchange took 1,399 bytes with one
+  new call (183 + 283 + 751 + 182) and 980 bytes with none (the reply was 332).
+  Set `KUVO_TEST_MEASURE_INSIGHTS=1` for that history in
+  `a_new_computer_does_not_restart_a_streaming_sessions_history_on_the_main`.
+  In `sleeping-sandbox.test.mjs` two residents exchanged 1,117 bytes for a first
+  remote call with 12,000 local calls across 2,000 sessions. Reading Insights on
+  standby sent no additional frames.
+  The extra `sandbox.work` capability adds 15 bytes to a full feature list, once per revision.
+- **Read marks on standby.** No traffic for a sleeping owner. Only the session ID and
+  turn end travel on the next connection, up to 128 per request. With 2,000 sessions
+  the sealed request and receipt took 521 bytes for one turn and 7,093 bytes for
+  125 turns. The budget is 800 bytes plus 56 per selected turn
+  (`a_read_receipt_only_needs_the_selected_turns_and_never_starts_a_guest`).
+  The capability adds 21 bytes to a full announcement. Pending reads add no
+  bytes to scheduled job checks. A transient failure retries only turns
+  still pending on a connected guest.
 - **One message keeps all that's followed on a computer**, every 30 seconds, and an agent's words go
   at most twice a second (`session_follow.rs`).
 - **Files as bytes**, a quarter less than as text (`kuvo_wire::mail`).
@@ -368,10 +494,10 @@ The conversation sends the input once, to the owner alone. The owner resolves th
 and keeps the previous job. A lost answer can be looked up by id. There is no periodic
 traffic. These figures exclude retries and ordinary bot activity and list updates.
 
-`kuvo_peers::calls::tests::bot_look_mail_cost` changes only Scout’s material with 5,000 bots
-and 10,000 earlier messages. The request is 307 JSON bytes, the answer with both looks
-for Undo is 601 and the acknowledgements are 96 and 98, or 1,102 bytes in all. A sleeping
-sandbox gets no wake request. The scoped edit delivered when it returns is 400 JSON bytes,
+`kuvo_peers::calls::tests::bot_look_mail_cost` changes Scout from graphite to white with 5,000 bots
+and 10,000 earlier messages. The request is 323 JSON bytes, the answer with both looks
+for Undo is 659 and the acknowledgements are 96 and 98, or 1,176 bytes in all. A sleeping
+sandbox gets no wake request. The scoped edit delivered when it returns is 444 JSON bytes,
 including the look the owner must still have. Counts exclude list updates and retries.
 
 ## A question for the agent that started a session
@@ -946,6 +1072,45 @@ reader a minute on the 30-day screen moved 171,677 bytes in both directions.
 The last read showed 275,154,821 of 49,147,400,091 tokens. With summaries,
 the first complete read came at 8.2 seconds and the minute cost 57,555 bytes
 (885 out and 56,670 back). The next minute with the screen closed cost zero.
+
+## A move requested in conversation
+
+`computers_read` sends zero bytes. The full feature list gains 14 bytes for `moves.tools`, with
+no change to an unchanged announcement. A cross-computer lookup adds at most 1,034 bytes for the
+project choice already bounded by Runs on. The person's words stay with the asker. A direct move
+adds 14 bytes for `direct` in the uncompressed manifest. The next step rides in its existing queue.
+`a_tool_move_adds_one_stable_message_only_to_the_departing_copy` measured 494 bytes before
+compression for a 17-byte step with its queue position, among 2,001 sessions and 3,000 older
+messages. The test keeps it under 640 bytes. Replaying
+the same move or combining it with an interrupted turn adds no second message.
+
+A project carries its final pass number and 64-character pack digest in the existing
+manifest, 76 bytes before compression. Both sets of file revisions stay local. A late
+save before the switch uses another numbered pass containing the differences. A bot's
+installed folder proof, the approval record and its queue ranks add no status messages.
+
+For a bot, the destination-specific choice is a count and a 43-character revision. The
+3,000-session case in `moves::batch` bounds it at 120 bytes with no exceptions. Names and
+reasons for those staying, and optional settings choices, each have an 8 KiB budget. Sending
+the choice back adds 61 bytes for `takeSessions` plus only the settings ids selected by the
+person, if any. The session list stays on the source. The usual moves carry each conversation
+once, and only the bot bundle includes the result (up to 8 KiB of words about sessions left
+behind plus a short count). There is no batch status poll between the participating computers.
+
+Looking at a sleeping bot’s sessions uses the session list already here and sends zero bytes.
+The source checks the same selection revision on waking. The bot’s progress uses the existing
+move response. Observers advertising `moves.tools` get the line only with an ordinary move
+notice. A new line alone sends zero bytes. In `moves::notices`, `Moving “Website header”, 2 of 3`
+adds 49 bytes to the serialized list of 20 moves with 50 conversations each. A change of stage
+with that line fits in a delta under 400 bytes. Earlier readers receive zero additional bytes.
+
+The three-computer scenario in `agents-computers.test.mjs` holds 18 other moves of
+50 conversations each. Among 2,002 sessions, a bot with 3,000 old messages moved with
+one session. The `move` frames in both directions carried 149,297 bytes. The observer
+received 2,498 bytes in eight `moving` frames from the source, the largest 431 bytes.
+The test keeps the transfers under 225,000 bytes and the source notices under 4,500
+bytes together and 750 bytes each. Ten reads of the computer choices sent no move
+frames or remote requests.
 
 ## Watching a move between two other computers
 

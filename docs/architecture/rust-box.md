@@ -35,7 +35,16 @@ releases itself. It shares types, rules and test vectors with the desktop.
 - `hold`: one per agent process, speaking `hold/1`; holders keep agents alive across a resident restart.
   A welcome with `notedInput: true` lets the controller send a turn's `meta` in the same frame
   as its input `i`, including the RPC request number. The holder owns both once it reads the
-  complete frame. Older holders still get separate frames.
+  complete frame. Older holders still get separate frames. On adoption the welcome's notes
+  include any input received since the resident read the holder's record.
+  Codex and ACP reserve a mailbox per saved conversation before reading the socket. Answers
+  follow the saved request IDs and child events follow their parent. An exit waits behind
+  the events already in each mailbox. Ordinary output has 32 MiB per restoring conversation.
+  The limit includes completed tools. Overflow leaves one gap notice, preserving
+  questions, answers and ends. An ACP child whose parent is unclear waits for an
+  explicit link until the saved conversations attach. Unclaimed requests are declined.
+  If a conversation's files stay unreadable, the resident retries at increasing
+  intervals for three minutes before releasing its mailbox and reporting the failure.
   When only the socket drops, Codex's, Grok Build's and Antigravity's connection takes the same holder up again
   for up to five seconds (`kuvo_agents/src/rpc/link.rs`), under the generation it already has, so it never
   displaces a newer controller. `hold/1` has no receipt for a line: with a request left that no answer or

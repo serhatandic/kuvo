@@ -183,16 +183,36 @@ pub enum ComputerRename {
 /// a newer box names that a client doesn't know is drawn as the client's own fallback (graphite,
 /// round, flat).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "SaidLook")]
 pub struct Look {
-    #[serde(default)]
+    /// As it's drawn: white too, which a box says as graphite with its `paint` beside it.
     pub color: String,
-    #[serde(default)]
     pub shape: String,
-    #[serde(default)]
     pub face: String,
     /// None: flat colour.
-    #[serde(default)]
     pub material: Option<String>,
+}
+
+/// A look as it's sent (`kuvo_protocol::bot_look`).
+#[derive(Deserialize)]
+struct SaidLook {
+    #[serde(default)]
+    color: String,
+    #[serde(default)]
+    paint: Option<String>,
+    #[serde(default)]
+    shape: String,
+    #[serde(default)]
+    face: String,
+    #[serde(default)]
+    material: Option<String>,
+}
+
+impl From<SaidLook> for Look {
+    fn from(said: SaidLook) -> Look {
+        let color = kuvo_protocol::bot_look::meant(&said.color, said.paint.as_deref()).to_owned();
+        Look { color, shape: said.shape, face: said.face, material: said.material }
+    }
 }
 
 /// What a bot is doing now, as facts (`bots.now`): how many of its sessions are at work, how many
@@ -1679,8 +1699,12 @@ impl BoxClient {
         self.value(&Request::post(format!("kuvo/computers/{}/{route}", segment(key)), if files > 0 { serde_json::json!({ "files": files }) } else { serde_json::json!({}) }))
     }
 
-    /// Reaches one of your computers that's away again, from the box asked.
+    /// Reaches one of your computers that's away again, from the box asked. One that sleeps is
+    /// woken: the one wake, with whatever else is asked of it meanwhile.
     pub fn connect_computer(&self, key: &str) -> Result<()> {
+        if let Some(there) = self.peer(key).filter(BoxClient::asleep) {
+            return there.up();
+        }
         self.done(&Request::post(format!("kuvo/computers/{}/connect", segment(key)), serde_json::json!({})))
     }
 

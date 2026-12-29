@@ -49,6 +49,7 @@ use crate::{
     relay_routes, remote_work,
 };
 mod announced;
+pub mod read_marks;
 mod view;
 pub use view::{SETUP_ANALYTICS, SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_INSTRUCTIONS, SETUP_INSTRUCTIONS_IMPORT, SETUP_PRIMARY_BOT, SETUP_QUEUE_USE, SETUP_START, SETUP_SUBAGENTS, SETUP_USAGE_NOTICES};
 pub use view::*;
@@ -279,6 +280,14 @@ impl Reader {
         std::mem::replace(&mut self.heartbeat.lock().unwrap().documents, revision)
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_delivery_socket(mut self, connected: bool) -> Self {
+        let mut view = (*self.view()).clone();
+        view.relay_connected = connected;
+        self.views = watch::channel(Arc::new(view)).1;
+        self
+    }
+
     pub fn view(&self) -> Arc<View> {
         self.views.borrow().clone()
     }
@@ -364,6 +373,7 @@ enum Change {
     Bell(notices::Action, oneshot::Sender<io::Result<()>>),
     Archives(Arc<Archives>),
     RentalPlans(Arc<RentalPlans>),
+    ReadMarks(ComputerKey, read_marks::Edit, oneshot::Sender<Result<u64, kuvo_server::Refusal>>),
     PlanHint(Option<String>),
     Dispatch(kuvo_server::Dispatcher),
     WorkCalls,
@@ -868,6 +878,7 @@ impl Resident {
             .map(|peer| (peer.key, word::Word::read(&copy_path(&run, &peer.key, word::FILE))))
             .collect();
         let view = View {
+            read_marks: Arc::new(read_marks::load(&run, &roster)),
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),
             local: Arc::new(local),
@@ -1072,6 +1083,12 @@ impl Resident {
                             }
                         }
                     },
+                    Some(Change::ReadMarks(key, edit, done)) => {
+                        let result = self.edit_marks(key, edit, clock()).await;
+                        if !self.view.unchanged_since(&publish.borrow()) { hand_over(&publish, &self.view); }
+                        let _ = done.send(result);
+                        continue;
+                    }
                     Some(Change::PlanHint(hint)) => {
                         if self.view.plan_hint != hint {
                             self.view.plan_hint = hint;
@@ -1215,6 +1232,7 @@ impl Resident {
                 () = paired.reap() => continue,
                 event = relay_event(&mut relay) => match event {
                     Some(relay::Event::Connected(address)) => {
+                        Arc::make_mut(&mut self.view.reach).reconnected();
                         if let Some(endpoint) = &mut self.view.endpoint
                             && endpoint.address != address
                         {
@@ -1335,6 +1353,8 @@ impl Resident {
                 let roster = self.view.roster.clone();
                 let member = |key: &ComputerKey| roster.member(key).is_some();
                 self.view.lists.retain(|key, _| member(key));
+                Arc::make_mut(&mut self.view.read_marks).retain(|id, _|
+                    kuvo_wire::keys::decode_exact::<32>(id).is_some_and(|key| member(&key)));
                 self.view.plan_hints.retain(|key, _| member(key));
                 self.view.models.retain(|key, _| member(key));
                 self.view.earlier_accounts.retain(|key, _| member(key));
@@ -1401,7 +1421,12 @@ impl Resident {
                     let key = encode(&peer.key);
                     self.view.plan_hints.remove(&peer.key);
                     self.copies_asked.retain(|(asked, _), _| *asked != peer.key);
-                    change_reach(&mut self.view.reach, |reach| reach.unreachable(&self.run, &key, now))?;
+                    change_reach(&mut self.view.reach, |reach| {
+                        if matches!(event, relay::Event::Gone { .. }) {
+                            reach.left(key.clone());
+                        }
+                        reach.unreachable(&self.run, &key, now)
+                    })?;
                 }
             }
             relay::Event::Mail {
@@ -1508,9 +1533,13 @@ impl Resident {
                     if !back && !needs_heard_stamp && !confirms {
                         return None;
                     }
+                    // The new guest may be sending setup mail before it can
+                    // take work. Keep the directory for menus, and wait for
+                    // its own announcement or revision check before using it.
+                    let returning = (back || was_quiet) && before.supports(crate::manage::RENTAL_GUEST_FEATURE);
                     Some(Announcement {
                         heard: Some(now),
-                        confirmed_this_run: confirmed || before.confirmed_this_run,
+                        confirmed_this_run: confirmed || (!returning && before.confirmed_this_run),
                         received_at: if confirmed { Some(now) } else { before.received_at },
                         ..before.clone()
                     })
@@ -2183,6 +2212,13 @@ mod announced_tests {
         assert_eq!(names.iter().filter(|&&name| name == crate::moves::PROJECTS).count(), 1);
         // An unchanged announcement reuses its revision instead of repeating the directory.
         assert_eq!(announcement(&view.features()), now);
+        let mut without_tool = names.clone();
+        without_tool.retain(|&name| name != crate::moves::TOOL_MOVES);
+        assert_eq!(now.len(), announcement(&without_tool).len() + 14);
+        let before: Vec<_> = names.iter().copied().filter(|&name| name != "sandbox.work").collect();
+        assert_eq!(now.len(), announcement(&before).len() + 15);
+        let before: Vec<_> = names.iter().copied().filter(|&name| name != read_marks::FEATURE).collect();
+        assert_eq!(now.len(), announcement(&before).len() + 21);
         names.retain(|&name| name != crate::moves::PROJECTS);
         assert_eq!(now.len(), announcement(&names).len() + 17);
         names.push("projects.bringBack");
@@ -2660,6 +2696,27 @@ mod announced_tests {
         let sent = |known: &Announcement| publish::lists_for(known, &lists, &mut Default::default()).asked.is_some();
         assert!(!sent(&before.view.announced[&encode(&[7; 32])]));
         assert!(sent(&resident.view.announced[&encode(&[7; 32])]));
+    }
+
+    #[test]
+    fn a_returning_guest_confirms_its_workers_before_work() {
+        let run = tempfile::tempdir().unwrap();
+        let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
+        let key = [7; 32];
+        let id = encode(&key);
+        let mail = |value| relay::Event::Mail { from: [8; 16], key, envelope: envelope(value) };
+        resident.receive(mail(json!({"agents":{"at":10,"list":[],
+            "features":[crate::manage::RENTAL_GUEST_FEATURE,"moves","moves.projects"]}})), 10).unwrap();
+        assert!(resident.view.confirmed_announcement(&id).is_some());
+        resident.receive(relay::Event::Unreachable([8; 16]), 11).unwrap();
+        assert!(resident.view.away(&key));
+        // The new process can ask for our directory before it has attached its move worker.
+        resident.receive(mail(json!({"ask":"agents"})), 12).unwrap();
+        assert!(!resident.view.away(&key));
+        assert!(resident.view.advertises(&key, "moves"));
+        assert!(resident.view.confirmed_announcement(&id).is_none());
+        resident.receive(mail(json!({"agentsAt":10})), 13).unwrap();
+        assert_eq!(resident.view.confirmed_announcement(&id).unwrap().received_at, Some(13));
     }
 
     #[test]

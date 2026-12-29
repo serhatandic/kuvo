@@ -9,6 +9,15 @@ use serde_json::{Value, json};
 
 use crate::display_words::{AT_WORK, WAITING_ON_YOU, age};
 
+/// The sessions choice on a bot's move card and in the app's Move dialog.
+pub fn take_sessions(count: usize, staying: usize) -> String {
+    match (count.saturating_sub(staying), count) {
+        (_, 1) => "Also take its session".into(),
+        (go, count) if go > 0 && go < count => format!("Also take {go} of its {count} sessions"),
+        (_, count) => format!("Also take its {count} sessions"),
+    }
+}
+
 /// What a bot with no name is refused with.
 pub const NEEDS_NAME: &str = "A bot needs a name.";
 /// What a change to a bot on its way to another computer is refused with.

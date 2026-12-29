@@ -6,6 +6,7 @@ pub use agent_moves::{AgentMoves, BotMove, BotMovePort};
 pub use kuvo_agents::session_store::carry::ModelSelection;
 mod attachment_paths;
 mod background;
+mod batch;
 mod driver;
 mod forward_evidence;
 mod handoff;
@@ -96,6 +97,8 @@ struct Shown {
     size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<String>,
     #[serde(default, flatten)]
     trip: Option<TripShown>,
 }
@@ -111,8 +114,48 @@ struct TripShown {
     title: Option<String>,
 }
 
+/// The local part of the source journal. Session and side-chat membership
+/// lives in Journal.sessions, active turn ids in turns, and the approved bot
+/// list in the immutable selection referenced by this same journal. Anything
+/// outside those lists stays. The queue bodies and file lists are never
+/// copied into progress updates.
+#[derive(Clone, Deserialize, Serialize)]
+struct Reservation {
+    settings: SettingsChoice,
+    // A key reserves the agent's line even when its first message
+    // arrives only after approval. The values are the ranks at approval.
+    waiting: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<ToolMove>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<MoveAnswer>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct MoveAnswer {
+    line: String,
+    card: Value,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct SettingsChoice {
+    take: bool,
+    files: Vec<String>,
+    identity: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct ToolMove {
+    destination: String,
+    own: bool,
+    direct: bool,
+    then: Option<String>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Journal {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reservation: Option<Reservation>,
     // Older kept ownership fixtures can lack presentation fields.
     #[serde(default)]
     id: String,
@@ -212,6 +255,11 @@ impl Journal {
         self.failed.as_deref().is_none_or(str::is_empty)
     }
 
+    fn needs_release(&self) -> bool {
+        (self.reservation.is_some() || self.extra.contains_key("trip") || self.extra.contains_key("turns") || self.extra.contains_key("toolDestination"))
+            && !self.extra.contains_key("released")
+    }
+
     fn listed(&self) -> bool {
         self.live()
             && !(self.role == Role::To && self.dropping
@@ -223,8 +271,8 @@ impl Journal {
     }
 
     fn freezes(&self) -> bool {
-        self.step.as_deref() != Some("check")
-            && self.extra.get("phase").and_then(Value::as_str) != Some("copying")
+        self.reservation.is_some() || self.extra.contains_key("toolDestination") || (self.step.as_deref() != Some("check")
+            && self.extra.get("phase").and_then(Value::as_str) != Some("copying"))
     }
 
     fn roots(&self) -> io::Result<Vec<String>> {
@@ -264,6 +312,10 @@ impl Journal {
             sent: self.sent,
             size: self.size,
             waiting: None,
+            progress: self.extra.get("movingSession")
+                .filter(|_| self.extra.contains_key("child") && !self.extra.contains_key("waitingForChild"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             trip: self.extra.get("trip").and_then(|t| {
                 let phase = match self.stage {
                     Stage::Holding if self.step.as_deref() == Some("check") => "checking",
@@ -660,7 +712,7 @@ pub fn protects_attachments(run: &Path, session: &str, now: Millis) -> bool {
         return true;
     };
     if active.into_iter().filter(Journal::live).any(|movement| {
-        movement.step.as_deref() != Some("check")
+        (movement.reservation.is_some() || movement.step.as_deref() != Some("check"))
             && (movement.thing == session || movement.sessions.iter().any(|id| id == session))
     }) {
         return true;
@@ -688,3 +740,6 @@ pub(crate) const AGENTS_STARTING: &str = "moves.agents.starting";
 pub(crate) const SIDE_CHATS_MOVE: &str = "moves.side-chats";
 /// Project sessions travel with their folder and can return to it.
 pub const PROJECTS: &str = "moves.projects";
+/// Both ends understand the agent's project choices and direct move receipt.
+pub const TOOL_MOVES: &str = "moves.tools";
+pub const NEXT_BYTES: usize = 512;

@@ -146,13 +146,15 @@ fn a_reason_one_computer_has_stays_under_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn bot_move_failure_can_retry_with_a_fresh_confirmation(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
-    let (_, cx) = open(cx, &stand_in, Scenario::Failed);
+    let (workspace, cx) = open(cx, &stand_in, Scenario::Failed);
 
     move_menu(cx, "bot-bot_mira");
     click(cx, "menu-item-Studio");
     click(cx, "move-go");
     click(cx, "notifications");
     assert!(cx.debug_bounds("move-failed").is_some());
+    let said = workspace.read_with(cx, |workspace, cx| workspace.failed_moves(cx));
+    assert_eq!(said.iter().map(|(title, _)| title.as_str()).collect::<Vec<_>>(), ["Couldn’t move Mira"]);
     assert!(cx.debug_bounds("bot-bot_mira").is_some());
     click(cx, "move-again");
     assert!(cx.debug_bounds("move-confirm").is_some());
@@ -391,4 +393,145 @@ fn a_bot_that_moves_keeps_its_row_and_its_open_chat_in_every_frame(cx: &mut Test
         assert_eq!(workspace.area_view(Area::Bots).unwrap().read(cx).selected(), Some("elsewhere:bot_mira"));
         assert_eq!(workspace.bot_chat().map(|(bot, _)| bot), Some("bot_mira"));
     });
+}
+
+// MARK: A bot and its sessions
+
+fn companions(revision: &str, count: usize, staying: &[&str]) -> serde_json::Value {
+    let staying: Vec<_> = staying.iter().map(|title| json!({"id": format!("ses_{title}"), "title": title, "why": "A command is running."})).collect();
+    json!({"count": count, "stayingCount": staying.len(), "revision": revision, "staying": staying})
+}
+
+fn with_settings(mut companions: serde_json::Value) -> serde_json::Value {
+    companions["settings"] = json!([{"id":"ses_site","title":"Website","files":[".env"]},{"id":"ses_api","title":"API","files":[".env"]}]);
+    companions
+}
+
+fn ask_to_move<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn, scenario: Scenario) -> &'a mut VisualTestContext {
+    let (_, cx) = open(cx, stand_in, scenario);
+    move_menu(cx, "bot-bot_mira");
+    click(cx, "menu-item-Studio");
+    cx
+}
+
+fn sent(stand_in: &StandIn) -> Vec<serde_json::Value> {
+    stand_in.seen_at("POST", "kuvo/moves").into_iter().filter_map(|seen| seen.body).collect()
+}
+
+#[gpui::test]
+fn a_bot_without_sessions_has_no_tick(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
+    let cx = ask_to_move(cx, &stand_in, Scenario::Ready);
+    assert!(cx.debug_bounds("move-confirm").is_some() && cx.debug_bounds("move-sessions").is_none());
+}
+
+#[gpui::test]
+fn a_bots_sessions_stay_unless_theyre_ticked(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
+    stand_in.set_move_sessions(with_settings(companions("r1", 3, &["Invoices"])));
+    let cx = ask_to_move(cx, &stand_in, Scenario::Ready);
+    assert!(cx.debug_bounds("move-sessions").is_some());
+    assert!(cx.debug_bounds("move-staying").is_some(), "the one its count leaves out, and why, before it's ticked");
+    assert!(cx.debug_bounds("move-settings").is_none(), "nothing to say yes to until it's ticked");
+    click(cx, "move-go");
+    assert_eq!(sent(&stand_in), [json!({"kind":"bot","id":"bot_mira","to":"key_studio","receipt":true})]);
+}
+
+#[gpui::test]
+fn ticked_a_bots_sessions_go_with_it_and_their_settings_files_only_with_a_yes(cx: &mut TestAppContext) {
+    for settings in [false, true] {
+        let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
+        stand_in.set_move_sessions(with_settings(companions("r1", 3, &["Invoices"])));
+        let cx = ask_to_move(cx, &stand_in, Scenario::Ready);
+        click(cx, "move-sessions");
+        assert!(cx.debug_bounds("move-staying").is_some() && cx.debug_bounds("move-settings").is_some());
+        let mut body = json!({"kind":"bot","id":"bot_mira","to":"key_studio","receipt":true,"takeSessions":"r1"});
+        if settings {
+            click(cx, "move-settings");
+            body["takeSettings"] = json!(["ses_site", "ses_api"]);
+        }
+        click(cx, "move-go");
+        assert_eq!(sent(&stand_in), [body]);
+        assert!(cx.debug_bounds("move-confirm").is_none());
+        click(cx, "notifications");
+        assert!(cx.debug_bounds("move-done").is_some());
+    }
+}
+
+#[gpui::test]
+fn sessions_that_all_have_to_stay_cant_be_ticked_and_say_why(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
+    stand_in.set_move_sessions(companions("r1", 2, &["Invoices", "Website"]));
+    let cx = ask_to_move(cx, &stand_in, Scenario::Ready);
+    assert!(cx.debug_bounds("move-sessions-disabled").is_some() && cx.debug_bounds("move-staying").is_some());
+    click(cx, "move-sessions");
+    click(cx, "move-go");
+    assert!(sent(&stand_in)[0].get("takeSessions").is_none(), "the bot moves alone");
+}
+
+/// The list may change between the look and the yes: the dialog stays, with the sessions as they
+/// are now, and a yes to settings files isn't carried over to others.
+#[gpui::test]
+fn sessions_that_changed_are_asked_about_again_in_the_open_dialog(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
+    stand_in.set_move_sessions(with_settings(companions("r1", 2, &[])));
+    let cx = ask_to_move(cx, &stand_in, Scenario::Ready);
+    click(cx, "move-sessions");
+    click(cx, "move-settings");
+    let mut now = with_settings(companions("r2", 3, &["Invoices"]));
+    now["settings"][0]["files"] = json!([".env", ".env.local"]);
+    stand_in.set_move_sessions(now);
+    click(cx, "move-go");
+    assert!(cx.debug_bounds("move-confirm").is_some() && cx.debug_bounds("move-sessions-changed").is_some());
+    assert!(cx.debug_bounds("move-staying").is_some(), "still ticked, with the one that stays");
+    assert!(cx.debug_bounds("notifications-dot").is_none(), "nothing failed");
+    click(cx, "move-go");
+    let sent = sent(&stand_in);
+    assert_eq!((sent.len(), &sent[1]["takeSessions"], sent[1].get("takeSettings")), (2, &json!("r2"), None));
+    assert!(cx.debug_bounds("move-confirm").is_none());
+}
+
+#[gpui::test]
+fn a_bot_whose_sessions_are_gone_meanwhile_is_asked_about_alone(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
+    stand_in.set_move_sessions(companions("r1", 1, &[]));
+    let cx = ask_to_move(cx, &stand_in, Scenario::Ready);
+    click(cx, "move-sessions");
+    stand_in.set_move_sessions(json!(null));
+    click(cx, "move-go");
+    assert!(cx.debug_bounds("move-sessions-changed").is_some() && cx.debug_bounds("move-sessions").is_none());
+    click(cx, "move-go");
+    assert!(sent(&stand_in)[1].get("takeSessions").is_none());
+}
+
+/// Refused for something else, it's said as any refusal is, not asked again and again.
+#[gpui::test]
+fn a_refusal_that_isnt_about_the_list_ends_the_question(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
+    stand_in.set_move_sessions(companions("r1", 2, &[]));
+    stand_in.refuse_moves("Mira is already moving.");
+    let cx = ask_to_move(cx, &stand_in, Scenario::Ready);
+    click(cx, "move-sessions");
+    click(cx, "move-go");
+    assert!(cx.debug_bounds("move-confirm").is_none());
+    click(cx, "notifications");
+    assert!(cx.debug_bounds("move-failed").is_some());
+    assert_eq!(sent(&stand_in).len(), 1);
+}
+
+#[gpui::test]
+fn a_move_that_failed_on_the_way_asks_again_with_its_tick(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
+    stand_in.set_move_sessions(companions("r1", 3, &[]));
+    let cx = ask_to_move(cx, &stand_in, Scenario::Failed);
+    click(cx, "move-sessions");
+    click(cx, "move-go");
+    click(cx, "notifications");
+    assert!(cx.debug_bounds("move-failed").is_some());
+    // (One had gone already.)
+    stand_in.set_move_sessions(companions("r2", 2, &[]));
+    click(cx, "move-again");
+    assert!(cx.debug_bounds("move-confirm").is_some() && cx.debug_bounds("move-sessions-changed").is_none());
+    click(cx, "move-go");
+    assert_eq!(sent(&stand_in)[1]["takeSessions"], "r2");
 }

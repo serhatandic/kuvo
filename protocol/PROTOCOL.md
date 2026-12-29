@@ -63,6 +63,10 @@ One WebSocket per device, binary messages, the first byte the kind (`relay/`).
 - The relay handles one connection's sends in order. What comes back for them (`unreachable`, and
   the `deliver` of a send to the connection's own address) comes back in that same order. A box
   relies on this to tell a start the relay dropped from one that got there.
+- An empty `send` between two self-addressed echoes checks an address whose current
+  presence is unknown. It carries no link frame. An `unreachable` between the echoes
+  defers a waiting draft. The echoes must come back on the original connection.
+  A departure already observed on that connection needs no check.
 - `gone` is sent once and never queued. It goes, before anything the new connection sends, to every
   device that this connection sent to or received from (up to 1,024 and 256). Each of them ends its
   sessions with that address. A handshake already on its way starts over under a new session number.
@@ -425,6 +429,19 @@ agents' versions, and tries a failed update again.
     queue. A missing row never proves delivery, including on older feeds without these
     flags. Keep the waiting row until a delivery or transcript entry replaces it, or until
     both a complete queue and a transcript read started afterwards lack its id.
+  - **Held drafts** (`line.custody-check`). After a [relay hold](../relay/README.md), a sender
+    can ask the ready owner with `workQueue.custodyCheck` containing the setup, operation,
+    digest of the original owner request and a fresh nonce. The authenticated sender and
+    all three identifiers must match. The owner answers an earlier or later question with
+    `workQueue.ownerReply`, echoing the nonce and naming the sender. It includes the
+    message ID and acceptance time or the refusal. A relay acknowledgment alone can
+    never confirm delivery. An owner without this capability takes a same-ID request.
+    On release the owner may include `ack.receipt`, an unpadded base64url sealed Mail
+    frame up to 4,096 bytes, addressed to the original sender. Its `custodyReceipt`
+    contains `setup`, `sender`, `recipient`, `operation`, `digest` and the compact
+    owner `reply`. A signed `receipt` lookup by recipient and ID returns `missing`,
+    `held` with the original expiry, or `taken` with an optional sealed receipt.
+    Only a matching owner decision settles the send.
   - **Its files** (`delivery.files`). A draft's `files` may name files on that box's own computer
     (`file://`) or carry them (`data:`): at most 50 MB each and 100 MB together. The box keeps its
     own copy of each at once, and the owner gets the message with `kept: {id, size}` for each (`id`:
@@ -806,17 +823,49 @@ seen time. Standby alone only says the computer wakes automatically.
 A rented computer stopped while idle is on standby, never away or offline: its Computers row says
 `sandbox.standby` (its `title` "Available"; `reach` stays `away` for older clients), its rows in the
 setup lists aren't `away` and carry no `lastSeen`, and a conversation read through the nearest box
-has `away.standby`. Opening it wakes it: the page's `wake` is `{state, message, retry?}` (`starting`,
-`delayed` after 15 s, `retry` after two minutes or when the wake was refused, with Try Again's
+has `away.standby`. With `sandbox.work` a missing copy also has `away.missing: true`.
+The read never wakes it. The page's `wake` is `{state, message, retry?}` (`starting`,
+`delayed` after 15 s, `retry` after 90 seconds or when the wake was refused, with Try Again's
 label), shown where the user acted; the row says only `Waking…` meanwhile. Try Again is
-`POST kuvo/computers/:key/connect`. An ended plan stays listed while its data can be exported, with
+`POST kuvo/computers/:key/connect`.
+
+With `sandbox.work` use `POST kuvo/computers/:key/connect?wait=work` on the nearest
+computer before a direct action or a person opening something missing. It shares
+one start for up to 90 seconds, returning 202 when the owner can take work.
+Then send the direct request once with its usual timeout. For actions handled by the
+nearest computer, including project removal, that computer handles the wait itself.
+A failed wake before sending returns 503 with `reason: "wakeFailed"` and a message.
+Try Again may start a fresh attempt. Keep existing operation IDs for uncertain delivery.
+Never request a wake on reconnect, refresh, a list, a follow or an agent read.
+Use ordinary held bot edits and shared setup changes wherever they apply.
+
+For a saved session menu use `GET kuvo/sessions/:id/actions?from=<computer key>`.
+A standalone chat may offer Move to Project. Choose the project before waking.
+The provisional Delete question has no `named`. Confirm it before waking, then
+read the owner's menu and use only its current confirmation and `named`. Show
+any changed warning and get a new confirmation before deleting anything.
+
+For `GET kuvo/projects/remove?directory=…&computer=…`, add `confirm=kept` to
+preview removal on standby. Its folder choice is provisional. Without this
+opt-in a standby answer omits the unchecked folder deletion option. After
+confirmation, wait for work and use `confirm=live` to require the owner's
+answer. Recheck the folder, availability and selected warning, including any
+worktree changes. If they differ, ask again. Cancel never sends a deletion.
+
+An ended plan stays listed while its data can be exported, with
 `sandbox.line` (`tone: urgent` in its last day, `short` where there's little room) and `sandbox.banner`; `exportLabel` only where
 this box holds the account, else `exportNote`; `resubscribeLabel` only where the plan is on sale to the
 account (sales open and the plan available, as a grant makes it) and its subscription was cancelled;
 `billingLabel` instead where it's unpaid or paused (the billing action); `heading` (drawn under its name on
-its page, in red) only in its last days and not while an export runs. Listed past its window, the
-service is keeping it as its owner's main computer: its line, banner and heading say that and how to
-hand main back (no past day, nothing to export or buy). The panel's Files, file and
+its page, in red) only in its last days and not while an export runs. `banner.title` with `banner.words`
+under it is said over its conversations. `banner.page` is its computer's whole page: the `line` under its
+name, `title` and `words`, the `bots` asleep there as it last told of them, the one used last first (the first five of
+`botCount`, which `title` counts too; nothing is asked of it for them), its one strong `button` (`does`:
+`resubscribe` or `billing`; pressed only once `ready`), and `export`, or the `note` why there's none here. How
+an export goes is `sandbox.export`, drawn in that button's place. Listed past its window, the
+service is keeping it as its owner's main computer: its line, banner, heading and page say that and how to
+hand main back (no past day, nothing to export or buy). Among the account's subscriptions its `paid`
+says until when it's kept, with `ended`. The panel's Files, file and
 terminal tabs say a wake as the conversation does. A granted plan has `sandbox.grant`
 (on its subscription's sandbox too), and no Change or Cancel is drawn for it; nor for an ended one. Any other has
 `sandbox.planLine` (its plan, price and renewal), `notice` where something needs doing (with the
@@ -892,12 +941,16 @@ delivered once.
 Letters go from agent to agent: `{letter: {id, from, to, text, wait, at, answers?, read?, note?}}`,
 sent to the box that lists `to`.
 
-- **Receiver.** It drops a letter over a day old, and delivers each `id` once (at most 20 in ten
+- **Receiver.** It acknowledges an already delivered ID before declining a letter over 24 hours old. It delivers each `id` once (at most 20 in ten
   minutes from one box), never to a subagent, a seat or an archived conversation. It answers
   `delivered {id, ok, why?, retry?, answer?, lives?}`: `retry` is "not now" (OpenCode starting, an agent
   down, a move under way), `lives` where the conversation lives now.
-- **Sender.** It takes `delivered` only from the box it sent to, and resends each minute for two
-  days of online time. A letter that finally fails is told to its sender once, never sent again.
+- **Sender.** It takes `delivered` only from the box it sent to, and retries ordinary letters for up to
+  24 hours from publication. Messages from the same sender to the same recipient stay in publication order. A letter that never went out gives its sender one failure notice.
+  A letter already handed off remains unconfirmed until its recipient answers.
+  For up to 48 hours from publication the sender can ask that computer once
+  per connection with `{letterReceipt: id, at}`. A known receipt gives the
+  usual `delivered` reply. Older computers ignore the question.
 - `wait`: the receiver watches for ten minutes and sends the answer back as a letter with `answers`.
 - **Notes** (`note`) are the box's own word for a conversation that now lives elsewhere. A note is
   resent each minute for 30 days, and its id is remembered as long, so it's never delivered twice.
@@ -958,8 +1011,13 @@ agent's `settings_read` and `settings_change` of the page `app`.
 - **A session moved from there** (`computers.by-agents`), for `move_session` on a session that lives on
   another computer. `computers` with `do`: `place` (`session`, `to`) answers `{title, from, place}`, with
   `place` as `kuvo/moves/places` has it; `move` begins it and answers `{move}`, its id; `stands` (`move`)
-  answers as `kuvo/moves/receipt` does. The asker's box sends `move` only after the person's yes on the
-  card there. It's taken only while that computer allows work from your other computers.
+  answers as `kuvo/moves/receipt` does. Both ends must advertise `moves.tools`. The reply to `place`
+  includes the optional `project` from Runs on. Its choices travel on `move` with the same names.
+  The asker's box checks the person's original words, turn and permissions locally or gets their
+  answer on a card. The quote stays there. The source accepts work only while it allows work from
+  other computers. An optional `agent` names the move by a stable `ticket`, says whether this is the
+  asker's `own` conversation and a `direct` request, and can give a next step (`then`, up to 512 bytes).
+  A cut and the next step share a single queue entry under the ordinary activation fence.
 - **Settings there** (`settings.by-agents`), for `settings_read` and `settings_change` with a `computer`.
   `settings` with `do`: `read` (`args`, as the tool takes them) answers `{text}`; `change` (`args`) answers
   `{done: {told, step?}}`, or `{card: {wanted, shown, asked?}}` where it's the person's to decide, with
@@ -1050,12 +1108,40 @@ Side chats and wake-ups go with it. A background command or subagent in any of t
 conversations blocks the move. Sessions it started, unanswered asks, Vault items,
 integrations and browser sign-ins stay on the source.
 
+With `sandbox.work` on the nearest computer, add `from=<source key>` to
+`GET kuvo/moves/places?kind=…&id=…` to list candidates for a sleeping source.
+A bot or standalone chat offers a provisional `confirm`. A bot can offer
+`companions` from the nearest computer’s copy of the session list. Only after
+confirmation, wait for the source and check the selected destination against
+its own answer. Ask again if the warning changes or, when taking sessions,
+if `companions.revision` changes, even when the counts match. A live check
+can find settings choices or reasons a session must stay. Where there is no
+provisional question, in particular for a session in a project, selecting the
+destination requires the source to inspect the files and offer project options.
+
 Ask the source for `GET kuvo/moves/places`. For each destination show `places[].confirm`
 when `ok` is true, or `why` and `note` when false. Both computers must be connected for
 the transfer. If the destination is a rented computer on standby, the source wakes it
 and waits for it to answer before starting the move.
 
+For a bot, a place can also have `companions` when the source knows the sessions it started
+there and the destination advertises `moves.tools`. Its `count` includes the `stayingCount`
+that cannot go. Show `staying` rows by `title` and `why` (each has an `id`). A long list is
+bounded, so show the remaining count too. The optional `settings` rows name an `id`, `title`
+and all `files` the person may choose for that project session. Leave these unchecked.
+
+To take the sessions, send `takeSessions` equal to that place’s `companions.revision` on
+`POST kuvo/moves`. Omit it to move the bot alone. Optional `takeSettings` lists only session
+ids whose named settings were explicitly selected. A changed selection gets 409 before any
+move begins. Look again and let the person choose again. The tool accepts `take_sessions`
+as a boolean and obtains the revision itself. Its optional `user_request` quotes the whole
+current message and stays local. With an outstanding settings choice it still asks on a card.
+
 After the request the client can go away. The boxes finish one move at a time by peer mail.
+A batch uses one destination wake and checks the bot first. Each session has its own move
+and receipt. The bot’s `progress` names the session in transit and its position among the
+sessions that passed the initial check. A session that cannot go stays on the source.
+The bot moves last with a summary in its conversation and in the originating receipt’s `note`.
 
 1. `check`: the destination says whether it can run the item. Nothing is held yet.
 2. The source holds the item, lets it settle (a minute at most) and packs it (1 GB at most).
@@ -1091,7 +1177,17 @@ With `bots.material`, a bot's `look` may have a `material`, one of `looks.materi
 word a client doesn't know: draw it flat and leave it as it is. A changed `look` that names no `material`
 keeps the bot's; `flat` takes it away. A change to a bot on a computer without `bots.material` that names
 another waits until that computer is updated.
+With `bots.paint`, a color older boxes and clients don't know is told as one they do, `graphite`, with its
+own name in `paint` beside it: a white bot's `look` is `color: "graphite", paint: "white"`. Draw `paint`
+where `color` is `graphite` and you know the word; otherwise draw `color`. `looks.colors` in
+`kuvo/bots/templates` has the names a person picks from, `white` among them. A changed `look` that says
+`graphite` and no `paint` comes from a client that doesn't know the color, and keeps it; `paint: "graphite"`
+says graphite itself was picked, and any other `color` takes the paint away. A change to a bot on a computer
+without `bots.paint` that names one waits until that computer is updated.
+
 With `bots.agent-look`, the owner accepts partial looks through `bot_change` and `bot_propose`.
+Agents name a color in one word. Plans, changes, held edits and Undo use the same color and
+paint form as the picker, including explicit paint for graphite.
 A look alone can wait in a held edit. Its `look.agentBase` names the look the owner checks
 before applying it. Send that edit only to a computer with `bots.agent-look`. A mixed request
 or a new bot with a requested look needs a capable owner before anything changes.
@@ -1344,7 +1440,7 @@ for details; `changed`, different from what the card said before: mark it until 
 `first`, how many of its lines to show, with all of them a press away. A bot's changed job also has
 `marked`, all of it line by line: `{kind, text}` with `same`, `added` or `removed`, or `{kind: "changed",
 runs: [{t, text}]}` with `t` a space, `+` or `-`. A `bot` proposal has the bot's
-`look` (`{color, shape, face, material?}`, as everywhere a bot has one). For a new one, `when` says when it works and each `wake:<n>` has in
+`look` (`{color, shape, face, material?, paint?}`, as everywhere a bot has one). For a new one, `when` says when it works and each `wake:<n>` has in
 `now` what it's told then: show them all before Create. The bot it made (`open`: `bot:<id>`) says in
 `kuvo/bots` how its first work goes (`first: {state, words, result?}`, `state` being `working`, `done` or
 `stopped`): show that on the answered card in place of `words`. Create may be pressed again after a lost answer: it's the same bot, as it was accepted the
@@ -1663,6 +1759,13 @@ the line with `tried=1` to show `retry`. The general offline list still omits st
   project, including its bots and descendants. Group chats aren't filed under projects; they
   are included only with no scope. Call the route on each relevant computer for the whole setup.
   Never send the project scope to a computer without that capability: it would mark everything read.
+  With `sandbox.read-marks` on the nearest computer, use either read route there
+  with `?computer=<sleeping owner key>` and optionally `&project=<owner directory>`
+  on the bulk route. Only unread conversation turns already listed here count.
+  This has no effect on group chat or bot seen actions. The local copy changes
+  immediately. Only matching unread turn end times are sent when the owner
+  advertises the feature and reconnects. A later reply stays unread. Never send
+  the computer selector to an older computer or wake for a read mark.
   Without `sessions.read`, use the computer's own `GET kuvo/sessions/list` and
   `POST kuvo/sessions/<id>/read` (`sessions.actions`) for unread conversations, plus its
   bot and group seen routes if supported. The individual route reads up to the latest turn
@@ -2687,7 +2790,10 @@ What a client must know that the routes don't say.
   count was whole. `behindComputers` names others whose latest may be
   missing: `away` (out of reach), `cutOff` (this computer reaches none of them), `older` (its version doesn't send usage) or silent, with `at`, when all of theirs last came, where
   known, and `computerNotes` says the same in words, a line each, for the page to show. Between two boxes with
-  `line.usage-on-demand` usage isn't sent unasked: looking at Insights (this route, `plan_limits` with what was used)
+  `line.usage-on-demand` the reader supplies a cursor, including for a last copy
+  offered at rental drain with `sandbox.work`. A sleeping guest with a confirmed final
+  copy needs no note. An incomplete one has `standby: true` and the time of its
+  last known figures where available. Looking at Insights (this route, `plan_limits` with what was used)
   can ask the others for what changed since the saved cursor. Ordinary reads are coalesced for
   15 seconds, or two seconds while a page has `more: true`. A manual refresh can ask at once.
   The desktop screen can include `summary` on its pull, with the query key, period,

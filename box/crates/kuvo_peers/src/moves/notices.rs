@@ -309,6 +309,37 @@ fn only_moves_between_other_computers_need_a_fresh_notice_on_disk() {
     assert!(Notices::load(run).visible(&roster, 10).is_empty());
 }
 
+#[test]
+fn the_current_session_rides_only_on_an_existing_move_notice() {
+    let mut moves: Vec<_> = (0..MOST_MOVES).map(|n| {
+        let sessions: Vec<_> = (0..MOST_SESSIONS).map(|i| format!("ses_{n:02}_{i:02}")).collect();
+        taken_move(&json!({
+            "id":format!("mov_{n}"), "kind":"bot", "thing":format!("bot_{n}"), "name":"Traveller",
+            "from":"Studio", "to":"Lab", "role":"from", "stage":"holding", "sessions":sessions,
+        })).unwrap()
+    }).collect();
+    let base = serde_json::to_vec(&moves).unwrap();
+    let stages = stage_digest(&moves).unwrap();
+    let line = "Moving “Website header”, 2 of 3";
+    moves[0].progress = Some(line.into());
+    assert_eq!(stage_digest(&moves), Some(stages));
+    let old: Vec<_> = moves.iter().cloned().map(|row| for_peer(row, false)).collect();
+    assert_eq!(serde_json::to_vec(&old).unwrap(), base);
+    let mut next: Vec<_> = moves.into_iter().map(|row| for_peer(row, true)).collect();
+    assert_eq!(serde_json::to_vec(&next).unwrap().len(), base.len() + 49);
+    next[1].stage = super::Stage::Copying;
+    assert_ne!(stage_digest(&next), Some(stages));
+    let bytes = serde_json::to_vec(&next).unwrap();
+    let delta = crate::copy_delta::between(&base, &bytes).unwrap();
+    assert!(delta.to_string().len() < 400);
+    let received = crate::copy_delta::apply(&base, delta).unwrap();
+    let rows: Vec<Value> = serde_json::from_slice(&received).unwrap();
+    let kept: Vec<_> = rows.iter().filter_map(taken_move).collect();
+    assert_eq!(serde_json::to_vec(&kept).unwrap(), bytes);
+    let shown = kept[0].clone().with_words(Some("Lab"), None);
+    assert_eq!(json!(shown)["progress"], line);
+}
+
 fn taken_move(value: &Value) -> Option<Shown> {
     // The peer snapshot allows malformed optional fields and non-string session elements.
     let mut fields = value.as_object()?.clone();
@@ -327,7 +358,18 @@ fn taken_move(value: &Value) -> Option<Shown> {
     if fields.get("waiting").and_then(Value::as_bool) != Some(true) {
         fields.remove("waiting");
     }
+    if fields.get("progress").is_some_and(|value| !value.is_string()) {
+        fields.remove("progress");
+    }
     Some(bounded(serde_json::from_value(fields.into()).ok()?))
+}
+
+fn for_peer(mut movement: Shown, shows_sessions: bool) -> Shown {
+    // An older reader would drop this field and keep a different delta base.
+    if !shows_sessions {
+        movement.progress = None;
+    }
+    bounded(movement)
 }
 
 // Both sides use the same bytes as the next delta's base.
@@ -341,6 +383,12 @@ fn bounded(mut movement: Shown) -> Shown {
     movement.name = short(&plain_name(&movement.name), 200).trim_end().to_owned();
     movement.from = short(&movement.from, 100);
     movement.to = short(&movement.to, 100);
+    movement.progress = match (movement.kind, movement.role, movement.stage) {
+        (super::Kind::Bot, Role::From, super::Stage::Holding) => movement.progress
+            .map(|line| crate::calls::plain(&line, 144).trim_end().to_owned())
+            .filter(|line| !line.is_empty()),
+        _ => None,
+    };
     movement
 }
 
@@ -363,6 +411,17 @@ pub(crate) const MOVE_DELTAS: &str = "line.move-deltas";
 
 fn revision(bytes: &[u8]) -> String {
     if bytes == b"[]" { String::new() } else { crate::copy_delta::digest(bytes) }
+}
+
+// Neither a byte count nor a session title by itself sends a notice.
+fn stage_digest(moves: &[Shown]) -> Option<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut changes = Sha256::new();
+    for row in moves {
+        let state = Shown { sent: None, size: None, progress: None, ..row.clone() };
+        serde_json::to_writer(&mut changes, &state).ok()?;
+    }
+    Some(changes.finalize().into())
 }
 
 struct Sent {
@@ -400,7 +459,6 @@ impl Announcer {
     ) -> Option<tokio::time::Instant> {
         use std::time::Duration;
         use tokio::time::Instant;
-        use sha2::{Digest, Sha256};
 
         self.sent.retain(|key, _| view.roster.member(key).is_some());
         let Ok(records) = journals(run) else {
@@ -416,6 +474,7 @@ impl Announcer {
         for host in view.roster.members.iter().filter_map(crate::directory::Member::host) {
             if view.away(&host.key) { continue; }
             let modern = view.supports_activity_revisions(&host.key) && view.advertises(&host.key, MOVE_DELTAS);
+            let shows_sessions = view.advertises(&host.key, super::TOOL_MOVES);
             let recipient = kuvo_wire::keys::encode(&host.key);
             // A participant follows its own journal. Filter before taking
             // twenty so it can still see the other moves.
@@ -424,15 +483,9 @@ impl Announcer {
                 .filter_map(|record| record.shown_waiting(&view.move_waiting))
                 .filter(|movement| movement.elsewhere(Some(&recipient)))
                 .take(MOST_MOVES)
-                .map(bounded)
+                .map(|movement| for_peer(movement, shows_sessions))
                 .collect();
-            // Progress alone doesn't change the stage.
-            let mut changes = Sha256::new();
-            for row in &moves {
-                let state = Shown { sent: None, size: None, ..row.clone() };
-                serde_json::to_writer(&mut changes, &state).ok()?;
-            }
-            let stages: [u8; 32] = changes.finalize().into();
+            let stages = stage_digest(&moves)?;
             let before = self.sent.get(&host.key);
             let refresh = !modern && !moves.is_empty();
             if let Some(sent) = before.filter(|sent| sent.stages == stages) {

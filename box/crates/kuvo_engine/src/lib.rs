@@ -154,7 +154,7 @@ pub use session_list::{
     SessionCatalog, rows::Rows,
 };
 pub use session_move::{
-    AgentMove, LetterDelivery, LetterDeliveryError, LetterReport, RunningStep, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
+    AgentMove, MoveNext, LetterDelivery, LetterDeliveryError, LetterReport, RunningStep, LetterPrompt, LetterText, LetterTiming, MoveEngineError,
 };
 pub use start_session::{
     GroupLeader, ParentLead, Permission as SessionPermission, RemoteLead, StartStep, StartSteps, asks_with_its_tool,

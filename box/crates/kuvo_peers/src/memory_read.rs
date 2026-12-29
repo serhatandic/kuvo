@@ -41,6 +41,7 @@ const MAX_RECENT: usize = 2_000;
 #[derive(Clone)]
 pub struct Handle {
     reader: Reader,
+    rentals: Option<Arc<crate::ownership::Handle>>,
     relay: Option<RelayHandle>,
     setup: Arc<dyn Fn() -> Option<String> + Send + Sync>,
 }
@@ -71,6 +72,8 @@ pub enum Kind {
     SettingsChange,
     /// Apply a revision-checked batch to the sender's rebuildable search index.
     SearchCopy,
+    /// Exact turn end times from sessions on a sleeping computer. Never starts it.
+    ReadTurns,
 }
 
 /// A part of an item's file: the file as the item's entry names it, and where the part begins.
@@ -88,7 +91,7 @@ pub struct Piece {
 impl Kind {
     /// It changes something: done at most once, and never after its asker stopped waiting.
     fn changes(&self) -> bool {
-        matches!(self, Kind::ProjectRemoval | Kind::MarketplaceSignIn | Kind::SettingsChange | Kind::SearchCopy)
+        matches!(self, Kind::ProjectRemoval | Kind::MarketplaceSignIn | Kind::SettingsChange | Kind::SearchCopy | Kind::ReadTurns)
     }
 }
 
@@ -110,6 +113,8 @@ pub enum Standing {
 pub enum Error {
     #[error("The relay isn't connected.")]
     Offline,
+    #[error(transparent)]
+    Wake(#[from] crate::ownership::WakeFailed),
     #[error("That computer isn't one of yours.")]
     UnknownPeer,
     #[error("The accepted setup changed.")]
@@ -163,7 +168,21 @@ impl Handle {
             reader,
             relay,
             setup: Arc::new(setup),
+            rentals: None,
         }
+    }
+
+    pub fn with_rentals(mut self, owners: crate::ownership::Handle) -> Self {
+        self.rentals = Some(Arc::new(owners));
+        self
+    }
+
+    pub fn sleeping_rental(&self, peer: &ComputerKey) -> bool {
+        self.rentals.as_ref().is_some_and(|owners| owners.sleeping_rental(peer))
+    }
+
+    pub fn awaiting_work(&self, peer: &ComputerKey) -> bool {
+        self.rentals.as_ref().is_some_and(|owners| owners.awaiting_work(peer))
     }
 
     pub fn standing(&self, peer: ComputerKey, feature: &str) -> Standing {
@@ -245,8 +264,17 @@ impl Handle {
     pub async fn request(&self, peer: ComputerKey, read: Read) -> Result<Answer, Error> {
         let wait = read.wait();
         let relay = self.relay.as_ref().ok_or(Error::Offline)?;
-        let mut events = relay.subscribe().ok_or(Error::Offline)?;
         let setup = (self.setup)().ok_or(Error::SetupChanged)?;
+        if let Some(owners) = &self.rentals {
+            if let Some(feature) = read.work_feature() {
+                owners.before_work(peer, &[feature]).await?;
+            } else if owners.sleeping_rental(&peer) {
+                return Err(Error::Unreachable);
+            }
+        }
+        // Recheck membership and the setup after the wait. Start the ordinary call
+        // timeout, request ID and replay window only once there's a destination.
+        let mut events = relay.subscribe().ok_or(Error::Offline)?;
         let host = self.destination(peer, &setup)?;
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(io::Error::other)?;
@@ -314,7 +342,7 @@ impl Handle {
     }
 
     /// Each service selects the operations it accepts. Only the explicitly
-    /// admitted project removal, Marketplace sign-in, search copy and settings changes
+    /// admitted project removal, Marketplace sign-in, read marks, search copy and settings changes
     /// can reach a handler with a non-GET method.
     pub fn serve<F, Fut>(&self, handler: F) -> Option<tokio::task::JoinHandle<()>>
     where
@@ -375,7 +403,7 @@ impl Handle {
             let read = act.into_read();
             let late = match read.kind {
                 Kind::MarketplaceSignIn => "The sign-in request arrived too late. Try again.",
-                Kind::SettingsChange | Kind::SearchCopy => "The request arrived too late. Nothing was changed; try again.",
+                Kind::SettingsChange | Kind::SearchCopy | Kind::ReadTurns => "The request arrived too late. Nothing was changed; try again.",
                 _ => "The request arrived too late. The project wasn't removed; try again.",
             };
             let removing = read.kind.changes();
@@ -447,6 +475,15 @@ impl Handle {
 }
 
 impl Read {
+    fn work_feature(&self) -> Option<&'static str> {
+        match self.kind {
+            Kind::ProjectRemoval => Some(PROJECT_REMOVAL_FEATURE),
+            Kind::SettingsChange => (self.area.as_deref() != Some("updates")).then_some(FEATURE),
+            Kind::MarketplaceSignIn => (!self.is_marketplace_poll()).then_some("marketplace.remote-sign-in"),
+            Kind::ReadTurns | Kind::SearchCopy | Kind::Record | Kind::File { .. } => None,
+        }
+    }
+
     fn is_marketplace_poll(&self) -> bool {
         self.kind == Kind::MarketplaceSignIn
             && (self.item.starts_with("app-connection/remote-status/")
@@ -481,7 +518,7 @@ impl Act {
             Kind::Record => ("GET", None, None, None),
             Kind::File { name, piece } => ("GET", Some("file".to_owned()), Some(name), piece),
             Kind::ProjectRemoval => ("DELETE", None, None, None),
-            Kind::MarketplaceSignIn | Kind::SettingsChange | Kind::SearchCopy => ("POST", None, None, None),
+            Kind::MarketplaceSignIn | Kind::SettingsChange | Kind::SearchCopy | Kind::ReadTurns => ("POST", None, None, None),
         };
         Self {
             id,
@@ -516,6 +553,7 @@ impl Act {
                     Some("accounts") => matches!(self.item.as_str(), "install" | "rename" | "signOut" | "disconnect" | "remove" | "update"),
                     Some("updates") => self.item == "look",
                     Some("search") => self.item == "copy",
+                    Some("sessions") => self.item == "read",
                     _ => false,
                 },
                 "DELETE" => {
@@ -531,6 +569,8 @@ impl Act {
     fn into_read(self) -> Read {
         let kind = if self.method == "DELETE" {
             Kind::ProjectRemoval
+        } else if self.method == "POST" && self.area.as_deref() == Some("sessions") {
+            Kind::ReadTurns
         } else if self.method == "POST" && self.area.as_deref() == Some("search") {
             Kind::SearchCopy
         } else if self.method == "POST" && matches!(self.area.as_deref(), Some("accounts" | "updates")) {
@@ -643,5 +683,46 @@ impl Fences {
             return *quiet;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    #[test]
+    fn a_read_receipt_only_needs_the_selected_turns_and_never_starts_a_guest() {
+        let at = 1_800_000_000_000;
+        let request = |turns| Read {
+            kind: Kind::ReadTurns, area: Some("sessions".into()), item: "read".into(),
+            body: json!({"turns":turns}).as_object().cloned(),
+        };
+        let bytes = |mail: Vec<kuvo_wire::mail::Envelope>, from, to| {
+            let receiver = kuvo_wire::keys::Identity::from_bytes([to; 32], [0; 32]).public();
+            assert_eq!(mail.len(), 1);
+            mail[0].seal(&[from; 32], &receiver).unwrap().len() + 17
+        };
+        let mut selected = serde_json::Map::new();
+        for i in 0..2000 {
+            let key = format!("ses_{i:032x}");
+            if i % 16 != 0 { continue; }
+            selected.insert(key, json!(at));
+            let id = format!("wqa_{}", kuvo_wire::keys::encode(&[1; 16]));
+            let act = Act::new(id.clone(), at, request(selected.clone()));
+            assert!(act.valid());
+            let mail = crate::parts::memory_work_queue_mails(json!({"act":act}), at).unwrap();
+            let read = act.into_read();
+            assert!(read.kind.changes() && read.work_feature().is_none());
+            assert_eq!(read.kind, Kind::ReadTurns);
+            let receipt = crate::parts::memory_answer_mails(
+                crate::Answered { status: 200, value: json!({}), changes: true, here: "Guest" }, at,
+                |status, value| json!({"acted": Acted { id: id.clone(), answer: Answer { status, value } }}),
+            );
+            let cost = bytes(mail, 1, 2) + bytes(receipt, 2, 1);
+            if selected.len() == 1 || selected.len() == 125 {
+                eprintln!("{} of 2000 read, with receipt: {cost} bytes", selected.len());
+            }
+            assert!(cost < 800 + 56 * selected.len());
+        }
     }
 }

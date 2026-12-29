@@ -52,7 +52,7 @@
   ],
   "personalityWords": "Your personality: ⟦name⟧. ⟦description⟧ Let it show in how you write, not in what you do or how carefully you work.",
   "looks": {
-    "colors": ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite"],
+    "colors": ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite", "white"],
     "faces": ["calm", "happy", "sleepy", "wink", "curious", "bright"],
     "materials": ["flat", "plush", "sticker", "matrix"],
     "shapes": ["round", "squircle", "pebble", "gem", "bloom", "loaf", "capsule", "dome"]

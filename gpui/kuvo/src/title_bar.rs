@@ -301,7 +301,7 @@ fn notifications_bell(workspace: &Workspace, cx: &Context<Workspace>) -> AnyElem
     let dot = (new > 0).then(|| div().debug_selector(|| "notifications-dot".into()).absolute().top(px(4.)).right(px(4.)).child(status_dot(c.accent)));
     let trigger = OwnTrigger::new();
     let card = open.then(|| {
-        let mut rows = crate::moves::MovesView::listed(&moves, cx);
+        let mut rows = crate::moves::MovesView::listed(&moves, &|target| workspace.name_of(target, cx), cx);
         if let Some(notifier) = &notifier {
             // Update All, where the box offers it, over the rows it starts: in its words.
             if let Some(all) = notifier.read(cx).update_all() {

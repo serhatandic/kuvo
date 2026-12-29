@@ -186,6 +186,13 @@ impl SessionStore {
         self.tail(id, Find::Start(Some(turn.to_owned()))).await.map(Tail::open)
     }
 
+    /// During startup two versions may have left different turns for the
+    /// same conversation. Consult the transcript before migrating either.
+    pub(crate) fn still_open(&self, id: &str, turn: &str) -> io::Result<bool> {
+        let folder = self.folder(id).ok_or(ErrorKind::InvalidInput)?;
+        Ok(matches!(tail(&folder, Find::Start(Some(turn.to_owned())))?, Tail::Open(_)))
+    }
+
     async fn tail(&self, id: &str, find: Find) -> io::Result<Tail> {
         let Some(folder) = self.folder(id) else { return Ok(Tail::Empty) };
         let id = id.to_owned();
@@ -295,7 +302,7 @@ impl SessionStore {
         changed.push(json!({
             "type":"idle", "id":SessionStore::make_id("msg")?, "time":{"created":at},
             "outcome":"interrupted", "reason":"restart",
-            "metadata":{"kuvo":{"usageThrough":totals}},
+            "metadata":{"kuvo":{"usageThrough":totals, "interruptedTurn":open.start["id"]}},
         }));
         self.edit_line(id, |line| {
             let before = line.inputs.len();
@@ -359,6 +366,11 @@ fn tail(folder: &Path, find: Find) -> io::Result<Tail> {
         Some(Tail::Open(OpenTurn { start, rows: std::mem::take(rows) }))
     };
     let mut visit = |row: Value| -> Option<Tail> {
+        // A card answer can be appended after crash repair. Like other
+        // notices it neither opens a turn nor hides the last turn's end.
+        if row["type"] == "synthetic" && row["metadata"]["kuvo"]["notice"] == true {
+            return None;
+        }
         if row["type"] == "idle" {
             return interrupted(&mut after).or(Some(Tail::Idle(row)));
         }

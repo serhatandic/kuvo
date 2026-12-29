@@ -9,6 +9,12 @@ import { agentsOn } from "./acp.mjs";
 import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { standInEngine } from "./engine.mjs";
 
+/** Both computers need the bundled words to bring a bot's memory along. */
+export function installBotWords(...boxes) {
+  const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
+  for (const box of boxes) write(path.join(box.home, "bin/bot-words.json"), words);
+}
+
 async function requireLocalCodes({ file, typescript }) {
   if (typescript) return;
   assert.notEqual(serviceSupport(file).codes, "public",

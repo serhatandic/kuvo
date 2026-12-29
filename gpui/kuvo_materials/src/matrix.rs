@@ -30,6 +30,13 @@ const LIT: f32 = 0.9;
 /// Which way the glass reflects.
 const SKY: (f32, f32) = (-0.32, -0.95);
 
+/// A white display's case, how much wider it is than a dark one's, how many pixels at least, and its
+/// lights.
+const WHITE_CASE: Rgb = [0.95, 0.965, 1.];
+const WHITE_WIDTH: f32 = 1.7;
+const WHITE_PIXELS: f32 = 2.4;
+const LIGHT: Rgb = [0.94, 0.97, 1.];
+
 /// The colour of the lights for a body's: a dark one's bright enough to shine, one without any
 /// colour a cool white.
 fn emission(color: Rgb) -> Rgb {
@@ -45,7 +52,7 @@ fn emission(color: Rgb) -> Rgb {
     let pastel = low * (1. - ease(spread, 0., 0.16));
     std::array::from_fn(|i| {
         let neutral = [0.69, 0.84, 1.][i] * black + [0.32, 0.73, 1.][i] * white + silver;
-        lerp(neutral, color[i] * gain - (peak - color[i]) * pastel, dyed)
+        lerp(lerp(neutral, color[i] * gain - (peak - color[i]) * pastel, dyed), LIGHT[i], whiteness(color))
     })
 }
 
@@ -98,6 +105,9 @@ pub fn body(picture: &mut Picture, figure: &Figure) {
     let metal: Rgb = std::array::from_fn(|i| METAL[i] + 0.15 * color[i]);
     let bright: Rgb = std::array::from_fn(|i| lerp(BRIGHT[i], color[i], BRIGHT_TINT));
     let rim = lerp(RIM, RIM.max(BRIGHT_WIDTH * pixel), figure.edge);
+    // A white one's case is white too.
+    let white = whiteness(figure.body);
+    let rim = lerp(rim, (rim * WHITE_WIDTH).max(WHITE_PIXELS * pixel).min(0.12), white);
     let across = |a: V| V(std::array::from_fn(|i| a.0[i | 1] - a.0[i & !1]));
 
     for top in ys.step_by(2) {
@@ -129,7 +139,8 @@ pub fn body(picture: &mut Picture, figure: &Figure) {
                 let trim = coverage(outer + TRIM, pixel) - coverage(edge - TRIM, pixel);
                 let finish: V3 = std::array::from_fn(|i| {
                     let finish = (metal[i] * (light + 0.19 * graze) + trim * light * metal[i]).min(1.);
-                    mix(finish, bright[i] * (0.8 + 0.2 * light), figure.edge)
+                    let finish = mix(finish, bright[i] * (0.8 + 0.2 * light), figure.edge);
+                    mix(finish, WHITE_CASE[i] * (0.8 + 0.2 * light), white)
                 });
                 let inside = coverage(edge, pixel);
                 let mut shown = finish;
@@ -147,6 +158,7 @@ pub fn body(picture: &mut Picture, figure: &Figure) {
                 let shadow = 0.27 * (1. - smoothstep(-SHADOW, SHADOW, side));
                 let out: V3 = std::array::from_fn(|i| {
                     let case = mix(GRAPHITE[i] + 0.048 * color[i], finish[i] * 0.31, lit);
+                    let case = mix(case, WHITE_CASE[i] * 0.68, white);
                     mix(case, shown[i], over) * mask
                 });
                 lay(picture, top + n, x, xs.end, out, mask + (1. - mask) * shadow);

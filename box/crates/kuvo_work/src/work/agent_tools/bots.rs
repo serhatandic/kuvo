@@ -419,9 +419,15 @@ impl Work {
             };
             if let Some(peer) = &found.there {
                 let view = self.peers.view();
-                if view.rental_asleep(&peer.key) || view.listed_away(&peer.key, self.peers.now()) || view.away(&peer.key) {
-                    let state = if found.row["waiting"] == true { "including waiting edits" } else { "last known" };
-                    return said(format!("{} is away. {} ({state})\n{}", name_of(peer), found.name, self.list.look_for_agent(&found.row["look"])));
+                let note = self.standby_copy(peer).or_else(|| {
+                    (view.listed_away(&peer.key, self.peers.now()) || view.away(&peer.key)).then(|| "away, last known".into())
+                });
+                if note.is_some() || found.row["waiting"] == true {
+                    let note = note.unwrap_or_else(|| "last known".into());
+                    let job = found.row["job"].as_str().unwrap_or_default();
+                    let state = if found.row["waiting"] == true { "Including waiting edits." } else { "Only the last listing is kept here." };
+                    return said(format!("{} ({}) on {} ({note}). {job} {state}\n{}",
+                        found.name, found.id, name_of(peer), self.list.look_for_agent(&found.row["look"])));
                 }
             }
             let given = Map::from_iter([("bot".to_owned(), json!(found.id))]);
@@ -462,7 +468,7 @@ impl Work {
                 Err(why) => return said(why),
             },
         };
-        let given: Vec<Map<String, Value>> = match args.get("bots") {
+        let mut given: Vec<Map<String, Value>> = match args.get("bots") {
             None | Some(Value::Null) => vec![args.clone()],
             Some(bots) => match bots.as_array().and_then(|bots| bots.iter().map(|bot| bot.as_object().cloned()).collect::<Option<Vec<_>>>()) {
                 Some(bots) if (1..=MOST).contains(&bots.len()) => bots,
@@ -470,6 +476,9 @@ impl Work {
                 None => return refused("Give each of the bots as an object, with a name and a job."),
             },
         };
+        for one in &mut given {
+            if let Err(why) = self.list.prepare_look(one) { return refused(why); }
+        }
         // Assign previous rows before planning. A rename owns its old row, even if another
         // teammate takes that name earlier in the list.
         let mut renamed = std::collections::BTreeSet::new();
@@ -511,14 +520,10 @@ impl Work {
             }));
         let mut made = Vec::new();
         for one in &given {
-            if let Some(look) = one.get("look") {
-                if let Err(why) = self.list.check_look(look) { return refused(why); }
-                if let Ok(Some(peer)) = self.computer_of(one.get("computer"))
-                    && !self.peers.view().advertises(&peer.key, AGENT_LOOK) {
+            if directly && let Ok(Some(peer)) = self.computer_of(one.get("computer")) {
+                if one.contains_key("look") && !self.peers.view().advertises(&peer.key, AGENT_LOOK) {
                     return refused(format!("Update Kuvo on {} before asking for a new bot with a look.", name_of(&peer)));
                 }
-            }
-            if directly && let Ok(Some(peer)) = self.computer_of(one.get("computer")) {
                 let name = crate::bots::here::plain_name_of(one.get("name"));
                 if name.is_empty() || text(one, "job").is_none() {
                     return refused("Give the bot a name and a job.");
@@ -783,6 +788,7 @@ impl Work {
         if caller.bot.is_some() {
             given.insert("by".into(), json!(caller.name));
         }
+        if let Err(why) = self.list.prepare_look(&mut given) { return refused(why); }
         let waiting = args.get("look").and_then(|_| self.look_waits(&found));
         let change = if found.there.is_none() {
             self.list.change_by_agent(&found.id, &given, may_change).await.map_err(|(_, why)| Failed::sure(why))
@@ -790,7 +796,7 @@ impl Work {
             if args.keys().any(|key| !matches!(key.as_str(), "bot" | "look" | "why" | "user_request" | "session")) {
                 return refused(format!("Nothing changed. The look is {reason}. Ask for the look separately or try again later."));
             }
-            self.list.wait_for_look(&found.row, &args["look"], false).await.map_err(|(_, why)| Failed::sure(why))
+            self.list.wait_for_look(&found.row, &given["look"], false).await.map_err(|(_, why)| Failed::sure(why))
         } else if may_change {
             self.bots_do(found.there.as_ref(), Some(caller), "change", given).await
         } else {
@@ -1232,7 +1238,7 @@ impl Work {
                 Some(format!("{on} is updating. Try again when it’s back."))
             } else if offline(&view, peer, standing) {
                 Some(format!("{} is on {on}, which is offline. Try again when it’s back.", found.name))
-            } else if view.confirmed_announcement(key).is_none() {
+            } else if !view.wakes_by_itself(&peer.key) && view.confirmed_announcement(key).is_none() {
                 Some(format!("Waiting for {on} to answer."))
             } else if !view.advertises(&peer.key, feature) {
                 if feature == JOB_ASKS { return Some(format!("Update Kuvo on {on} to change this bot’s job.")); }

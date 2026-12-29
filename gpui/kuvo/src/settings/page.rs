@@ -26,6 +26,8 @@ use crate::time;
 
 /// The most room the computers an account is on take in its row's margin.
 const PLACES_WIDTH: gpui::Pixels = px(200.);
+/// The most room how a computer stands takes beside its name, so the name is never pushed out.
+const STANDING: gpui::Pixels = px(152.);
 /// From how many letters those, and what's beside its name, may be cut: the whole is under the pointer.
 const LONG_PLACES: usize = 24;
 const LONG_CHIP: usize = 20;
@@ -116,7 +118,7 @@ impl SettingsView {
                         div().debug_selector(move || dot_selector).size(px(7.)).rounded(radius::PILL).bg(color).into_any_element()
                     }
                 };
-                div().flex().items_center().gap(space::S2).child(div().debug_selector(move || words_selector).text_role(TextRole::Meta).text_color(faint).child(words)).child(mark)
+                div().flex().items_center().gap(space::S2).child(div().debug_selector(move || words_selector).max_w(STANDING).truncate().text_role(TextRole::Meta).text_color(faint).child(words)).child(mark)
             });
             let row = NavRow::new(SharedString::from(selector.clone()), name).icon(crate::computers::system_icon(&computer)).muted(!reached);
             let row = match trailing {

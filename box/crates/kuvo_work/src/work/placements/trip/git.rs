@@ -660,11 +660,74 @@ impl Setup {
     }
 }
 
+/// Verify the tree the sender packed. Rebuilding it as a local Git
+/// change would apply this computer's excludes, clean filters and EOL
+/// conversion to files that have already been selected and hashed.
+pub(super) fn received(
+    folder: &Path, cache: &Path, trees: &Trees, previous: Option<&Trees>,
+    old: &Revisions, current: &mut Revisions,
+) -> io::Result<bool> {
+    let started = std::time::SystemTime::now();
+    if !fs::symlink_metadata(folder)?.is_dir() || !fs::symlink_metadata(folder.join(".git"))?.is_dir() {
+        return Ok(false);
+    }
+    let git = Git::scratch(folder, cache)?;
+    if git.optional(&["symbolic-ref", "-q", "HEAD"])? != trees.branch
+        || git.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])? != trees.head
+        || git.index_tree()? != trees.index || !git.protected()?.is_empty()
+    {
+        return Ok(false);
+    }
+    let files = git.tree(&trees.work)?;
+    let prior = previous.filter(|p| !old.is_empty() && p.work != trees.work)
+        .map(|p| git.tree(&p.work)).transpose()?;
+    let mut paths = String::new();
+    let mut expected = Vec::new();
+    for (name, file) in &files {
+        if !valid(name) || super::super::live::behind_link(folder, name) { return Ok(false); }
+        let path = folder.join(name);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        if meta.is_symlink() {
+            if file.mode != "120000" { return Ok(false); }
+            let to = fs::read_link(&path)?;
+            let result = git.pipe(&["hash-object", "--stdin"], to.as_os_str().as_encoded_bytes(), None)?;
+            if utf8(&result.stdout)?.trim() != file.digest { return Ok(false); }
+            continue;
+        }
+        if !meta.is_file() || !cfg!(windows) && (file.mode == "120000"
+            || pack::executable(&path) != (file.mode == "100755"))
+        {
+            return Ok(false);
+        }
+        let stamp = kuvo_os::files::file_stamp(&path)?;
+        pack::check_file_size(name, stamp.size)?;
+        let unchanged = previous.is_some() && old.get(name) == Some(&stamp)
+            && prior.as_ref().unwrap_or(&files).get(name) == Some(file);
+        if stamp.predates_scan(started) { current.insert(name.clone(), stamp); }
+        if unchanged { continue; }
+        // --stdin-paths takes one C-quoted path per line. valid() has
+        // already excluded backslashes.
+        paths.push('"');
+        paths.push_str(&name.replace('"', "\\\"").replace('\r', "\\r").replace('\n', "\\n"));
+        paths.push_str("\"\n");
+        expected.push(file.digest.as_str());
+    }
+    if expected.is_empty() { return Ok(true); }
+    let hashes = git.pipe(&["hash-object", "--no-filters", "--stdin-paths"], paths.as_bytes(), None)?;
+    Ok(utf8(&hashes.stdout)?.lines().eq(expected))
+}
+
 pub(super) fn capture(
     folder: &Path,
     cache: &Path,
     disk: &Disk,
     left: &mut BTreeSet<String>,
+    prior: Option<(&super::Snapshot, &super::Revisions)>,
+    current: &mut super::Revisions,
 ) -> io::Result<Trees> {
     if !disk.git {
         return Err(io::Error::other(
@@ -755,7 +818,10 @@ pub(super) fn capture(
         }
         match fs::symlink_metadata(folder.join(&name)) {
             // Refuse a single oversized file before Git hashes it into the private index.
-            Ok(m) if m.is_file() => pack::check_file_size(&name, m.len())?,
+            Ok(m) if m.is_file() => {
+                pack::check_file_size(&name, m.len())?;
+                current.insert(name.clone(), kuvo_os::files::file_stamp(&folder.join(&name))?);
+            }
             Ok(m) if m.is_symlink() => {}
             Ok(m) => {
                 paths.remove(&name);
@@ -775,7 +841,16 @@ pub(super) fn capture(
             }
         }
     }
-    let removed: BTreeSet<_> = committed
+    // Start from the previous private tree when the repository and its
+    // exclusions agree. Supply only changed paths to update-index. Links
+    // have no file stamp and are always read again.
+    let reuse = prior.and_then(|(shot, stamps)| {
+        let trees = shot.git.as_ref()?;
+        (trees.head == head && trees.index == index && shot.left.iter().eq(left.union(&settings)))
+            .then_some((trees.work.as_str(), stamps))
+    });
+    let previous = reuse.map(|(tree, _)| git.tree(tree)).transpose()?;
+    let removed: BTreeSet<_> = previous.as_ref().unwrap_or(&committed)
         .keys()
         .filter(|name| !paths.contains(*name) && !protected(left, name))
         .cloned()
@@ -798,7 +873,17 @@ pub(super) fn capture(
             }));
         }
     }
-    if let Some(head) = &head {
+    if let Some((tree, stamps)) = reuse {
+        git.run(&["read-tree", tree])?;
+        names.clear();
+        for path in &paths {
+            if current.get(path).is_some_and(|stamp| stamps.get(path) == Some(stamp)) {
+                continue;
+            }
+            names.extend_from_slice(path.as_bytes());
+            names.push(0);
+        }
+    } else if let Some(head) = &head {
         git.run(&["read-tree", head])?;
     } else {
         git.run(&["read-tree", "--empty"])?;
@@ -815,6 +900,8 @@ pub(super) fn capture(
             None,
         )?;
     }
+    // A private replacement does not undo a staged deletion. Only paths
+    // hidden by the repository protect the previous entry from removal.
     left.extend(settings);
     // Give Git the exact inventory checked above. A private file created
     // during the copy must not slip in, and a staged addition may be ignored.

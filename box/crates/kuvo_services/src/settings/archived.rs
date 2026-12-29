@@ -91,17 +91,19 @@ fn merged(ctx: &Context, mut page: Value) -> Value {
     for peer in view.archives(ctx.settings.peers.now()) {
         let computer = json!(peer.computer);
         let key = &peer.computer.id;
+        let away = peer.standing.away() && !kuvo_wire::keys::decode_exact::<32>(key)
+            .is_some_and(|key| view.wakes_by_itself(&key));
         let stamp = |mut source: Value, id: String, session: Option<&str>| {
             source["id"] = json!(id);
             source["computer"] = computer.clone();
-            source["away"] = json!(peer.standing.away());
+            source["away"] = json!(away);
             if let Some(at) = peer.standing.last_seen() {
                 source["lastSeen"] = json!(at);
             }
             if let Some(session) = session {
                 source["value"] =
                     json!({"peer":key,"session":session,"revision":source["revision"]});
-                if peer.standing.away() {
+                if away {
                     source["actions"] = json!([]);
                 }
             }
@@ -122,7 +124,7 @@ fn merged(ctx: &Context, mut page: Value) -> Value {
                 let Some(states) = source["value"].as_array().filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                if peer.standing.away()
+                if away
                     || states.iter().any(|s| {
                         s["id"]
                             .as_str()
@@ -197,7 +199,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value) -> Result<(), Refusa
         let computer = view
             .roster
             .member(&key)
-            .filter(|_| !view.away(&key) && !view.archive_moved(peer, session))
+            .filter(|_| (!view.away(&key) || view.wakes_by_itself(&key)) && !view.archive_moved(peer, session))
             .ok_or_else(|| refused(StatusCode::CONFLICT, CHANGED_SINCE))?;
         return ctx
             .settings

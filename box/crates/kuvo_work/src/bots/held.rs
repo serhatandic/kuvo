@@ -45,6 +45,7 @@ pub const HELD_FEATURE: &str = "bots.held";
 const EFFORT_FEATURE: &str = "bots.effort";
 const JOB_FIELDS_FEATURE: &str = "bots.job-fields";
 const MATERIAL_FEATURE: &str = "bots.material";
+const PAINT_FEATURE: &str = "bots.paint";
 const SUBMITTER_FEATURE: &str = "data.queued-device-authority";
 const SUBMITTER_REVOKED: &str =
     "The submitting device no longer has access. Check the record before sending again.";
@@ -567,13 +568,12 @@ impl Bots {
         if let Source::AgentLook { expected, undo } = source {
             let listed = known.as_ref().and_then(|row| row.get("look"));
             let pending = change.get("look");
-            let Some(mut actual) = pending.or(listed).cloned() else {
-                return no(409, "Kuvo couldn’t check this bot’s look.");
+            let actual = match (listed, pending) {
+                (listed, Some(look)) => pending_look(listed, look),
+                (Some(look), None) => look.clone(),
+                _ => return no(409, "Kuvo couldn’t check this bot’s look."),
             };
-            let base = actual.as_object_mut().and_then(|parts| parts.remove("agentBase"));
-            if actual.get("material").is_none() && let Some(material) = listed.and_then(|look| look.get("material")) {
-                actual["material"] = material.clone();
-            }
+            let base = pending.and_then(|look| look.get("agentBase"));
             if ((!undo || pending.is_some()) && &super::by_agents::full_look(actual) != expected)
                 || Self::keeper_of(&current, bot, on, None).map(|peer| encode(&peer.key)).as_deref() != on
                 || keeper.map(|peer| encode(&peer.key)).as_deref() != on {
@@ -583,7 +583,7 @@ impl Bots {
             // Keep the original and the immediately preceding value only.
             // For a live edit followed by sleep, the Undo knows more than
             // the last listing. Only the owner can confirm the current look.
-            let first = base.as_ref().and_then(|values| values.get(0)).cloned()
+            let first = base.and_then(|values| values.get(0)).cloned()
                 .or_else(|| pending.and(listed).cloned().map(super::by_agents::full_look))
                 .unwrap_or_else(|| expected.clone());
             let look = checked.as_mut().and_then(|fields| fields.get_mut("look")).expect("checked agent look");
@@ -954,7 +954,7 @@ impl Bots {
             let features = Self::features_of(&view, &held.to);
             let takes = |feature: &str| features.iter().any(|each| each == feature);
             if !view.relay_connected || peer.and_then(Member::host).is_none()
-                || peer.is_some_and(|peer| view.away(&peer.key))
+                || peer.is_some_and(|peer| view.away(&peer.key) || view.on_standby(&peer.key, now))
             {
                 // Forget only this recipient's throttle while it is actually away;
                 // the next reach event sends it immediately, not every agents heartbeat.
@@ -1033,6 +1033,7 @@ impl Bots {
         self.state().not_there.lock().expect("not there").remove(&held.bot);
         self.state().sent.lock().expect("sent").remove(&held.bot);
         drop(_lock);
+        self.wakes().bot_edit_finished(&held.bot);
         self.changed();
     }
 
@@ -1042,66 +1043,70 @@ impl Bots {
     /// the normal ownership, authorization and receipt checks.
     /// `first`: this computer just started or woke, so its connection may only be on its way, and
     /// is waited for a moment.
-    pub(crate) async fn scheduled_deletes(&self, first: bool) -> HashSet<String> {
-        let mut blocked = HashSet::new();
+    pub(crate) async fn scheduled_deletes(&self, first: bool) -> Option<HashSet<String>> {
+        let guest = kuvo_os::rental::wake_stamp().is_some();
         let view = self.inner.peers.view();
-        // Disconnection is not a deletion. Local intents are checked under
-        // the firing locks even when there is no relay or no peer reply.
-        // So while this computer is offline, a bot deleted on another one still does what's due.
-        if !view.relay_connected && !first { return blocked; }
+        // A sender can leave before either the edit or its receipt arrives.
+        // Only a fresh answer can defer this round.
+        let mut blocked = HashSet::new();
+        if !view.relay_connected && !first { return Some(blocked); }
         let mut waiting: HashMap<_, _> = view.roster.members.iter()
+            .filter(|peer| !view.on_standby(&peer.key, self.inner.peers.now()))
             .filter_map(Member::host).map(|host| (host.key, host.address)).collect();
-        if waiting.is_empty() { return blocked; }
+        if waiting.is_empty() { return Some(blocked); }
         let Some(mut events) = self.state().reach.get().and_then(|reach| reach.relay.subscribe())
-            else { return blocked };
+            else { return Some(blocked) };
         let request = new_edit_id();
         // Older peers send the edit itself on reconnect instead of answering.
-        let budget = if waiting.keys().any(|key| view.lacks(key, BOT_DELETE_CHECK)) {
+        let budget = if guest {
+            // One bounded round, including joining and sending. Give a
+            // starting computer time to read its edits and answer once.
+            Duration::from_secs(10)
+        } else if waiting.keys().any(|key| view.lacks(key, BOT_DELETE_CHECK)) {
             Duration::from_secs(5)
         } else if first {
             Duration::from_secs(3)
         } else {
             Duration::from_secs(1)
         };
-        let check = async {
-            let mut reader = self.inner.peers.clone();
-            if !reader.view().relay_connected {
+        let deadline = Instant::now() + budget;
+        let mut reader = self.inner.peers.clone();
+        if !reader.view().relay_connected {
+            let joined = tokio::time::timeout(budget, async {
                 tokio::select! {
                     () = connected(&mut events) => {},
                     () = async { while !reader.view().relay_connected && reader.changed().await.is_ok() {} } => {},
                 }
+            }).await;
+            if joined.is_err() { return Some(blocked); }
+        }
+        for key in waiting.keys() {
+            if tokio::time::timeout_at(deadline, self.mail(&encode(key), json!({"askBotDeletes": request}))).await.is_err() {
+                break;
             }
-            let mut ask = true;
-            while !waiting.is_empty() {
-                if std::mem::take(&mut ask) {
-                    for key in waiting.keys() {
-                        self.mail(&encode(key), json!({"askBotDeletes": request})).await;
-                    }
+        }
+        while !waiting.is_empty() {
+            let event = match tokio::time::timeout_at(deadline, events.recv()).await {
+                Ok(Ok(event)) => event,
+                Ok(Err(_)) => return None,
+                Err(_) => break,
+            };
+            match event.as_ref() {
+                RelayEvent::Unreachable(address) | RelayEvent::Gone { address, .. } => {
+                    waiting.retain(|_, peer| peer != address);
                 }
-                let Ok(event) = events.recv().await else { break };
-                match event.as_ref() {
-                    RelayEvent::Unreachable(address) | RelayEvent::Gone { address, .. } => {
-                        waiting.retain(|_, peer| peer != address);
-                    }
-                    // (A computer that wakes ends its old connection first, and the question with it.)
-                    RelayEvent::Disconnected(_) => {
-                        connected(&mut events).await;
-                        ask = true;
-                    }
-                    RelayEvent::Mail { key, envelope, .. } if waiting.contains_key(key) => {
-                        let Some(answer) = envelope.0.get("botDeletes") else { continue };
-                        if answer["request"] != request { continue; }
-                        let Some(ids) = answer["ids"].as_array() else { continue };
-                        blocked.extend(ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned));
-                        waiting.remove(key);
-                    }
-                    _ => {}
+                RelayEvent::Disconnected(_) => return None,
+                RelayEvent::Mail { key, envelope, .. } if waiting.contains_key(key) => {
+                    let Some(answer) = envelope.0.get("botDeletes") else { continue };
+                    if answer["request"] != request { continue; }
+                    let Some(ids) = answer["ids"].as_array() else { continue };
+                    blocked.extend(ids.iter().filter_map(Value::as_str).filter(|id| is_bot(id)).map(str::to_owned));
+                    waiting.remove(key);
                 }
+                _ => {}
             }
-        };
-        // Keep confirmed IDs even if another peer never replies.
-        let _ = tokio::time::timeout(budget, check).await;
-        blocked
+        }
+        Some(blocked)
     }
 
     async fn take_mail(&self, sender: String, payload: &Map<String, Value>) {
@@ -1117,8 +1122,12 @@ impl Bots {
         if let Some(request) = payload.get("askBotDeletes").and_then(Value::as_str).filter(|id| is_edit(id))
             && let Some(link) = self.link()
         {
+            // A guest's first scheduled round must also wait for job and model changes.
+            // This answer only defers a run. The signed edit still decides what changes.
+            let guest = view.roster.members.iter().any(|peer|
+                encode(&peer.key) == sender && view.wakes_by_itself(&peer.key));
             let ids: Vec<_> = self.all_held(&link).into_iter()
-                .filter(|held| held.to == sender && held.deletes() && Self::stopped_why(held, &link).is_none())
+                .filter(|held| held.to == sender && (guest || held.deletes()) && Self::stopped_why(held, &link).is_none())
                 .map(|held| held.bot).collect();
             self.mail(&sender, json!({"botDeletes": {"request": request, "ids": ids}})).await;
             if !ids.is_empty() { self.send_held_soon(); }
@@ -1409,12 +1418,16 @@ impl Bots {
         {
             return;
         }
-        let answer = |status: u16, message: Option<String>| {
+        let settled = |status: u16| status != 409 && status < 500 && (status != 404 || given["delete"] == true);
+        let answer = async |status: u16, message: Option<String>| {
             let mut edited = json!({ "id": id, "bot": bot, "status": status });
             if let Some(message) = message {
                 edited["message"] = json!(message);
             }
-            json!({ "botEdited": edited })
+            self.mail(sender, json!({ "botEdited": edited })).await;
+            if settled(status) {
+                self.wakes().bot_edit_finished(bot);
+            }
         };
         let now = now_ms();
         let key = format!("{sender} {id}");
@@ -1425,32 +1438,31 @@ impl Bots {
             Ok(kept) => kept,
             Err(error) => {
                 eprintln!("Kuvo could not read the bot edit receipts: {error}");
-                return self.mail(sender, answer(503, Some("Couldn't read previous edit receipts. Try again.".into()))).await;
+                return answer(503, Some("Couldn't read previous edit receipts. Try again.".into())).await;
             }
         };
         let pending = self.state().pending_receipts.lock().expect("pending receipts").get(&key).cloned();
         if let Some(taken) = pending {
             let message = taken["message"].as_str().map(str::to_owned);
             let status = taken["status"].as_u64().unwrap_or(200) as u16;
-            let answer = match self.keep_taken(&key, taken, now) {
-                Ok(()) => answer(status, message),
+            return match self.keep_taken(&key, taken, now) {
+                Ok(()) => answer(status, message).await,
                 Err(error) => {
                     eprintln!("Kuvo could not keep a bot edit receipt: {error}");
-                    answer(503, Some("Couldn't keep the edit receipt. Try again.".into()))
+                    answer(503, Some("Couldn't keep the edit receipt. Try again.".into())).await
                 }
             };
-            return self.mail(sender, answer).await;
         }
         if let Some(kept) = kept.get(&key) {
             let message = kept["message"].as_str().map(str::to_owned);
             let status = kept["status"].as_u64().unwrap_or(200) as u16;
-            return self.mail(sender, answer(status, message)).await;
+            return answer(status, message).await;
         }
         // Bound unsaved receipts without dropping any; an existing receipt
         // must be saved before this computer can accept more at the limit.
         let full = self.state().pending_receipts.lock().expect("pending receipts").len() >= MOST_TAKEN;
         if full {
-            return self.mail(sender, answer(503, Some("Previous edit receipts couldn't be kept. Try again.".into()))).await;
+            return answer(503, Some("Previous edit receipts couldn't be kept. Try again.".into())).await;
         }
         let scope = given.get("scope").filter(|_| scoped);
         let Some(link) = self.link() else { return };
@@ -1493,14 +1505,10 @@ impl Bots {
             PairingState::Allowed => {}
             PairingState::Checking if scoped => return,
             PairingState::Checking => {
-                return self
-                    .mail(sender, answer(403, Some(SUBMITTER_UNKNOWN.into())))
-                    .await;
+                return answer(403, Some(SUBMITTER_UNKNOWN.into())).await;
             }
             PairingState::Revoked => {
-                return self
-                    .mail(sender, answer(403, Some(SUBMITTER_REVOKED.into())))
-                    .await;
+                return answer(403, Some(SUBMITTER_REVOKED.into())).await;
             }
         }
         let admit = || matches!(authority(), PairingState::Allowed);
@@ -1526,7 +1534,7 @@ impl Bots {
             Err((status, message)) => (status, Some(message)),
         };
         // (Not one it couldn't do now, nor a change for a bot not here yet.)
-        if status != 409 && status < 500 && !(status == 404 && given["delete"] != true) {
+        if settled(status) {
             let mut taken = json!({ "until": now + TAKEN_MEMORY, "status": status });
             if let Some(message) = &message {
                 taken["message"] = json!(message);
@@ -1537,7 +1545,7 @@ impl Bots {
                 message = Some("Couldn't keep the edit receipt. Try again.".into());
             }
         }
-        self.mail(sender, answer(status, message)).await;
+        answer(status, message).await;
     }
 
     /// Only what was given after it last changed here (a change made here meanwhile stays), and
@@ -1711,7 +1719,15 @@ fn missing_feature(
     {
         return Some("a material");
     }
+    if change.get("look").is_some_and(painted) && !takes(PAINT_FEATURE) {
+        return Some("the color white");
+    }
     None
+}
+
+/// Whether a look has a color not every version knows.
+fn painted(look: &Value) -> bool {
+    kuvo_peers::directory::Look::of(look).is_some_and(|look| look.paint.is_some())
 }
 
 /// Who asked, as a held edit keeps it: this computer (its app, or a Mac over SSH), or a paired
@@ -1746,6 +1762,16 @@ fn submitter_of_value(value: &Value) -> Option<Option<(String, String)>> {
     }
 }
 
+/// What the listing and a later agent edit both see. A change from an app
+/// before materials or paint leaves the bot's, just as it will on the owner.
+fn pending_look(listed: Option<&Value>, look: &Value) -> Value {
+    let mut kept: Map<String, Value> = ["material", "paint"].iter()
+        .filter_map(|part| Some(((*part).to_owned(), listed?.get(*part)?.clone())))
+        .collect();
+    super::make::keep_extras(&mut kept, look);
+    kuvo_peers::directory::Look::kept(Some(&super::make::bot_look(look)), kept.get("material"), kept.get("paint")).unwrap_or_default()
+}
+
 /// The bots of your other computers as `kuvo/bots` says them: each as you left it (the name and
 /// look a change held here gives it), marked `waiting` or `refused`; then any this box only holds
 /// an edit for, or heard a refusal of, that no computer lists now (`unlisted`).
@@ -1768,16 +1794,7 @@ pub(super) fn elsewhere_said(
             .map(|edit| &edit["change"]["look"])
             .filter(|look| kuvo_peers::directory::Look::fits(Some(look)))
         {
-            // (A change from an app before materials leaves what the bot is made of.)
-            let was = said["look"]["material"].take();
-            let mut left = super::make::bot_look(look);
-            match look.get("material").and_then(Value::as_str) {
-                Some(kuvo_peers::directory::FLAT) => {}
-                Some(material) => left["material"] = json!(material),
-                None if was.is_string() => left["material"] = was,
-                None => {}
-            }
-            said["look"] = left;
+            said["look"] = pending_look(said.get("look"), look);
         }
     };
     let marks = |said: &mut Value, id: &str| {

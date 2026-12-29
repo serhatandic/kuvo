@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { test } from 'node:test';
-import { isolatedEnv, releasedStart, request, until, write } from './adapter.mjs';
+import fs from 'node:fs';
+import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
+import { realRelay } from './real-relay.mjs';
+import { openLine, readJSON, relayAddress, isolatedEnv, releasedStart, request, until, write } from './adapter.mjs';
 import { bench } from './bench.mjs';
 import { scriptedCodex, standInCodex } from './codex.mjs';
 
@@ -13,7 +17,7 @@ function seed(home, personal, specs) {
   const accounts = {}, paces = {};
   const now = Math.floor(Date.now() / (5 * minute)) * 5 * minute;
   write(path.join(home, 'agents', 'accounts.json'), JSON.stringify([{formatVersion:1}, ...specs.slice(1).map(({id,label}) => ({kind:'codex',id,label}))]));
-  for (const {id, maker = id, plan, email, age = 0, used = .6, noReset = false, mixed = false} of specs) {
+  for (const {id, maker = id, plan, email, age = 0, used = .6, noReset = false, mixed = false, resets = false} of specs) {
     const provider = id === 'default' ? 'codex-cli' : `codex-cli@${id}`;
     const account = `fixture-${maker}`, user = 'fixture-user';
     const token = ['e30', Buffer.from(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:account,chatgpt_user_id:user},'https://api.openai.com/profile':{email}})).toString('base64url'), 'fixture'].join('.');
@@ -24,6 +28,7 @@ function seed(home, personal, specs) {
     const identity = createHash('sha256').update(`kuvo-code plan limits account v1\nchatgpt:${account}/${user}`).digest('hex').slice(0,16);
     const read = now - age * minute, reset = now + 120 * minute;
     accounts[provider] = {identity,plan,checked:read,next:now+10*minute,windows:[{id:'primary',used,read,source:'usage',minutes:300,...(!noReset && {resetsAt:reset})},...(mixed ? [{id:'secondary',used:.4,read:now-40*minute,source:'usage',minutes:10080,resetsAt:reset}] : [])]};
+    if (resets) accounts[provider].extras = [{kind:'resets',id:'resets',name:'Rate Limit Resets',count:1,usable:true,expiries:[reset],read:now-80*minute}];
     paces[`codex#${identity}|||300`] = {...(!noReset && {resetsAt:reset}),samples:[{at:read-30*minute,used:.3},{at:read-20*minute,used:.4},{at:read-10*minute,used:.5},{at:read,used}]};
   }
   const file = path.join(home,'agents','limits.json');
@@ -242,4 +247,121 @@ test('usage cards: a pin changed on another computer follows the account on both
   },'The saved ring pin did not reach both computers');
   const stale = await remote('PUT',route+'/ring-pin',{agent:'codex',row:null,based:initial.ringPinsVersion});
   assert.equal(stale.status,409,stale.text);
+});
+
+// One app on a member, four account holders that left, and the main still connected.
+// The ages of the readings and the relay's observation of presence are independent.
+const quiet = process.env.KUVO_TEST_QUIET_HOUR ? 60 * minute : minute + 5000;
+test('an open limits reader sends nothing to four away computers and shares the change on return', {
+  timeout: quiet + 240000, skip: !fs.existsSync(new URL('../../relay/node_modules', import.meta.url)) && 'npm ci in relay/ first',
+}, async t => {
+  const {computer, relay} = await bench(t, {relay: data => realRelay({data})});
+  const boxes = [], sent = [];
+  const start = async one => {
+    const {box} = one;
+    one.run = box.start(undefined, {...releasedStart(box.home,box.env), KUVO_TEST_RELAY_TRAFFIC:'1'});
+    createInterface({input:one.run.child.stderr}).on('line', line => {
+      const frame = line.match(/^relay-frame (\S+) (\d+)/);
+      if (frame) sent.push({one, at:Date.now(), kind:frame[1], size:Number(frame[2])});
+    });
+    one.record = await one.run.ready();
+    one.ask = box.connect(one.record);
+    const setup = (await one.ask('GET','kuvo/setup')).json;
+    one.setup = setup.setup;
+    one.key = setup.you.key;
+    const link = readJSON(path.join(box.home,'run','link.json'));
+    one.address = relayAddress(Buffer.from(link.secret,'base64url')).toString('base64url');
+  };
+  for (const name of ['Studio','Reader','Lab','Bay','Cove','Cabin']) {
+    const box = await computer(name, undefined, folder => {
+      const env = isolatedEnv(folder), bin = standInCodex(env.HOME,{signedIn:false});
+      return {...env, KUVO_CODEX_ROOT:env.HOME, PATH:[bin,process.platform === 'win32' ? path.join(env.SystemRoot,'System32') : '/usr/bin:/bin'].join(path.delimiter)};
+    });
+    const main = boxes[0];
+    if (main) {
+      const invite = await main.ask('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});
+      assert.equal(invite.status,201,invite.text);
+      await until(() => relay.lease(main.setup), 'Studio lease missing',30000);
+      const joined = await box.join(invite.json.code);
+      assert.equal(joined.code,0,joined.log);
+    }
+    const seeded = seed(box.home,box.env.HOME,Array.from({length:name === 'Reader' ? 8 : 1}, (_, n) => ({
+      id:n ? 'a'+n : 'default', maker:name.toLowerCase()+n, label:'Work '+n, plan:'Plus',
+      mixed:n !== 7, age:40, resets:boxes.length >= 2,
+    })));
+    const one = {name,box, reset:readJSON(seeded).accounts['codex-cli'].windows[0].resetsAt};
+    await start(one);
+    boxes.push(one);
+  }
+  const [main,member,...away] = boxes;
+  const sees = async (one, state) => {
+    const {computers} = (await one.ask('GET','kuvo/computers')).json;
+    return away.every(peer => computers.some(c => c.key === peer.key && c.reach === state));
+  };
+  const together = state => Promise.all([main,member].map(one =>
+    until(() => sees(one,state),one.name+' did not see all four '+state,60000,300)));
+  await together('connected');
+  await until(async () => (await read(member.ask)).rows.filter(r => r.extras?.some(e => e.kind === 'resets')).length === 4,
+    'the member has all four old counts',60000,300);
+  await Promise.all(away.map(one => one.run.stop()));
+  await together('away');
+  const line = await openLine(member.record,'',route+'/events',{},quiet+120000);
+  assert.equal(line.status,200);
+  try {
+    const changes = line.frames();
+    await changes.next();
+    // Exclude the first 15-second heartbeat and initial maker reads.
+    await delay(15000);
+    const from = Date.now();
+    // Count whole WebSocket frames over a full minute tick or a quiet hour.
+    await delay(quiet);
+    const end = from + quiet;
+    const absent = new Set(away.map(one => one.address));
+    const frames = (one, since, until) => relay.heard.filter(r => r.at >= since && r.at < until && r.up
+      && r.what === 'mail' && r.who === one.address && absent.has(r.to));
+    const kind = (one, row) => sent.find(s => s.one === one && s.size === row.bytes - (row.bytes <= 131 ? 6 : 8)
+      && Math.abs(s.at - row.at) < 2000)?.kind ?? 'other';
+    const bill = (one, rows) => {
+      const by = {};
+      for (const row of rows) {
+        const entry = by[kind(one,row)] ??= {frames:0,bytes:0,first:[]};
+        entry.frames++;
+        entry.bytes += row.bytes;
+        if (entry.first.length < 8) entry.first.push([row.at-from,row.bytes]);
+      }
+      t.diagnostic(one.name+' away traffic '+JSON.stringify({quiet,by}));
+      return rows.length;
+    };
+    const idle = [main,member].map(one => bill(one,frames(one,from,end)));
+    // Separate the quiet reader from one explicit refresh. A second round can
+    // ask the returning holder for its own stale count, a different request.
+    line.close();
+    // Raise usage in the same window. Moving its reset an hour later would
+    // correctly cause the reading to be rejected as an unconfirmed refill.
+    const root = path.join(member.box.env.HOME,'.codex');
+    write(path.join(root,'codex-limits.json'),JSON.stringify({accountId:'fixture-reader0',rateLimits:{
+      planType:'plus',primary:{usedPercent:77,windowDurationMins:300,resetsAt:member.reset / 1000}}}));
+    fs.unlinkSync(path.join(root,'codex-limits-refused'));
+    const refreshed = await member.ask('POST',route+'/refresh',{});
+    assert.equal(refreshed.status,200,refreshed.text);
+    const updated = async one => (await read(one.ask)).rows.some(r =>
+      r.boxes.some(b => b.key === member.key) && r.rings?.short?.used === .77);
+    // The first account can reach Studio before the other seven finish.
+    await until(async () => !(await read(member.ask)).refreshPending,
+      'the refresh finished on the member',45000,300);
+    await until(() => updated(main),'the main received the new reading',45000,300);
+    const back = Date.now();
+    const waiting = frames(member,end,back);
+    await start(away[0]);
+    await until(() => updated(away[0]),'the returning holder received the new reading',45000,300);
+    const after = frames(member,back,Date.now()+1);
+    const limits = after.filter(row => kind(member,row) === 'limits');
+    t.diagnostic('limits on return '+JSON.stringify(limits.map(row=>[row.at-back,row.bytes])));
+    assert.deepEqual(idle,[0,0]);
+    assert.equal(waiting.length,0,'no refresh or reading to an absent holder');
+    assert.equal(limits.length,1,'the change goes once');
+    assert.ok(after.every(row => row.to === away[0].address),'only the returning computer');
+  } finally {
+    line.close();
+  }
 });

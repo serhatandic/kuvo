@@ -512,7 +512,7 @@ impl InsightsView {
                             .pill()
                             .strong()
                             .max_w(px(240.))
-                            .when_some(narrow_icon(last, &c), |chip, icon| chip.leading(icon))
+                            .when_some(narrow_icon(last, &self.client, &c), |chip, icon| chip.leading(icon))
                             .on_click(move |_, _, cx| back(cx))
                             .on_remove(move |_, cx| back_too(cx))
                     })
@@ -738,7 +738,7 @@ impl InsightsView {
             .on_click(cx.listener(move |this, _, _, cx| this.narrow_to(narrow.clone(), cx)))
             .child(div().flex_1().min_w_0().flex().items_center().gap(space::S2)
                 .child(toggle)
-                .child(row_icon(row, &c))
+                .child(row_icon(row, &self.client, &c))
                 .child(named(div().debug_selector(move || format!("insights-name-{i}")).medium().text_color(c.text).child(row.name.clone()),
                     row.note.clone().map(|note| quiet_note(note, &c).into_any_element()), room)))
             .when(room.meter(), |d| d.child(column(METER, ColumnAlign::Center).child(kuvo_ui::Meter::new(share).width(scaled(METER)).thin().color(c.art.chart_bar))))
@@ -921,7 +921,7 @@ fn figures(measures: &Measures, text: TypeSize, strong: bool, room: Room, c: &ku
     cells
 }
 
-fn row_icon(row: &Row, c: &kuvo_ui::theme::Colors) -> AnyElement {
+fn row_icon(row: &Row, client: &BoxClient, c: &kuvo_ui::theme::Colors) -> AnyElement {
     let tile = || div().size(px(18.)).flex_none().flex().items_center().justify_center();
     match row.kind.as_str() {
         "bot" => match &row.look {
@@ -929,19 +929,19 @@ fn row_icon(row: &Row, c: &kuvo_ui::theme::Colors) -> AnyElement {
             None => tile().child(Icon::new(IconName::Bot).size(IconSize::Nav).color(c.icon)).into_any_element(),
         },
         "provider" | "model" => tile().children(row.provider.as_deref().and_then(provider_mark)).into_any_element(),
-        "computer" => tile().child(Icon::new(IconName::Computer).size(IconSize::Nav).color(c.icon)).into_any_element(),
+        "computer" => tile().child(Icon::new(crate::computers::icon_of(client, Some(&row.id))).size(IconSize::Nav).color(c.icon)).into_any_element(),
         _ => tile().child(Icon::new(IconName::Message).size(IconSize::Nav).color(c.icon)).into_any_element(),
     }
 }
 
-fn narrow_icon(narrow: &Narrow, c: &kuvo_ui::theme::Colors) -> Option<AnyElement> {
+fn narrow_icon(narrow: &Narrow, client: &BoxClient, c: &kuvo_ui::theme::Colors) -> Option<AnyElement> {
     match narrow.kind.as_str() {
         "bot" => Some(match &narrow.look {
             Some(look) => crate::bot_face::still_bot_face(&narrow.id, look, px(16.)),
             None => Icon::new(IconName::Bot).size(IconSize::Nav).color(c.icon).into_any_element(),
         }),
         "provider" | "model" | "account" => narrow.provider.as_deref().and_then(provider_mark).map(IntoElement::into_any_element),
-        "computer" => Some(Icon::new(IconName::Computer).size(IconSize::Nav).color(c.icon).into_any_element()),
+        "computer" => Some(Icon::new(crate::computers::icon_of(client, Some(&narrow.id))).size(IconSize::Nav).color(c.icon).into_any_element()),
         _ => Some(Icon::new(IconName::Message).size(IconSize::Nav).color(c.icon).into_any_element()),
     }
 }

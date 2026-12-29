@@ -674,7 +674,8 @@ impl Render for LookCard {
                 .border_color(if on { c.text } else { gpui::transparent_black() })
                 .focus_visible(|s| s.border_color(c.accent))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(LookPart::Color(&picked), cx)))
-                .child(div().size(px(18.)).rounded(radius::PILL).bg(kuvo_ui::bot::face_fill(kuvo_ui::bot::Shape::of(&look.shape), color, &c.art.bot)))
+                .child(kuvo_ui::bot::swatch(kuvo_ui::bot::Shape::of(&look.shape), color, &c.art.bot, px(18.)))
+                .into_any_element()
         }).collect();
         let face = |id: String, named: &str, on: bool, look: Look| {
             choice(format!("new-{id}"), super::capitalized(named), on)
@@ -697,6 +698,6 @@ impl Render for LookCard {
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(LookPart::Material(&picked), cx)))
         }).collect();
         let row = || div().flex().flex_none().items_center().justify_center().gap(space::S1_5);
-        card.child(row().children(colors)).child(row().children(shapes)).when(!materials.is_empty(), |card| card.child(row().children(materials)))
+        card.child(kuvo_ui::bot::swatch_rows(colors, space::S1_5)).child(row().children(shapes)).when(!materials.is_empty(), |card| card.child(row().children(materials)))
     }
 }

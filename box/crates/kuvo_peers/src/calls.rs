@@ -232,22 +232,43 @@ impl Request {
         }
     }
 
-    /// A direct request needs the computer awake on both sides of the call.
-    /// Browsing saved lists, stopping all work and polling a move do not.
+    pub(crate) fn feature(&self) -> &'static str {
+        if self.tool == Tool::Bots && self.args.get("do").is_some_and(|v| v == "requested") {
+            REQUESTED_BOTS
+        } else {
+            self.tool.feature()
+        }
+    }
+
+    /// Classify every tool before admission. A list, status or saved read never
+    /// starts a guest or extends its idle time. A move here already names its target.
     pub(crate) fn needs_computer(&self) -> bool {
+        let action = self.args.get("do").and_then(Value::as_str);
         match self.tool {
-            Tool::ListSessions | Tool::StopWork => false,
-            Tool::Computers => matches!(self.args.get("do").and_then(Value::as_str), Some("place" | "move")),
-            Tool::Bots => match self.args.get("do").and_then(Value::as_str) {
-                Some("read") => false,
+            Tool::ListSessions | Tool::ListModels | Tool::ListProjects | Tool::StopWork => false,
+            Tool::Computers => action == Some("move"),
+            // Undo's "check" also cancels a creation that hasn't arrived.
+            // A "result" lookup after an uncertain delivery is only a read.
+            Tool::Bots if action == Some("requested") => matches!(
+                self.args.get("action").and_then(Value::as_str),
+                Some("make" | "job" | "check" | "remove" | "undo" | "redo")
+            ),
+            // A look can wait with the owner's held edits, even on Undo.
+            Tool::Bots => match action {
                 Some("change") => !self.args.contains_key("look"),
                 Some("undo") => !self.args.get("was").is_some_and(|was| was.get("look").is_some()),
-                _ => true,
+                Some("make" | "replace" | "delete") => true,
+                _ => false,
             },
-            Tool::ListModels | Tool::ListProjects | Tool::StartSession | Tool::Settings
-            | Tool::StopSession | Tool::CompactSession | Tool::SwitchModel | Tool::ResumeSession
-            | Tool::AnswerAsk => true,
+            Tool::Settings => matches!(action, Some("change" | "apply" | "undo")),
+            Tool::StartSession | Tool::StopSession | Tool::CompactSession | Tool::SwitchModel
+            | Tool::ResumeSession | Tool::AnswerAsk => true,
         }
+    }
+
+    pub(crate) fn waits_for_presence(&self) -> bool {
+        matches!(self.tool, Tool::StopSession | Tool::CompactSession | Tool::SwitchModel | Tool::AnswerAsk)
+            && !self.unbound_answer()
     }
 
     /// An id-less answer belongs only to the current live call.
@@ -1524,19 +1545,19 @@ mod tests {
         let from = "ses_53b19f3c00004bQCi7uRG2eC8Z";
         let mut bots: Vec<_> = (0..5000).map(|i| json!({"id":format!("bot_{i:010}")})).collect();
         bots[2356] = json!({"id":"bot_z5f8m2gak7","name":"Scout",
-            "look":{"color":"sky","shape":"gem","face":"wink","material":"flat"},
+            "look":{"color":"graphite","paint":"graphite","shape":"gem","face":"wink","material":"flat"},
             "history":(0..10000).map(|i| format!("Earlier message {i}")).collect::<Vec<_>>()});
         let row = &bots[2356];
         let mut look = row["look"].clone();
-        look["material"] = json!("plush");
-        let args = json!({"do":"change","bot":row["id"],"asks":true,"look":{"material":"plush"}});
+        look["paint"] = json!("white");
+        let args = json!({"do":"change","bot":row["id"],"asks":true,"look":{"color":"graphite","paint":"white"}});
         let mut request = Request::requested_bot(args.as_object().unwrap().clone());
         request.lead.name = "Studio".into();
         request.lead.free = true;
         assert!(!request.needs_computer());
         let call = MailedCall { id:id.clone(), from:from.into(), made:now, at:now, request };
         let result = json!({"name":row["name"], "was":{"look":row["look"]}, "now":{"look":look},
-            "changes":[{"key":"look","title":"Look","style":"line","was":"sky, gem, wink, flat","now":"sky, gem, wink, plush"}],
+            "changes":[{"key":"look","title":"Look","style":"line","was":"graphite, gem, wink, flat","now":"white, gem, wink, flat"}],
             "stopped":null,"asks":null});
         let completed = Completed {
             at: now, sender:[3; 32], lead:from.into(), tool:Tool::Bots, session:None,
@@ -1545,12 +1566,40 @@ mod tests {
         let mut mail = vec![packet(json!({"at":now,"call":call}))];
         mail.extend(reply(&id, Some(&completed), "Lab", now));
         mail.push(receipt(&Id::try_from(format!("{}-a", id.as_str())).unwrap(), None, now));
-        assert_eq!(mail.iter().map(|e| e.encode().len()).collect::<Vec<_>>(), [307, 601, 96, 98]);
+        assert_eq!(mail.iter().map(|e| e.encode().len()).collect::<Vec<_>>(), [323, 659, 96, 98]);
         look["agentBase"] = json!([row["look"]]);
         let held = packet(json!({"at":now,"scopedBotEdit":{"id":"bte_8vfUuyjm2LqdjuY2a70lSA","bot":row["id"],
             "ages":{"look":30000},"at":now-30000,"change":{"look":look},
             "scope":{"setup":"01a2c84c-511b-7c91-a7ce-3b9cb414724e","submitter":{"kind":"computer"}}}}));
-        assert_eq!(held.encode().len(), 400);
+        assert_eq!(held.encode().len(), 444);
+    }
+
+    #[test]
+    fn only_an_immediate_operation_needs_a_start() {
+        use Tool::*;
+        for (tool, action, wakes) in [
+            (ListSessions, "", false), (ListProjects, "", false), (ListModels, "", false),
+            (Bots, "read", false), (Settings, "read", false), (Computers, "stands", false), (Computers, "place", false),
+            (StartSession, "", true), (ResumeSession, "", true), (Computers, "move", true),
+            (Bots, "delete", true), (Settings, "apply", true),
+        ] {
+            let request = Request {
+                tool, args: Map::from_iter([("do".into(), json!(action))]),
+                lead: Lead { name: "Lee".into(), free: false, rules: vec![], bot: None, start: None },
+            };
+            assert_eq!(request.needs_computer(), wakes, "{tool:?} {action}");
+        }
+    }
+
+    #[test]
+    fn a_requested_bot_needs_its_owner_except_for_receipt_lookups() {
+        for action in ["make", "job", "check", "remove", "undo", "redo", "result", "unknown"] {
+            let request = Request::requested_bot(Map::from_iter([
+                ("do".into(), json!("requested")), ("action".into(), json!(action)),
+            ]));
+            assert_eq!(request.needs_computer(), !matches!(action, "result" | "unknown"), "{action}");
+            assert_eq!(request.feature(), REQUESTED_BOTS);
+        }
     }
 
     #[test]

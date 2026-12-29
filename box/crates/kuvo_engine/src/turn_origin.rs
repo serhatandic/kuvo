@@ -161,7 +161,7 @@ impl Engine {
         self.turn_prompts(session).await.is_some_and(|prompts| {
             // The composed first task is visible in the chat but isn't a
             // fresh request to edit this bot or another one.
-            prompts.iter().any(|row| from_user(row) && row["metadata"]["kuvo"]["jobStart"] != true || users_answer(row))
+            prompts.iter().any(|row| (from_user(row) && row["metadata"]["kuvo"]["jobStart"] != true) || users_answer(row))
         })
     }
 

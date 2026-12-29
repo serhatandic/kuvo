@@ -490,13 +490,13 @@ pub(super) const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","
 /// words of the yes for one of them, for two and so on are `accepts`. A row `made` says where it
 /// `open`s, one that `failed` why; its own `changes` are all it sets.
 pub(super) const PROPOSAL: &str = r#"{"object":{"kind":"string","version":"string","line?":"string","reason?":"string",
-    "look?":{"object":{"color":"string","shape":"string","face":"string","material?":"string"}},
+    "look?":{"object":{"color":"string","shape":"string","face":"string","material?":"string","paint?":"string"}},
     "accept?":"string","goes?":"string","reject?":"string","edit?":"string","byHand?":"string","destructive":"bool","warning?":"string","note?":"string","holds?":"string",
     "changes":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",
         "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string",
         "fact?":"string","more?":"bool","changed?":"bool","first?":"number"}}},
     "accepts?":{"list":"string"},"rows?":{"list":{"object":{"id":"string","title":"string","words?":"string","small?":"string",
-        "look?":{"object":{"color":"string","shape":"string","face":"string","material?":"string"}},"picked?":"bool","made?":"bool","failed?":"string","open?":"string",
+        "look?":{"object":{"color":"string","shape":"string","face":"string","material?":"string","paint?":"string"}},"picked?":"bool","made?":"bool","failed?":"string","open?":"string",
         "changes?":{"list":{"object":{"key":"string","title":"string","style":"string","was?":"string","now?":"string",
             "patch?":"string","additions?":"number","deletions?":"number","editable":"bool","same?":"bool","bot?":"string","small?":"string",
             "fact?":"string","more?":"bool","changed?":"bool","first?":"number"}}}}}}}}"#;

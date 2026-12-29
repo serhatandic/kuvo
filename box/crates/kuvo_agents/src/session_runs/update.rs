@@ -161,14 +161,15 @@ pub struct Update {
 }
 
 impl Update {
-    /// Set aside a queued conversation's handover until its files can be read.
+    /// Set aside just this conversation without discarding its native replay or retry.
     pub(super) fn for_later(&mut self, session: &str) -> Self {
+        let adopted = self.adopted.extract_if(.., |turn| turn.note.session == session).collect();
         let handover = self.handover.as_mut().map(|handover| Handover {
             sessions: handover.sessions.remove_entry(session).into_iter().collect(),
             retries: handover.retries.remove_entry(session).into_iter().collect(),
             children: handover.children.remove_entry(session).into_iter().collect(),
         });
-        Self { adopted: Vec::new(), handover }
+        Self { adopted, handover }
     }
 }
 
@@ -357,26 +358,56 @@ impl Service {
     pub(super) async fn take_up(
         &self,
         state: &mut State,
-        update: Update,
+        mut update: Update,
         starting: bool,
     ) -> (BTreeSet<String>, BTreeSet<String>) {
         // Subscribe before any resumed turn can replay and answer an ask.
         let ended = self.asks.ended();
         let roster = self.agents.roster();
         let mut resumed = BTreeSet::new();
-        for adopted in update.adopted {
+        for adopted in std::mem::take(&mut update.adopted) {
             let session = adopted.note.session.clone();
+            if let Some(pending) = state.conversation(&session).recovering.as_mut() {
+                pending.adopted.push(adopted);
+                continue;
+            }
             // (Its process was confirmed gone: what its holder still has of it is over.)
             let over = update
                 .handover
                 .as_ref()
                 .and_then(|handover| handover.retries.get(&session))
                 .is_some_and(|retry| adopted.note.turn.as_deref() == Some(retry.turn.as_str()));
-            let resumed_turn = if over || state.conversation(&session).retired {
-                None
-            } else {
-                let handed = update.handover.as_ref().and_then(|handover| handover.sessions.get(&session));
-                self.resumable(&session, &adopted.note, &adopted.provider, handed).await
+            // Both the process record and the conversation must be readable
+            // before we can give up a reservation on the holder's replay.
+            let check = match roster.find(&adopted.provider) {
+                Some(entry) => entry.agent.resume_turn(&adopted.note).await,
+                None => Ok(true),
+            };
+            let resume = match check {
+                Ok(false) => {
+                    stopped_restoring(&self.restoring, &session);
+                    continue;
+                }
+                Ok(true) if over || state.conversation(&session).retired => Ok(None),
+                Ok(true) => {
+                    let handed = update.handover.as_ref().and_then(|handover| handover.sessions.get(&session));
+                    self.resumable(&session, &adopted.note, &adopted.provider, handed).await
+                }
+                Err(error) => Err(error),
+            };
+            let resumed_turn = match resume {
+                Ok(turn) => turn,
+                Err(error) => {
+                    if starting {
+                        eprintln!("Kuvo will retry recovering {session}: {error}");
+                    }
+                    let mut pending = update.for_later(&session);
+                    pending.adopted.push(adopted);
+                    state.conversation(&session).recovering = Some(Box::new(pending));
+                    self.check_steers_soon(state, &session);
+                    resumed.insert(session);
+                    continue;
+                }
             };
             let turn = resumed_turn
                 .as_ref()
@@ -505,35 +536,30 @@ impl Service {
         note: &crate::hold::TurnNote,
         provider: &Provider,
         handed: Option<&HandedTurn>,
-    ) -> Option<(PathBuf, Map<String, Value>, String, u64)> {
-        let header = self.store.read(session).await.ok()??;
-        let folder = header.directory().map(PathBuf::from)?;
+    ) -> io::Result<Option<(PathBuf, Map<String, Value>, String, u64)>> {
+        let Some(header) = self.store.read(session).await? else { return Ok(None) };
+        let Some(folder) = header.directory().map(PathBuf::from) else { return Ok(None) };
         let mut fields = header.into_fields();
         let selected_legacy = fields.get("model").is_some_and(|model| model["providerID"] == "auto");
         if fields
             .get("parentID")
             .is_some_and(|parent| !parent.is_null())
         {
-            return None;
+            return Ok(None);
         }
-        let old_cursor = provider.kind == crate::accounts::AgentKind::Cursor
-            && note
-                .turn
-                .as_deref()
-                .is_some_and(|turn| turn.parse::<u64>().is_ok());
+        let Some(saved) = note.turn.as_deref() else { return Ok(None) };
+        let old_cursor = provider.kind == crate::accounts::AgentKind::Cursor && saved.parse::<u64>().is_ok();
         let open = if old_cursor {
-            self.store.open_turn(session).await.ok()??
+            self.store.open_turn(session).await?
         } else {
-            self.store
-                .open_turn_for(session, note.turn.as_deref()?)
-                .await
-                .ok()??
+            self.store.open_turn_for(session, saved).await?
         };
-        let turn = open.start["id"].as_str()?.to_owned();
-        if (!old_cursor && note.turn.as_deref() != Some(&turn))
+        let Some(open) = open else { return Ok(None) };
+        let Some(turn) = open.start["id"].as_str().map(str::to_owned) else { return Ok(None) };
+        if (!old_cursor && saved != turn)
             || !matches!(open.start["type"].as_str(), Some("user" | "synthetic"))
         {
-            return None;
+            return Ok(None);
         }
         // COMPAT(2027-03-11): Its maker and model are the ones that accepted this prompt, not the selected model for
         // the next turn. Older holder records can use the actual step they already reported.
@@ -547,7 +573,7 @@ impl Service {
                 == Some(provider)
                 && model["id"].as_str().is_some_and(|id| !id.is_empty())
         };
-        let model = note
+        let Some(model) = note
             .state
             .as_ref()
             .and_then(|state| state.get("model"))
@@ -560,8 +586,8 @@ impl Service {
                     .filter_map(|row| row.get("model"))
                     .find(|model| fits(model))
             })
-            .or_else(|| fields.get("model").filter(|model| fits(model)))?
-            .clone();
+            .or_else(|| fields.get("model").filter(|model| fits(model)))
+            .cloned() else { return Ok(None) };
         fields.insert("model".into(), model);
         let handed = handed.filter(|handed| handed.turn == turn);
         let replay_from = if let Some(saved) = handed.filter(|handed| handed.replay_from != 0)
@@ -574,7 +600,7 @@ impl Service {
             // Goes when supported upgrades, restores and rollbacks no longer need the old records.
             legacy_replay_boundary(&turn, provider, &open.rows)
         } else { 0 };
-        Some((folder, fields, turn, replay_from))
+        Ok(Some((folder, fields, turn, replay_from)))
     }
 
     /// A recovered turn that didn't go on after all: its agent is let go of.
@@ -730,10 +756,12 @@ impl Service {
     /// Only promote queued inputs when this line chooses what goes next. Where
     /// the resident owns selection, its startup scan drains the saved queue.
     async fn keep_line(&self, session: &str, handing: BTreeSet<String>) {
+        // An unreadable decision cannot give the waiting line back to us.
+        let moving = self.store.move_holds_line(session).await.unwrap_or(true);
         let kept = self
             .store
             .edit_line(session, move |line| {
-                let (mut kept, in_turn) = (false, line.in_turn());
+                let (mut kept, in_turn) = (false, moving || line.in_turn());
                 for input in &mut line.inputs {
                     if in_turn && input.delivery == crate::inbox::Delivery::Queue
                         || input.steer_receipt.is_some()

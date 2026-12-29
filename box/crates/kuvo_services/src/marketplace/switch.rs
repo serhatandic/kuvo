@@ -73,7 +73,7 @@ impl MarketplaceService {
     }
 
     pub(super) fn last_said(&self, app: &InstalledApp, computer: &MarketplaceComputer) -> Option<Connection> {
-        if !computer.present { return None; }
+        if !computer.present && !computer.standby { return None; }
         self.last_said.lock().unwrap_or_else(|e| e.into_inner()).get(&(connection_revision(app), computer.key.clone())).cloned()
     }
 
@@ -111,8 +111,8 @@ impl MarketplaceService {
 
     async fn switch_there(&self, app: &InstalledApp, computer: &MarketplaceComputer, on: bool) -> Result<Connection, (u16, Value)> {
         let name = &computer.name;
-        if !computer.present { return Err(no(503, &format!("{name} is away. Try again when it’s back."))); }
-        if !computer.available || !computer.supports_switch { return Err(older(name)); }
+        if !computer.present && !computer.standby { return Err(no(503, &format!("{name} is away. Try again when it’s back."))); }
+        if !(computer.available || computer.standby) || !computer.supports_switch { return Err(older(name)); }
         let (status, answer) = self.on_computer(computer, if on { "remote-turn-on" } else { "remote-turn-off" }, app, json!({})).await;
         if status == 200 && let Ok(connection) = serde_json::from_value::<Connection>(answer) {
             self.heard(app, computer, &connection);

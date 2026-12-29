@@ -18,7 +18,7 @@ pub enum Unanswered {
     /// It went, and no answer came back: it may be there.
     Lost(Refusal),
     /// The relay durably accepted the operation, not the owner.
-    Custody,
+    Custody(tokio::time::Instant),
 }
 
 impl From<Refusal> for Unanswered {
@@ -202,6 +202,11 @@ pub trait SessionOwnership: Send + Sync {
     fn read_excluded(&self) -> BTreeSet<String> { BTreeSet::new() }
     /// A durable remote outbox has work waiting; reconnect promptly until it drains.
     fn delivery_pending(&self, _pending: bool) {}
+    /// An ordinary owner known to be away. The relay reports its return.
+    fn delivery_away(&self, _target: ComputerKey) -> bool { false }
+    /// Local publication number of the newest draft per computer, including drafts
+    /// waiting behind an earlier message in the same conversation.
+    fn delivery_waiting(&self, _newest: BTreeMap<ComputerKey, u64>) {}
     fn members(&self) -> Vec<SessionOwner> {
         Vec::new()
     }
@@ -214,8 +219,14 @@ pub trait SessionOwnership: Send + Sync {
     }
     fn current_pairing(&self, key: &ComputerKey, pairing: &str) -> DeviceAccess;
     fn request(&self, target: ComputerKey, request: OwnedRequest, wait: Duration) -> PeerReply<'_>;
+    /// The durable operation was already tried. Its owner may have
+    /// answered while the sender was offline.
+    fn resume_delivery(&self, target: ComputerKey, request: OwnedRequest, wait: Duration) -> PeerReply<'_> {
+        self.request(target, request, wait)
+    }
     /// Only hand off to the relay, never bypass an earlier held operation by sending direct.
-    fn hold(&self, _target: ComputerKey, _request: OwnedRequest) -> PeerReply<'_> {
+    /// On a retry, recover the previous hold before the earlier operation expires.
+    fn hold(&self, _target: ComputerKey, _request: OwnedRequest, _retry_before: Option<tokio::time::Instant>) -> PeerReply<'_> {
         Box::pin(async { Err(Unanswered::Refused(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "Custody unavailable."))) })
     }
 }

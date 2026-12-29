@@ -111,6 +111,11 @@ fn found(panel: &SidePanel, cx: &mut Context<SidePanel>) -> Option<AnyElement> {
     let note = |state: AnyElement| div().mt(space::S4).child(state).into_any_element();
     Some(match found {
         super::Load::Loading => div().mt(space::S4).px(space::S2).child(kuvo_ui::small::LoadingLabel::new("new-tab-finding", "Finding…").compact()).into_any_element(),
+        // (Its computer wakes: searched once it's up.)
+        super::Load::Failed(_) if panel.is_coming(cx) => {
+            let words = panel.waking.as_ref().and_then(|(waking, ..)| waking.read(cx).wake()).map_or_else(|| "Finding…".into(), |wake| wake.message.clone());
+            div().mt(space::S4).px(space::S2).child(kuvo_ui::small::LoadingLabel::new("new-tab-finding", words).compact()).into_any_element()
+        }
         super::Load::Failed(why) => note(kuvo_ui::CouldntLoad::new("new-tab-find-failed", format!("Couldn’t search: {why}")).dense().into_any_element()),
         super::Load::Ready(found) if found.files.is_empty() => note(kuvo_ui::Empty::new("new-tab-found-none", format!("No files match “{query}”.")).dense().into_any_element()),
         // Each file found, a pick list in the tab: its name, the folder it's in after it.

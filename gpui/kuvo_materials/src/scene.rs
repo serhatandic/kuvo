@@ -270,6 +270,14 @@ pub fn clamp01(x: f32) -> f32 {
     x.clamp(0., 1.)
 }
 
+/// How much of a body's colour is plain white (0 to 1): a material shades that by itself, as there's
+/// no colour to.
+pub fn whiteness(color: Rgb) -> f32 {
+    let [r, g, b] = color;
+    let (low, high) = (r.min(g).min(b), r.max(g).max(b));
+    clamp01((low - 0.84) / 0.06) * clamp01((0.09 - (high - low)) / 0.04)
+}
+
 pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }

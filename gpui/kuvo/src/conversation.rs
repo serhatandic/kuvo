@@ -22,6 +22,7 @@ use gpui::{
 };
 use kuvo_box::asks::Asks;
 use kuvo_box::messages::StopAction;
+use kuvo_box::plans::EndedDoes;
 use kuvo_box::queue::{Item, ItemDelivery, Queue, Reading, Waiting};
 use kuvo_box::follow::{ConversationUpdate, Follow, Followed, Timing};
 use kuvo_box::BoxClient;
@@ -291,7 +292,7 @@ pub struct ConversationView {
     rentals: Vec<(String, kuvo_box::plans::Rental)>,
     /// Resubscribe, on a rented computer whose plan ended: brings back that sandbox, by its id, as
     /// its own page's Resubscribe does.
-    resubscribe: Option<Rc<dyn Fn(&str, &mut Window, &mut App)>>,
+    bring_back: Option<Rc<dyn Fn(EndedDoes, &str, &mut Window, &mut App)>>,
     /// The box's Try Again under way (its coding agents started again).
     taking_action: bool,
     earlier_failed: Option<String>,
@@ -372,6 +373,8 @@ pub struct ConversationView {
     client: BoxClient,
     /// This computer's box, which it's read through (another computer's included).
     nearest: BoxClient,
+    /// The user opened it, and it hasn't been read since ([`Self::opened_by_user`]).
+    asked_for: bool,
     live: bool,
     hide: Option<Task<()>>,
     paused: bool,
@@ -532,7 +535,7 @@ impl ConversationView {
             project_place: crate::project_place::new(nearest.clone(), live, cx),
             moves: None,
             rentals: Vec::new(),
-            resubscribe: None,
+            bring_back: None,
             taking_action: false,
             earlier_failed: None,
             back: None,
@@ -590,6 +593,7 @@ impl ConversationView {
             copied: None,
             client: client.clone(),
             nearest: nearest.clone(),
+            asked_for: false,
             live,
             hide: None,
             paused: false,
@@ -798,8 +802,8 @@ impl ConversationView {
         }
     }
 
-    pub fn set_resubscribe(&mut self, resubscribe: Rc<dyn Fn(&str, &mut Window, &mut App)>) {
-        self.resubscribe = Some(resubscribe);
+    pub fn set_bring_back(&mut self, bring_back: Rc<dyn Fn(EndedDoes, &str, &mut Window, &mut App)>) {
+        self.bring_back = Some(bring_back);
     }
 
     /// The rented computer it's on, where that one's plan ended: its banner.
@@ -1065,7 +1069,12 @@ impl ConversationView {
     pub fn working_instead(&self, cx: &App) -> Option<(Look, SharedString)> {
         let Some(Entry::Working(live)) = self.entries.last() else { return None };
         if let Some(away) = &self.away {
-            return Some((Look::Shut, format!("{} is offline", away.computer.name).into()));
+            let name = &away.computer.name;
+            return Some((Look::Shut, match &self.wake {
+                Some(wake) => wake.message.clone().into(),
+                None if away.standby => format!("{name} is on standby").into(),
+                None => format!("{name} is offline").into(),
+            }));
         }
         if self.checking {
             let words = self.computer_name.as_ref().map_or_else(|| "Checking…".into(), |name| format!("Checking with {name}"));
@@ -2294,6 +2303,37 @@ impl ConversationView {
         self.follow = Some(Rc::new(follow));
     }
 
+    /// The user opened it (or asked for it again): where nothing of it is kept here and its
+    /// computer sleeps, that's woken for it, once. One that opens by itself, as the window does
+    /// again where it was, wakes nothing.
+    pub(crate) fn opened_by_user(&mut self, cx: &mut Context<Self>) {
+        self.asked_for = true;
+        self.wake_to_read(cx);
+    }
+
+    fn wake_to_read(&mut self, cx: &mut Context<Self>) {
+        let Some(away) = &self.away else {
+            // (Read now, or not said yet: only what was read has nothing left to wake for.)
+            self.asked_for &= !self.read;
+            return;
+        };
+        if !away.missing {
+            self.asked_for = false;
+            return;
+        }
+        // (Away, its box may not say yet that it sleeps: it's asked for until that's known.)
+        if !away.standby || !std::mem::take(&mut self.asked_for) {
+            return;
+        }
+        let there = self.nearest.peer_for_owner(&away.computer.id, &away.computer.name);
+        // (How it goes, and its Try Again, are said by this computer's box with the conversation.)
+        cx.spawn(async move |_, _| {
+            // (That box's word counts: the app's list of computers may not have come yet.)
+            let _ = there.wake_from_standby().await;
+        })
+        .detach();
+    }
+
     fn retry_button(&self, cx: &Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
         div().debug_selector(|| "conversation-retry".into()).flex_none()
@@ -2302,6 +2342,7 @@ impl ConversationView {
                     view.problem = None;
                     view.cached = true;
                     view.away = None;
+                    view.asked_for = true;
                     view.show_away_line(cx);
                     view.follow_messages(cx);
                     cx.notify();
@@ -2377,6 +2418,7 @@ impl ConversationView {
                 self.wake = conversation.wake.clone().filter(|_| conversation.away.is_some());
                 let (computer, wake) = (self.away.as_ref().map(|away| away.computer.id.clone()), self.wake.clone());
                 self.waking.update(cx, |waking, cx| waking.set(computer, wake, cx));
+                self.wake_to_read(cx);
                 let project = conversation.project.clone();
                 let landing = conversation.landing.clone();
                 self.project_place.update(cx, |place, cx| {
@@ -3138,6 +3180,7 @@ impl ConversationView {
                 };
                 let client = self.client.clone();
                 let source = picture.source.clone();
+                let wakes = matches!(source, kuvo_box::pictures::Source::File(_)).then(|| self.client.clone());
                 let loader: std::sync::Arc<dyn Fn() -> Read + Send + Sync> =
                     std::sync::Arc::new(move || pictures::read(&client, &source));
                 crate::image_viewer::ViewerItem {
@@ -3147,6 +3190,7 @@ impl ConversationView {
                     source_tag: "Conversation".into(),
                     local_path,
                     read,
+                    wakes,
                     loader: Some(loader),
                 }
             })
@@ -3745,6 +3789,18 @@ impl Render for ConversationView {
                 // couldn't be is said over the composer, never in the page's place.)
                 Some(Problem::Failed(..)) | None => kuvo_ui::LoadingLabel::new("loading", "Loading the conversation…").fill().into_any_element(),
             }
+        } else if self.entries.is_empty() && self.wake.is_none() && let Some(away) = self.away.as_ref().filter(|away| away.standby) {
+            // (It sleeps, and nothing of it is kept here: opened again by the window, it waits to be
+            // asked for.)
+            let opener = view.downgrade();
+            kuvo_ui::CouldntLoad::new("conversation-asleep", format!("{} is on standby", away.computer.name))
+                .then("Its messages show here once it’s awake.")
+                .on_retry(move |_, _, cx| {
+                    opener.update(cx, |this, cx| this.opened_by_user(cx)).ok();
+                })
+                .retry_label("Open")
+                .quiet()
+                .into_any_element()
         } else if self.entries.is_empty() && let Some(away) = &self.away {
             // (Its computer away, and no copy of it kept here yet.)
             kuvo_ui::CouldntLoad::new("conversation-away", format!("Waiting for {}", away.computer.name)).then("Its messages show here once it answers.").quiet().into_any_element()
@@ -4099,28 +4155,34 @@ impl ConversationView {
     }
 
     /// Over a conversation on a rented computer whose plan ended: its one calm banner, in its box's
-    /// words, with Export Data where this app can export it.
+    /// words: its one way back, and Export Data where this app can export it.
     fn ended_banner(&self) -> Option<AnyElement> {
         let (_, rental, banner) = self.ended()?;
         let export = banner.export_label.clone().filter(|_| self.nearest.here() || !self.live).filter(|_| rental.export.as_ref().is_none_or(|export| export.state == "saved"));
         let (client, id, name) = (self.nearest.clone(), rental.id.clone(), banner.file_name.clone());
-        let words = rental.export.as_ref().filter(|export| export.state != "saved").map(|export| export.words.clone());
-        let resubscribe = banner.resubscribe_label.clone().zip(self.resubscribe.clone());
+        let words = rental.export.as_ref().filter(|export| export.state != "saved").map(|export| export.words.clone()).or_else(|| banner.words.clone());
+        // (Without a price: its page and Plans say it.)
+        let does = [(&banner.resubscribe_label, EndedDoes::Resubscribe), (&banner.billing_label, EndedDoes::Billing)];
+        let back = does.into_iter().find_map(|(label, does)| Some((label.clone()?, does))).zip(self.bring_back.clone());
+        let alone = back.is_none();
         // Its notice, standing on its own over the conversation's column.
         let actions = div()
             .flex()
             .items_center()
             .gap(space::S2)
             .children(export.map(|label| {
-                div().debug_selector(|| "conversation-sandbox-export".into()).flex_none().child(Button::new("conversation-sandbox-export", label).size(ButtonSize::Small).primary().on_click(move |_, _, cx| {
+                let button = Button::new("conversation-sandbox-export", label).size(ButtonSize::Small);
+                let button = if alone { button.primary() } else { button.ghost() };
+                div().debug_selector(|| "conversation-sandbox-export".into()).flex_none().child(button.on_click(move |_, _, cx| {
                     crate::computers::rental::export(client.clone(), id.clone(), name.clone(), false, cx);
                 }))
             }))
-            .children(resubscribe.map(|(label, resubscribe)| {
+            .children(back.map(|((label, does), bring_back)| {
                 let sandbox = rental.id.clone();
-                div().debug_selector(|| "conversation-sandbox-resubscribe".into()).flex_none().child(Button::new("conversation-sandbox-resubscribe", label).size(ButtonSize::Small).on_click(move |_, window, cx| resubscribe(&sandbox, window, cx)))
+                let selector = match does { EndedDoes::Resubscribe => "conversation-sandbox-resubscribe", EndedDoes::Billing => "conversation-sandbox-billing" };
+                div().debug_selector(move || selector.into()).flex_none().child(Button::new(selector, label).size(ButtonSize::Small).primary().on_click(move |_, window, cx| bring_back(does, &sandbox, window, cx)))
             }));
-        let notice = kuvo_ui::Notice::inline("conversation-sandbox-ended", Tone::Warning, banner.title.clone()).detail_opt(words).callout().trailing(actions);
+        let notice = kuvo_ui::Notice::inline("conversation-sandbox-ended", Tone::Info, banner.title.clone()).icon(IconName::Cloud).detail_opt(words).callout().wraps().trailing(actions);
         Some(div().flex_none().w_full().flex().justify_center().px(space::S8).pt(space::S3).child(div().w_full().max_w(px(entries::COLUMN)).child(notice)).into_any_element())
     }
 
@@ -4247,6 +4309,7 @@ pub fn sent_file_trouble(error: &crate::open_shown::OpenShownError) -> crate::co
         OpenShownError::Box(kuvo_box::Error::NotFound) => Trouble::Missing,
         // (Its computer didn't answer, or answered it couldn't now: worth trying again.)
         OpenShownError::Box(kuvo_box::Error::NotRunning(_) | kuvo_box::Error::Unreachable(_)) => Trouble::Failed { why: "Couldn’t open this file: its computer didn’t answer.".into(), again: true },
+        OpenShownError::Box(error) if kuvo_box::boxes::wake_failed(error) => Trouble::Failed { why: format!("Couldn’t open this file. {error}"), again: true },
         OpenShownError::Box(error) if error.status().is_some_and(|status| status >= 500) => Trouble::Failed { why: "Couldn’t open this file. Try again in a moment.".into(), again: true },
         // (Nothing here opens it, or its computer won't give it: trying again wouldn't help.)
         _ => Trouble::Failed { why: "This file can’t be opened here.".into(), again: false },
