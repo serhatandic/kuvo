@@ -169,6 +169,27 @@ test("a sender that missed the decision recovers it without a second start", { t
   assert.deepEqual(leases.acks, [leases.acks[0], leases.acks[0]]);
 });
 
+test("an older relay costs one extra start after expiry and delivers the draft once", { timeout: 150000 }, async t => {
+  const { desk, guest, leases, start, waking } = await sleepingDocs(t);
+  leases.withoutReceipts();
+  leases.acceptWakes = true;
+  const id = "msg_missed";
+  const operation = await sendDraft(desk, guest, id, "Only once");
+  await until(() => leases.holds === 1, "No hold", 15000);
+  await desk.process.stop();
+  await start(guest);
+  const users = () => guest.agents.users(guest.listener, "ses_docs");
+  await until(async () => leases.taken && (await users()).length, "The guest never took the draft", 30000);
+  await guest.process.stop();
+  leases.expireHolds();
+  shiftReservation(desk, guest, -301000);
+  await waking(() => start(desk), 30000);
+  await committed(desk, [operation]);
+  assert.equal(leases.receiptRequests, 1);
+  assert.equal(leases.wakes, 2);
+  assert.deepEqual(await users(), [id]);
+});
+
 test("a sender restart recovers every held draft by ID before adding a new one", { timeout: 120000 }, async t => {
   const { desk, guest, leases, start, resume } = await sleepingDocs(t);
   leases.acceptWakes = true;
@@ -436,13 +457,12 @@ test("a letter posted offline asks for its first wake on reconnect", { timeout: 
   assert.equal(leases.wakes, 1);
 });
 
-// A restart after the local clock moved back an hour leaves the saved
-// request and its deadline an hour ahead. Move only the isolated clock
-// record. The machines, both queues and their recovery run normally.
-function rollClockBack(desk, guest) {
+// Shift only the saved request and its deadline. Both queues and their
+// recovery run normally, with no change to either computer’s clock.
+function shiftReservation(desk, guest, milliseconds) {
   const db = new DatabaseSync(path.join(desk.home, "run/peers", guest.key, "copies.db"));
   try {
-    assert.equal(db.prepare("UPDATE line SET json = CAST(json AS INTEGER) + 3600000 WHERE name='wake-delay-v1' AND key IN ('through','not_before')").run().changes, 2);
+    assert.equal(db.prepare("UPDATE line SET json = CAST(json AS INTEGER) + CAST(? AS INTEGER) WHERE name='wake-delay-v1' AND key IN ('through','not_before')").run(milliseconds).changes, 2);
   } finally { db.close(); }
 }
 
@@ -520,7 +540,7 @@ test("an ordinary day with five messages in two bursts" + (interrupted ? ", refu
           await until(() => leases.wakes === 1, "Missing refused hold", 15000);
           requests++;
           await desk.process.stop();
-          rollClockBack(desk, guest);
+          shiftReservation(desk, guest, 3600000);
           leases.nextWakeWindow();
           await start(desk);
           await until(async () => (await desk.ask("GET", "kuvo/computers")).json.computers.some(row =>

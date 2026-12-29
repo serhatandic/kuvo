@@ -19,6 +19,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   let wakes = 0, acceptWakes = false;
   const wakeTimes = [], held = new Map(), holdReceipts = [];
   let holds = 0, starts = 0, wakeRequests = 0, receiptRequests = 0, dropAck = false;
+  let receipts = true;
   const acks = [];
   const waking = new Map();
   function broker({ setup, recipient }) {
@@ -44,6 +45,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
     nextWakeWindow() { waking.clear(); },
     get receiptRequests() { return receiptRequests; },
     expireHolds() { for (const row of held.values()) row.expires = now(); },
+    withoutReceipts() { receipts = false; },
     loseFirstAck() { dropAck = true; },
     acks,
     get taken() { return [...held.values()].filter(row => !row.payload).length; },
@@ -92,7 +94,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
           }
           const { expires, wake } = held.get(key(call.computer));
           holdReceipts.push({ key: key(call.computer), expires, duplicate: !!prior });
-          return response.writeHead(prior ? 200 : 201).end(JSON.stringify({ held: true, expires, wake }));
+          return response.writeHead(prior ? 200 : 201).end(JSON.stringify({ held: true, expires, ...(receipts && { wake }) }));
         }
         if (call.action === "take") {
           const messages = [...held.values()].filter(m => m.setup === call.setup && m.recipient === call.computer && m.payload)
@@ -106,6 +108,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         }
         if (call.action === "receipt") {
           receiptRequests++;
+          if (!receipts) return response.writeHead(400).end("{}");
           const row = held.get(key(call.computer));
           if (row?.recipient !== call.recipient) return answer({ state: "missing" });
           if (row.payload) return answer({ state: "held", expires: row.expires });
@@ -119,7 +122,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
           }
           const row = held.get(key(call.sender));
           if (row?.recipient === call.computer && row.payload) {
-            if (call.receipt) {
+            if (receipts && call.receipt) {
               const bytes = Buffer.from(call.receipt, "base64url");
               if (bytes.length < 53 || bytes.length > 4096 || bytes[0] !== 5 || bytes.readUInt32BE(1) !== 0)
                 return response.writeHead(400).end();
