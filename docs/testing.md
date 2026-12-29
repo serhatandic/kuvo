@@ -127,6 +127,12 @@ the system running the test. Linux needs a Linux build. The scenario names the m
 when skipped. The shared round takes it from `LEAD_BOX` and reports missing coverage even if
 the rest of the file passes. Keep `KUVO_CONFORMANCE_PREVIOUS_BOX_BIN` for released programs.
 
+For a named beta, use the exact version even when another release is newer. The scenarios with
+scripted agents use `KUVO_CONFORMANCE_BETA105_BOX_BIN` and `KUVO_CONFORMANCE_BETA106_BOX_BIN`
+for those versions' debug builds on the test platform. The older mail and removal cases use
+`KUVO_CONFORMANCE_BETA104_BOX_BIN` for the released executable. An individual test skips with
+the missing variable in its reason. The shared round reports missing coverage as a failure.
+
 Once a computer has started, its setup is in `run/setup.db`, and `run/link.json` has only a small part of it. In `setup-store.mjs`, `readSetup` reads all of it and `seedEarlierSetup` gives a stopped computer another one; in Rust, `kuvo_store::link::read` and `write`. A scenario that writes `run/link.json` itself after the first start is stopped with an error, as the computer wouldn't read it.
 
 Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KUVO_CONFORMANCE_AREA=holder`; see [fixture generation and reproduction](../protocol/conformance/compat/README.md).
@@ -141,7 +147,7 @@ The full Linux round schedules each scenario file separately. Usage spans `usage
 
 For a release switch, run the live-turn continuity scenarios for all five coding agents (`protocol/conformance/agents-*.test.mjs`) with the previous released executable (`KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`) and the candidate (`KUVO_BOX_BIN`), both copied to scratch folders: two installs of the same executable can't show backward compatibility of holder records.
 
-Before a release, run `updates.test.mjs`, `updates-switch.test.mjs`, `updates-trial.test.mjs`, `updates-install.test.mjs`, `compat-repair.test.mjs` and `mail-numbers.test.mjs` (`npm ci` in `relay/` first) through `scripts/heavy.sh box node --test --test-concurrency=1` with the released programs copied to scratch folders (never run from where a release is staged). The `mail-numbers` area requires `KUVO_CONFORMANCE_BETA104_BOX_BIN` and the relay packages, and fails without them. The other cases that need a program skip or fail naming the variable they need (`KUVO_CONFORMANCE_BRIDGE`, `…_PREVIOUS_BOX_BIN`, `…_KEEPER_BIN`, `…_OPENCODE`, `…_BUN`). A case about how one release did something names that release's variable, not `…_PREVIOUS_BOX_BIN`: that one moves on with every release. Run them on a quiet Mac.
+Before a release, run `updates.test.mjs`, `updates-switch.test.mjs`, `updates-trial.test.mjs`, `updates-install.test.mjs`, `compat-repair.test.mjs` and `mail-numbers.test.mjs` (`npm ci` in `relay/` first) through `scripts/heavy.sh box node --test --test-concurrency=1` with the released programs copied to scratch folders (never run from where a release is staged). The `mail-numbers` area skips without `KUVO_CONFORMANCE_BETA104_BOX_BIN` and requires the relay packages. The other cases that need a program skip or fail naming the variable they need (`KUVO_CONFORMANCE_BRIDGE`, `…_PREVIOUS_BOX_BIN`, `…_KEEPER_BIN`, `…_OPENCODE`, `…_BUN`). A case about how one release did something names that release's variable, not `…_PREVIOUS_BOX_BIN`: that one moves on with every release. Run them on a quiet Mac.
 
 Also before a release, on the release box: `KUVO_BOX_BIN=<release kuvo-box> scripts/heavy.sh box node scripts/check-idle-box.mjs` (about five minutes). It fails when a box with thousands of old sessions keeps the processor busy or starts Git again and again while there is little to do.
 

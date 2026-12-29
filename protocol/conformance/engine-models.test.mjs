@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, readJSON, relayAddress, request, until, write } from "./adapter.mjs";
-import { bench } from "./bench.mjs";
+import { readJSON, relayAddress, request, until, write } from "./adapter.mjs";
+import { bench, namedBeta } from "./bench.mjs";
 import { announcedAgents } from "./peer-fixture.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 import { sessionOf } from "./engine.mjs";
@@ -1303,8 +1303,9 @@ function onlyFreeModel(here) {
   return free;
 }
 
+const beta105 = namedBeta("KUVO_CONFORMANCE_BETA105_BOX_BIN", { debug: true });
 test("beta 105 cannot spend a first-model wait on its own runnable free default", {
-  timeout: 90000, skip: noScripts || !process.env.KUVO_LEAD_BIN && "Supply beta 105 as KUVO_LEAD_BIN",
+  timeout: 90000, skip: noScripts || beta105.skip,
 }, async t => {
   const { computer } = await modelsBench(t);
   const here = await computer("rollback-free");
@@ -1325,7 +1326,7 @@ test("beta 105 cannot spend a first-model wait on its own runnable free default"
   }
   await running.stop();
 
-  const previous = here.start(boxBinary(process.env.KUVO_LEAD_BIN));
+  const previous = here.start(await beta105.load());
   const old = await previous.ready();
   const fallback = await request(old, "GET", "kuvo/models/offered");
   assert.deepEqual(fallback.json.starting, free);
