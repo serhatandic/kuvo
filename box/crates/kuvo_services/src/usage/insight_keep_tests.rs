@@ -1601,6 +1601,46 @@ fn saved_origins_remember_only_local_deletions_until_the_call_expires_or_returns
 }
 
 #[test]
+fn a_native_correction_with_an_existing_mark_keeps_the_newer_deletion() {
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::new(home.path().into(), "Studio".into(), "first".into(), "fixture");
+    let pricing = service.pricing().unwrap();
+    let mut db = service.open().unwrap();
+    let tx = db.transaction().unwrap();
+    let now = Timestamp::now().as_millisecond();
+    let at = now - DAY;
+    let step = json!({"key":"turn","provider":"claude","at":at});
+    let key = hash(&json!(["call", 1]));
+    let other = hash(&json!(["call", 2]));
+    let mut seq = 0;
+    let mark = |key: &str, deleted: i64| {
+        tx.execute("INSERT INTO insight_deleted VALUES(unhex(?),?,?)", params![key, at - 1, deleted]).unwrap();
+    };
+    let saved = |key: &str| -> Option<(i64, i64)> {
+        tx.query_row("SELECT at,deleted FROM insight_deleted WHERE key=unhex(?)", [key], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        }).optional().unwrap()
+    };
+    // A local observation can take over a peer's row through save_event's DO UPDATE.
+    usage(&tx, &mut seq, at, &key, "ses", "first", json!({"supersedes":"turn"}));
+    tx.execute("UPDATE event SET sender='second' WHERE key=?", [&key]).unwrap();
+    mark(&key, now - 1);
+    usage(&tx, &mut seq, at, &key, "ses", "first", json!({"supersedes":"turn"}));
+    assert_eq!(saved(&key), None);
+
+    // A rollback can also leave marks alongside local records. Neither conflicts
+    // nor a clock correction should stop the rest of the turn from being read.
+    usage(&tx, &mut seq, at, &other, "ses", "first", json!({"supersedes":"turn"}));
+    mark(&key, now - 1);
+    mark(&other, now + 1);
+    reconcile_native_step(&tx, &mut seq, now, &pricing, &step, "claude-code", None, at).unwrap();
+    assert_eq!(saved(&key), Some((at, now)));
+    assert_eq!(saved(&other), Some((at - 1, now + 1)));
+    assert_eq!(tx.query_row("SELECT COUNT(*) FROM event", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    tx.commit().unwrap();
+}
+
+#[test]
 fn saved_origins_leave_beta_contributions_unknown_through_an_upgrade_and_rollback() {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(SQL).unwrap();
@@ -1684,7 +1724,7 @@ fn saved_origins_have_a_bounded_disk_cost() {
         ).unwrap();
         let marked = size();
         copy.execute_batch(
-            "DROP TRIGGER insight_deleted_copy; DROP TRIGGER insight_deleted_return;
+            "DROP TRIGGER insight_deleted_copy; DROP TRIGGER insight_deleted_return; DROP TRIGGER insight_deleted_local;
              DROP TABLE insight_deleted; DROP TRIGGER insight_parts_expire; DROP TABLE insight_part;
              ALTER TABLE insight_rollup DROP COLUMN group_id;"
         ).unwrap();

@@ -56,6 +56,8 @@ pub(super) fn schema(db: &Connection) -> rusqlite::Result<()> {
              AND at>=CAST(unixepoch('subsec')*1000 AS INTEGER)-{keep})
          BEGIN SELECT RAISE(IGNORE); END;
          CREATE TRIGGER IF NOT EXISTS insight_deleted_return AFTER INSERT ON event
+         WHEN NEW.sender IS NULL BEGIN DELETE FROM insight_deleted WHERE key=unhex(NEW.key); END;
+         CREATE TRIGGER IF NOT EXISTS insight_deleted_local AFTER UPDATE OF sender ON event
          WHEN NEW.sender IS NULL BEGIN DELETE FROM insight_deleted WHERE key=unhex(NEW.key); END;",
         keep = native_index::KEEP,
     ))
