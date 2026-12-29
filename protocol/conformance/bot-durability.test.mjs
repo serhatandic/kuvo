@@ -600,6 +600,8 @@ test("a black or white bot keeps its color beside its look, through edits by an 
   assert.deepEqual(await patch({...plain,paint:"graphite"}),plain);
   assert.equal("paint" in readJSON(file),false);
   // Black and white are only ever picked: none of the bots made without a look has them.
-  const made=await Promise.all(Array.from({length:24},(_,n)=>ask("POST","kuvo/bots",{request:`request-white-${n}`,name:`Made ${n}`},headers)));
+  // (A few at a time: a busy computer takes longer than a request waits to make them all at once.)
+  const made=[];
+  for (let first=0; first<24; first+=6) made.push(...await Promise.all(Array.from({length:6},(_,n)=>ask("POST","kuvo/bots",{request:`request-white-${first+n}`,name:`Made ${first+n}`},headers))));
   for (const each of made.filter(each=>each.status===201)) assert.equal(each.json.bot.look.paint,undefined);
 });
