@@ -69,6 +69,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/sessions/*/open-questions-v1/*.json` | one each | 256 KB | The question is answered |
 | `agents/sessions/*/memory/*` | one each | 1 MB | No undo of the last 7 days needs it |
 | `agents/sessions/*/edit-resend-v1.json` | one each | 1 MB | The edit is done or taken back |
+| `agents/sessions/*/child-end-v1.json` | one each | 64 MB | The subagent’s final rows are saved |
+| `agents/sessions/*/child-end-v1.damaged` | one each | 64 MB | The next damaged one takes its place or the conversation is deleted |
 | `agents/sessions/*/messages-v1.sqlite` | by rows | — | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | by rows | — | Its file is in place, or the next start |
 | `agents/sessions/*/messages.json` | whole | 512 MB | An earlier version's: it's taken in, or removed once an update from it is over |

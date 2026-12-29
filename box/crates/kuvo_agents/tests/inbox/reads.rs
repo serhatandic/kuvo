@@ -370,6 +370,59 @@ async fn one_its_agent_keeps_for_its_next_turn_isnt_told_again() {
     assert!(!case.told_next(&id, "also this").await, "told twice");
 }
 
+// A receipt exists but the agent's Later event never reached the writer.
+#[tokio::test]
+async fn an_acceptance_without_a_read_event_is_checked_with_the_agent() {
+    // The writer sees the acceptance, or leaves the message to the line actor.
+    for (answer, late) in [(Some(false), false), (Some(true), false), (None, false), (Some(false), true)] {
+        let mut case = Case::new().await;
+        let id = case.under_way("ses_taken", None).await;
+        case.with(|s| (s.receipts, s.resolve) = (true, answer));
+        if late {
+            let gate = Arc::new(Notify::new());
+            case.with(|s| s.gate = Some(gate.clone()));
+            case.send(&id, "also this", Delivery::Steer).await;
+            until("the handoff", || case.with(|s| s.asked) == 1).await;
+            case.release(Outcome::Succeeded);
+            case.settled(&id, 1).await;
+            gate.notify_one();
+            line_until(&case, &id, "the late receipt", |line| line.is_empty()).await;
+        } else {
+            case.taken(&id, "also this").await;
+            case.release(Outcome::Succeeded);
+            case.over(&id, 1).await;
+        }
+        if answer.is_none() {
+            line_until(&case, &id, "the unconfirmed steer", |line| line.first().is_some_and(|input|
+                input.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed))).await;
+        }
+        assert_eq!(case.told_next(&id, "also this").await, answer == Some(false));
+        assert_eq!(case.shape(&id).await.iter().filter(|row| *row == "> also this").count(), usize::from(answer.is_some()));
+    }
+}
+
+// The turn writer goes away without collecting the steer. Its acceptance
+// reached the line actor before Idle, the only receipt these agents give.
+#[tokio::test]
+async fn an_acceptance_without_a_native_receipt_survives_the_writer_going_away() {
+    for kind in [AgentKind::Cursor, AgentKind::Antigravity] {
+        let mut case = Case::new_on(kind).await;
+        let id = case.create_on("ses_accepted", kind.provider());
+        case.works(&id, None).await;
+        let sent = case.taken(&id, "also this").await;
+        let db = rusqlite::Connection::open(case.root.join("agents/sessions").join(&id).join("messages-v1.sqlite")).unwrap();
+        db.execute_batch("CREATE TRIGGER lose_writer BEFORE INSERT ON message
+            WHEN json_extract(NEW.body, '$.type') = 'assistant'
+            BEGIN SELECT RAISE(ABORT, 'last step failed'); END;").unwrap();
+        case.release(Outcome::Succeeded);
+        turn_idle(&mut case.events, &id).await;
+        db.execute_batch("DROP TRIGGER lose_writer").unwrap();
+        assert!(case.inbox(&id).await.is_empty());
+        assert_eq!(case.rows(&id).await.iter().filter(|row| row["id"] == sent).count(), 1);
+        assert_eq!(case.with(|s| s.steered.clone()), ["also this"]);
+    }
+}
+
 // Acceptance can arrive after the turn has ended.
 #[tokio::test]
 async fn one_taken_as_its_turn_ends_is_not_repeated() {

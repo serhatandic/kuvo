@@ -110,6 +110,8 @@ pub const KEPT: &[Kept] = &[
     each("agents/sessions/*/open-questions-v1/*.json", 256, "The question is answered"),
     each("agents/sessions/*/memory/*", 1024, "No undo of the last 7 days needs it"),
     each("agents/sessions/*/edit-resend-v1.json", 1024, "The edit is done or taken back"),
+    each("agents/sessions/*/child-end-v1.json", 64 * MB, "The subagent’s final rows are saved"),
+    each("agents/sessions/*/child-end-v1.damaged", 64 * MB, "The next damaged one takes its place or the conversation is deleted"),
     rows("agents/sessions/*/messages-v1.sqlite", TRANSCRIPT, CONVERSATION),
     rows("agents/sessions/*/.tmp*/messages-v1.sqlite", TRANSCRIPT, DRAFT),
     whole("agents/sessions/*/messages.json", 512 * MB, OLD),

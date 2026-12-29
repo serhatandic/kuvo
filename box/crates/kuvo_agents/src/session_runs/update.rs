@@ -160,6 +160,18 @@ pub struct Update {
     pub handover: Option<Handover>,
 }
 
+impl Update {
+    /// Set aside a queued conversation's handover until its files can be read.
+    pub(super) fn for_later(&mut self, session: &str) -> Self {
+        let handover = self.handover.as_mut().map(|handover| Handover {
+            sessions: handover.sessions.remove_entry(session).into_iter().collect(),
+            retries: handover.retries.remove_entry(session).into_iter().collect(),
+            children: handover.children.remove_entry(session).into_iter().collect(),
+        });
+        Self { adopted: Vec::new(), handover }
+    }
+}
+
 /// Asks a resumed turn is expected to show again, and until when a client's
 /// read waits for them.
 #[derive(Clone)]
@@ -346,6 +358,7 @@ impl Service {
         &self,
         state: &mut State,
         update: Update,
+        starting: bool,
     ) -> (BTreeSet<String>, BTreeSet<String>) {
         // Subscribe before any resumed turn can replay and answer an ask.
         let ended = self.asks.ended();
@@ -421,7 +434,7 @@ impl Service {
                 self.keep_line(&session, BTreeSet::new()).await;
             }
         }
-        if !self.restoring.borrow().is_empty() {
+        if starting && !self.restoring.borrow().is_empty() {
             tokio::spawn(follow_replays(
                 self.restoring.clone(),
                 self.asks.pending(),
@@ -609,6 +622,15 @@ impl Service {
         }
         let pending = self.asks.pending().borrow().clone();
         let mut handover = Handover { retries, ..Default::default() };
+        // A second update can arrive before startup recovery has read the
+        // conversation. No live turn here has taken over these entries yet.
+        for saved in state.conversations.values()
+            .filter_map(|conversation| conversation.recovering.as_ref()?.handover.as_ref())
+        {
+            handover.sessions.extend(saved.sessions.clone());
+            handover.retries.extend(saved.retries.clone());
+            handover.children.extend(saved.children.clone());
+        }
         let busy = state
             .conversations
             .iter()
@@ -653,6 +675,9 @@ impl Service {
             self.keep_line(&session, handing).await;
         }
         for parent in self.store.background().child_parents() {
+            if state.conversations.get(&parent).is_some_and(|c| c.recovering.is_some()) {
+                continue;
+            }
             let turn = handover
                 .sessions
                 .get(&parent)

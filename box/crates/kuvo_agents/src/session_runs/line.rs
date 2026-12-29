@@ -1926,13 +1926,15 @@ impl Service {
                 self.check_steers_soon(state, &session);
                 return;
             }
-            state.conversation(&session).accepted.insert(id);
+            if receipt.as_ref().is_some_and(|saved| saved.receipt.thread.is_empty()) {
+                state.conversation(&session).accepted_without_receipt.insert(id);
+            }
         }
         Box::pin(self.settle_taken(state, &session)).await;
     }
 
-    /// A steer accepted just as its turn ended still needs a row: its agent is there and has it.
-    /// One taken before a restart says nothing of whether it was read: its agent is asked.
+    /// Ask about anything left by the writer, as after a restart. Where the
+    /// agent has no receipt, its live acknowledgement is its final answer.
     async fn settle_taken(&self, state: &mut State, session: &str) {
         let closing = state.closing;
         let conversation = state.conversation(session);
@@ -1942,18 +1944,24 @@ impl Service {
             return;
         }
         let Ok(Some(line)) = self.store.line(session).await else { return };
-        let accepted = std::mem::take(&mut conversation.accepted);
+        let accepted = std::mem::take(&mut conversation.accepted_without_receipt);
+        let mut asked = Vec::new();
         for input in line {
-            let Some(saved) = input.steer_receipt.as_ref().filter(|saved| saved.taken && saved.under_way) else { continue };
-            let settled = if accepted.contains(&input.id) {
-                self.record_taken(session, &input.id, Left::Accepted(saved.provider.clone())).await
+            let Some(saved) = input.steer_receipt.filter(|saved| saved.taken && saved.under_way) else { continue };
+            if !saved.missed && saved.receipt.thread.is_empty() && accepted.contains(&input.id) {
+                if !self.record_taken(session, &input.id, Left::Accepted(saved.provider)).await {
+                    state.conversation(session).accepted_without_receipt.insert(input.id);
+                    self.check_steers_soon(state, session);
+                }
             } else {
-                let _ = self.store.steers_ended(session, Vec::new(), vec![input.id.clone()]).await;
-                false
-            };
-            if !settled {
-                self.check_steers_soon(state, session);
+                asked.push(input.id);
             }
+        }
+        if !asked.is_empty() {
+            if let Err(error) = self.store.steers_ended(session, Vec::new(), asked).await {
+                eprintln!("Kuvo could not mark the messages to check in {session}: {error}");
+            }
+            self.check_steers_soon(state, session);
         }
     }
 
@@ -2226,7 +2234,7 @@ impl Service {
         }
     }
 
-    fn check_steers_soon(&self, state: &mut State, session: &str) {
+    pub(super) fn check_steers_soon(&self, state: &mut State, session: &str) {
         let conversation = state.conversation(session);
         if conversation.checking {
             return;
@@ -2246,6 +2254,25 @@ impl Service {
     /// What `check_steers_soon` waited for, by the turn there is now: one that has started since,
     /// or is still starting after a restart, has what its agent took.
     pub(super) async fn check_steers(&self, state: &mut State, session: String) {
+        if state.conversation(&session).recovering.is_some() {
+            let conversation = state.conversation(&session);
+            conversation.checking = false;
+            if conversation.retired || state.closing {
+                return;
+            }
+            let header = self.store.read(&session).await;
+            let child = matches!(&header, Ok(Some(header)) if header.parent().is_some());
+            if header.is_err() || self.recover_saved(&session, child).await.is_err() {
+                self.check_steers_soon(state, &session);
+                return;
+            }
+            let pending = state.conversation(&session).recovering.take().expect("pending recovery");
+            let (resumed, retried) = self.take_up(state, *pending, false).await;
+            if let Ok(Some(header)) = header {
+                Box::pin(self.wake_saved(state, &resumed, &retried, vec![header])).await;
+            }
+            return;
+        }
         if state.conversation(&session).unrestored {
             state.conversation(&session).checking = false;
             if !self.restored(state, &session).await {
@@ -3695,7 +3722,10 @@ impl Service {
     pub(super) async fn advance(&self, state: &mut State, session: &str, ended: Option<bool>) {
         let Ok(_rental) = self.admit_turn() else { return; };
         let closing = state.closing;
-        // Record late acceptances before collecting history for the next prompt.
+        if state.conversations.get(session).is_some_and(|c| c.recovering.is_some()) {
+            return;
+        }
+        // Check late acceptances before collecting history for the next prompt.
         Box::pin(self.settle_taken(state, session)).await;
         let conversation = state.conversation(session);
         if conversation.retired || closing || conversation.stopped_ahead {
@@ -3729,7 +3759,7 @@ impl Service {
             }
         };
         // What starts next is told what the last turn never read, once its agent has said.
-        if parked.is_none() && line.iter().any(|input| input.steer_receipt.as_ref().is_some_and(SavedReceipt::asks_if_read)) {
+        if parked.is_none() && line.iter().any(|input| input.steer_receipt.as_ref().is_some_and(|saved| saved.taken)) {
             let ended = ended.or(state.conversation(session).behind_asked.flatten());
             state.conversation(session).behind_asked = Some(ended);
             self.check_steers_soon(state, session);
@@ -4261,10 +4291,8 @@ impl Service {
         state: &mut State,
         resumed: &BTreeSet<String>,
         retried: &BTreeSet<String>,
+        headers: Vec<crate::session_store::SessionHeader>,
     ) {
-        let Ok(headers) = self.store.headers().await else {
-            return;
-        };
         // Children of a recovered parent are replayed by that parent's own journal.
         // Their portable rows must stay open until that replay has caught up.
         let mut going_on = resumed.clone();
@@ -4298,6 +4326,9 @@ impl Service {
         }).ok();
         for header in headers {
             let session = header.id().to_owned();
+            if state.conversations.get(&session).is_some_and(|c| c.recovering.is_some()) {
+                continue;
+            }
             let repair = !going_on.contains(&session) && !self.store.background().has_child(&session);
             // (Before its unfinished turn is closed, which says that the message's start was cut
             // short. A turn that goes on here settles its own.)
