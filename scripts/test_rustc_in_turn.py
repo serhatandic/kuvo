@@ -3,6 +3,7 @@
 
   python3 scripts/test_rustc_in_turn.py
 """
+import fcntl
 import os
 from pathlib import Path
 import subprocess
@@ -142,6 +143,17 @@ class InTurn(unittest.TestCase):
             run.wait(10)
         self.compile("kuvo_work")
         self.assertIn("kuvo_work", self.started(3))
+
+    def test_a_turn_ends_only_while_nobody_looks_at_the_others(self):
+        run = self.compile("kuvo_agents")
+        self.started(1)
+        with open(self.folder / "guard", "w") as looking:
+            fcntl.flock(looking, fcntl.LOCK_EX)
+            self.finish("kuvo_agents")
+            subprocess.run(["sleep", "0.5"], check=True)
+            self.assertEqual(len(list(self.folder.glob("run-large-*"))), 1)
+        self.assertEqual(run.wait(10), 0)
+        self.assertEqual(list(self.folder.glob("run-large-*")), [])
 
     def test_the_ones_that_wait_give_up_once_one_failed_and_it_is_named(self):
         record = self.folder / "failed"
