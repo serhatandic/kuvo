@@ -575,14 +575,16 @@ test("what a bot is made of is kept beside its look, through edits by an app tha
   assert.equal("material" in readJSON(file),false);
 });
 
-test("a white bot keeps its color beside its look, through edits by an app that doesn't know it",opts,async t=>{
+test("a black or white bot keeps its color beside its look, through edits by an app that doesn't know it",opts,async t=>{
   const {here,id,folder}=await bot(t,"white"), file=path.join(folder,"bot.json");
   let running=here.start(), ask=here.connect(await running.ready());
   const patch=async look=>{ const said=await ask("PATCH",`kuvo/bots/${id}`,{look},headers); assert.equal(said.status,200,said.text); return said.json.bot.look; };
   const listed=async()=>(await ask("GET","kuvo/bots")).json.bots.find(each=>each.id===id).look;
   const plain={color:"graphite",shape:"gem",face:"wink"}, white={...plain,paint:"white"};
-  assert.deepEqual((await ask("GET","kuvo/bots/templates")).json.looks.colors.slice(-2),["graphite","white"]);
+  assert.deepEqual((await ask("GET","kuvo/bots/templates")).json.looks.colors.slice(-3),["graphite","black","white"]);
   // Picked by its name, or as the app says it. `look` itself keeps a color every version knows.
+  assert.deepEqual(await patch({...plain,color:"black"}),{...plain,paint:"black"});
+  assert.deepEqual([readJSON(file).look,readJSON(file).paint],[plain,"black"]);
   assert.deepEqual(await patch({...plain,color:"white"}),white);
   assert.deepEqual(await patch(white),white);
   assert.deepEqual([readJSON(file).look,readJSON(file).paint],[plain,"white"]);
@@ -597,7 +599,9 @@ test("a white bot keeps its color beside its look, through edits by an app that 
   assert.deepEqual(await patch(white),white);
   assert.deepEqual(await patch({...plain,paint:"graphite"}),plain);
   assert.equal("paint" in readJSON(file),false);
-  // White is only ever picked: none of the bots made without a look has it.
-  const made=await Promise.all(Array.from({length:24},(_,n)=>ask("POST","kuvo/bots",{request:`request-white-${n}`,name:`Made ${n}`},headers)));
+  // Black and white are only ever picked: none of the bots made without a look has them.
+  // (A few at a time: a busy computer takes longer than a request waits to make them all at once.)
+  const made=[];
+  for (let first=0; first<24; first+=6) made.push(...await Promise.all(Array.from({length:6},(_,n)=>ask("POST","kuvo/bots",{request:`request-white-${first+n}`,name:`Made ${first+n}`},headers))));
   for (const each of made.filter(each=>each.status===201)) assert.equal(each.json.bot.look.paint,undefined);
 });

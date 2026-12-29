@@ -162,7 +162,7 @@ test("another computer sees what a bot is made of and changes it, now or once an
   }
 });
 
-test("white picked for a bot on another computer arrives there, now or once an older one is updated", { timeout: 240000, skip }, async t => {
+for (const color of ["black", "white"]) test(`${color} picked for a bot on another computer arrives there, now or once an older one is updated`, { timeout: 240000, skip }, async t => {
   const { computer, leases } = await bench(t, { agents: true });
   const studio = await computer("Studio", other);
   const lab = await computer("Lab");
@@ -179,16 +179,16 @@ test("white picked for a bot on another computer arrives there, now or once an o
   const ask = asApp(lab.connect(await lab.start().ready()));
   const far = async () => (await listed(ask)).elsewhere?.find(each => each.id === "bot_far1");
   await until(async () => (await far())?.look, "Lab never listed Studio's bot.", 90000, 500);
-  const made = await ask("PATCH", "kuvo/bots/bot_far1", { look: { ...plain, paint: "white" } });
+  const made = await ask("PATCH", "kuvo/bots/bot_far1", { look: { ...plain, paint: color } });
   assert.ok([200, 202].includes(made.status), made.text);
-  assert.deepEqual((await until(async () => { const now = await far(); return now.look.paint && now; }, "White never showed.", 60000, 250)).look, { ...plain, paint: "white" });
+  assert.deepEqual((await until(async () => { const now = await far(); return now.look.paint && now; }, `${color} never showed.`, 60000, 250)).look, { ...plain, paint: color });
   if ((await studioAsk("GET", "kuvo/info")).json.features.includes("bots.paint")) {
-    await until(() => readJSON(file).paint === "white", "Studio never kept white.", 60000, 250);
+    await until(() => readJSON(file).paint === color, `Studio never kept ${color}.`, 60000, 250);
     await until(async () => (await listed(ask)).held.length === 0, "Lab still held the change.", 60000, 250);
     assert.deepEqual(readJSON(file).look, plain);
   } else {
     const [held] = (await listed(ask)).held;
-    assert.match(held.waits, /Studio needs an update before it takes the color white/);
+    assert.match(held.waits, new RegExp(`Studio needs an update before it takes the color ${color}`));
     assert.equal(readJSON(file).look.color, "sky");
   }
 });

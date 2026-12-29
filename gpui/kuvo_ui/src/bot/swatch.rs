@@ -6,14 +6,14 @@ use gpui::{AnyElement, Div, ParentElement as _, Pixels, Styled as _, div};
 use super::look::{Shape, edge, face_fill};
 use crate::theme::{BotTone, radius};
 
-/// A colour to pick, `size` across: white has its edge, as its face does.
+/// A colour to pick, `size` across: white and black have their edge, as their faces do.
 pub fn swatch(shape: Shape, color: &str, tone: &BotTone, size: Pixels) -> Div {
     div()
         .size(size)
         .flex_none()
         .rounded(radius::PILL)
         .bg(face_fill(shape, color, tone))
-        .when_some(edge(color, tone, 1.), |d, edge| d.border_1().border_color(edge))
+        .when_some(edge(color, tone, 1.), |d, edge| d.border_1().border_color(edge.paint))
 }
 
 /// The colours to pick in one row, or in even ones where that is too wide: never one left alone.

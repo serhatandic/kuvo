@@ -490,7 +490,7 @@ impl BotsView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(32.))
+                .size(px(30.))
                 .rounded(radius::PILL)
                 .border_2()
                 .border_color(if on { c.text } else { gpui::transparent_black() })

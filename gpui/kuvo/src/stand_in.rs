@@ -1973,11 +1973,11 @@ impl StandIn {
         self.state().bots.mixed_materials = true;
     }
 
-    /// One of its bots is white, and made of `material` (the app's pictures).
-    pub fn paint_white(&self, id: &str, material: Option<&str>) {
+    /// One of its bots is black or white, and made of `material` (the app's pictures).
+    pub fn paint(&self, id: &str, color: &str, material: Option<&str>) {
         for bot in self.state().bots.bots.iter_mut().filter(|bot| bot["id"] == id) {
             bot["look"]["color"] = "graphite".into();
-            bot["look"]["paint"] = "white".into();
+            bot["look"]["paint"] = color.into();
             if let Some(material) = material {
                 bot["look"]["material"] = material.into();
             }

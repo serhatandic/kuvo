@@ -1023,15 +1023,17 @@ mod tests {
     }
 
     #[test]
-    fn a_white_bot_reads_and_is_sent_as_graphite_with_its_paint() {
+    fn a_black_or_white_bot_reads_and_is_sent_as_graphite_with_its_paint() {
         let read = |look: Value| serde_json::from_value::<Look>(look).unwrap().color;
-        let told = json!({ "color": "graphite", "paint": "white", "shape": "gem", "face": "wink" });
-        assert_eq!(read(told.clone()), "white");
-        assert_eq!(super::look_json(&serde_json::from_value(told).unwrap()), json!({ "color": "graphite", "paint": "white", "shape": "gem", "face": "wink" }));
+        for color in ["black", "white"] {
+            let told = json!({ "color": "graphite", "paint": color, "shape": "gem", "face": "wink" });
+            assert_eq!(read(told.clone()), color);
+            assert_eq!(super::look_json(&serde_json::from_value(told.clone()).unwrap()), told);
+        }
         assert_eq!(read(json!({ "color": "graphite" })), "graphite");
         assert_eq!(read(json!({ "color": "coral", "paint": "white" })), "coral", "another colour was picked on an older Kuvo");
         let graphite = Look { color: "graphite".into(), shape: "gem".into(), face: "wink".into(), material: None };
-        assert_eq!(super::look_json(&graphite)["paint"], "graphite", "picked, and not only what an older Kuvo makes of white");
+        assert_eq!(super::look_json(&graphite)["paint"], "graphite", "picked, and not only what an older Kuvo makes of another");
     }
 
     #[test]

@@ -33,6 +33,7 @@ const SKY: (f32, f32) = (-0.32, -0.95);
 /// A white display's case, how much wider it is than a dark one's, how many pixels at least, and its
 /// lights.
 const WHITE_CASE: Rgb = [0.95, 0.965, 1.];
+const BLACK_CASE: Rgb = [0.05, 0.05, 0.06];
 const WHITE_WIDTH: f32 = 1.7;
 const WHITE_PIXELS: f32 = 2.4;
 const LIGHT: Rgb = [0.94, 0.97, 1.];
@@ -52,7 +53,7 @@ fn emission(color: Rgb) -> Rgb {
     let pastel = low * (1. - ease(spread, 0., 0.16));
     std::array::from_fn(|i| {
         let neutral = [0.69, 0.84, 1.][i] * black + [0.32, 0.73, 1.][i] * white + silver;
-        lerp(lerp(neutral, color[i] * gain - (peak - color[i]) * pastel, dyed), LIGHT[i], whiteness(color))
+        lerp(lerp(neutral, color[i] * gain - (peak - color[i]) * pastel, dyed), LIGHT[i], whiteness(color).max(blackness(color)))
     })
 }
 
@@ -100,6 +101,7 @@ pub fn body(picture: &mut Picture, figure: &Figure) {
     let (xs, mut ys) = picture.covered(transform, (0., 0.), (reach, reach));
     ys.start &= !1;
     let grid = Grid::new(figure.size, pixel);
+    let (black, faded) = (blackness(figure.body), faded(figure.body));
     let strong = lerp(0.4, 1., figure.body.iter().copied().fold(0., f32::max));
     let color = emission(figure.body).map(|c| c * strong);
     let metal: Rgb = std::array::from_fn(|i| METAL[i] + 0.15 * color[i]);
@@ -107,7 +109,8 @@ pub fn body(picture: &mut Picture, figure: &Figure) {
     let rim = lerp(RIM, RIM.max(BRIGHT_WIDTH * pixel), figure.edge);
     // A white one's case is white too.
     let white = whiteness(figure.body);
-    let rim = lerp(rim, (rim * WHITE_WIDTH).max(WHITE_PIXELS * pixel).min(0.12), white);
+    let rim = lerp(rim, (rim * WHITE_WIDTH).max(WHITE_PIXELS * pixel).min(lerp(0.12, 0.3, black * figure.symbol)), white.max(black));
+    let sheen = 0.034f32.max(1.3 * pixel);
     let across = |a: V| V(std::array::from_fn(|i| a.0[i | 1] - a.0[i & !1]));
 
     for top in ys.step_by(2) {
@@ -137,9 +140,12 @@ pub fn body(picture: &mut Picture, figure: &Figure) {
                 light += 0.21 * (g * g);
                 let outer = edge - rim;
                 let trim = coverage(outer + TRIM, pixel) - coverage(edge - TRIM, pixel);
+                // (A black case has a gloss along its outside.)
+                let gloss = smoothstep(-sheen, -0.25 * sheen, outer);
                 let finish: V3 = std::array::from_fn(|i| {
                     let finish = (metal[i] * (light + 0.19 * graze) + trim * light * metal[i]).min(1.);
                     let finish = mix(finish, bright[i] * (0.8 + 0.2 * light), figure.edge);
+                    let finish = mix(finish, mix(gloss * light * light * (1. - 0.8 * figure.symbol), gloss * (0.6 + 0.25 * light), figure.edge) + BLACK_CASE[i] + 0.12 * faded, black);
                     mix(finish, WHITE_CASE[i] * (0.8 + 0.2 * light), white)
                 });
                 let inside = coverage(edge, pixel);
@@ -168,7 +174,7 @@ pub fn body(picture: &mut Picture, figure: &Figure) {
 }
 
 #[inline(always)]
-fn glass(_: &Figure, grid: &Grid, color: &Rgb, px: V, py: V, edge: V, roll: f32) -> V3 {
+fn glass(figure: &Figure, grid: &Grid, color: &Rgb, px: V, py: V, edge: V, roll: f32) -> V3 {
     let (u, w) = grid.within(px, py);
     let toward = px * SKY.0 + py * SKY.1;
     let sweep = toward - (0.38 + roll);
@@ -178,7 +184,10 @@ fn glass(_: &Figure, grid: &Grid, color: &Rgb, px: V, py: V, edge: V, roll: f32)
     let contrast = 1. + 0.22 * (toward - (u * SKY.0 + w * SKY.1) * grid.pitch);
     let lamps = contrast * seen * mix(0.38, lamp, grid.body);
     let depth = mix(0.52, 1., smoothstep(0., 0.10, -edge));
-    std::array::from_fn(|i| (GRAPHITE[i] + color[i] * 0.064 + shine + lamps * (0.031 + color[i] * 0.044)) * depth)
+    // (A black one's lights show while they're off, white dots on black.)
+    let black = blackness(figure.body) * (1. - faded(figure.body));
+    let (ground, dots) = (1. - black, 1. + 2.6 * black);
+    std::array::from_fn(|i| ((GRAPHITE[i] + color[i] * 0.064) * ground + shine + lamps * (0.031 + color[i] * 0.044) * dots) * depth)
 }
 
 pub fn eyes(picture: &mut Picture, figure: &Figure) {
@@ -186,7 +195,7 @@ pub fn eyes(picture: &mut Picture, figure: &Figure) {
     let pixel = transform.local(picture.pixel);
     let local = Local::new(transform, picture.pixel);
     let grid = Grid::new(figure.size, pixel);
-    let tint = emission(figure.body);
+    let tint = emission(figure.body).map(|c| c * (1. - 0.35 * blackness(figure.body) * faded(figure.body)));
     let peak = tint.iter().copied().fold(0., f32::max);
     let detail = grid.eyes;
     let soft = lerp(SOFT * pixel, 0.76 * grid.pitch, detail);

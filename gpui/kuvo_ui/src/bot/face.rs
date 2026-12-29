@@ -6,7 +6,7 @@
 
 use gpui::{App, Bounds, PathBuilder, Pixels, Point, Window, point, px};
 
-use super::look::{body, edge};
+use super::look::{body, edge, eye_ink};
 use super::material::Drawing;
 use super::motion::{Pose, Spring};
 use super::paint::{eyes, fill_body, radius};
@@ -208,7 +208,7 @@ impl Face {
         let outline: Vec<(f32, f32)> = shape.outline().iter().map(|(x, y)| (x * squash.0, y * squash.1)).collect();
         let outline: Vec<_> = outline.into_iter().map(place).collect();
         fill_body(&outline, body(shape, color, tone, pose.color), edge(color, tone, pose.color), &mut |points, ink| fill(points, ink, window));
-        eyes(shape, color, &pose, size, |points, _| fill(&points.into_iter().map(place).collect::<Vec<_>>(), tone.eye, window));
+        eyes(shape, color, &pose, size, |points, _| fill(&points.into_iter().map(place).collect::<Vec<_>>(), eye_ink(color, tone), window));
     }
 }
 
