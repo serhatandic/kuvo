@@ -3807,13 +3807,13 @@ impl Render for ConversationView {
             // (It sleeps, and nothing of it is kept here: opened again by the window, it waits to be
             // asked for.)
             let opener = view.downgrade();
-            kuvo_ui::CouldntLoad::new("conversation-asleep", format!("{} is on standby", away.computer.name))
+            kuvo_ui::CouldntLoad::new("conversation-asleep", format!("{} Is on Standby", away.computer.name))
+                .quiet()
                 .then("Its messages show here once it’s awake.")
                 .on_retry(move |_, _, cx| {
                     opener.update(cx, |this, cx| this.opened_by_user(cx)).ok();
                 })
                 .retry_label("Open")
-                .quiet()
                 .into_any_element()
         } else if self.entries.is_empty() && let Some(away) = &self.away {
             // (Its computer away, and no copy of it kept here yet.)

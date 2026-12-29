@@ -1273,7 +1273,8 @@ async fn a_move_pause_releases_the_turn_before_the_cut_is_read() {
     let turn = case.send(&id, "first", Delivery::Steer).await;
     until("the running turn", || case.runs.turns().get(&id) == Some(&turn)).await;
     let (_cancel, cancelled) = tokio::sync::watch::channel(false);
-    answered(case.runs.pause_for_move(&id, &turn, tokio::time::Instant::now(), cancelled, || Ok(())))
+    let now = tokio::time::Instant::now();
+    answered(case.runs.pause_for_move(&id, &turn, now, now, cancelled, || Ok(())))
         .await.unwrap();
     assert!(!case.runs.turns().contains_key(&id), "the inbox still owns the paused turn");
     assert!(case.runs.cut_for_move(&id, &turn).await.unwrap());

@@ -3505,7 +3505,7 @@ fn bot_new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
     });
     match state {
         "looks" => new.update(cx, |new, cx| {
-            new.pick_look(LookPart::Color(if std::env::var_os("SHOTS_WHITE").is_some() { "white" } else { "coral" }), cx);
+            new.pick_look(LookPart::Color(["black", "white"].into_iter().find(|color| std::env::var_os(format!("SHOTS_{}", color.to_uppercase())).is_some()).unwrap_or("coral")), cx);
             new.pick_look(LookPart::Shape("bloom"), cx);
             new.open_looks(window, cx);
         }),
@@ -7346,12 +7346,14 @@ macro_rules! setup_screens {
     }};
 }
 
-/// With `SHOTS_MATERIALS`, the bots are made of each material in turn; the ones `SHOTS_WHITE` names
-/// (`bot_mira,bot_docs:plush`) are white.
+/// With `SHOTS_MATERIALS`, the bots are made of each material in turn; the ones `SHOTS_BLACK`
+/// and `SHOTS_WHITE` name (`bot_mira,bot_docs:plush`) are black or white.
 fn mix_materials(stand_in: &StandIn) {
-    for bot in std::env::var("SHOTS_WHITE").unwrap_or_default().split(',') {
-        let (id, material) = bot.split_once(':').map_or((bot, None), |(id, material)| (id, Some(material)));
-        stand_in.paint_white(id, material);
+    for (named, color) in [("SHOTS_BLACK", "black"), ("SHOTS_WHITE", "white")] {
+        for bot in std::env::var(named).unwrap_or_default().split(',') {
+            let (id, material) = bot.split_once(':').map_or((bot, None), |(id, material)| (id, Some(material)));
+            stand_in.paint(id, color, material);
+        }
     }
     if std::env::var_os("SHOTS_MATERIALS").is_some() {
         stand_in.mix_materials();

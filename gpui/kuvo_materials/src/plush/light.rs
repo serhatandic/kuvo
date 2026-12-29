@@ -45,7 +45,7 @@ pub struct Light {
 }
 
 impl Light {
-    pub fn new(color: Rgb, transform: Transform, nap: f32, clock: f32) -> Light {
+    pub fn new(color: Rgb, transform: Transform, nap: f32, pixel: f32, clock: f32) -> Light {
         let key = unit([FROM.0, FROM.1, 1.12]);
         let even = (transform.sx * transform.sy).sqrt();
         Light {
@@ -56,7 +56,7 @@ impl Light {
             fill: unit([-FROM.0, -FROM.1, -0.16]),
             nap,
             clock,
-            dye: Dye::new(color),
+            dye: Dye::new(color, pixel),
         }
     }
 
@@ -106,8 +106,8 @@ impl Light {
         let light = broad * self.between(1.185, 0.896) - surface[3] * self.between(0.209, 0.125)
             + glint * self.between(0.073, 0.039)
             + scatter * self.between(0.44, 0.32) * (1. - self.dye.turned);
-        let light = mix(light, v(TURNED), away * away * away * self.dye.turned);
-        self.dye.lit(light, (height - 0.525) * self.between(1.78, 1.6))
+        let light = mix(light, self.dye.toward - dot([FROM.0, FROM.1, 0.]) * self.dye.above, away.powf(self.dye.narrow) * self.dye.turned);
+        self.dye.lit(light, (height - 0.525) * self.between(1.78, 1.6) * self.dye.pile)
     }
 }
 
@@ -130,15 +130,25 @@ struct Dye {
     bend: Rgb,
     /// How dark white fur gets where it turns away, on a page as light as it is.
     turned: f32,
+    /// How light it is there, and how much of that is from above.
+    toward: f32,
+    above: f32,
+    /// How close to the edge it stays.
+    narrow: f32,
+    /// How clearly its hairs show.
+    pile: f32,
 }
 
 /// White fur's shade is a cool one, and on a light page its edge turns into it, as dark on every side,
 /// where other fur has the light from behind.
 const COOL: Rgb = [-0.1, -0.02, 0.12];
 const TURNED: f32 = -2.3;
+/// Black fur has the light in its edge instead, most from above, and on a dark page more of it:
+/// on a large one, and on a small one, whose edge is a few pixels.
+const LIFTED: (f32, f32) = (3., 9.);
 
 impl Dye {
-    fn new(color: Rgb) -> Dye {
+    fn new(color: Rgb, pixel: f32) -> Dye {
         let [r, g, b] = color;
         let ease = |from: f32, to: f32, x: f32| {
             let t = clamp01((x - from) / (to - from));
@@ -148,6 +158,7 @@ impl Dye {
         let (low, high) = (r.min(g).min(b), r.max(g).max(b));
         let weight = ease(0.6, 1., high - low);
         let white = whiteness(color);
+        let black = blackness(color);
         let left: f32 = (0..3).map(|i| LUMA[i] * color[i] * (1. - color[i])).sum();
         let recovery = weight * (0.4 + 3. * left).min(0.95);
         Dye {
@@ -163,7 +174,11 @@ impl Dye {
                 let axis = (2. * c - luma - 0.5 * (high + low)).clamp(-1., 1.);
                 recovery * lerp(axis, axis * axis * axis, 0.7) + COOL[i] * white
             }),
-            turned: white * ease(0.92, 0.98, low),
+            turned: white * ease(0.92, 0.98, low) + black * lerp(0.3, 1., ease(0.115, 0.135, luma)),
+            toward: lerp(TURNED, lerp(LIFTED.0, LIFTED.1, ease(0.01, 0.024, pixel)), black),
+            above: -0.5 * black,
+            narrow: 3. + black,
+            pile: 1. + 0.5 * black,
         }
     }
 

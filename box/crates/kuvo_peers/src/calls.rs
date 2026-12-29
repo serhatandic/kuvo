@@ -63,6 +63,8 @@ pub enum Tool {
 
 /// A computer that takes `Tool::Bots`.
 pub const BOTS_FEATURE: &str = "bots.by-agents";
+/// Validates partial looks and checks the earlier look on a held agent edit.
+pub const AGENT_LOOK: &str = "bots.agent-look";
 /// A computer that takes `Tool::Computers`.
 /// A read by letter can ask how the last turn ended (`read: {stopped: true}`).
 pub const HOW_IT_ENDED: &str = "letters-read.stopped";
@@ -251,7 +253,13 @@ impl Request {
                 self.args.get("action").and_then(Value::as_str),
                 Some("make" | "job" | "check" | "remove" | "undo" | "redo")
             ),
-            Tool::Bots => matches!(action, Some("make" | "replace" | "change" | "delete" | "undo")),
+            // A look can wait with the owner's held edits, even on Undo.
+            Tool::Bots => match action {
+                Some("change") => !self.args.contains_key("look"),
+                Some("undo") => !self.args.get("was").is_some_and(|was| was.get("look").is_some()),
+                Some("make" | "replace" | "delete") => true,
+                _ => false,
+            },
             Tool::Settings => matches!(action, Some("change" | "apply" | "undo")),
             Tool::StartSession | Tool::StopSession | Tool::CompactSession | Tool::SwitchModel
             | Tool::ResumeSession | Tool::AnswerAsk => true,
@@ -1529,6 +1537,42 @@ pub fn note_homes<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bot_look_mail_cost() {
+        let now = 1_798_462_100_123;
+        let id = Id::try_from("cal_8vfUuyjm2LqdjuY2a70lSA".to_owned()).unwrap();
+        let from = "ses_53b19f3c00004bQCi7uRG2eC8Z";
+        let mut bots: Vec<_> = (0..5000).map(|i| json!({"id":format!("bot_{i:010}")})).collect();
+        bots[2356] = json!({"id":"bot_z5f8m2gak7","name":"Scout",
+            "look":{"color":"graphite","paint":"graphite","shape":"gem","face":"wink","material":"flat"},
+            "history":(0..10000).map(|i| format!("Earlier message {i}")).collect::<Vec<_>>()});
+        let row = &bots[2356];
+        let mut look = row["look"].clone();
+        look["paint"] = json!("white");
+        let args = json!({"do":"change","bot":row["id"],"asks":true,"look":{"color":"graphite","paint":"white"}});
+        let mut request = Request::requested_bot(args.as_object().unwrap().clone());
+        request.lead.name = "Studio".into();
+        request.lead.free = true;
+        assert!(!request.needs_computer());
+        let call = MailedCall { id:id.clone(), from:from.into(), made:now, at:now, request };
+        let result = json!({"name":row["name"], "was":{"look":row["look"]}, "now":{"look":look},
+            "changes":[{"key":"look","title":"Look","style":"line","was":"graphite, gem, wink, flat","now":"white, gem, wink, flat"}],
+            "stopped":null,"asks":null});
+        let completed = Completed {
+            at: now, sender:[3; 32], lead:from.into(), tool:Tool::Bots, session:None,
+            answer:Some(Answer {text:result.to_string(), refused:false, started_session:None, answered_session:None}),
+        };
+        let mut mail = vec![packet(json!({"at":now,"call":call}))];
+        mail.extend(reply(&id, Some(&completed), "Lab", now));
+        mail.push(receipt(&Id::try_from(format!("{}-a", id.as_str())).unwrap(), None, now));
+        assert_eq!(mail.iter().map(|e| e.encode().len()).collect::<Vec<_>>(), [323, 659, 96, 98]);
+        look["agentBase"] = json!([row["look"]]);
+        let held = packet(json!({"at":now,"scopedBotEdit":{"id":"bte_8vfUuyjm2LqdjuY2a70lSA","bot":row["id"],
+            "ages":{"look":30000},"at":now-30000,"change":{"look":look},
+            "scope":{"setup":"01a2c84c-511b-7c91-a7ce-3b9cb414724e","submitter":{"kind":"computer"}}}}));
+        assert_eq!(held.encode().len(), 444);
+    }
 
     #[test]
     fn only_an_immediate_operation_needs_a_start() {

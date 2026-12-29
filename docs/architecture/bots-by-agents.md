@@ -131,6 +131,11 @@ rechecks the old job under the edit lock, just as it does for an accepted card. 
 `asks`, the asker's computer puts up a card, and the yes is `replace` for the job the card showed. A bot without a job takes its first at once.
 An owner without `bots.job-asks` puts any job in place, so its bots' jobs aren't changed from another computer.
 
+The internal tool server can call `kuvo/agent-tools` before the agent's matching step reaches
+the transcript. Kuvo waits for it so the step can carry Undo. A direct route request checks
+the current transcript once. Without a matching step, neither a quote nor a starting job
+can stand in for the person's approval of a replacement.
+
 **Chief's role isn't its job.** The role is Kuvo's (`bots/primary.rs`): always in what Chief is told, in
 this release's words, and out of reach of every tool. Its job is what the person wants on top, and their
 words win. A Kuvo before 0.8.0-beta.104 reads the role in Chief's files, so they keep it: the job is written
@@ -143,6 +148,13 @@ says itself when something changed that field since (`ProposalKind::past`). What
 one turn (`one_at_a_time`), and only the fields the agent named are kept, so nobody else's edit is
 taken for the agent's. Undo checks and writes in that same turn: a field something else has changed
 since is never undone. A change whose Undo can't be kept is taken back.
+
+A look is one field for Undo. The owner merges the named parts under its edit lock.
+The picker’s words supply the tool schema and the choices in `bot_read`. A look alone
+waits like an edit in Bot Settings when its owner is away or lacks `bots.agent-look`.
+The held edit carries the original look so the owner can check for intervening changes,
+and the owner checks its permission to take work. Reading the saved look or changing it
+doesn’t ask to wake a sandbox. The composed first task can’t authorize an edit.
 
 A job is changed by a line to `add`, by a `passage` of it and its `replacement`, or whole: the passage has to be there
 exactly once, else nothing changes and the agent is told why. `changed` is what changed in a few of

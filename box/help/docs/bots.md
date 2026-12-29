@@ -14,13 +14,15 @@ Your first message goes to the chat. You can ask for a single task and leave the
 
 A bot without a name gives itself one. Its face is random: click **Shuffle** for another, or click the face to pick a color and a shape. The model and, when you have more than one, the computer are under the message field.
 
+To change a bot’s face, open **Bot Settings** in its chat, click its face (**Change avatar**), pick a color, shape or material and click **Save**. You can also ask any bot or session to change it and use **Undo** in the chat.
+
 For a ready-made bot, pick one under the message field when there are any. You can change its words before you press Return.
 
 If the bot couldn't be made, what you wrote stays there. Press Return to try again.
 
-You can also ask Chief, or any other agent, to make a bot. If a card appears in the chat, read it, change what you like and click **Create**.
+You can also ask Chief, or any other agent, to make a bot. In a chat with Full Access it's made at once, with **Undo** in the chat. Otherwise a card shows it first: read it, change what you like and click **Create**.
 
-For work that needs several bots, ask for a team. They come on one card: untick the ones you don't want, click one to read or change it, then create the rest together.
+For work that needs several bots, ask for a team. If they come on a card, untick the ones you don't want, click one to read or change it, then create the rest together.
 
 When you ask an agent for something a bot could do by itself, a line under its answer may offer one, at most once a week. After **No, Thanks**, it isn't suggested again. To turn this off, open **Settings › Sessions** and turn off **Suggest bots**. It counts for all your computers.
 
@@ -38,7 +40,7 @@ If you or Chief give a new bot a job, or you pick a suggestion, the bot can revi
 
 A change that should last belongs in the job. For example, tell the bot “We send these on Thursdays” and it can update the schedule in its job. “Make this one shorter” applies just this once. Memory is for facts and know-how.
 
-A bot with its own folder can [move to another computer](/docs/sessions/#move-a-chat-or-bot-to-another-computer) with its memory, files, conversation and wake-ups. Its other sessions stay behind. A bot working in a project stays with the project.
+A bot with its own folder can [move to another computer](/docs/sessions/#move-a-chat-or-bot-to-another-computer) with its memory, files, conversation and wake-ups. You can take the sessions it started along too. A bot working in a project stays with the project.
 
 ## Pin a bot or a group chat
 

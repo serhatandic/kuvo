@@ -1612,7 +1612,7 @@ impl SessionRuns {
             .await
     }
 
-    /// Moving never takes back a card answer, a steer, or an offer from the agent.
+    /// A pending card answer must finish on its original computer.
     pub async fn ready_to_move(&self, session: &str) -> io::Result<()> {
         if self.store.line(session).await?.is_some_and(|line| line.iter().any(|input| input.card_answer.is_some())) {
             return Err(io::Error::other("An answer is still on its way to this session. Let it finish here first."));
@@ -1621,7 +1621,7 @@ impl SessionRuns {
     }
 
     pub async fn pause_for_move(
-        &self, session: &str, turn: &str, deadline: tokio::time::Instant,
+        &self, session: &str, turn: &str, since: tokio::time::Instant, deadline: tokio::time::Instant,
         mut cancel: watch::Receiver<bool>, check: impl Fn() -> io::Result<()>,
     ) -> io::Result<()> {
         let Some(running) = self.call(|reply| Command::MoveTurn {
@@ -1631,7 +1631,7 @@ impl SessionRuns {
             biased;
             _ = cancel.wait_for(|stop| *stop) => return Err(io::ErrorKind::Interrupted.into()),
             result = running.finished() => { result?; None },
-            _ = running.move_step() => Some("step"),
+            _ = running.move_step(since) => Some("step"),
             _ = tokio::time::sleep_until(deadline) => Some("timeout"),
         };
         if let Some(reason) = reason {

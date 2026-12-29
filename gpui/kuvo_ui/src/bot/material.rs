@@ -8,7 +8,7 @@ use gpui::{Bounds, Hsla, Pixels, RenderImage, Rgba, point, px, size};
 use kuvo_materials::{Eye, Figure, Material as Made, Outline, Picture, Rgb, Transform, VIEW};
 use smallvec::smallvec;
 
-use super::look::{Material, Shape, body};
+use super::look::{Material, Shape, body, eye_ink, worn};
 use super::motion::Pose;
 use super::paint::{Form, Part, Placed, eyes, radius};
 use crate::theme::BotTone;
@@ -172,7 +172,7 @@ impl Drawing {
     #[allow(clippy::too_many_arguments)]
     pub fn new(shape: Shape, color: &str, material: Material, pose: &Pose, side: f32, scale: f32, tone: &BotTone) -> Option<Drawing> {
         let made = material.made()?;
-        Some(Self::of(made, bodies(shape, color, pose, made, side, scale), body(shape, color, tone, pose.color), side, scale, tone))
+        Some(Self::of(made, bodies(shape, color, pose, made, side, scale), if material == Material::Matrix { body(shape, color, tone, pose.color) } else { worn(shape, color, tone, pose) }, eye_ink(color, tone), side, scale, tone))
     }
 
     /// Only a body with its eyes, `down` and squashed as it nods.
@@ -188,12 +188,12 @@ impl Drawing {
             opacity: 1.,
             symbol: 0.,
         };
-        Some(Self::of(made, vec![one], body(shape, color, tone, pose.color), side, scale, tone))
+        Some(Self::of(made, vec![one], body(shape, color, tone, pose.color), eye_ink(color, tone), side, scale, tone))
     }
 
-    fn of(made: Made, bodies: Vec<Body>, body: Hsla, side: f32, scale: f32, tone: &BotTone) -> Drawing {
+    fn of(made: Made, bodies: Vec<Body>, body: Hsla, ink: Hsla, side: f32, scale: f32, tone: &BotTone) -> Drawing {
         let r = radius(side) * scale;
-        Drawing { made, bodies, body: rgb(body), ink: rgb(tone.eye), r, half: (r * reach(made, side)).ceil() as i32, edge: edge(side, tone), side }
+        Drawing { made, bodies, body: rgb(body), ink: rgb(ink), r, half: (r * reach(made, side)).ceil() as i32, edge: edge(side, tone), side }
     }
 
     /// What it would look like, as a number: the same for two that differ by less than can be seen,
@@ -381,7 +381,7 @@ mod tests {
             let c = &theme.colors;
             for (row, behind) in [("a row", c.sidebar), ("a hovered row", c.sidebar.blend(c.hover)), ("a selected row", c.sidebar.blend(c.selected)), ("a page", c.surface)] {
                 let [r, g, b] = rgb(behind);
-                for (material, side, color) in [Material::Plush, Material::Sticker, Material::Matrix].into_iter().flat_map(|m| [24., 40.].into_iter().flat_map(move |side| ["sky", "coral", "indigo", "graphite", "white"].map(|color| (m, side, color)))) {
+                for (material, side, color) in [Material::Plush, Material::Sticker, Material::Matrix].into_iter().flat_map(|m| [24., 40.].into_iter().flat_map(move |side| ["sky", "coral", "indigo", "graphite", "black", "white"].map(|color| (m, side, color)))) {
                     let motion = Motion::settled_in(seed_of("bot_ada"), "calm", State::Idle, Manner::at(side));
                     let drawing = Drawing::new(Shape::Squircle, color, material, &motion.pose(side), side, 2., &c.art.bot).unwrap();
                     let picture = drawing.picture(0.);

@@ -406,7 +406,7 @@ fn a_white_primary_darkens_under_the_pointer_and_more_pressed() {
 fn an_offline_bot_face_still_shows_on_every_surface() {
     use crate::bot::look::{Shape, body, edge, hue};
     let offline = crate::bot::Motion::settled_in(1, "calm", crate::bot::State::Offline, crate::bot::Manner::Calm).pose(28.);
-    let colours = ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite", "white"];
+    let colours = ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite", "black", "white"];
     let mut faint = Vec::new();
     for theme in themes() {
         let c = &theme.colors;
@@ -414,8 +414,8 @@ fn an_offline_bot_face_still_shows_on_every_surface() {
             for colour in colours {
                 let p = body(Shape::Round, colour, &c.art.bot, offline.color);
                 let reached = body(Shape::Round, colour, &c.art.bot, 1.);
-                // (White shows by the shade along its edge.)
-                let outer = |paint, colored| edge(colour, &c.art.bot, colored).unwrap_or(paint);
+                // (White shows by the shade along its edge, black by the light.)
+                let outer = |paint, colored| edge(colour, &c.art.bot, colored).map_or(paint, |edge| edge.paint);
                 for (part, paint) in [("offline", outer(p, offline.color)), ("online", outer(reached, 1.)), ("loaf", outer(body(Shape::Loaf, colour, &c.art.bot, 1.), 1.))] {
                     let seen = apca(bg.blend(paint), bg);
                     if seen < APCA_MARK {
@@ -445,6 +445,24 @@ fn a_white_bot_is_white_with_eyes_that_read() {
         let white = body(Shape::Round, "white", tone, 1.);
         assert!(white.l > 0.9, "{}: {}", theme.name, white.l);
         assert!(apca(tone.eye, white) >= 75., "{}: eyes {:.1}", theme.name, apca(tone.eye, white));
+    }
+}
+
+/// A black bot is black, darker than graphite in every theme, reached or not, and its light eyes read
+/// on it.
+#[test]
+fn a_black_bot_is_black_with_eyes_that_read() {
+    use crate::bot::look::{Shape, body, eye_ink};
+    for theme in themes() {
+        let tone = &theme.colors.art.bot;
+        for colored in [0., 1.] {
+            let [black, graphite] = ["black", "graphite"].map(|color| body(Shape::Round, color, tone, colored));
+            assert!(black.l < graphite.l - 0.1, "{}: {} and graphite {}", theme.name, black.l, graphite.l);
+            let eyes = apca(eye_ink("black", tone), black);
+            assert!(eyes >= 60., "{}: eyes {eyes:.1}", theme.name);
+        }
+        let black = body(Shape::Round, "black", tone, 1.);
+        assert!(black.l < 0.2, "{}: {}", theme.name, black.l);
     }
 }
 

@@ -9,7 +9,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { boxBinary, keptRows, readJSON, relayAddress, request, until, write } from "./adapter.mjs";
-import { bench } from "./bench.mjs";
+import { rentedSandbox } from "./rented-sandbox.mjs";
+import { bench, namedBeta } from "./bench.mjs";
 import { doneRows } from "./done-store.mjs";
 import { wakesOf } from "./wakes.mjs";
 import { undoNoted } from "./undo-store.mjs";
@@ -50,9 +51,9 @@ function calling(toolCallId, name, args) {
 }
 
 /** A computer with a conversation that may use every tool without asking. */
-async function desk(t, { ready = () => {}, presenceEvents = false } = {}) {
-  const { computer, leases, relay } = await bench(t, { agents: true, presenceEvents });
-  const box = await computer("Studio");
+async function desk(t, { ready = () => {}, presenceEvents = false, rental } = {}) {
+  const { computer, leases, relay } = await bench(t, { agents: true, presenceEvents, handover: !!rental });
+  const box = await computer("Studio", undefined, () => rental?.mainEnv ?? {});
   prepared(box);
   const directory = path.join(box.home, "..", "work");
   fs.mkdirSync(directory, { recursive: true });
@@ -141,7 +142,9 @@ test("without the person’s words an agent on full access can’t make or delet
   let card = await d.card();
   assert.deepEqual([card.kind, card.title, card.dismiss], ["other", "Scout", true]);
   assert.deepEqual([card.proposal.kind, card.proposal.accept, card.proposal.reject], ["bot", "Create", "Not Now"]);
-  assert.deepEqual(Object.keys(card.proposal.look).sort(), ["color", "face", "shape"]);
+  const { paint, ...random } = card.proposal.look;
+  assert.deepEqual(Object.keys(random).sort(), ["color", "face", "shape"]);
+  assert.equal(paint, random.color === "graphite" ? "graphite" : undefined);
   assert.equal(by(card.proposal.changes, "job").now, JOB, "the real job, not a summary of it");
   assert.equal(by(card.proposal.changes, "job").first, 2, "its first lines, with the rest a press away");
   const when = by(card.proposal.changes, "when");
@@ -193,7 +196,7 @@ test("without the person’s words an agent on full access can’t make or delet
   const [id] = d.bots();
   assert.deepEqual([record.open, record.line, record.changes], [`bot:${id}`, "Weekdays at 09:00", []], "a line of what it is, not the whole card again");
   const bot = await d.bot(id);
-  assert.deepEqual([bot.name, bot.jobDetails, bot.look], ["Ranger", JOB, card.proposal.look]);
+  assert.deepEqual([bot.name, bot.jobDetails, bot.look], ["Ranger", JOB, random]);
   await until(() => wakesOf(d.box.home, id).wakes.filter(wake => wake.repeat === "weekdays@0900").length === 1, "It has no wake-up.");
   const [first, ...more] = await d.begun(bot);
   assert.ok(first.text.startsWith(JOB) && /Start now/.test(first.text) && /set already[^]*Weekdays at 09:00/.test(first.text), first.text);
@@ -723,6 +726,32 @@ test("only the first five messages from the person get private job notes, until 
   assert.equal((await d.card(other.session)).proposal.accept, "Change Job");
 });
 
+for (const name of ["bot_change", "set_job"]) {
+  test(`a job replacement without an agent step answers with a card on the first turn (${name})`, { timeout: 90000 }, async t => {
+    const d = await desk(t);
+    const made = await d.call("POST", "kuvo/bots", { name: "Scout", job: JOB }, app, 30000);
+    assert.equal(made.status, 201, made.text);
+    const { id, session } = made.json.bot;
+    // There is a real user turn, but no tool step to carry Undo.
+    await d.box.agents.holdTurn(session);
+    try {
+      const job = "Prepare the weekly newsletter.";
+      // Even the person's exact words cannot stand in for that step.
+      const words = (await d.rows(session)).findLast(row => row.type === "user").text;
+      const args = name === "bot_change" ? { bot: id, job } : { summary: "News", details: job, user_request: words };
+      const reply = await d.call("POST", "kuvo/agent-tools", { session, name, arguments: args });
+      assert.equal(reply.status, 200, reply.text);
+      assert.equal(reply.json.isError, false, reply.text);
+      assert.equal((await d.bot(id)).jobDetails, JOB);
+      const card = await d.card(session);
+      assert.equal(card.proposal.accept, "Change Job");
+      assert.equal(by(card.proposal.changes, "job").now, job);
+    } finally {
+      await d.box.agents.finishTurn(session);
+    }
+  });
+}
+
 test("the bot can rewrite its starting job with Undo, but reading outside still needs a card", { timeout: 180000 }, async t => {
   const d = await desk(t);
   const made = await d.call("POST", "kuvo/bots", { name: "Scout", job: JOB }, app, 30000);
@@ -1138,6 +1167,180 @@ test("a job a bot changed while the person edits it is asked about by the bot's 
   assert.deepEqual([other.status, other.json.by, other.json.text], [409, undefined, "Mine, each weekday at ten."], other.text);
 });
 
+const original = { color: "sky", shape: "gem", face: "wink" };
+const plush = { color: "mint", shape: "loaf", face: "bright", material: "plush" };
+
+const graphite = { ...original, color: "graphite" };
+const white = { ...graphite, paint: "white" };
+const whitePlush = { ...plush, color: "white" };
+const toldPlush = { ...whitePlush, color: "graphite", paint: "white" };
+
+test("the first typed request in a new bot’s chat changes its look immediately", { timeout: 120000 }, async t => {
+  const d = await desk(t);
+  const made = await d.call("POST", "kuvo/bots", { name: "Scout", firstWords: "be pink", look: original }, app, 30000);
+  assert.equal(made.status, 201, made.text);
+  const { id, session } = made.json.bot;
+  const [changed] = await d.message(session, "be pink", ["bot_change", { look: { color: "pink" } }]);
+  assert.equal(changed.isError, false, changed.text);
+  assert.deepEqual((await d.bot(id)).look, { ...original, color: "pink" });
+  assert.deepEqual(await d.cards(session), []);
+  const lines = (await d.rows(session)).flatMap(row => row.content ?? []).findLast(step => step.changed).changed;
+  assert.deepEqual(lines.map(line => line.undo), ["Undo"]);
+});
+
+test("white and graphite change and undo as distinct colors", { timeout: 180000 }, async t => {
+  const d = await desk(t);
+  await d.agent(propose({ look: { ...original, color: "white" } }));
+  assert.deepEqual((await d.card()).proposal.look, white);
+  await d.agent(propose({ look: { material: "flat" } }));
+  const card = await d.card();
+  assert.deepEqual(card.proposal.look, { ...white, material: "flat" });
+  assert.equal((await d.yes(card)).status, 200);
+  await d.record("Created.");
+  const [id] = d.bots();
+  const check = async (look, word, expected, restored) => {
+    const [changed] = await d.agent(["bot_change", { bot: id, look }]);
+    assert.equal(changed.isError, false, changed.text);
+    const [line] = await d.step();
+    assert.equal(line.words, "New look · " + word);
+    assert.deepEqual((await d.bot(id)).look, expected);
+    const [read] = await d.agent(["bot_read", { bot: id }]);
+    assert.ok(read.text.includes("look: " + word), read.text);
+    assert.equal((await d.answer(line, { answer: "undo" })).status, 200);
+    assert.deepEqual((await d.bot(id)).look, restored);
+  };
+  await check({ color: "sky" }, "sky, gem, wink, flat", original, white);
+  await check({ material: "plush" }, "white, gem, wink, plush", { ...white, material: "plush" }, white);
+  await d.agent(["bot_change", { bot: id, look: { color: "graphite" } }]);
+  assert.deepEqual((await d.bot(id)).look, graphite);
+  assert.deepEqual((await d.step())[0].look, { ...graphite, paint: "graphite", material: "flat" });
+  await check({ color: "white" }, "white, gem, wink, flat", white, graphite);
+});
+
+test("a bot's look changes one part at a time or all at once with one Undo", { timeout: 240000 }, async t => {
+  const d = await desk(t);
+  const [bad] = await d.agent(propose({ look: { face: "unknown" } }));
+  assert.match(bad.text, /calm.*happy.*wink/);
+  assert.deepEqual(await d.cards(), []);
+  await d.agent(propose({ look: original }));
+  await d.agent(propose({ look: { color: "pink" } }));
+  const card = await d.card();
+  const before = { ...original, color: "pink" };
+  assert.deepEqual(card.proposal.look, before);
+  // The first task is composed by Kuvo. Its text isn't a new request from the person.
+  d.box.agents.script(JOB.split("\n")[0], calling("from_task", "bot_change", { look: plush }));
+  assert.equal((await d.yes(card)).status, 200);
+  await d.record("Created.");
+  const [id] = d.bots();
+  const bot = await d.bot(id);
+  await d.begun(bot);
+  await until(async () => (await d.rows(bot.session)).at(-1)?.type === "idle", "Scout never finished its task.", 30000);
+  assert.match(d.box.agents.heard().findLast(line => line.mcp).mcp.text, /Only the user/);
+  assert.deepEqual((await d.bot(id)).look, before);
+  const [read] = await d.agent(["bot_read", { bot: id }]);
+  assert.match(read.text, /look: pink, gem, wink, flat/);
+  const choices = JSON.parse(fs.readFileSync(kit)).looks;
+  for (const [key, value] of Object.entries(plush)) {
+    const allowed = choices[key + "s"].join(", ");
+    assert.ok(read.text.includes(allowed), read.text);
+    const [invalid] = await d.agent(["bot_change", { bot: id, name: "Gone", look: { [key]: "unknown" } }]);
+    assert.ok(invalid.isError && invalid.text.includes(allowed), invalid.text);
+    assert.equal((await d.bot(id)).name, "Scout");
+    const [changed] = await d.message(SESSION, `Give Scout the ${value} ${key}.`, ["bot_change", { bot: id, look: { [key]: value } }]);
+    assert.equal(changed.isError, false, changed.text);
+    assert.deepEqual((await d.bot(id)).look, { ...before, [key]: value });
+    const [line] = await d.step();
+    assert.equal(line.undo, "Undo");
+    assert.equal((await d.answer(line, { answer: "undo" })).status, 200);
+    assert.deepEqual((await d.bot(id)).look, before);
+  }
+  const [blocked] = await d.message(SESSION, "[Wake-up] Change Scout's look.", ["bot_change", { bot: id, look: plush, name: "Gone" }]);
+  assert.equal(blocked.isError, true, blocked.text);
+  assert.deepEqual((await d.bot(id)).look, before);
+  const [own] = await d.message(bot.session, "Give yourself a bright mint plush loaf look.", ["bot_change", { look: plush }]);
+  assert.equal(own.isError, false, own.text);
+  assert.deepEqual((await d.bot(id)).look, plush);
+  assert.deepEqual(await d.cards(bot.session), []);
+  const lines = (await d.rows(bot.session)).flatMap(row => row.content ?? []).findLast(step => step.changed).changed;
+  assert.equal(lines.length, 1);
+  assert.deepEqual(lines[0].look, plush);
+  assert.equal((await d.call("POST", `kuvo/sessions/${bot.session}/asks/${lines[0].id}`, { answer: "undo" }, app, 45000)).status, 200);
+  assert.deepEqual((await d.bot(id)).look, before);
+  await d.agent(["bot_change", { bot: id, look: plush }]);
+  const [step] = await d.step();
+  assert.equal((await d.call("PATCH", `kuvo/bots/${id}`, { look: { ...plush, material: "matrix" } }, app)).status, 200);
+  assert.equal((await d.answer(step, { answer: "undo" })).status, 409);
+  assert.equal((await d.bot(id)).look.material, "matrix");
+});
+
+test("a look waits for a sleeping sandbox without asking for a wake", { timeout: 240000 }, async t => {
+  const rental = await rentedSandbox(t);
+  const d = await desk(t, { rental, presenceEvents: true });
+  await rental.rent(d.call);
+  const guest = await d.computer("Guest", undefined, () => rental.guestEnv, { canonical: true });
+  prepared(guest);
+  const joined = await guest.command(["install", "--rental-join"]);
+  assert.equal(joined.code, 0, joined.log);
+  rental.service.ready(rental.rental.key);
+  const plan = async asleep => {
+    rental.service.setSleeping(asleep);
+    await until(async () => (await d.call("GET", "kuvo/account/subscriptions", undefined, { "x-kuvo-from": "mac" })).status === 200, "Missing rental plan.");
+  };
+  await plan(false);
+  const resident = guest.start();
+  const ask = guest.connect(await resident.ready());
+  const made = await ask("POST", "kuvo/bots", { name: "Scout", look: original, request: "make-a-guest-bot" }, app, 30000);
+  assert.equal(made.status, 201, made.text);
+  const { id } = made.json.bot;
+  const here = async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.find(row => row.id === id);
+  await until(async () => (await here())?.look?.face === "wink", "No guest bot.", 60000);
+  await resident.stop();
+  await plan(true);
+  await until(async () => (await d.call("GET", "kuvo/computers")).json.computers.some(row => row.sandbox?.standby), "No standby.", 45000);
+  const change = ["bot_change", { bot: id, look: { color: "white", material: "plush" } }];
+  const [read, held] = await d.agent(["bot_read", { bot: id }], change);
+  assert.match(read.text, /sky, gem, wink/);
+  assert.match(held.text, /wait/i);
+  assert.deepEqual((await here()).look, { ...white, material: "plush" });
+  const [pending] = await d.agent(["bot_read", { bot: id }]);
+  assert.match(pending.text, /white, gem, wink, plush/);
+  const [step] = await d.step();
+  assert.equal((await d.answer(step, { answer: "undo" })).status, 200);
+  assert.deepEqual((await here()).look, original);
+  await d.agent(change);
+  assert.equal(d.leases.wakes, 0);
+  // Drop the first receipt. Undo must also work if the edit actually
+  // landed while this computer still sees its pending copy.
+  const [last] = await d.step();
+  const address = box => relayAddress(Buffer.from(readJSON(path.join(box.home, "run/link.json")).secret, "base64url"));
+  // Let the guest announce that it is back before dropping its reply.
+  const file = path.join(guest.home, "bots", id, "bot.json");
+  const release = d.relay.intercept(address(guest), address(d.box), () => readJSON(file).material === "plush");
+  await plan(false);
+  const again = guest.start();
+  const back = guest.connect(await again.ready());
+  const there = async () => (await back("GET", "kuvo/bots", undefined, app)).json.bots.find(row => row.id === id);
+  try {
+    let lastSeen;
+    await until(async () => {
+      const listing = (await d.call("GET", "kuvo/bots", undefined, app)).json;
+      lastSeen = { held: listing.held, refused: listing.refused, look: (await there())?.look };
+      return lastSeen.look?.material === "plush";
+    }, () => "The look never arrived. " + JSON.stringify(lastSeen), 60000);
+    assert.deepEqual((await there()).look, { ...white, material: "plush" });
+    const receipts = path.join(guest.home, "run", "bots-held-taken.json");
+    await until(() => fs.existsSync(receipts), "Missing guest receipt.", 30000);
+    assert.equal(Object.keys(readJSON(receipts)).length, 1);
+    assert.ok((await here()).waiting);
+    assert.equal((await d.answer(last, { answer: "undo" })).status, 200);
+  } finally {
+    release();
+  }
+  await until(async () => !(await there())?.look?.material && !(await here())?.waiting, "Undo never arrived.", 60000);
+  assert.deepEqual((await there()).look, original);
+  assert.equal(d.leases.wakes, 0);
+});
+
 test("a bot is changed and paused at once, and the person can undo it until something else changes it", { timeout: 240000 }, async t => {
   const d = await desk(t);
   await d.agent(propose({ wake_ups: [{ when: "+1d", every: "1d", note: "Look" }] }));
@@ -1273,7 +1476,7 @@ test("after reading the web, creating and changing a bot elsewhere still takes t
   const { lab, ask, resident } = await add(d, "Lab");
   let asked;
   const user_request = "Create Scout on Lab to watch the release board.";
-  await until(async () => ([asked] = await d.message(SESSION, user_request, [...propose({ computer: "Lab", user_request }), afterReading]), !asked.isError), () => `Never proposed for Lab: ${asked?.text}`, 90000, 500);
+  await until(async () => ([asked] = await d.message(SESSION, user_request, [...propose({ computer: "Lab", user_request, look: original }), afterReading]), !asked.isError), () => `Never proposed for Lab: ${asked?.text}`, 90000, 500);
   const card = await d.card();
   // (Another computer than this one is said at once, not behind Details.)
   const runsOn = by(card.proposal.changes, "computer");
@@ -1293,6 +1496,13 @@ test("after reading the web, creating and changing a bot elsewhere still takes t
   const undone = await d.answer(step, { answer: "undo" });
   assert.equal(undone.status, 200, undone.text);
   assert.equal((await there()).name, "Scout");
+
+  const [look] = await d.agent(["bot_change", { bot: id, look: whitePlush }]);
+  assert.equal(look.isError, false, look.text);
+  assert.deepEqual((await there()).look, toldPlush);
+  const [avatar] = await d.step();
+  assert.equal((await d.answer(avatar, { answer: "undo" })).status, 200);
+  assert.deepEqual((await there()).look, card.proposal.look);
 
   // Another job there is asked here, and the yes puts it in place there.
   // (Its name of before is known here once Lab's list has come.)
@@ -1337,6 +1547,37 @@ test("after reading the web, creating and changing a bot elsewhere still takes t
 const ownerReceipts = lab => doneRows(lab.home, "owner").filter(row => row.id.startsWith("requested-bot:"));
 const readyForLab = d => until(async () => !(await d.agent(["list_models", { computer: "Lab" }]))[0].isError,
   "Lab never took work.", 90000, 500);
+
+for (const variable of ["KUVO_CONFORMANCE_BETA105_BOX_BIN", "KUVO_CONFORMANCE_BETA106_BOX_BIN"]) {
+  const previous = namedBeta(variable, { debug: true });
+  test(`a look waits for ${variable.split("_")[2]} to update and a mixed edit never partly applies`, {
+    timeout: 180000, skip: previous.skip,
+  }, async t => {
+    const d = await desk(t);
+    const { ask, lab, resident } = await add(d, "Lab", await previous.load());
+    const made = await ask("POST", "kuvo/bots", { name: "Parcel", look: graphite, request: "make-a-bot-on-lab" }, app, 30000);
+    assert.equal(made.status, 201, made.text);
+    const { id } = made.json.bot;
+    await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.some(row => row.id === id), "Missing older bot.", 60000);
+    const [mixed, plan] = await d.agent(["bot_change", { bot: id, name: "Half", look: whitePlush }], propose({ computer: "Lab", look: whitePlush }));
+    for (const answer of [mixed, plan]) assert.ok(answer.isError && /update/i.test(answer.text), answer.text);
+    const [held] = await d.agent(["bot_change", { bot: id, look: whitePlush }]);
+    assert.match(held.text, /waiting.*update/i);
+    const pending = (await d.call("GET", "kuvo/bots", undefined, app)).json.held.find(row => row.bot === id);
+    assert.match(pending.waits, /update/);
+    assert.deepEqual(pending.change.look, toldPlush);
+    const kept = readJSON(path.join(d.box.home, "run", "bots-held", id + ".json"));
+    assert.deepEqual(kept.change.look.agentBase, [{ ...graphite, paint: "graphite", material: "flat" }]);
+    const unchanged = (await ask("GET", "kuvo/bots", undefined, app)).json.bots.find(row => row.id === id);
+    assert.deepEqual([unchanged.name, unchanged.look], [made.json.bot.name, made.json.bot.look]);
+    await resident.stop();
+    const current = lab.start();
+    const back = lab.connect(await current.ready());
+    const there = async () => (await back("GET", "kuvo/bots", undefined, app)).json.bots.find(row => row.id === id);
+    await until(async () => (await there())?.look?.material === "plush", "The look never arrived after updating.", 60000);
+    assert.deepEqual((await there()).look, toldPlush);
+  });
+}
 
 test("New Bot on an earlier computer keeps free text in the chat once, with no job", {
   timeout: 180000, skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN,
@@ -1395,7 +1636,7 @@ test("Lab owns the requested bot, checks its work before Undo and restores its j
   ]);
   const user_request = "Create Scout on Lab and check the release board every weekday.";
   const wake_ups = [{ when: "2026-01-05T09:00", every: "weekdays", note: "Check the board." }];
-  const create = propose({ computer: "Lab", user_request, wake_ups });
+  const create = propose({ computer: "Lab", user_request, wake_ups, look: whitePlush });
   const [made] = await d.message(SESSION, user_request, create, create);
   assert.equal(made.isError, false, made.text);
   assert.deepEqual(await d.cards(), []);
@@ -1404,6 +1645,7 @@ test("Lab owns the requested bot, checks its work before Undo and restores its j
   assert.equal(line.undo, "Undo");
   const owners = async call => (await call("GET", "kuvo/bots", undefined, app)).json.bots.filter(row => row.name === "Scout");
   const [scout] = await owners(ask);
+  assert.deepEqual(scout.look, toldPlush);
   assert.equal(line.open, "bot:" + scout.id);
   assert.equal((await owners(ask)).length, 1);
   assert.equal(wakesOf(lab.home, scout.id).wakes.length, 1);

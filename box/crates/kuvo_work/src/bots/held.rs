@@ -201,6 +201,12 @@ pub(super) enum Given {
     Delete,
 }
 
+enum Source<'a> {
+    Client(&'a Caller),
+    /// A look checked by bot_change, or its Undo. Compare again under the held edits lock.
+    AgentLook { expected: &'a Value, undo: bool },
+}
+
 /// Until the relay is reached (again). For ever where it isn't: whoever waits has a limit.
 async fn connected(events: &mut tokio::sync::broadcast::Receiver<Arc<RelayEvent>>) {
     use tokio::sync::broadcast::error::RecvError;
@@ -393,7 +399,12 @@ impl Bots {
             said["waits"] = json!(waits);
         }
         match &held.change {
-            Some(change) if !held.deletes() => said["change"] = json!(change),
+            Some(change) if !held.deletes() => {
+                said["change"] = json!(change);
+                if let Some(look) = said["change"].get_mut("look").and_then(Value::as_object_mut) {
+                    look.remove("agentBase");
+                }
+            }
             _ => said["delete"] = json!(true),
         }
         said["since"] = json!(held.since);
@@ -457,6 +468,15 @@ impl Bots {
         removed: bool,
         caller: &Caller,
     ) -> Answer {
+        self.hold_from(bot, given, on, removed, Source::Client(caller)).await
+    }
+
+    pub(super) async fn hold_look(&self, bot: &str, on: &str, was: &Value, look: &Value, undo: bool) -> Answer {
+        let given = Given::Change(json!({"look": look}));
+        self.hold_from(bot, given, Some(on), false, Source::AgentLook { expected: was, undo }).await
+    }
+
+    async fn hold_from(&self, bot: &str, given: Given, on: Option<&str>, removed: bool, source: Source<'_>) -> Answer {
         let no = |status: u16, message: &str| Err((status, message.to_owned()));
         if !is_bot(bot) {
             return no(404, BOT_GONE);
@@ -473,8 +493,11 @@ impl Bots {
         if keeper.is_none() && named.is_empty() {
             return no(404, BOT_GONE);
         }
-        let paired = caller.pairing().is_some();
-        let Some(submitter) = submitter_of(caller).filter(|_| !paired || link.setup.is_some())
+        let (paired, submitter) = match source {
+            Source::Client(caller) => (caller.pairing().is_some(), submitter_of(caller)),
+            Source::AgentLook { .. } => (false, Some(json!({"kind":"computer"}))),
+        };
+        let Some(submitter) = submitter.filter(|_| !paired || link.setup.is_some())
         else {
             return no(403, "Use a paired Kuvo client to hold this change.");
         };
@@ -484,7 +507,7 @@ impl Bots {
             .filter(|(_, managed)| *managed || paired)
             .map(|(id, _)| json!({ "setup": id, "submitter": submitter }));
         let computer = keeper.map_or_else(|| named.clone(), |peer| peer.name.clone());
-        let checked = match &given {
+        let mut checked = match &given {
             Given::Change(change) => {
                 if change.get("work").is_some() && change.is_object() {
                     return no(
@@ -524,7 +547,8 @@ impl Bots {
                 "A different device's change is still held for this bot. Check the held change before editing here.",
             );
         }
-        let known = Self::known_elsewhere(&view, now)
+        let current = self.inner.peers.view();
+        let known = Self::known_elsewhere(&current, now)
             .remove(bot)
             .or_else(|| before.as_ref().and_then(|before| before.known.clone()));
         if before.as_ref().is_some_and(Held::deletes) && checked.is_some() {
@@ -541,6 +565,30 @@ impl Bots {
             .as_ref()
             .and_then(|before| before.times.clone())
             .unwrap_or_default();
+        if let Source::AgentLook { expected, undo } = source {
+            let listed = known.as_ref().and_then(|row| row.get("look"));
+            let pending = change.get("look");
+            let actual = match (listed, pending) {
+                (listed, Some(look)) => pending_look(listed, look),
+                (Some(look), None) => look.clone(),
+                _ => return no(409, "Kuvo couldn’t check this bot’s look."),
+            };
+            let base = pending.and_then(|look| look.get("agentBase"));
+            if ((!undo || pending.is_some()) && &super::by_agents::full_look(actual) != expected)
+                || Self::keeper_of(&current, bot, on, None).map(|peer| encode(&peer.key)).as_deref() != on
+                || keeper.map(|peer| encode(&peer.key)).as_deref() != on {
+                return no(409, "The bot changed. Check its look again with bot_read.");
+            }
+            // The previous edit may already have landed without a receipt.
+            // Keep the original and the immediately preceding value only.
+            // For a live edit followed by sleep, the Undo knows more than
+            // the last listing. Only the owner can confirm the current look.
+            let first = base.and_then(|values| values.get(0)).cloned()
+                .or_else(|| pending.and(listed).cloned().map(super::by_agents::full_look))
+                .unwrap_or_else(|| expected.clone());
+            let look = checked.as_mut().and_then(|fields| fields.get_mut("look")).expect("checked agent look");
+            look["agentBase"] = if &first == expected { json!([first]) } else { json!([first, expected]) };
+        }
         if let Some(checked) = &checked {
             // (A model given without an effort runs at its own: an effort held for the model it
             // had doesn't go on to the new one.)
@@ -597,11 +645,19 @@ impl Bots {
             .lock()
             .expect("not there")
             .remove(bot);
-        if let Err(error) = self.drop_refusal(bot, refused, &link) {
-            // The edit is already durable; don't pretend to have cleared its earlier refusal.
+        let warning = self.drop_refusal(bot, refused, &link).err()
+            .map(|error| format!("The edit was kept, but its earlier refusal couldn't be cleared: {error}"));
+        // An agent must keep its Undo even if clearing a past refusal failed.
+        if let Source::AgentLook { .. } = source {
+            drop(_lock);
             self.changed();
             self.send_held_soon();
-            return no(503, &format!("The edit was kept, but its earlier refusal couldn't be cleared: {error}"));
+            return Ok((202, json!({"warning":warning})));
+        }
+        if let Some(warning) = warning {
+            self.changed();
+            self.send_held_soon();
+            return no(503, &warning);
         }
         let said = Self::view_of(&view, &held, &link, &Self::known_elsewhere(&view, now));
         drop(_lock);
@@ -1647,6 +1703,9 @@ fn missing_feature(
 ) -> Option<&'static str> {
     let change = change?;
     let takes = |feature: &str| features.iter().any(|each| each == feature);
+    if change.get("look").is_some_and(|look| look.get("agentBase").is_some()) && !takes(kuvo_peers::calls::AGENT_LOOK) {
+        return Some("a look changed in chat");
+    }
     if change.contains_key("effort") && !takes(EFFORT_FEATURE) {
         return Some("an effort");
     }
@@ -1660,15 +1719,19 @@ fn missing_feature(
     {
         return Some("a material");
     }
-    if change.get("look").is_some_and(painted) && !takes(PAINT_FEATURE) {
-        return Some("the color white");
+    if let Some(paint) = change.get("look").and_then(paint) && !takes(PAINT_FEATURE) {
+        return Some(match paint.as_str() {
+            "black" => "the color black",
+            "white" => "the color white",
+            _ => "a newer color",
+        });
     }
     None
 }
 
-/// Whether a look has a color not every version knows.
-fn painted(look: &Value) -> bool {
-    kuvo_peers::directory::Look::of(look).is_some_and(|look| look.paint.is_some())
+/// A look's color, when not every version knows it.
+fn paint(look: &Value) -> Option<String> {
+    kuvo_peers::directory::Look::of(look)?.paint
 }
 
 /// Who asked, as a held edit keeps it: this computer (its app, or a Mac over SSH), or a paired
@@ -1703,6 +1766,16 @@ fn submitter_of_value(value: &Value) -> Option<Option<(String, String)>> {
     }
 }
 
+/// What the listing and a later agent edit both see. A change from an app
+/// before materials or paint leaves the bot's, just as it will on the owner.
+fn pending_look(listed: Option<&Value>, look: &Value) -> Value {
+    let mut kept: Map<String, Value> = ["material", "paint"].iter()
+        .filter_map(|part| Some(((*part).to_owned(), listed?.get(*part)?.clone())))
+        .collect();
+    super::make::keep_extras(&mut kept, look);
+    kuvo_peers::directory::Look::kept(Some(&super::make::bot_look(look)), kept.get("material"), kept.get("paint")).unwrap_or_default()
+}
+
 /// The bots of your other computers as `kuvo/bots` says them: each as you left it (the name and
 /// look a change held here gives it), marked `waiting` or `refused`; then any this box only holds
 /// an edit for, or heard a refusal of, that no computer lists now (`unlisted`).
@@ -1725,13 +1798,7 @@ pub(super) fn elsewhere_said(
             .map(|edit| &edit["change"]["look"])
             .filter(|look| kuvo_peers::directory::Look::fits(Some(look)))
         {
-            // (A change from an app before materials or paint leaves the bot's.)
-            let mut kept: Map<String, Value> = ["material", "paint"]
-                .iter()
-                .filter_map(|part| Some(((*part).to_owned(), said["look"].get(*part)?.clone())))
-                .collect();
-            super::make::keep_extras(&mut kept, look);
-            said["look"] = kuvo_peers::directory::Look::kept(Some(&super::make::bot_look(look)), kept.get("material"), kept.get("paint")).unwrap_or_default();
+            said["look"] = pending_look(said.get("look"), look);
         }
     };
     let marks = |said: &mut Value, id: &str| {

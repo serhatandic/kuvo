@@ -270,6 +270,16 @@ pub fn clamp01(x: f32) -> f32 {
     x.clamp(0., 1.)
 }
 
+/// How much of a body's colour is plain black (0 to 1).
+pub fn blackness(color: Rgb) -> f32 {
+    clamp01((0.5 - color.into_iter().fold(0., f32::max)) / 0.1)
+}
+
+/// How much of a black one's colour has gone to grey, as no one can reach it (0 to 1).
+pub fn faded(color: Rgb) -> f32 {
+    clamp01((color.into_iter().fold(0., f32::max) - 0.22) / 0.05)
+}
+
 /// How much of a body's colour is plain white (0 to 1): a material shades that by itself, as there's
 /// no colour to.
 pub fn whiteness(color: Rgb) -> f32 {

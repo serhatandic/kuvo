@@ -157,7 +157,7 @@ pub fn oklch(l: f32, c: f32, h: f32, alpha: f32) -> Hsla {
     Rgba { r: enc(r), g: enc(g), b: enc(bl), a: alpha }.into()
 }
 
-/// The colours' hues, by the box's names (graphite, white, and one this doesn't know, have none).
+/// The colours' hues, by the box's names (graphite, white, black, and one this doesn't know, have none).
 pub fn hue(name: &str) -> Option<f32> {
     Some(match name {
         "mint" => 172.,
@@ -178,13 +178,56 @@ pub(super) fn face_fill(shape: Shape, color: &str, tone: &BotTone) -> Hsla {
     body(shape, color, tone, 1.)
 }
 
-/// The shade along the edge of a body as light as the page can be: only white has one.
-pub(crate) fn edge(color: &str, tone: &BotTone, colored: f32) -> Option<Hsla> {
+/// What a body has along its edge: white the shade beneath it, black the light from above. Each is
+/// as light or as dark as the page can be, and shows by that.
+#[derive(Clone, Copy)]
+pub(crate) struct Edge {
+    pub paint: Hsla,
+    pub from_above: bool,
+}
+
+impl Edge {
+    pub fn opacity(self, by: f32) -> Edge {
+        Edge { paint: self.paint.opacity(by), ..self }
+    }
+}
+
+pub(crate) fn edge(color: &str, tone: &BotTone, colored: f32) -> Option<Edge> {
     use crate::theme::{APCA_MARK, ensure_minimum_contrast};
-    (color == "white").then(|| {
-        let offline = oklch(tone.offline_lightness - 0.06, 0.007, 255., 1.);
-        ensure_minimum_contrast(tone.white_edge.blend(offline.opacity(1. - colored)), tone.selected_row, APCA_MARK)
-    })
+    let (paint, offline, from_above) = match color {
+        "white" => (tone.white_edge, tone.offline_lightness - 0.06, false),
+        "black" => (tone.black_edge, offline_lightness(color, tone) + 0.12, true),
+        _ => return None,
+    };
+    let paint = paint.blend(oklch(offline, 0.007, 255., 1.).opacity(1. - colored));
+    Some(Edge { paint: ensure_minimum_contrast(paint, tone.selected_row, APCA_MARK), from_above })
+}
+
+/// The colour of the eyes on a body.
+pub(crate) fn eye_ink(color: &str, tone: &BotTone) -> Hsla {
+    if color == "black" { tone.light_eye } else { tone.eye }
+}
+
+/// How light a bot no one can reach is. (White and black fade less: they would be graphite.)
+fn offline_lightness(color: &str, tone: &BotTone) -> f32 {
+    match color {
+        "white" => (1. + tone.offline_lightness) / 2.,
+        "black" => tone.offline_lightness * 0.6,
+        _ => tone.offline_lightness,
+    }
+}
+
+/// A body with its symbol: a black one's, which has no eyes to be seen by, is as light as it must be
+/// to show on the page.
+pub(crate) fn worn(shape: Shape, color: &str, tone: &BotTone, pose: &super::motion::Pose) -> Hsla {
+    let paint = body(shape, color, tone, pose.color);
+    if color == "black" { paint.blend(spark(color, paint, tone).opacity(pose.glyph_amt.clamp(0., 1.))) } else { paint }
+}
+
+/// What flies off a body, and its symbols.
+pub(crate) fn spark(color: &str, paint: Hsla, tone: &BotTone) -> Hsla {
+    use crate::theme::{APCA_MARK, ensure_minimum_contrast};
+    if color == "black" { ensure_minimum_contrast(Hsla { s: paint.s * 0.5, ..paint }, tone.selected_row, APCA_MARK + 10.) } else { paint }
 }
 
 pub(crate) fn body(shape: Shape, color: &str, tone: &BotTone, colored: f32) -> Hsla {
@@ -201,16 +244,15 @@ pub(crate) fn body(shape: Shape, color: &str, tone: &BotTone, colored: f32) -> H
         "amber" => 7,
         "lime" => 8,
         "white" => 11,
+        "black" => 12,
         _ => 9,
     };
     let mut paint = tone.palette[index];
     if colored < 1. {
         let h = hue(color);
-        // (White fades less: it would be graphite.)
-        let lightness = if color == "white" { (1. + tone.offline_lightness) / 2. } else { tone.offline_lightness };
-        let offline = oklch(lightness, if h.is_some() { 0.024 } else { 0.007 }, h.unwrap_or(255.), 1.);
+        let offline = oklch(offline_lightness(color, tone), if h.is_some() { 0.024 } else { 0.007 }, h.unwrap_or(255.), 1.);
         paint = paint.blend(offline.opacity(1. - colored));
     }
-    // (White stands out by its edge, and would be grey if it had to by itself.)
-    if color == "white" { paint } else { ensure_minimum_contrast(paint, tone.selected_row, APCA_MARK) }
+    // (White and black stand out by their edge, and would be grey if they had to by themselves.)
+    if matches!(color, "white" | "black") { paint } else { ensure_minimum_contrast(paint, tone.selected_row, APCA_MARK) }
 }

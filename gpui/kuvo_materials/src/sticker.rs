@@ -72,6 +72,10 @@ struct Print {
     /// and how bright.
     pearl: f32,
     bright: f32,
+    /// How much of it is black: the foil shows as on a dark sheet.
+    dark: f32,
+    faded: f32,
+    color: Rgb,
 }
 
 impl Print {
@@ -97,6 +101,9 @@ impl Print {
             foil: 1. - whole,
             pearl: step(0.7, 0.8, low) * (1. - step(0.05, 0.09, spread)),
             bright: step(0.6, 0.9, low),
+            dark: blackness(color),
+            faded: faded(color),
+            color,
         }
     }
 
@@ -113,9 +120,11 @@ impl Print {
             let silver = [0.69, 0.72, 0.79][i];
             let metal = mix(mix(foil[i], WHITE[i], self.ink), mix(silver, foil[i], 0.32), self.silver) + self.tone;
             let metal = mix(metal, mix(WHITE[i] * lerp(0.7, 1., self.bright), foil[i], 0.26 * self.bright), self.pearl);
+            let shine = foil[i] * foil[i];
+            let metal = mix(metal, mix(shine * 0.2 + 0.03, shine * 0.09 + self.color[i] * 0.85, self.faded), self.dark);
             let pigment = (self.neutral + cos * self.along[i] + sin * self.aside[i]).sat();
             let dye = mix(mix(WHITE[i], pigment, strength), foil[i], 0.074 * self.foil);
-            mix(metal, dye, self.dyed)
+            mix(metal, dye, self.dyed * (1. - self.dark * self.foil))
         })
     }
 }
@@ -273,6 +282,8 @@ pub fn body(picture: &mut Picture, figure: &Figure) {
 pub fn eyes(picture: &mut Picture, figure: &Figure) {
     let transform = figure.transform.scaled(BODY);
     for eye in figure.eyes {
-        fill_eye(picture, transform, eye, INK, EDGE_ROOM * transform.local(picture.pixel));
+        // (A black sheet's eyes are the light ones it's given.)
+        let ink = if figure.ink[1] > 0.5 { figure.ink } else { INK };
+        fill_eye(picture, transform, eye, ink, EDGE_ROOM * transform.local(picture.pixel));
     }
 }

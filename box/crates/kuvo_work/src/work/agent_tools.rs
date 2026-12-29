@@ -253,6 +253,7 @@ impl Work {
                 let whole = rewrites_job || matches!(name, "schedule_wake_up" | "watch_for_change" | "cancel_wake_up" | "user_at_computer")
                     || given["arguments"]["user_request"].is_string() && accepts_user_request(name)
                     || name == "start_session" && given["arguments"]["worktree"] == true;
+                let internal = Access::Internal.admits(&call.request.caller);
                 let headers = call.request.headers;
                 let cancel = call.cancel;
                 let execute = async move {
@@ -326,7 +327,15 @@ impl Work {
                     };
                     let active = match (name, session) {
                         (_, Some(session)) if rewrites_job || args.get("user_request").is_some_and(Value::is_string) => {
-                            let active = work.list.engine().active_tool_soon(session, name, &Value::Object(args.clone()), &cancel).await;
+                            // The tool server can get here before the agent's step is saved.
+                            // A direct route call has no such step on the way. Check once.
+                            let engine = work.list.engine();
+                            let input = Value::Object(args.clone());
+                            let active = if internal {
+                                engine.active_tool_soon(session, name, &input, &cancel).await
+                            } else {
+                                engine.active_tool(session, name, &input).await
+                            };
                             // No line to carry Undo, or the step belongs to a child.
                             if !active.as_ref().is_some_and(|step| step.call.is_some() && step.session == session && step.root == session) {
                                 args.remove("user_request");

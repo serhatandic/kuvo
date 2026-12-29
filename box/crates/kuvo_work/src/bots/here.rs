@@ -88,6 +88,11 @@ impl BotHere {
         kuvo_peers::directory::Look::kept(self.described.get("look"), self.described.get("material"), self.described.get("paint"))
     }
 
+    /// The plain look for a bot that never got its own.
+    pub(super) fn listed_look(&self) -> Value {
+        self.look().unwrap_or_else(|| serde_json::json!({"color":"graphite", "shape":"round", "face":"calm"}))
+    }
+
     /// The bot `id` in `bots`, as its folder has it now; none without a description or a
     /// conversation.
     pub fn read(bots: &Path, id: &str) -> Option<Self> {

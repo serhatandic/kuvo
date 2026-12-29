@@ -11,6 +11,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - The line under a chat always says what the agent does now, never what it did. It changes calmly: words stay 2 seconds or longer, and quick steps no longer flash by.
 - Commands with several parts, loops or conditions say what they do (“Running the tests”) instead of “Running a command” or “Running several commands”.
 - A permission says “Needs your OK” in the line under a chat, a question still “Needs your answer”. Steps that fail no longer show there.
+- Standby headings in conversations and side panels now use the same capitals as other headings.
+- Suggested replies take timing into account so you’re less likely to be prompted to ask for a result the agent just promised.
 - After a reconnect, OpenCode restores missing reply text and permission requests from subagents.
 - Stop can interrupt a long OpenCode history check. If Kuvo can’t confirm that a subagent stopped, it tells you within three minutes.
 - OpenCode keeps the last words of a long reply when a child finishes or the connection drops.
@@ -43,6 +45,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Long pastes, attachments and messages sent offline reach a sleeping sandbox even after a failed start or a restart. Messages from one agent to another keep their order during retries.
 - Looking for the session that asked a question leaves sleeping sandboxes asleep.
 
+- After an update, Kuvo remembers which step to retry and where the agent switched models.
+- Moving a session no longer stalls when a tool finishes just as Kuvo starts waiting for it.
+- If you steer an agent just before a move, messages it hasn’t read yet follow it to the other computer in order.
+- Before switching computers, Kuvo checks that files you deleted during a Git project move are gone from the new copy too.
 - A move keeps messages and background results that arrive as a turn ends. If the move stops, they continue on the original computer.
 - You can move a Git project even when the other computer ignores some of its files or uses different line endings.
 - A move keeps queued messages in order while the other computer wakes and the files copy. An interrupted job continues before those messages, even after a restart.
@@ -63,8 +69,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When a session’s turn fails, a long reason wraps inside the chat instead of running past both edges, and you can select and copy it.
 - Plan usage keeps updating on every computer when the provider moves a reset time slightly earlier or later.
 
+- Ask any bot or session to change a bot’s color, shape, face or material. You can undo the whole look in the chat.
+
 - New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
-- Bots can be white: pick it beside graphite, in flat colour or any material. A computer that hasn’t been updated yet shows the bot in graphite and keeps its white.
+- Bots can be black or white: pick either beside graphite, in flat colour or any material. A computer that hasn’t been updated yet shows the bot in graphite and keeps its colour.
 
 - Your computers check for changes to sandbox plans without asking each other for the whole list every few seconds.
 - Paid sandboxes stay listed through a temporary outage after restarting. Opening Plans checks current prices and which upgrades are available.

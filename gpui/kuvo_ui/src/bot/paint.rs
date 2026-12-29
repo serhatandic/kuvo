@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use gpui::{Background, Bounds, Hsla, PathBuilder, Pixels, Point, Window, point, px};
 
-use super::look::{Shape, body, edge};
+use super::look::{Edge, Shape, edge, eye_ink, spark, worn};
 use super::motion::{DOT_PERIOD, Pose};
 use crate::theme::BotTone;
 
@@ -301,7 +301,7 @@ pub(super) fn draw_bot(
     tone: &BotTone, mut draw: impl FnMut(&[Point<Pixels>], Hsla),
 ) {
     let size = f32::from(bounds.size.width);
-    let paint = body(shape, color, tone, pose.color).opacity(pose.alpha);
+    let paint = worn(shape, color, tone, pose).opacity(pose.alpha);
     let edge = edge(color, tone, pose.color).map(|edge| edge.opacity(pose.alpha));
     let placed = Placed::new(bounds, shape, pose);
     if let Some((background, halo)) = cutout.filter(|(_, h)| *h > 0.) {
@@ -309,30 +309,34 @@ pub(super) fn draw_bot(
     }
     for part in &placed.parts {
         let points: Vec<_> = part.form.outline(shape).iter().map(|&p| placed.map(part, p)).collect();
+        let paint = if part.form == Form::Spark { spark(color, paint, tone) } else { paint };
         fill_body(&points, paint.opacity(part.opacity), edge.map(|edge| edge.opacity(part.opacity)), &mut draw);
     }
     eyes(shape, color, pose, size, |points, _| {
         let points: Vec<_> = points.into_iter().map(|p| placed.map(&placed.parts[0], p)).collect();
-        draw(&points, tone.eye.opacity(pose.alpha));
+        draw(&points, eye_ink(color, tone).opacity(pose.alpha));
     });
 }
 
-/// How wide a light body's edge is all round in points, and how much more it is underneath, in parts of
-/// the body's size: lit from above, whichever way it leans.
+/// How wide a white or black body's edge is all round in points, and how much more it is underneath or on
+/// top, in parts of the body's size: lit from above, whichever way it leans.
 const EDGE: f32 = 0.8;
-const SHADE: [f32; 2] = [0.009, 0.026];
+const SHADE: [(f32, f32); 2] = [(0.009, 0.6), (0.026, 1.)];
+const LIGHT: [(f32, f32); 6] = [(0.004, 0.35), (0.01, 0.55), (0.018, 0.7), (0.028, 0.82), (0.04, 0.92), (0.054, 1.)];
 
-/// Fills a body, with the shade along its edge where it has one.
-pub(super) fn fill_body(points: &[Point<Pixels>], paint: Hsla, edge: Option<Hsla>, draw: &mut impl FnMut(&[Point<Pixels>], Hsla)) {
+/// Fills a body, with the shade or the light along its edge where it has one.
+pub(super) fn fill_body(points: &[Point<Pixels>], paint: Hsla, edge: Option<Edge>, draw: &mut impl FnMut(&[Point<Pixels>], Hsla)) {
     let Some(edge) = edge else { return draw(points, paint) };
-    draw(points, edge);
-    // (Half of the shade between them, so it turns instead of ending in a line.)
-    draw(&lit(points, SHADE[0]), Hsla { a: 1., ..edge }.blend(Hsla { a: 0.6, ..paint }).opacity(paint.a));
-    draw(&lit(points, SHADE[1]), paint);
+    draw(points, edge.paint);
+    // (In steps, so it turns instead of ending in a line.)
+    for &(shade, much) in if edge.from_above { &LIGHT[..] } else { &SHADE[..] } {
+        let between = Hsla { a: 1., ..edge.paint }.blend(Hsla { a: much, ..paint });
+        draw(&within(points, shade, edge.from_above), between.opacity(paint.a));
+    }
 }
 
-/// The part of a body within its shaded edge.
-fn lit(points: &[Point<Pixels>], shade: f32) -> Vec<Point<Pixels>> {
+/// The part of a body within its edge.
+fn within(points: &[Point<Pixels>], shade: f32, from_above: bool) -> Vec<Point<Pixels>> {
     let at = |i: usize| (f32::from(points[i % points.len()].x), f32::from(points[i % points.len()].y));
     let n = points.len();
     let (mut least, mut most) = ((f32::MAX, f32::MAX), (f32::MIN, f32::MIN));
@@ -344,7 +348,7 @@ fn lit(points: &[Point<Pixels>], shade: f32) -> Vec<Point<Pixels>> {
     }
     let size = (most.0 - least.0).max(most.1 - least.1);
     // (A dot of a symbol, a spark: never more edge than body.)
-    let (all, under) = (EDGE.min(size * 0.12), shade * size);
+    let (all, under) = (if from_above { EDGE * 0.6 } else { EDGE }.min(size * 0.12), shade * size);
     // Over a few points, as an outline's corners are sharper than its edge is wide.
     let step = (n / 60).max(1);
     (0..n)
@@ -352,7 +356,7 @@ fn lit(points: &[Point<Pixels>], shade: f32) -> Vec<Point<Pixels>> {
             let ((x, y), (a, b), (c, d)) = (at(i), at(i + n - step), at(i + step));
             let long = (c - a).hypot(d - b).max(1e-6) * area.signum();
             let (nx, ny) = ((d - b) / long, (a - c) / long);
-            let by = all + under * (1. + ny);
+            let by = all + under * if from_above { 1. - ny } else { 1. + ny };
             point(px(x - nx * by), px(y - ny * by))
         })
         .collect()

@@ -106,7 +106,7 @@ pub fn body(picture: &mut Picture, figure: &Figure) {
     let nap = nap(figure);
     let pixel = transform.local(picture.pixel);
     let profile = Profile::new(figure.outline);
-    let light = Light::new(figure.body, transform, nap, figure.clock);
+    let light = Light::new(figure.body, transform, nap, pixel, figure.clock);
     fur(picture, figure, transform, &profile, &light, nap, pixel);
     let pixels = VIEW * (whole.sx * whole.sy).sqrt() / picture.pixel;
     guards::draw(picture, transform, &profile, &light, pixels, nap, pixel);

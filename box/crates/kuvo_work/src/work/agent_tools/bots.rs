@@ -8,7 +8,7 @@ mod remote;
 
 use http::StatusCode;
 use kuvo_engine::{ProposalPress, folded};
-use kuvo_peers::{calls::{BOTS_FEATURE, DELETE_NAMED, JOB_ASKS, REQUESTED_BOTS}, directory::Member, reach::Standing};
+use kuvo_peers::{calls::{AGENT_LOOK, BOTS_FEATURE, DELETE_NAMED, JOB_ASKS, REQUESTED_BOTS}, directory::Member, reach::Standing};
 use kuvo_server::Refusal;
 use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, Named, Offered, ProposalKind, Row, Style, Then, View, refused_text};
 use kuvo_setup::bot_suggestions::{self, Suggestions};
@@ -219,7 +219,7 @@ fn wakes_of(plan: &Value) -> Vec<(&str, &str)> {
 /// What of a new bot is different from how it was proposed before, by its lines' keys.
 fn changed_keys(before: &Value, now: &Value) -> Vec<String> {
     let (was, is) = (&before["plan"], &now["plan"]);
-    let mut keys: Vec<String> = [("name", "name"), ("job", "job"), ("model", "model"), ("personality", "personality"), ("project", "project")]
+    let mut keys: Vec<String> = [("name", "name"), ("look", "look"), ("job", "job"), ("model", "model"), ("personality", "personality"), ("project", "project")]
         .into_iter().filter(|(field, _)| was[field] != is[field]).map(|(_, key)| key.to_owned()).collect();
     let (then, wakes) = (wakes_of(was), wakes_of(is));
     if then.iter().map(|wake| wake.0).ne(wakes.iter().map(|wake| wake.0)) { keys.push("when".into()); }
@@ -233,7 +233,7 @@ fn changed_words(keys: &[String]) -> Option<String> {
     let mut said: Vec<&str> = Vec::new();
     for key in keys {
         let words = match key.as_str() {
-            "name" => "its name", "job" => "what it does", "when" => "when", "model" => "its model",
+            "name" => "its name", "look" => "its look", "job" => "what it does", "when" => "when", "model" => "its model",
             "personality" => "its personality", "project" => "its project", "computer" => "where it runs",
             _ => "what it’s told each time",
         };
@@ -400,21 +400,45 @@ impl Work {
         }
     }
 
+    fn look_waits(&self, found: &Found) -> Option<String> {
+        let peer = found.there.as_ref()?;
+        let view = self.peers.view();
+        let name = name_of(peer);
+        if !view.advertises(&peer.key, AGENT_LOOK) {
+            return Some(format!("waiting for Kuvo on {name} to update"));
+        }
+        (found.row["waiting"] == true || view.rental_asleep(&peer.key) || view.listed_away(&peer.key, self.peers.now())
+            || view.away(&peer.key) || !view.relay_connected).then(|| format!("waiting for {name}"))
+    }
+
     pub(super) async fn bot_read_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
         if let Some(wanted) = text(args, "bot") {
             let found = match self.bot_named(Some(wanted), caller) {
                 Ok(found) => found,
                 Err(why) => return refused(why),
             };
-            if let Some(peer) = &found.there && let Some(note) = self.standby_copy(peer) {
-                let row = self.all_bots().into_iter().find(|row| row["id"] == found.id);
-                let job = row.as_ref().and_then(|row| row["job"].as_str()).unwrap_or_default();
-                return said(format!("{} ({}) on {} ({note}). {job} Only the last listing is kept here.",
-                    found.name, found.id, name_of(peer)));
+            if let Some(peer) = &found.there {
+                let view = self.peers.view();
+                let note = self.standby_copy(peer).or_else(|| {
+                    (view.listed_away(&peer.key, self.peers.now()) || view.away(&peer.key)).then(|| "away, last known".into())
+                });
+                if note.is_some() || found.row["waiting"] == true {
+                    let note = note.unwrap_or_else(|| "last known".into());
+                    let job = found.row["job"].as_str().unwrap_or_default();
+                    let state = if found.row["waiting"] == true { "Including waiting edits." } else { "Only the last listing is kept here." };
+                    return said(format!("{} ({}) on {} ({note}). {job} {state}\n{}",
+                        found.name, found.id, name_of(peer), self.list.look_for_agent(&found.row["look"])));
+                }
             }
             let given = Map::from_iter([("bot".to_owned(), json!(found.id))]);
             return match self.bots_do(found.there.as_ref(), caller, "read", given).await {
-                Ok(read) => said(read["text"].as_str().unwrap_or_default()),
+                Ok(read) => {
+                    let mut words = read["text"].as_str().unwrap_or_default().to_owned();
+                    if let Some(peer) = &found.there && !self.peers.view().advertises(&peer.key, AGENT_LOOK) {
+                        words.push_str(&format!("\nLast known here. Look edits wait for an update.\n{}", self.list.look_for_agent(&found.row["look"])));
+                    }
+                    said(words)
+                }
                 Err(failed) => refused(failed.why),
             };
         }
@@ -444,7 +468,7 @@ impl Work {
                 Err(why) => return said(why),
             },
         };
-        let given: Vec<Map<String, Value>> = match args.get("bots") {
+        let mut given: Vec<Map<String, Value>> = match args.get("bots") {
             None | Some(Value::Null) => vec![args.clone()],
             Some(bots) => match bots.as_array().and_then(|bots| bots.iter().map(|bot| bot.as_object().cloned()).collect::<Option<Vec<_>>>()) {
                 Some(bots) if (1..=MOST).contains(&bots.len()) => bots,
@@ -452,6 +476,9 @@ impl Work {
                 None => return refused("Give each of the bots as an object, with a name and a job."),
             },
         };
+        for one in &mut given {
+            if let Err(why) = self.list.prepare_look(one) { return refused(why); }
+        }
         // Assign previous rows before planning. A rename owns its old row, even if another
         // teammate takes that name earlier in the list.
         let mut renamed = std::collections::BTreeSet::new();
@@ -494,6 +521,9 @@ impl Work {
         let mut made = Vec::new();
         for one in &given {
             if directly && let Ok(Some(peer)) = self.computer_of(one.get("computer")) {
+                if one.contains_key("look") && !self.peers.view().advertises(&peer.key, AGENT_LOOK) {
+                    return refused(format!("Update Kuvo on {} before asking for a new bot with a look.", name_of(&peer)));
+                }
                 let name = crate::bots::here::plain_name_of(one.get("name"));
                 if name.is_empty() || text(one, "job").is_none() {
                     return refused("Give the bot a name and a job.");
@@ -667,12 +697,17 @@ impl Work {
     /// What one bot would be, as its computer plans it; the same bot as `was`.
     async fn planned(&self, caller: &Caller, given: &Map<String, Value>, was: Option<&Value>) -> Result<Value, String> {
         let there = self.computer_of(given.get("computer"))?;
+        let picked = given.contains_key("look") || was.is_some_and(|old| old["pickedLook"] == true);
+        if picked && let Some(peer) = &there && !self.peers.view().advertises(&peer.key, AGENT_LOOK) {
+            return Err(format!("Update Kuvo on {} before asking for a new bot with a look.", name_of(peer)));
+        }
         let mut asked = given.clone();
-        for field in ["id", "look"] {
-            asked.remove(field);
-            if let Some(kept) = was.map(|was| was["plan"][field].clone()).filter(|kept| !kept.is_null()) {
-                asked.insert(field.into(), kept);
-            }
+        asked.remove("id");
+        asked.remove("previousLook");
+        if let Some(was) = was {
+            asked.insert("id".into(), was["plan"]["id"].clone());
+            let key = if given.contains_key("look") { "previousLook" } else { "look" };
+            asked.insert(key.into(), was["plan"]["look"].clone());
         }
         for not_there in ["computer", "replaces", "why", "bots", "user_request"] {
             asked.remove(not_there);
@@ -686,6 +721,7 @@ impl Work {
             None => why,
         })?;
         let mut member = json!({ "plan": plan });
+        if picked { member["pickedLook"] = json!(true); }
         if let Some(peer) = &there {
             member["computer"] = json!({ "key": kuvo_wire::keys::encode(&peer.key), "name": name_of(peer) });
         }
@@ -728,7 +764,7 @@ impl Work {
         } else { false };
         if let (Some(peer), Some(message), Some(job)) = (&found.there, request, args.get("job"))
             && may_change && self.takes_requests(peer)
-            && !["passage", "add", "name", "personality", "model", "effort", "paused"].iter().any(|field| args.contains_key(*field))
+            && !["passage", "add", "name", "look", "personality", "model", "effort", "paused"].iter().any(|field| args.contains_key(*field))
             && !proposals.open_with(&caller.session, KIND).iter().any(|old| old.key == format!("job:{}", found.id))
         {
             return self.request_job(caller, &found, peer, message, job).await;
@@ -752,8 +788,15 @@ impl Work {
         if caller.bot.is_some() {
             given.insert("by".into(), json!(caller.name));
         }
+        if let Err(why) = self.list.prepare_look(&mut given) { return refused(why); }
+        let waiting = args.get("look").and_then(|_| self.look_waits(&found));
         let change = if found.there.is_none() {
             self.list.change_by_agent(&found.id, &given, may_change).await.map_err(|(_, why)| Failed::sure(why))
+        } else if may_change && let Some(reason) = &waiting {
+            if args.keys().any(|key| !matches!(key.as_str(), "bot" | "look" | "why" | "user_request" | "session")) {
+                return refused(format!("Nothing changed. The look is {reason}. Ask for the look separately or try again later."));
+            }
+            self.list.wait_for_look(&found.row, &given["look"], false).await.map_err(|(_, why)| Failed::sure(why))
         } else if may_change {
             self.bots_do(found.there.as_ref(), Some(caller), "change", given).await
         } else {
@@ -783,7 +826,7 @@ impl Work {
         // (A new name: its line says whose it was.)
         let name = done["name"].as_str().unwrap_or(&found.name).to_owned();
         let named = done["was"]["name"].as_str().unwrap_or(&name).to_owned();
-        let look = found.row.get("look").cloned();
+        let look = done["now"].get("look").or_else(|| found.row.get("look")).cloned();
         let short = |value: &Value| kuvo_peers::calls::plain(value.as_str().unwrap_or_default(), 80);
         let (mut steps, mut told, mut lost) = (Vec::new(), Vec::new(), Map::new());
         let mut why_lost = None;
@@ -793,6 +836,7 @@ impl Work {
             let (mut words, undo) = changed_line(key, &each["now"], &done["now"][key]);
             let own = caller.bot.as_ref().is_some_and(|bot| bot.id == found.id);
             // (Whose, where it isn't the bot's own chat.)
+            if key == "look" && done["waiting"] == true { words = "Look saved for later".into(); }
             if key == "job" && !own { words = format!("{named}’s job changed"); }
             let line = if key == "job" { few_words(args) } else { None };
             let only = |of: &str| json!({ (key): done[of][key] });
@@ -826,6 +870,10 @@ impl Work {
         }
         // (Without its Undo a change doesn't stay.)
         let mut stopped = done["stopped"].as_str().map(|why| format!(" The rest wasn't changed: {why}")).unwrap_or_default();
+        if let Some(reason) = waiting {
+            stopped.push_str(&format!(" The look is saved here, {reason}."));
+        }
+        if let Some(warning) = done["warning"].as_str() { stopped.push_str(&format!(" {warning}")); }
         if let Some(why) = why_lost {
             let of = |of: &str| Value::Object(lost.keys().map(|key| (key.clone(), done[of][key].clone())).collect());
             let fields = lost.keys().cloned().collect::<Vec<_>>().join(", ");
@@ -982,6 +1030,12 @@ impl Work {
     }
 
     async fn take_back(&self, there: Option<&Member>, caller: Option<&Caller>, payload: &Value) -> Result<Value, Failed> {
+        if there.is_some() && payload["was"].get("look").is_some()
+            && let Ok(found) = self.bot_named(payload["bot"].as_str(), None)
+            && self.look_waits(&found).is_some()
+        {
+            return self.list.wait_for_look(&found.row, payload, true).await.map_err(|(_, why)| Failed::sure(why));
+        }
         let given = Map::from_iter(["bot", "was", "now"].map(|field| (field.to_owned(), payload[field].clone())));
         self.bots_do(there, caller, "undo", given).await
     }
@@ -1286,6 +1340,9 @@ impl Work {
             None => None,
             Some(key) => Some(self.member(key).ok_or_else(|| (Failed::sure("That isn’t one of your computers any more."), false))?),
         };
+        if member["pickedLook"] == true && let Some(peer) = &there && !self.peers.view().advertises(&peer.key, AGENT_LOOK) {
+            return Err((Failed::sure(format!("Update Kuvo on {} to create this bot with its look.", name_of(peer))), true));
+        }
         let given = Map::from_iter([("plan".to_owned(), member["plan"].clone())]);
         match self.bots_do(there.as_ref(), caller, "make", given).await {
             Ok(made) if made["made"] == false => Err((Failed::sure(made["why"].as_str().unwrap_or("The bot couldn’t be made. Try again.")), true)),
@@ -1396,6 +1453,7 @@ impl Work {
             "job" => "Job was changed again since",
             "model" => "Model was changed again since",
             "personality" => "Personality was changed again since",
+            "look" => "Look was changed again since",
             "name" => "Name was changed again since",
             _ if is == true => "Paused again since",
             _ => "Resumed since",
@@ -1431,9 +1489,9 @@ impl Work {
         }
         Ok(Done {
             line: format!("You undid the change to {name}."),
-            words: undone_line(payload),
+            words: if done["waiting"] == true { "Earlier look saved for later".into() } else { undone_line(payload) },
             title: Some(name.clone()),
-            look: found.row.get("look").cloned(),
+            look: payload["was"].get("look").or_else(|| found.row.get("look")).cloned(),
             open: Some(format!("bot:{id}")),
             brief: None,
             rows: Vec::new(),
@@ -1449,6 +1507,7 @@ fn changed_line(key: &str, words: &Value, value: &Value) -> (String, &'static st
     match key {
         "job" => ("Job changed".into(), "Undo"),
         "name" => (format!("Now called {words}"), "Undo"),
+        "look" => (format!("New look · {words}"), "Undo"),
         "model" => (format!("Now uses {}", usual(words)), "Undo"),
         "personality" if value.is_null() => ("Has no personality now".into(), "Undo"),
         "personality" => (format!("Now has the personality {words}"), "Undo"),
@@ -1478,6 +1537,7 @@ fn undone_line(payload: &Value) -> String {
     match key.as_str() {
         "job" => "Job is as it was".into(),
         "name" => "Has its name back".into(),
+        "look" => "Has its earlier look back".into(),
         "model" => format!("Uses {} again", usual(words)),
         "personality" if was.is_null() => "Has no personality again".into(),
         "personality" => format!("Has the personality {words} again"),

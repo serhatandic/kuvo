@@ -161,10 +161,10 @@ fn a_name_a_face_and_a_model_are_yours_to_pick(cx: &mut TestAppContext) {
     // Pressed, its face shows its colors and shapes; it changes as they're picked.
     click(cx, "new-face");
     assert!(shown(cx, "new-looks-card"));
-    // Its colours in even rows, white beside graphite.
+    // Its colours in even rows, black and white beside graphite.
     let tops: Vec<_> = kuvo_protocol::bot_look::COLORS.iter().map(|color| bounds(cx, &format!("new-color-{color}")).unwrap()).collect();
     assert!(tops.iter().all(|at| tops.iter().filter(|other| other.top() == at.top()).count() > 3), "none left alone");
-    assert_eq!((tops[10].top(), tops[10].left() > tops[9].left()), (tops[9].top(), true));
+    assert!(tops[9..].windows(2).all(|two| two[0].top() == two[1].top() && two[0].left() < two[1].left()));
     click(cx, "new-color-pink");
     click(cx, "new-shape-gem");
     assert_eq!((look(&new, cx).color.as_str(), look(&new, cx).shape.as_str()), ("pink", "gem"));

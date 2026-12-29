@@ -5512,20 +5512,20 @@ for (const [version, peer] of [[105, beta105], [106, beta106]]) test("ordinary c
   }
 });
 
-// Beta 105 and 106 don't know white: they show such a bot in graphite, change what a person changes
+// Beta 105 and 106 don't know black and white: they show such a bot in graphite, change what a person changes
 // there, and leave the color with the bot, wherever it lives.
-for (const [version, peer] of [[105, beta105], [106, beta106]]) test("a white bot stays white through beta " + version + ", changed from there and moved there and back", {
+for (const color of ["black", "white"]) for (const [version, peer] of [[105, beta105], [106, beta106]]) test(`a ${color} bot stays ${color} through beta ${version}` + ", changed from there and moved there and back", {
   skip: peer.skip, timeout: 180000
 }, async t => {
   const {computer, relay} = await agentBench(t);
   const here = await computer("new"), there = await computer("old", await peer.load());
   const {main, member} = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
-  const bot = "bot_white1", session = "ses_white1", at = "2026-10-01T09:00:00Z", app = {"x-kuvo-from": "app"};
+  const bot = "bot_painted1", session = "ses_painted1", at = "2026-10-01T09:00:00Z", app = {"x-kuvo-from": "app"};
   const kit = JSON.parse(fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
   write(path.join(here.home, "bin", "bot-words.json"), JSON.stringify(kit));
-  // (That release's own words, which have no white.)
-  write(path.join(there.home, "bin", "bot-words.json"), JSON.stringify({...kit, looks: {...kit.looks, colors: kit.looks.colors.filter(color => color !== "white")}}));
+  // (That release's own words, which have no black or white.)
+  write(path.join(there.home, "bin", "bot-words.json"), JSON.stringify({...kit, looks: {...kit.looks, colors: kit.looks.colors.filter(each => each !== "black" && each !== "white")}}));
   const folder = path.join(here.home, "bots", bot);
   write(path.join(folder, "bot.json"), JSON.stringify({kuvo: 1, id: bot, name: "Snow", job: "", look: {color: "sky", shape: "gem", face: "wink"}, created: at, updated: at}));
   write(path.join(folder, "session"), session);
@@ -5542,10 +5542,10 @@ for (const [version, peer] of [[105, beta105], [106, beta106]]) test("a white bo
   const far = async listener => (await listed(listener)).elsewhere?.find(each => each.id === bot);
   const plain = {color: "graphite", shape: "gem", face: "wink"};
 
-  const painted = await request(current, "PATCH", "kuvo/bots/" + bot, {look: {...plain, color: "white"}}, app);
+  const painted = await request(current, "PATCH", "kuvo/bots/" + bot, {look: {...plain, color}}, app);
   assert.equal(painted.status, 200, painted.text);
-  assert.deepEqual(painted.json.bot.look, {...plain, paint: "white"});
-  assert.deepEqual(kept(here.home), {look: plain, paint: "white", name: "Snow"});
+  assert.deepEqual(painted.json.bot.look, {...plain, paint: color});
+  assert.deepEqual(kept(here.home), {look: plain, paint: color, name: "Snow"});
 
   // The older one lists it in graphite, and its app changes the name and, with the look it has, the shape.
   const seen = await until(async () => { const it = await far(old); return it?.look?.color === "graphite" && it; }, "The older computer never listed the bot in graphite", 60000, 250);
@@ -5556,8 +5556,8 @@ for (const [version, peer] of [[105, beta105], [106, beta106]]) test("a white bo
   const changed = await request(old, "PATCH", "kuvo/bots/" + bot, {name: "Snowy", look: {...plain, shape: "bloom"}}, app);
   assert.ok([200, 202].includes(changed.status), changed.text);
   await until(() => kept(here.home).name === "Snowy", "The change made there never arrived\n" + logs(), 60000, 250);
-  assert.deepEqual(kept(here.home), {look: {...plain, shape: "bloom"}, paint: "white", name: "Snowy"});
-  assert.deepEqual((await own(current)).look, {...plain, shape: "bloom", paint: "white"});
+  assert.deepEqual(kept(here.home), {look: {...plain, shape: "bloom"}, paint: color, name: "Snowy"});
+  assert.deepEqual((await own(current)).look, {...plain, shape: "bloom", paint: color});
 
   const move = async (listener, from, to) => {
     await until(async () => (await request(listener, "GET", `kuvo/moves/places?kind=bot&id=${bot}`)).json?.places?.some(place => place.key === to.key && place.ok), "The bot's move did not become available\n" + logs(), 60000);
@@ -5573,12 +5573,12 @@ for (const [version, peer] of [[105, beta105], [106, beta106]]) test("a white bo
   assert.equal(lives.look.color, "graphite");
   const there2 = await request(old, "PATCH", "kuvo/bots/" + bot, {name: "Snowdrop", look: {...plain, shape: "dome", face: "happy"}}, app);
   assert.equal(there2.status, 200, there2.text);
-  assert.deepEqual(kept(there.home), {look: {...plain, shape: "dome", face: "happy"}, paint: "white", name: "Snowdrop"});
+  assert.deepEqual(kept(there.home), {look: {...plain, shape: "dome", face: "happy"}, paint: color, name: "Snowdrop"});
   await until(async () => (await far(current))?.name === "Snowdrop", "The bot was never listed from there", 60000, 250);
 
   await move(old, there, main);
   const home = await until(() => own(current), "The bot never came back", 60000, 250);
-  assert.deepEqual([home.name, home.look], ["Snowdrop", {...plain, shape: "dome", face: "happy", paint: "white"}]);
+  assert.deepEqual([home.name, home.look], ["Snowdrop", {...plain, shape: "dome", face: "happy", paint: color}]);
   assert.equal(fs.readFileSync(path.join(here.home, "bots", bot, "MEMORY.md"), "utf8"), "Likes snow.\n");
 });
 
@@ -6087,7 +6087,11 @@ test("the previous debug build can reopen a project sent between two newer compu
   assert.deepEqual(readJSON(journal).trip, {id:trip});
 });
 
-test("a project pause ignores first words and cuts only after the tool finishes", {timeout: 60000}, async t => {
+for (const [mode, title] of [
+  ["step", "a project pause ignores first words and cuts only after the tool finishes"],
+  ["early", "a tool finishing between stepUntil and the move wait is remembered"],
+  ["steer", "a project move carries untaken personal steers once in order behind the cut"],
+]) test(title, {timeout: 60000}, async t => {
   const {computer, relay} = await agentBench(t);
   const here = await computer("step-source"), there = await computer("step-target");
   const {member} = seedPeerSetup(here.home, relay.url);
@@ -6095,6 +6099,7 @@ test("a project pause ignores first words and cuts only after the tool finishes"
   const id = "ses_stepTool", directory = path.join(here.env.HOME, "site");
   write(path.join(directory, "page"), "pending");
   here.agents.seed(id, {directory});
+  if (mode === "early") here.env.KUVO_TEST_SHORT_MOVE_STEP = "1";
   const from = here.start(), to = there.start(), log = () => from.log() + to.log();
   const [source, target] = await Promise.all([from.ready(), to.ready()]);
   await readyToMove(source, id, member);
@@ -6105,27 +6110,64 @@ test("a project pause ignores first words and cuts only after the tool finishes"
     { update: { sessionUpdate: "tool_call", toolCallId: "building", title: "Build", kind: "other", status: "in_progress", rawInput: {} } },
     { until: "finish-step" },
     { update: { sessionUpdate: "tool_call_update", toolCallId: "building", status: "completed", rawOutput: "Built." } },
+    ...(mode === "early" ? [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Build finished." } } }] : []),
     "hang",
   ]);
   const prompt = request(source,"POST","kuvo/agents/api/session/"+id+"/prompt",{id:"msg_observe",text},agentHeaders);
   await until(() => here.agents.inputs().some(input => input.includes(text)), log, 15000);
+  let hold;
+  const steers = ["Use the red cover", "Keep the green back"];
+  const startTool = async () => {
+    here.agents.go("first-words");
+    assert.equal((await prompt).status,200);
+    await until(async () => (await here.agents.rows(source,id)).some(row =>
+      row.content?.some(block => block.type === "tool" && block.state?.status === "running")), log, 15000);
+  };
+  if (mode === "steer") {
+    await startTool();
+    for (const [i, words] of steers.entries()) {
+      const sent = await request(source,"POST","kuvo/sessions/"+id+"/send",
+        {id:"msg_cover"+i,words,delivery:"steer"}, agentHeaders);
+      assert.equal(sent.status,200,sent.text);
+    }
+    assert.deepEqual(savedLine(here.home,id).map(m => [m.text,m.delivery]), steers.map(text => [text,"steer"]));
+  }
+  if (mode === "early") {
+    // The source writes the wake holds after saving stepUntil, before
+    // it waits for the running turn. Keep it at exactly that write.
+    setWakes(here.home,id,{hold:null});
+    hold = new DatabaseSync(path.join(here.home,"wakes/wakes.db"),{timeout:5000});
+    t.after(() => hold.close());
+    hold.exec("BEGIN IMMEDIATE");
+  }
   const start = await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,receipt:true});
   assert.equal(start.status,202,start.text);
   const journal = path.join(here.home, "run/moves", start.json.move.id+".json");
   // The move reserves the turn before copying. Only the pause starts its deadline.
   await until(() => readJSON(journal).stepUntil, log, 15000);
   assert.equal(readJSON(journal).turns[id], "msg_observe");
-  here.agents.go("first-words");
-  assert.equal((await prompt).status,200);
-  await until(async () => (await here.agents.rows(source,id)).some(row =>
-    row.content?.some(block => block.type === "tool" && block.state?.status === "running")), log, 15000);
+  if (mode !== "steer") await startTool();
   assert.equal(here.agents.sent("session/cancel").length,0);
   here.agents.go("finish-step");
+  if (hold) {
+    // A later update proves the runtime has processed the completion.
+    await until(async () => JSON.stringify(await here.agents.rows(source,id)).includes("Build finished."),log,4000);
+    assert.equal(here.agents.sent("session/cancel").length,0);
+    hold.exec("ROLLBACK");
+  }
   await moveRetired(here,start.json.move.id,log);
+  const receipt = await request(source,"GET","kuvo/moves/receipt?id="+start.json.move.id);
+  assert.equal(receipt.json.state,"done",receipt.text);
   const cuts = (await there.agents.rows(target,id)).map(row => row.metadata?.kuvo?.moveCut).filter(Boolean);
   assert.deepEqual(cuts,[{turn:"msg_observe",at:"step"}]);
   await until(() => there.agents.inputs().some(input => input.includes("Continue the work")),log,15000);
   assert.equal(there.agents.inputs().filter(input => input.includes("Continue the work")).length,1);
+  if (mode === "steer") {
+    await until(() => there.agents.inputs().length >= 3, () => JSON.stringify(there.agents.inputs()) + log(),15000);
+    const order = place => place.agents.inputs().flatMap(input => ["Continue the work",...steers].filter(words => input.includes(words)));
+    assert.deepEqual(order(here),[]);
+    assert.deepEqual(order(there),["Continue the work",...steers]);
+  }
 });
 
 test("one project move owns the whole family after restarts and Cancel in every phase", {timeout: 480000}, async t => {
