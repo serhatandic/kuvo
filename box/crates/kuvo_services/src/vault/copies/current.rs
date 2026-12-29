@@ -89,6 +89,33 @@ impl Fleet {
         }).map_err(|_| ())
     }
 
+    pub(in crate::vault) async fn rebuild(&self, resident: &Arc<Resident>, confirm: bool) -> Result<usize> {
+        let _serial = self.serial.lock().await;
+        let setup = self.current().filter(Current::has_list)
+            .ok_or_else(|| Error::refused(409, "There’s no setup list to rebuild from."))?;
+        let catalogue = setup.catalogue()?;
+        let signed = setup.list.as_ref().and_then(|(_, value)| Signed::read(value)).ok_or_else(on_its_way)?;
+        self.beside(|list| {
+            if setup.later.is_some() || !list.follows(&signed) || list.missing_rows() || list.older() || list.at()? != Some(signed.head.at) {
+                return Err(on_its_way());
+            }
+            Ok(((), false))
+        })?;
+        let here = self.here()?;
+        let alone = setup.main_here && self.peers.view().roster.members.is_empty();
+        let unavailable = blocking(resident, move |vault| {
+            let unavailable = vault.rebuild_rows(&catalogue, &setup.id, &here, alone, confirm)?;
+            if confirm {
+                vault.reconcile_fleet_pauses(&catalogue)?;
+            }
+            Ok(unavailable)
+        }).await?;
+        if confirm {
+            resident.vault_changed();
+        }
+        Ok(unavailable)
+    }
+
     /// Takes what was in the Vault of the setups this computer led alone as its own, before their lists
     /// go. Whether that's done: not while the Vault can't be read.
     pub(super) async fn bring_led(&self, resident: &Arc<Resident>, setup: &Current) -> Result<bool> {

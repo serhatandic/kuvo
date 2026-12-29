@@ -185,6 +185,26 @@ async fn a_move_to_a_project_that_fails_loses_no_notes() {
     }
 }
 
+#[tokio::test]
+async fn a_chat_becoming_a_project_in_its_own_folder_keeps_its_staged_undo() {
+    let mut agent = from_before();
+    agent["revertNow"] = json!("after");
+    agent["revertFiles"] = json!(["a.txt"]);
+    let computer = Computer::with(agent).await;
+    let file = computer.folder().join("session.json");
+    let mut header: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let here = header["location"]["directory"].as_str().unwrap().to_owned();
+    header["metadata"] = json!({"kuvo":{"chat":here}});
+    header["model"] = json!({"providerID":"opencode", "id":"test"});
+    header["revert"] = json!({"messageID":"msg_2"});
+    std::fs::write(file, header.to_string()).unwrap();
+    let placed = computer.store.move_project(ID, here, Vec::new()).await.unwrap().unwrap();
+    assert!(placed["metadata"]["kuvo"]["chat"].is_null());
+    assert_eq!(placed["revert"], header["revert"]);
+    assert_eq!(computer.agent()["revertNow"], "after");
+    assert_eq!(computer.agent()["revertFiles"], json!(["a.txt"]));
+}
+
 /// Kuvo stops at any step of a move to a project: the conversation is in the one place with all that
 /// Undo has of it, or in the other with none of that, which could be put into the wrong files there.
 #[tokio::test]
@@ -195,10 +215,14 @@ async fn a_move_to_a_project_thats_stopped_keeps_the_notes_until_its_there() {
         (false, "before agent.json forgets the move", true),
     ] {
         let case = format!("on trial: {trial}, stopped {step}");
-        let computer = Computer::with(from_before()).await;
+        let mut agent = from_before();
+        let redo = json!({"revertNow":"after", "revertAt":now(), "revertFiles":["a.txt"], "revertTo":{"a.txt":"before"}});
+        agent.as_object_mut().unwrap().extend(redo.as_object().unwrap().clone());
+        let computer = Computer::with(agent).await;
         let folder = computer.folder();
         let mut header: Value = serde_json::from_slice(&std::fs::read(folder.join("session.json")).unwrap()).unwrap();
         header["model"] = json!({"providerID": "opencode", "id": "test"});
+        header["revert"] = json!({"messageID":"msg_2"});
         std::fs::write(folder.join("session.json"), header.to_string()).unwrap();
         if trial { computer.trial(true) } else { computer.note("msg_3").await.unwrap() }
         let noted = computer.all()["notes"].clone();
@@ -207,6 +231,21 @@ async fn a_move_to_a_project_thats_stopped_keeps_the_notes_until_its_there() {
         computer.store.move_project(ID, there.clone(), Vec::new()).await.unwrap_err();
         let place = |computer: &Computer| read_header(&computer.folder(), ID).unwrap().unwrap().directory().unwrap().to_owned();
         assert_eq!(place(&computer) == there, moved, "{case}");
+        if !moved {
+            // A rollback reads the file directly. It doesn't know resolve_redo.
+            let raw: Value = serde_json::from_slice(&std::fs::read(folder.join("agent.json")).unwrap()).unwrap();
+            for key in ["revertNow", "revertAt", "revertFiles"] {
+                assert_eq!(raw.get(key), redo.get(key), "{case}: an earlier reader needs {key}");
+            }
+            assert!(raw.get("revertTo").is_none(), "rollback must not restore into the new project");
+        }
+        let assert_redo = || {
+            let agent = computer.agent();
+            for key in super::super::snapshot_notes::REVERT {
+                assert_eq!(agent.get(key), if moved { None } else { redo.get(key) }, "{case}: {key}");
+            }
+        };
+        assert_redo();
         let left = if moved { json!([]) } else { noted.clone() };
         let notes = |computer: &Computer| computer.all().get("notes").cloned().unwrap_or_else(|| json!([]));
         assert_eq!(notes(&computer), left, "{case}");
@@ -214,6 +253,7 @@ async fn a_move_to_a_project_thats_stopped_keeps_the_notes_until_its_there() {
         computer.store.change_undo(ID, |undo| undo.set(About::Files, "msg_new", &Note::begun("tree".into(), now()))).await.unwrap();
         assert_eq!(notes(&computer).as_array().unwrap().len(), left.as_array().unwrap().len() + 1, "{case}");
         assert_eq!(computer.agent().get(MOVING), None, "{case}");
+        assert_redo();
         computer.store.move_project(ID, there.clone(), Vec::new()).await.unwrap().unwrap();
         assert_eq!((place(&computer), notes(&computer).as_array().unwrap().len()), (there, usize::from(moved)), "{case}");
     }

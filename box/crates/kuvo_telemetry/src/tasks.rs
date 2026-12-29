@@ -106,9 +106,10 @@ pub fn finished(key: &str, agent: Option<Agent>, status: TaskStatus, fallback_du
     });
 }
 
-pub(crate) fn forget(store: &Store) {
-    let _ = store.remove_named("tasks.json");
+pub(crate) fn forget(store: &Store) -> std::io::Result<()> {
+    let removed = store.remove_named("tasks.json");
     if let Ok(mut waiting) = WAITING.lock() {
         *waiting = None;
     }
+    removed
 }

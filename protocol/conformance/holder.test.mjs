@@ -125,15 +125,14 @@ test("hold/1 lets a new controller finish the same agent's turn",
     async ({ ready, connect, holder, folder, recordPath, capture }) => {
     // (A Codex holder keeps the answers it was given to native asks, since b7819c654 (#5490).)
     function welcome(generation, seq, meta) {
-      return { hello: "hold/1", pid: ready.pid, child: ready.child, generation, seq, first: 1,
+      return { hello: "hold/1", notedInput: true, pid: ready.pid, child: ready.child, generation, seq, first: 1,
         gap: false, exited: null, stderr: "", meta: { askAnswerReceipts: {}, ...meta } };
     }
 
     const original = connect("original");
     original.send(boot);
     assert.deepEqual(await original.read(), welcome(1, 0, meta));
-    original.send({ meta: { turns } });
-    original.send({ i: "begin" });
+    original.send({ meta: { turns }, i: "begin" });
     assert.deepEqual(await original.read(), { s: 1, o: "before" });
     assert.deepEqual(await original.read(), { s: 2, o: ask });
     original.send({ ack: 2 });

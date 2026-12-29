@@ -705,11 +705,13 @@ impl Actor {
         let started = projection.started();
         let mut note = Metadata::new();
         note.insert("turns".into(),json!({&agent_id:{"session":self.session_id,"turn":id,"from":from_seq,"state":{"cursorRun":run,"model":model}}}));
-        w.rpc.note(note).await;
-
         let params = json!({ "agent": agent_id, "run": run, "message": message, "options": { "model": selection, "mode": "agent" } });
         let rpc = w.rpc.clone();
-        match rpc.request("send", Some(params), Some(RPC_TIMEOUT)).await {
+        let sent = match rpc.queue_request("send", Some(params), Some(RPC_TIMEOUT), Some((&agent_id, note))).await {
+            Ok((_, answer)) => answer.await,
+            Err(error) => Err(error),
+        };
+        match sent {
             Ok(_) => {
                 if let Some((sent, _)) = self.worker.as_mut().and_then(|worker| worker.asked_before.as_mut()) {
                     sent.get_or_insert_with(Instant::now);

@@ -3,6 +3,61 @@
 use super::*;
 
 #[tokio::test]
+async fn a_second_update_carries_on_recovery_before_the_file_is_readable() {
+    use kuvo_agents::session_runs::{HandedRetry, HandedTurn};
+    let mut case = Case::new().await;
+    assert!(case.runs.active_turns().await.unwrap().is_empty());
+    let live = case.create("ses_live");
+    let retry = case.create("ses_retry");
+    for id in [&live, &retry] {
+        std::fs::create_dir(case.root.join("agents/sessions").join(id).join("agent.json")).unwrap();
+    }
+    let mut handover = Handover::default();
+    handover.sessions.insert(live, HandedTurn {
+        turn: "msg_live".into(), asks: vec!["question".into()], always: vec![],
+        replay_from: 3, legacy_checkpoint: false,
+    });
+    handover.retries.insert(retry, HandedRetry {
+        turn: "msg_retry".into(), after: "msg_msg_retry_3".into(), always: vec![],
+        model: kuvo_agents::session::ModelRef { provider: "codex-cli".into(), id: "one".into(), variant: None },
+    });
+    let _before = case.next(handover.clone()).await;
+    assert!(case.runs.active_turns().await.unwrap().is_empty());
+    assert_eq!(case.hands_over().await, handover);
+    assert!(case.runs().is_empty());
+}
+
+#[tokio::test]
+async fn an_unreadable_agent_record_at_startup_reopens_and_releases_its_queue_once() {
+    let mut case = Case::new().await;
+    assert!(case.runs.active_turns().await.unwrap().is_empty());
+    let id = case.create("ses_read_again");
+    let file = case.root.join("agents/sessions").join(&id).join("agent.json");
+    case.store.edit_line(&id, |line| {
+        let mut input = Input::new("msg_waiting".into(), "waiting".into(), vec![], Delivery::Queue);
+        input.held = true;
+        input.other.insert("at".into(), json!(kuvo_store::now_ms_u64()));
+        line.inputs.push(input);
+        ((), true)
+    }).await.unwrap().unwrap();
+    // A directory in place of the file gives an I/O error even as a privileged test user.
+    if !file.exists() { std::fs::write(&file, "{}").unwrap(); }
+    std::fs::rename(&file, file.with_extension("saved")).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    case.restart().await;
+    // This asks the actor, so boot recovery has tried the unreadable file.
+    assert!(case.runs.active_turns().await.unwrap().is_empty());
+    assert!(case.runs().is_empty());
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(file.with_extension("saved"), file).unwrap();
+    until("the saved message", || !case.runs().is_empty()).await;
+    case.settled(&id, 1).await;
+    case.send(&id, "next", Delivery::Steer).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs(), ["waiting", "next"]);
+}
+
+#[tokio::test]
 async fn a_handed_over_line_waits_for_an_open_question_and_for_usage_clearance() {
     let mut case = Case::new().await;
     let id = case.create("ses_handover");

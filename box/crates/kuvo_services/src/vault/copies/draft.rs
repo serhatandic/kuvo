@@ -202,6 +202,28 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_conflicting_with_a_waiting_integration_key_ends_the_retry() {
+        let original = proposal(1, "Service");
+        let mut list = Catalogue::default();
+        list.items.push(original.item.unwrap());
+        list.grants.push(Grant { item: original.id.clone(), who: Who::Bots { bots: true },
+            how: How::Own, at: 2, computer: None });
+        let mut draft = Draft::of(list);
+        let mut edit = proposal(1, "Service");
+        edit.before = Some(original.revision);
+        edit.revision = proposal(2, "Other").revision;
+        let item = edit.item.as_mut().unwrap();
+        item.revision = Some(edit.revision.clone());
+        item.integration_approvals.push("fixture".into());
+        let refused = admit(&mut draft, &mut edit).unwrap_err();
+        assert_eq!(refused.status, 409);
+        assert!(edit.conflicts_with_grant(&draft.catalogue));
+        draft.catalogue.grants.clear();
+        assert!(!edit.conflicts_with_grant(&draft.catalogue));
+        assert_eq!(draft.item(&edit.id).unwrap().revision, edit.before);
+    }
+
+    #[test]
     fn each_change_of_one_list_is_made_on_what_the_ones_before_it_left() {
         let mut draft = Draft::of(Catalogue::default());
         admit(&mut draft, &mut proposal(1, "Bank")).unwrap();

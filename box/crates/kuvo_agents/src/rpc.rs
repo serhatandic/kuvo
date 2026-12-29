@@ -162,6 +162,7 @@ impl Default for Options {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Write {
     Line(String),
+    Noted(String, Metadata),
     /// An answer to the agent's request that came on line `.1`.
     Answer(String, u64),
     Ack(u64),
@@ -178,13 +179,9 @@ enum Command {
     Request {
         method: String,
         params: Option<Value>,
-        answer: oneshot::Sender<Result<Value, Failure>>,
-        id: oneshot::Sender<u64>,
-    },
-    /// A request whose answer comes as [`Incoming::Answer`].
-    Send {
-        method: String,
-        params: Option<Value>,
+        turn: Option<(String, Metadata)>,
+        // Ordered answers go to the adapter through Incoming instead.
+        answer: Option<oneshot::Sender<Result<Value, Failure>>>,
         id: oneshot::Sender<u64>,
     },
     Forget(u64),
@@ -293,29 +290,44 @@ impl Rpc {
         params: Option<Value>,
         timeout: Option<Duration>,
     ) -> Result<Value, Failure> {
+        self.queue_request(method, params, timeout, None).await?.1.await
+    }
+
+    /// Queue the note and its request under the adapter's lock. Release the
+    /// lock before waiting for the answer, which may need another session.
+    pub(crate) async fn queue_request<'a>(
+        &'a self,
+        method: &str,
+        params: Option<Value>,
+        timeout: Option<Duration>,
+        turn: Option<(&str, Metadata)>,
+    ) -> Result<(u64, impl Future<Output = Result<Value, Failure>> + 'a), Failure> {
         let (answer, answered) = oneshot::channel();
         let (id, numbered) = oneshot::channel();
+        let method = method.to_owned();
         self.commands
             .send(Command::Request {
-                method: method.into(),
+                method: method.clone(),
                 params,
-                answer,
+                turn: turn.map(|(native, meta)| (native.to_owned(), meta)),
+                answer: Some(answer),
                 id,
             })
             .await
             .map_err(|_| self.closed())?;
-        let Some(limit) = timeout else {
-            return answered.await.unwrap_or_else(|_| Err(self.closed()));
-        };
-        match tokio::time::timeout(limit, answered).await {
-            Ok(answer) => answer.unwrap_or_else(|_| Err(self.closed())),
-            Err(_) => {
-                if let Ok(id) = numbered.await {
+        let id = numbered.await.map_err(|_| self.closed())?;
+        Ok((id, async move {
+            let Some(limit) = timeout else {
+                return answered.await.unwrap_or_else(|_| Err(self.closed()));
+            };
+            match tokio::time::timeout(limit, answered).await {
+                Ok(answer) => answer.unwrap_or_else(|_| Err(self.closed())),
+                Err(_) => {
                     let _ = self.commands.send(Command::Forget(id)).await;
+                    Err(Failure::TookTooLong(method))
                 }
-                Err(Failure::TookTooLong(method.into()))
             }
-        }
+        }))
     }
 
     /// The first exchange with a program that is still starting. Its owner
@@ -330,11 +342,20 @@ impl Rpc {
     /// Ask the agent without waiting: the request's number. Its answer comes as
     /// [`Incoming::Answer`], after everything the agent said before it.
     pub async fn send(&self, method: &str, params: Option<Value>) -> Result<u64, Failure> {
+        self.send_noted(method, params, None).await
+    }
+
+    pub(crate) async fn send_noted(
+        &self, method: &str, params: Option<Value>,
+        turn: Option<(&str, Metadata)>,
+    ) -> Result<u64, Failure> {
         let (id, numbered) = oneshot::channel();
         self.commands
-            .send(Command::Send {
+            .send(Command::Request {
                 method: method.into(),
                 params,
+                turn: turn.map(|(native, meta)| (native.to_owned(), meta)),
+                answer: None,
                 id,
             })
             .await
@@ -667,46 +688,31 @@ impl Connection {
 
     async fn command(&mut self, command: Command) {
         match command {
-            Command::Request {
-                method,
-                params,
-                answer,
-                id,
-            } => {
+            Command::Request { method, params, turn, answer, id } => {
                 if self.closed {
-                    let _ = answer.send(Err(Failure::Closed(closing_words(
-                        &self.stderr.borrow(),
-                        None,
-                    ))));
                     return;
                 }
                 let own = self.next;
                 self.next += 1;
+                // The same ID goes to the agent, the live adapter and the
+                // next resident. No other turn in a shared holder changes.
+                let note = turn.map(|(native, mut meta)| {
+                    meta.get_mut("turns").expect("turn metadata")[&native]["request"] = json!(own);
+                    meta
+                });
                 let _ = id.send(own);
-                self.pending.insert(own, answer);
+                if let Some(answer) = answer {
+                    self.pending.insert(own, answer);
+                } else {
+                    self.ordered.insert(own);
+                }
                 let mut message = Map::new();
                 message.insert("id".into(), own.into());
                 message.insert("method".into(), method.into());
                 if let Some(params) = params {
                     message.insert("params".into(), params);
                 }
-                self.write(message).await;
-            }
-            Command::Send { method, params, id } => {
-                if self.closed {
-                    return;
-                }
-                let own = self.next;
-                self.next += 1;
-                let _ = id.send(own);
-                self.ordered.insert(own);
-                let mut message = Map::new();
-                message.insert("id".into(), own.into());
-                message.insert("method".into(), method.into());
-                if let Some(params) = params {
-                    message.insert("params".into(), params);
-                }
-                self.write(message).await;
+                self.write_as(message, None, note).await;
             }
             Command::Forget(id) => {
                 self.pending.remove(&id);
@@ -733,7 +739,7 @@ impl Connection {
                         );
                     }
                 }
-                self.write_as(message, asked).await;
+                self.write_as(message, asked, None).await;
             }
             Command::Signal(signal) => {
                 if !self.closed {
@@ -763,11 +769,11 @@ impl Connection {
     }
 
     async fn write(&mut self, message: Map<String, Value>) {
-        self.write_as(message, None).await;
+        self.write_as(message, None, None).await;
     }
 
     /// `message`, answering the request that came on line `asked` if it does.
-    async fn write_as(&mut self, message: Map<String, Value>, asked: Option<u64>) {
+    async fn write_as(&mut self, message: Map<String, Value>, asked: Option<u64>, note: Option<Metadata>) {
         if self.closed {
             return;
         }
@@ -781,9 +787,10 @@ impl Connection {
             }
         };
         let line = Value::Object(message).to_string();
-        let write = match asked {
-            Some(asked) => Write::Answer(line, asked),
-            None => Write::Line(line),
+        let write = match (asked, note) {
+            (Some(asked), _) => Write::Answer(line, asked),
+            (_, Some(meta)) => Write::Noted(line, meta),
+            _ => Write::Line(line),
         };
         if self.writes.send(write).await.is_err() {
             self.close(Some(-1));
