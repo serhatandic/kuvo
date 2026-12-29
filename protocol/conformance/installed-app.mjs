@@ -164,7 +164,11 @@ export async function releases(t) {
       if (!(--fault.cuts > 0)) faults.delete(req.url);
       return res.write(sent.subarray(0, fault.cutAfter), () => res.socket.destroySoon());
     }
-    if (fault?.holdAfter !== undefined) return res.write(sent.subarray(0, fault.holdAfter));
+    if (fault?.holdAfter !== undefined) {
+      // (Until `until`, where the rest is to come.)
+      fault.until?.then(() => res.end(sent.subarray(fault.holdAfter)));
+      return res.write(sent.subarray(0, fault.holdAfter));
+    }
     res.end(sent);
   });
   server.listen(0, "127.0.0.1");
