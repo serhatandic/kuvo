@@ -37,6 +37,8 @@
 #               and its installer. A private build also leaves all packs in OUT/feed-packs.
 #   APP_PROGRAM  the app's program, compiled already for this version (scripts/build-mac-program.sh).
 #               Without it, it's compiled here.
+#   MADE_PACKS  a folder of packs made already from these programs for this version, <target>/box-….tar.gz
+#               (scripts/box-release.sh). The others are made here.
 #   TYPESCRIPT_BRIDGE  with RUST_PROGRAMS: a folder with the signed TypeScript bridge release
 #               (its boxes.json and its pack), named in boxes.json. The pack stays in
 #               OUT/feed-packs for older computers to download.
@@ -165,6 +167,7 @@ if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
     TYPESCRIPT_BRIDGE=$(cd "$TYPESCRIPT_BRIDGE" && pwd -P)
     test -f "$TYPESCRIPT_BRIDGE/boxes.json" || { echo "TYPESCRIPT_BRIDGE has no boxes.json." >&2; exit 2; }
 fi
+[ -z "${MADE_PACKS:-}" ] || MADE_PACKS=$(cd "$MADE_PACKS" && pwd -P)
 MIN_SYSTEM="${MIN_SYSTEM:-26.0}"
 NODE="${NODE:-node}"
 OUT_GIVEN="${OUT:-build}"
@@ -188,5 +191,5 @@ fi
 # Release the writer before queueing for the entire bundle, including its
 # download, signing and checks. Pass the key on a pipe, never in argv or env.
 export APP_ID BOX_URL BUILD CURRENT_FEED_URL FEED_URL IDENTITY MIN_SYSTEM NODE OUT
-export RUST_PROGRAMS RUST_TARGETS UPDATE_PUBLIC_KEY VERSION
+export MADE_PACKS="${MADE_PACKS:-}" RUST_PROGRAMS RUST_TARGETS UPDATE_PUBLIC_KEY VERSION
 printf '%s' "$BOX_SIGNING_KEY" | ./scripts/heavy.sh mac-build /bin/sh scripts/assemble-desktop-app.sh "$work" 3<&0 </dev/null

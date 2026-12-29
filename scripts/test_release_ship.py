@@ -332,7 +332,7 @@ find "$HOME/cache" -type f | sort | head -n 1 | while read -r one; do rm "$one";
         times = {}
         latest = home/"site/latest/download/appcast.xml"
         previous = (home/"releases.json").read_bytes()
-        for step in ["rust", "mac-program", "mac", "packs", "sign-box", "carried", "pc-windows-x64", "pc-windows-arm64",
+        for step in ["rust", "mac-program", "packs", "mac", "sign-box", "carried", "pc-windows-x64", "pc-windows-arm64",
                      "pc-linux-x64", "pc-linux-arm64", "install-sh", "pc-checked", "sign-apps", "assemble", "release-check",
                      "release-target", "publish-plan", "publish", "upload", "latest-appcast", "interrupted", "check"]:
             result = self.call(*ship, FAIL=step)
@@ -356,6 +356,9 @@ find "$HOME/cache" -type f | sort | head -n 1 | while read -r one; do rm "$one";
                 self.assertFalse(latest.exists())
                 self.assertTrue(latest.with_suffix(".xml.next").is_file())
                 self.assertFalse((stage/"done/upload").exists())
+            if step == "mac":
+                waits = self.ok("scripts/release.sh", "sign", VERSION, "--test", str(home/"keys"))
+                self.assertIn("Nothing of", waits)
             self.assertFalse((stage/"done"/step).exists())
             self.assertFalse((stage/"done/publish").exists())
             for marker in (stage/"done").iterdir():
@@ -409,7 +412,7 @@ exec /bin/sleep 60""")
         self.assertIn("kuvo was never stamped", result.stdout, result.stdout)
         self.assertIn("Stopped at mac-program", result.stdout)
         (home/"unstamped").unlink()
-        self.assertIn("Stopped at mac", self.call(*ship, FAIL="mac").stdout)
+        self.assertIn("Stopped at packs", self.call(*ship, FAIL="packs").stdout)
         self.assertEqual(sorted(mark.name for mark in done.iterdir()), ["mac-program", "rust"])
 
     def staged(self):

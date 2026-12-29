@@ -42,6 +42,7 @@ build-desktop-app.sh)
     in_app="$app/Library/Kuvo Helper.app/Contents"
     mkdir -p "$app/MacOS" "$app/Frameworks" "$media" "$helper/MacOS" "$in_app/MacOS"
     cp "$APP_PROGRAM" "$app/MacOS/kuvo"
+    [[ $(ls "$MADE_PACKS"/*/box-"$VERSION"-*.tar.gz | wc -l) -eq 4 ]]
     cp "$HOME/program" "$app/MacOS/kuvo-keys"
     cp "$HOME/program" "$helper/MacOS/Kuvo Helper"
     cp "$HOME/program" "$in_app/MacOS/Kuvo Helper"

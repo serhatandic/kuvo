@@ -746,7 +746,14 @@ esac
         tool("plutil", "true")
         tool("strip", "true")
         tool("lipo", "exit 1")
+        # Linux's and Windows's packs are made already: only the Mac's two are made here.
+        for cpu in ("aarch64", "x86_64"):
+            for system in ("unknown-linux-musl", "pc-windows-gnullvm"):
+                pack = root / f"made/{cpu}-{system}/box-0.0.0-{cpu}-{system}.tar.gz"
+                pack.parent.mkdir(parents=True)
+                pack.write_text("made before")
         tool("box-release.sh", """
+            case "$2" in *-apple-darwin) ;; *) exit 18 ;; esac
             mkdir "$5"
             touch "$5/box-$4-$2.tar.gz" "$5/kuvo-install-bin" "$5/kuvo-install"
         """)
@@ -754,13 +761,14 @@ esac
             if [ "$1" = -e ]; then printf '%s' "$PWD"; exit 0; fi
             test "$1" = scripts/sign-box.mjs
             test "$2" = --key-stdin
+            test "$(cat "${4%/*}"/box-0.0.0-*-linux-musl.tar.gz "${4%/*}"/box-0.0.0-*-gnullvm.tar.gz)" = "made beforemade beforemade beforemade before"
             test "$(cat)" = 'pipe-canary
 second line'
             touch "$HOME/arrived"
             exit 17
         """)
         env = dict(self.env, HOME=str(root), OUT=str(root / "build"), PATH=str(scripts) + os.pathsep + self.env["PATH"],
-                   NODE="node", RUST_PROGRAMS=str(root), KUVO_BOX_SIGNING_KEY="pipe-canary\nsecond line",
+                   NODE="node", RUST_PROGRAMS=str(root), MADE_PACKS=str(root / "made"), KUVO_BOX_SIGNING_KEY="pipe-canary\nsecond line",
                    BOX_SIGNING_KEY="inherited", BOX_KEY="pipe-canary")
         result = subprocess.run([scripts / "build-desktop-app.sh"], env=env, cwd=root, capture_output=True, text=True, timeout=30)
         if (root / "leak").exists():

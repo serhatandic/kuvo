@@ -7,8 +7,8 @@
 #       goes on, or stops with the reason. A stable release is published only with --stable in the command.
 #       For a rehearsal use ship <version> --test <keys> --trial <local gh folder>.
 #   scripts/release.sh build <version>
-#       from this checkout's HEAD, with no changes: the box's six programs, the Mac app, the box's
-#       packs, then (once signed) KuvoSetup for x64 and ARM64 and the Linux files, built on the PC;
+#       from this checkout's HEAD, with no changes: the box's six programs and beside them the Mac
+#       app's, the box's packs, the Mac app, then (once signed) KuvoSetup for x64 and ARM64 and the Linux files, built on the PC;
 #       then (once signed again) all of it checked and staged in ~/.kuvo-code-build/releases/<version>/release,
 #       with files.txt (each file's SHA-256 and size). Where it needs a signature it asks for one
 #       (~/.kuvo-code-build/releases/sign-request names the command) and waits. Run again after an
@@ -290,7 +290,7 @@ build_mac() {
         feed=(RELEASE=1)
     fi
     env -u KUVO_BOX_SIGNING_KEY -u PRIVATE_FEED -u SIGN_IDENTITY "${feed[@]}" APP_ID="$APP_ID" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
-        APP_PROGRAM="$R/mac-program/kuvo" RUST_PROGRAMS="$R/rust/$VERSION/programs" OUT="$R/mac/build" BOX_URL="$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" \
+        APP_PROGRAM="$R/mac-program/kuvo" MADE_PACKS="$R/packs" RUST_PROGRAMS="$R/rust/$VERSION/programs" OUT="$R/mac/build" BOX_URL="$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" \
         KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/build-desktop-app.sh
     same_checkout 'the Mac app'
     mkdir "$R/mac/helper"
@@ -298,7 +298,8 @@ build_mac() {
     mac_program_is_stamped "$R/mac/build/Kuvo.app/Contents/MacOS/kuvo"
 }
 
-# The packs of the four systems that need no Mac signature: Linux's and Windows's.
+# The packs of the four systems that need no Mac signature: Linux's and Windows's. (The Mac's two are made
+# in the Mac app's build, and again once their programs are signed: sign_box.)
 build_packs() {
     local target program dir
     same_checkout 'the packs'
@@ -458,8 +459,9 @@ build() {
     say "Kuvo $VERSION from $COMMIT, in $R${TEST:+ (a test release, signed with the keys in $TEST)}."
     check_kept
     build_programs
-    step mac build_mac
+    # (The Mac app's release names every pack: the four that are done are taken as they are.)
     step packs build_packs
+    step mac build_mac
     wait_for_signature box
     step carried build_carried
     local target
@@ -497,7 +499,7 @@ sign() {
     mkdir -p "$R/tmp"
     export TMPDIR="$R/tmp"
     local stage=""
-    if [[ ! -e "$R/done/sign-box" && -e "$R/done/packs" ]]; then stage=box
+    if [[ ! -e "$R/done/sign-box" && -e "$R/done/packs" && -e "$R/done/mac" ]]; then stage=box
     elif [[ -e "$R/done/sign-box" && ! -e "$R/done/sign-apps" && -e "$R/done/install-sh" ]]; then stage=apps
     else say "Nothing of $VERSION waits to be signed."; return 0
     fi
@@ -1379,7 +1381,7 @@ status_of() {
     [[ -f "$R/meta.json" ]] || { say "  nothing built yet"; return; }
     say "  from $(json "$R/meta.json" commit), at $(json "$R/meta.json" address)${TEST:+ (a test release)}"
     local name
-    for name in rust mac-program mac packs sign-box carried pc-windows-x64 pc-windows-arm64 pc-linux-x64 pc-linux-arm64 install-sh pc-checked sign-apps assemble latest-appcast upload publish; do
+    for name in rust mac-program packs mac sign-box carried pc-windows-x64 pc-windows-arm64 pc-linux-x64 pc-linux-arm64 install-sh pc-checked sign-apps assemble latest-appcast upload publish; do
         [[ "$name" != latest-appcast || "$LANE" == before ]] || continue
         if [[ -e "$R/done/$name" ]]; then say "  ✓ $name  $(cat "$R/done/$name")"; else say "  · $name"; fi
     done
