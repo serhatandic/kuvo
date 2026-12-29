@@ -43,16 +43,15 @@ fn turns(note: Value) -> Metadata {
     Metadata::from_iter([("turns".into(), json!({ "native": note }))])
 }
 
-/// Sends a prompt as the adapters do: a note before it, and one with its number after.
+/// Send the prompt with its request number as the shared ACP process does.
+async fn send_prompt(rpc: &Rpc) -> u64 {
+    let meta = turns(json!({ "session": "ses_held", "from": 0 }));
+    rpc.send_noted("session/prompt", Some(json!({ "text": "go" })), Some(("native", meta))).await.unwrap()
+}
+
 async fn prompt(rpc: &Rpc, agent: &mut StandIn) -> u64 {
-    rpc.note(turns(json!({ "session": "ses_held", "from": 0 })))
-        .await;
-    let id = rpc
-        .send("session/prompt", Some(json!({ "text": "go" })))
-        .await
-        .unwrap();
+    let id = send_prompt(rpc).await;
     let noted = json!({ "session": "ses_held", "from": 0, "request": id });
-    rpc.note(turns(noted.clone())).await;
     let heard = agent.hear().await;
     assert_eq!(
         (&heard["method"], &heard["id"]),
@@ -63,6 +62,64 @@ async fn prompt(rpc: &Rpc, agent: &mut StandIn) -> u64 {
     })
     .await;
     id
+}
+
+#[tokio::test]
+async fn an_older_holder_gets_the_numbered_note_and_prompt_in_separate_frames() {
+    let (wire, mut agent) = Wire::start().await;
+    let mut controller = wire.holders.adopt(&agent.record(), Replay::Idle).await.unwrap();
+    // A welcome without the capability. The first frame has to be a
+    // standalone note for an earlier holder to understand it.
+    let mut welcome = serde_json::to_value(&controller.welcome).unwrap();
+    welcome.as_object_mut().unwrap().remove("notedInput");
+    controller.welcome = serde_json::from_value(welcome).unwrap();
+    controller.input.noted_input = controller.welcome.noted_input;
+    assert!(!controller.input.noted_input);
+    let (rpc, _incoming) = Rpc::over(controller, Options::default());
+    let id = prompt(&rpc, &mut agent).await;
+    assert_eq!(agent.record().meta["turns"]["native"]["request"], id);
+}
+
+#[tokio::test]
+async fn the_first_rpc_frame_carries_the_prompt_and_its_number() {
+    let (mut wire, agent, rpc, _incoming) = connect().await;
+    wire.lose_writes(0);
+    let id = send_prompt(&rpc).await;
+    let first = wire.first_lost_frame().await;
+    wire.cut(0);
+    assert_eq!(first["meta"]["turns"]["native"]["request"], id);
+    let prompt: Value = serde_json::from_str(first["i"].as_str().expect("the turn note arrived alone")).unwrap();
+    assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(prompt["id"], id);
+    agent.finish().await;
+}
+
+#[tokio::test]
+async fn a_held_start_can_be_identified_by_its_reply_alone() {
+    for method in ["turn/start", "send"] {
+        let (mut wire, agent, rpc, _incoming) = connect().await;
+        wire.lose_writes(0);
+        let meta = turns(json!({"session":"ses_held","turn":"msg_1","from":0}));
+        let _answer = rpc.queue_request(method, Some(json!({})), None, Some(("native", meta))).await.unwrap();
+        let first = wire.first_lost_frame().await;
+        wire.cut(0);
+        let prompt: Value = serde_json::from_str(first["i"].as_str().expect("turn note arrived alone")).unwrap();
+        assert_eq!(prompt["method"], method);
+        assert_eq!(first["meta"]["turns"]["native"]["request"], prompt["id"], "{method}");
+        agent.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn a_cut_before_the_prompt_leaves_no_turn_for_the_next_resident() {
+    let (mut wire, mut agent, rpc, mut incoming) = connect().await;
+    wire.lose_writes(0);
+    send_prompt(&rpc).await;
+    wire.lost("session/prompt").await;
+    wire.cut(0);
+    is_lost(&mut incoming).await;
+    assert!(agent.record().turns().unwrap().is_empty());
+    assert!(agent.heard.try_recv().is_err());
 }
 
 fn said(event: Incoming) -> Value {

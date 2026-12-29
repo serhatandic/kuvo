@@ -1389,7 +1389,7 @@ impl Actor {
             note["state"]["nativeFrom"] = json!(from);
             note["state"]["openCards"] = json!(self.cards.keys().collect::<Vec<_>>());
         }
-        if let Some(note) = &turn_note {
+        let answer = if let Some(note) = &turn_note {
             // Starting a new native turn to deliver a card answer changes the
             // replay boundary. Keep the old one until native acceptance is
             // known; otherwise a crash before turn/start would lose its card.
@@ -1402,14 +1402,10 @@ impl Actor {
                 prior["state"]["pendingAnswer"] = pending;
                 Some(prior)
             });
-            server
-                .note_turn(&native, Some(pending.unwrap_or_else(|| note.clone())))
-                .await;
-        }
-        let answer = server
-            .rpc
-            .request(request.0, Some(request.1), Some(LOAD))
-            .await;
+            server.start_noted(&native, pending.unwrap_or_else(|| note.clone()), request.0, request.1, LOAD).await
+        } else {
+            server.rpc.request(request.0, Some(request.1), Some(LOAD)).await
+        };
         match answer {
             Ok(result) => {
                 if let Some(active) = self.active.as_mut() {

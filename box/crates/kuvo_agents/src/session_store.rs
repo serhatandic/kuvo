@@ -1565,8 +1565,9 @@ const LEGACY: [&str; 7] = [
 /// Only a missing record starts empty; an unreadable record must stay untouched.
 pub fn read_agent(folder: &Path) -> io::Result<Map<String, Value>> {
     Ok(files::read_record(&folder.join("agent.json"), |bytes| {
-        let agent = serde_json::from_slice(bytes).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
+        let mut agent = serde_json::from_slice(bytes).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
         validate_agent(&agent).map_err(|reason| io::Error::new(ErrorKind::InvalidData, reason))?;
+        undo_rows::resolve_redo(folder, &mut agent)?;
         Ok(agent)
     })?.unwrap_or_default())
 }

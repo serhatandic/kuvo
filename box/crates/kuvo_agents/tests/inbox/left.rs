@@ -90,6 +90,25 @@ async fn waits(case: &Case, id: &str, inputs: Vec<Value>) {
     }).await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn an_unconfirmed_card_answer_only_offers_another_send() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_left_answer");
+    let first = case.send(&id, "first", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    at_rest(&case).await;
+    waits(&case, &id, vec![json!({
+        "id":"msg_ask_pending", "text":"yes", "delivery":"steer",
+        "cardAnswer":"submitted", "startState":"handing"
+    })]).await;
+    let words = Input::new("msg_changed".into(), "other words".into(), vec![], Delivery::Queue);
+    let error = case.runs.edit_resend(id.clone(), first, words, Arc::new(|text, _| (Vec::new(), text.into()))).await.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    assert!(error.to_string().contains("Send it again"), "{error}");
+    assert!(!error.to_string().contains("remove"), "{error}");
+    assert_eq!(case.inbox(&id).await[0].id, "msg_ask_pending");
+}
+
 // Its agent has no sign of it (OpenCode), or not of the turn it went to either (Codex): it's asked for
 // a while, as a write can come late, and once more after each turn.
 #[tokio::test]

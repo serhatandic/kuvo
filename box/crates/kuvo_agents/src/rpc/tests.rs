@@ -292,7 +292,7 @@ async fn a_lost_holder_ends_the_agent_but_a_fenced_one_is_handed_over() {
     // A live process can outlast its holder transport: it must not be duplicated.
     let pid = std::process::id();
     let welcome = crate::hold::Welcome {
-        hello: "hold/1".into(), pid, child: Some(pid), generation: 1,
+        hello: "hold/1".into(), noted_input: false, pid, child: Some(pid), generation: 1,
         seq: 0, first: 0, gap: false, resume_from: None, exited: None, stderr: String::new(),
         meta: Default::default(),
     };

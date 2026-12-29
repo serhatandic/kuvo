@@ -306,6 +306,14 @@ The versions before kept both lists whole in `items.json` and `grants.json`, wit
 
 A list's number is the relay's term of its main (`relayTerm` in the leadership; two mains that didn't hear of each other can lead as the same `epoch`, never in one term) and a count, and only goes up. The last 1,000 removals are kept, and every one for 90 days. A password is only ever let go of where the list has its removal, or says another computer alone keeps it. Without a row it stays, unused.
 
+### Turns still being saved
+
+When another writer holds a subagent's database, `agents/sessions/<id>/child-end-v1.json`
+keeps just the unsaved transcript rows through the idle row. The idle ID makes replay safe
+after a second crash. Once the rows are saved the file goes. A damaged file is moved to
+`child-end-v1.damaged`, replacing any previous copy. Older readers ignore these files.
+An incompatible change needs a new name.
+
 ### What Undo notes of a conversation
 
 `agents/sessions/<id>/messages-v1.sqlite` holds a conversation's messages and, from `user_version` 2,
@@ -327,6 +335,11 @@ removes the messages.
 As a conversation moves to another folder on this computer, `movingTo` in its `agent.json` names that
 folder until its notes are gone. It's written before the header with the new place. Cut off in between,
 the notes stay where the header still has the old place, and count for nothing where it has the new one.
+During this window `revertNow`, `revertAt` and `revertFiles` stay in their usual place. Betas 105
+and 106 can redo the staged change with those fields and the cut's file snapshot. The optional
+`movingRedo` object holds `revertTo` only for the source. Without that map at the top level an
+older reader cannot mistake the move for an interrupted Undo and restore files in the destination.
+Once the header moves, the new reader discards all four fields.
 
 Version 1 is the messages alone. A Kuvo that knows only that refuses to write to a database at 2, as it
 would leave the notes behind, and still reads its messages. A newer version is refused the same way.

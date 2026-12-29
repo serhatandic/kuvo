@@ -1088,6 +1088,7 @@ fn computers(
             row.settings_notice = None;
             let status = plan.said(row.reach, kuvo_wire::keys::decode_exact::<32>(&row.key).and_then(|key| wake.wake_status(key)), &row.name);
             if ended {
+                row.actions.clear();
                 // (Said by its line: "Ended · 12 days to export", or when it deletes.)
                 if let Some(line) = &rental.line {
                     row.title = line.words.clone();
@@ -1118,6 +1119,7 @@ fn computers(
             let name = rental.name.as_deref().unwrap_or("Sandbox");
             let mut row = computer_row(format!("sandbox:{}", rental.id), name.into(), Reach::Connecting, false, &here.name);
             row.system_type = system_type("linux");
+            if ended { row.actions.clear(); }
             row.sandbox = Some(rental);
             row.working = Some(0.into());
             row.at_work = Some(vec![]);

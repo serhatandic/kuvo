@@ -10,7 +10,8 @@ import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.
 import { standInEngine } from "./engine.mjs";
 
 // A released Rust box accepts the stand-in WebSocket relay but can still register
-// a code with the public service. Check another build before asking it for a code.
+// a code with the public service. Check every program, the one under test too,
+// before asking it for a code.
 // There is no version difference between debug and release. Older boxes that
 // predate short codes have no such endpoint. Read each program at most once.
 const checkedPrograms = new Map();
@@ -36,7 +37,7 @@ async function setupCodeSupport(file) {
 async function requireLocalCodes({ file, typescript }) {
   if (typescript) return;
   assert.notEqual(await setupCodeSupport(file), "public",
-    "Use a debug build for KUVO_LEAD_BIN. This program can only use the public setup code service.");
+    "Use a debug build for KUVO_BOX_BIN and KUVO_LEAD_BIN. This program can only use the public setup code service.");
 }
 
 // The local setup port is compiled only into debug builds, even after stripping.
@@ -140,7 +141,7 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
           assert.ok(env.KUVO_TEST_SETUP_PORT, "A short code needs the local setup code service and approval.");
           assert.ok(afterStart || env.KUVO_TEST_INVITATIONS === "0",
             "Expected a whole invitation. A short code needs approval while the installer waits.");
-          if (joinWith.file !== binary.file) await requireLocalCodes(joinWith);
+          await requireLocalCodes(joinWith);
         }
         // The TS installer starts its old link if nothing is running. Own that
         // process explicitly, then stop it before starting the resident.
@@ -175,7 +176,7 @@ export async function bench(t, { handover = false, orderedMessages = false, pres
       const connect = record => async (method, route, body, headers, timeout) => {
         if (method === "POST" && route === "kuvo/computers/add/code") {
           const issuer = runs.findLast(({ run }) => run.child.pid === record.pid)?.runWith;
-          if (issuer && issuer.file !== binary.file) await requireLocalCodes(issuer);
+          if (issuer) await requireLocalCodes(issuer);
         }
         return request(record, method, route, body, headers, timeout);
       };

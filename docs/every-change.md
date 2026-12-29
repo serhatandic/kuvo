@@ -7,6 +7,16 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A message you send just after a turn fails can start the next turn without waiting for you to resume the queue.
+- Kuvo passes a prompt and its turn number to the agent process together, so a crash between them can’t leave a turn marked as working.
+- Kuvo checks whether the agent read a message sent as a turn ended. An unconfirmed answer to a question offers only the option to send it again.
+- If Kuvo can’t read a queued conversation’s agent record at startup, it tries again on its own.
+- Kuvo saves a subagent’s final reply even when its conversation is busy. A damaged copy no longer blocks later turns.
+- Redo keeps track of your files if Kuvo stops before a conversation finishes moving to a project, even if you go back to the previous version.
+
+- After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
+- An ended sandbox keeps its name and plan card while Kuvo saves its files.
+- Subscription emails say how to get your files back after a sandbox plan ends.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
 - Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.
@@ -27,6 +37,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - If a computer’s Vault is damaged, Settings › Vault says so and offers **Rebuild…**. Before you confirm, it says how many items come back from your other computers and how many stay unavailable. It sets the damaged file aside and recovers matching passwords even on a single computer. On another computer, it names the one to open Kuvo on.
 - If your only computer loses its Work Queue, the page offers **Start Empty…** and asks before it makes a new, empty list.
 - A new Work Queue item, comment or reply waits for a picture you’re still pasting, so it’s never sent without it. If the picture can’t be added, your text stays and Kuvo says so.
+- Before you confirm a Vault rebuild, Kuvo counts the items it can’t reopen here. It sets the damaged file aside and recovers matching passwords even on a single computer.
+- If your only computer loses its Work Queue, Kuvo can start an empty one after you confirm.
 - A paused group chat remembers that you took a task back, even after 50 more edits.
 - After a failed update, Kuvo brings over the settings you changed in 0.7.2, including any new rules that deny access. An unreadable settings file no longer blocks the update.
 - A computer that missed you turning usage sharing off and back on discards what it recorded while away.

@@ -307,6 +307,17 @@ impl Wire {
         self.set(connection, Carries::FromHolder);
     }
 
+    /// Just the first complete frame, even if the OS coalesced two writes.
+    pub async fn first_lost_frame(&mut self) -> serde_json::Value {
+        let mut bytes = String::new();
+        timeout(Duration::from_secs(5), async {
+            while !bytes.contains('\n') {
+                bytes.push_str(&self.lost.recv().await.unwrap());
+            }
+        }).await.expect("the RPC sent no complete frame");
+        serde_json::from_str(bytes.lines().next().unwrap()).unwrap()
+    }
+
     pub fn lose_everything(&self, connection: usize) {
         self.set(connection, Carries::Nothing);
     }
