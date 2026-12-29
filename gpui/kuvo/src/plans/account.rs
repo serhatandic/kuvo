@@ -222,11 +222,11 @@ impl AccountView {
                 things.push(Thing { key: "account-licence".into(), title: "Work licence".into(), paid, opens: None, subscription: id });
             }
         }
-        things.extend(account.sandboxes().into_iter().map(|(_, sandbox)| Thing {
+        things.extend(account.sandboxes().into_iter().map(|(_, sandbox)| sandbox).chain(account.ended_sandboxes()).map(|sandbox| Thing {
             key: format!("account-sandbox-{}", sandbox.id),
             title: sandbox.name.clone().unwrap_or_else(|| "Sandbox".into()),
             // (A granted plan has nothing to pay: its grant's own title.)
-            paid: match &sandbox.grant {
+            paid: match sandbox.grant.as_ref().filter(|_| !sandbox.paid.as_ref().is_some_and(|paid| paid.ended)) {
                 Some(grant) => Paid { words: grant.title.clone(), ..Paid::default() },
                 None => sandbox.paid.clone().unwrap_or_default(),
             },
@@ -252,7 +252,7 @@ impl AccountView {
         }
         let count = things.len();
         for (ix, thing) in things.into_iter().enumerate() {
-            let Paid { words, warning, billing_label, cancel } = thing.paid;
+            let Paid { words, warning, billing_label, cancel, .. } = thing.paid;
             let row = ListRow::new(SharedString::from(thing.key.clone()), thing.title).selector(thing.key.clone()).in_card(ix == 0, ix + 1 == count && !invoices);
             let row = if warning {
                 row.description_element(div().debug_selector(move || format!("{}-warning", thing.key)).text_ui(TypeSize::Small).text_color(c.warning_text).child(words))

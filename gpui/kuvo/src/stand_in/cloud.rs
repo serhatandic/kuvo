@@ -291,6 +291,15 @@ impl Cloud {
         for subscription in &mut subscriptions {
             let day = day(subscription);
             let paid = |sandbox: &mut Value| {
+                if let Some(ended) = self.sandboxes.iter().find(|each| sandbox["id"] == json!(each.id) && each.state == "ended") {
+                    let until = ended.said["exportUntil"].as_str().and_then(crate::plans::long_day);
+                    sandbox["paid"] = match &until {
+                        _ if ended.said["savingFiles"] == true => paid::ended(&paid::Ended::Saving),
+                        Some(day) => paid::ended(&paid::Ended::Kept(day)),
+                        None => json!({ "words": "Ended." }),
+                    };
+                    return;
+                }
                 if sandbox.get("grant").is_some() || self.sandboxes.iter().any(|each| sandbox["id"] == json!(each.id) && each.said.get("grant").is_some()) {
                     return;
                 }

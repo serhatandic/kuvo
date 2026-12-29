@@ -842,7 +842,7 @@ fn a_computer_a_search_couldnt_ask_says_how_it_stands(cx: &mut TestAppContext) {
     assert_eq!(told(cx), vec!["Connecting to devbox…".to_owned()]);
     // Its plan ended: nothing is missing.
     let mut ended = kuvo::stand_in::cloud::Sandbox::new("devbox", "pro", "monthly", "ended", "2027-01-02T00:00:00.000Z")
-        .saying(json!({ "planOnly": true, "line": { "words": "Ended · 3 days to export", "tone": "quiet" } }), json!({ "reach": "away", "actions": [] }));
+        .saying(json!({ "planOnly": true, "line": { "words": "Plan ended · 3 days left", "tone": "quiet" } }), json!({ "reach": "away", "actions": [] }));
     ended.key = Some("key_devbox".into());
     stand_in.cloud(kuvo::stand_in::cloud::Cloud::signed_in(vec![ended], kuvo::stand_in::cloud::Licence::Included));
     assert_eq!(told(cx), Vec::<String>::new());

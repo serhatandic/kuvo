@@ -27,6 +27,7 @@ pub mod bots;
 pub mod browser;
 pub mod cloud;
 mod contract;
+pub mod ended;
 pub mod first_jobs;
 pub mod first_run;
 pub mod permissions;

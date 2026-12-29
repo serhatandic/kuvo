@@ -109,13 +109,14 @@ impl Workspace {
         self.wire_conversation(&view, window, cx);
         let rentals = self.rentals();
         let workspace = cx.entity().downgrade();
-        let resubscribe: std::rc::Rc<dyn Fn(&str, &mut Window, &mut App)> = std::rc::Rc::new(move |sandbox: &str, window: &mut Window, cx: &mut App| {
-            workspace.update(cx, |workspace, cx| workspace.show_in_computers(&format!("resubscribe:{sandbox}"), window, cx)).ok();
+        let bring_back: std::rc::Rc<dyn Fn(kuvo_box::plans::EndedDoes, &str, &mut Window, &mut App)> = std::rc::Rc::new(move |does: kuvo_box::plans::EndedDoes, sandbox: &str, window: &mut Window, cx: &mut App| {
+            let does = match does { kuvo_box::plans::EndedDoes::Resubscribe => "resubscribe", kuvo_box::plans::EndedDoes::Billing => "pay" };
+            workspace.update(cx, |workspace, cx| workspace.show_in_computers(&format!("{does}:{sandbox}"), window, cx)).ok();
         });
         let moves = self.moves.clone();
         view.update(cx, |view, cx| {
             view.set_rentals(rentals, cx);
-            view.set_resubscribe(resubscribe);
+            view.set_bring_back(bring_back);
             view.set_moves(moves, cx);
         });
         view
