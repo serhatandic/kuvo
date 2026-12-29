@@ -114,8 +114,46 @@ struct TripShown {
     title: Option<String>,
 }
 
+/// The local part of the source journal. Session and side-chat membership
+/// lives in Journal.sessions, active turn ids in turns, and the approved bot
+/// list in the immutable selection referenced by this same journal. Anything
+/// outside those lists stays. The queue bodies and file lists are never
+/// copied into progress updates.
+#[derive(Clone, Deserialize, Serialize)]
+struct Reservation {
+    settings: SettingsChoice,
+    waiting: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<ToolMove>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<MoveAnswer>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct MoveAnswer {
+    line: String,
+    card: Value,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct SettingsChoice {
+    take: bool,
+    files: Vec<String>,
+    identity: Option<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct ToolMove {
+    destination: String,
+    own: bool,
+    direct: bool,
+    then: Option<String>,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Journal {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reservation: Option<Reservation>,
     // Older kept ownership fixtures can lack presentation fields.
     #[serde(default)]
     id: String,
@@ -216,7 +254,7 @@ impl Journal {
     }
 
     fn needs_release(&self) -> bool {
-        (self.extra.contains_key("trip") || self.extra.contains_key("turns"))
+        (self.reservation.is_some() || self.extra.contains_key("trip") || self.extra.contains_key("turns") || self.extra.contains_key("toolDestination"))
             && !self.extra.contains_key("released")
     }
 
@@ -231,8 +269,8 @@ impl Journal {
     }
 
     fn freezes(&self) -> bool {
-        self.step.as_deref() != Some("check")
-            && self.extra.get("phase").and_then(Value::as_str) != Some("copying")
+        self.reservation.is_some() || self.extra.contains_key("toolDestination") || (self.step.as_deref() != Some("check")
+            && self.extra.get("phase").and_then(Value::as_str) != Some("copying"))
     }
 
     fn roots(&self) -> io::Result<Vec<String>> {
@@ -672,7 +710,7 @@ pub fn protects_attachments(run: &Path, session: &str, now: Millis) -> bool {
         return true;
     };
     if active.into_iter().filter(Journal::live).any(|movement| {
-        movement.step.as_deref() != Some("check")
+        (movement.reservation.is_some() || movement.step.as_deref() != Some("check"))
             && (movement.thing == session || movement.sessions.iter().any(|id| id == session))
     }) {
         return true;

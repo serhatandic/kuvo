@@ -206,7 +206,19 @@ async fn a_bots_conversation_waits_with_its_bot_during_the_check() {
     round.held.insert("bot_ada".into());
     assert!(round.wakes().await);
     assert_eq!(home.left("ses_ada"), [due]);
+    // A move can reserve both places while the edit check is in flight.
+    let moving = Some("moving:mov_abc");
+    for id in ["bot_ada", "ses_ada"] {
+        home.hold(id, moving);
+    }
     round.held.clear();
+    assert!(round.wakes().await);
+    assert_eq!(engine.sent.lock().unwrap().len(), 1, "only Ben's wake-up can run during the move");
+    for id in ["bot_ada", "ses_ada"] {
+        assert_eq!(home.place(id).unwrap().hold.as_deref(), moving);
+        assert_eq!(home.left(id).len(), 1);
+        home.hold(id, None);
+    }
     assert!(round.wakes().await);
     assert!(home.left("bot_ada").is_empty() && home.left("ses_ada").is_empty());
 }

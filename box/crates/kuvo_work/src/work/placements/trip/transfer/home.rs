@@ -74,6 +74,20 @@ pub(super) fn original(home: &Path, origin: &Origin) -> io::Result<(PathBuf, Rec
     Ok((at, kept))
 }
 
+// Returning files are still in the private cache. The external folder
+// has its own revision list so later edits at home enter the comparison.
+#[derive(Serialize, Deserialize)]
+struct HomeRevisions {
+    here: Snapshot,
+    local: Revisions,
+    incoming: Revisions,
+}
+
+fn revisions(at: &Path) -> io::Result<Option<HomeRevisions>> {
+    let Some(pass) = latest_pass(at) else { return Ok(None) };
+    files::read_json(&at.join(format!("revisions-{pass}.json")))
+}
+
 pub(super) fn receive_return(home: &Path, offer: &Offer, from: &str, archive: &Path) -> io::Result<()> {
     let origin = offer.origin.as_ref().ok_or_else(damaged)?;
     let (base, kept) = original(home, origin)?;
@@ -94,17 +108,23 @@ pub(super) fn receive_return(home: &Path, offer: &Offer, from: &str, archive: &P
     let prior: Snapshot = read(&start)?;
     let cache = base.join("base");
     let incoming = landing::import(&kept.folder, &cache, &prior, archive)?;
-    let here = capture(&kept.folder, &cache, &Disk::default())?;
-    if here.git.is_some() != incoming.git.is_some() {
-        return Err(changed_home());
-    }
     if offer.last {
+        let previous = revisions(&at)?;
+        let mut local = Revisions::new();
+        let here = capture_pass(&kept.folder, &cache, &Disk::default(),
+            previous.as_ref().map(|r| (&r.here, &r.local)), &mut local)?;
+        if here.git.is_some() != incoming.git.is_some() {
+            return Err(changed_home());
+        }
         let before = read(&comparison)?;
         let landing = Landing::new(&kept.folder, &cache, &at.join("landing"));
         landing.prepare(&before, &here, &incoming, Action::Land, from)?;
         landing.preflight()?;
         write(&at.join("base.json"), &incoming)?;
         seal(&at, &comparison, point)?;
+        let checked = check_content(&base, incoming, previous.as_ref())?;
+        write(&at.join(format!("revisions-{}.json", offer.pass)),
+            &HomeRevisions { here, local, incoming: checked })?;
     } else {
         write(&at.join(format!("first-{}.json", offer.pass)), &incoming)?;
     }
@@ -232,8 +252,13 @@ fn inputs(base: &Path, at: &Path) -> io::Result<PathBuf> {
 // The JSON seal protects the inventory. Check its private content at
 // admission and again on failure, never on a card read or a hold check.
 fn content(base: &Path, at: &Path) -> io::Result<()> {
+    check_content(base, read(&at.join("base.json"))?, revisions(at)?.as_ref()).map(drop)
+}
+
+fn check_content(base: &Path, incoming: Snapshot, previous: Option<&HomeRevisions>) -> io::Result<Revisions> {
     let cache = base.join("base");
-    let incoming: Snapshot = read(&at.join("base.json"))?;
+    let started = std::time::SystemTime::now();
+    let mut checked = Revisions::new();
     if let Some(trees) = incoming.git {
         let git = Git::plain(&cache, &cache)?;
         let mut args = vec!["rev-list", "--objects", "--no-object-names", "--missing=print"];
@@ -246,12 +271,21 @@ fn content(base: &Path, at: &Path) -> io::Result<()> {
         }
     } else {
         for file in incoming.files.values() {
-            if !pack::valid_id(&file.digest) || !pack::verified(&cache.join(&file.digest), &file.digest)? {
+            if !pack::valid_id(&file.digest) { return Err(damaged()); }
+            if checked.contains_key(&file.digest) { continue; }
+            let path = cache.join(&file.digest);
+            let stamp = kuvo_os::files::file_stamp(&path)?;
+            if previous.and_then(|r| r.incoming.get(&file.digest)) != Some(&stamp)
+                && !pack::verified(&path, &file.digest)?
+            {
                 return Err(damaged());
+            }
+            if stamp.predates_scan(started) {
+                checked.insert(file.digest.clone(), stamp);
             }
         }
     }
-    Ok(())
+    Ok(checked)
 }
 fn job(home: &Path, id: &str) -> io::Result<(PathBuf, PathBuf, Record, Landing)> {
     let at = root(home, id)?;
@@ -267,6 +301,12 @@ fn job(home: &Path, id: &str) -> io::Result<(PathBuf, PathBuf, Record, Landing)>
     let landing = Landing::new(&kept.folder, &base.join("base"), &at.join("landing"));
     Ok((at, base, kept, landing))
 }
+pub(super) fn verify_return(home: &Path, id: &str) -> io::Result<()> {
+    let (at, base, _, _) = job(home, id)?;
+    inputs(&base, &at)?;
+    content(&base, &at)
+}
+
 pub(super) fn preflight(home: &Path, id: &str) -> io::Result<()> {
     let (at, base, kept, landing) = job(home, id)?;
     let _guard = guard(home, &kept)?;
@@ -403,9 +443,13 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
         let finish = || -> io::Result<Resolution> {
             if state.phase == Phase::Prepared {
                 let before = read(&comparison)?;
-                let here = capture(&kept.folder, &base.join("base"), &Disk::default())?;
-                let incoming = read(&at.join("base.json"))?;
-                landing.prepare(&before, &here, &incoming, Action::Land, from)?;
+                let prior = revisions(&at)?;
+                let here = capture_pass(&kept.folder, &base.join("base"), &Disk::default(),
+                    prior.as_ref().map(|r| (&r.here, &r.local)), &mut Revisions::new())?;
+                if prior.as_ref().is_none_or(|r| r.here != here) {
+                    let incoming = read(&at.join("base.json"))?;
+                    landing.prepare(&before, &here, &incoming, Action::Land, from)?;
+                }
             }
             let report = landing.finish()?;
             if state.action == Action::Land {

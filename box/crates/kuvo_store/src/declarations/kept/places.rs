@@ -351,6 +351,7 @@ pub const KEPT: &[Kept] = &[
     each("run/trips/*/{first,base,original}.json", 262144, "While away and one week for Undo"),
     each("run/trips/*/{sending,sent,pending,choice}.json", 4, "Through the transfer decision"),
     each("run/trips/*/first-*.json", 262144, "At most six snapshots until the handoff"),
+    each("run/trips/*/revisions-*.json", 262144, "At most six local file revision lists until handoff"),
     each("run/trips/*/pass-*.json", 32, "At most six receipts until handoff"),
     each("run/trips/*/{admitted,aborted}", 1, "Until the trip is retired"),
     each("run/trips/*/settings/*", 1024, "Up to twenty until the decision, any that no longer fit until the copy retires and its trash week ends"),

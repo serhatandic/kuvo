@@ -58,7 +58,7 @@ async function pair(t, seed, drain = false) {
     await until(async () => (await row())?.reach === "connected", "Guest never connected", 45000);
   };
   await resume();
-  const sleep = async () => {
+  const putOnStandby = async () => {
     await guest.process.stop();
     await plan(true);
     await until(async () => (await row())?.sandbox?.standby, "Guest never reached standby", 45000);
@@ -77,7 +77,7 @@ async function pair(t, seed, drain = false) {
     assert.equal(leases.wakes, before + 1);
     return result;
   };
-  return { desk, guest, leases, relay, sleep, connect, waking, resume, traffic, rental: sandbox.rental, start };
+  return { desk, guest, leases, relay, putOnStandby, connect, waking, resume, traffic, rental: sandbox.rental, start };
 }
 
 async function tool(desk, name, args = {}) {
@@ -120,7 +120,7 @@ async function sleepingDocs(t) {
   });
   await until(async () => (await tool(pairOfBoxes.desk, "list_agents")).text.includes("address: ses_docs"),
     "The guest never announced Docs", 30000, 100);
-  await pairOfBoxes.sleep();
+  await pairOfBoxes.putOnStandby();
   return pairOfBoxes;
 }
 
@@ -140,6 +140,7 @@ test("a held draft cannot start its owner while the sender cannot hear a reply",
   const { desk, guest, leases, relay, waking } = await sleepingDocs(t);
   const reconnect = await disconnectSender(t, relay, desk);
   const operation = await sendDraft(desk, guest, "msg_shortOffline", "A short message");
+  // Cover a five-second draft retry with the sender still disconnected.
   await delay(6000);
   assert.equal(leases.wakes, 0);
   await waking(reconnect, 30000);
@@ -210,7 +211,7 @@ test("a sender restart recovers every held draft by ID before adding a new one",
 });
 
 test("a lost letter receipt after a day is checked without rejection or redelivery", { timeout: 150000 }, async t => {
-  const { desk, guest, relay, leases, start, resume, sleep } = await sleepingDocs(t);
+  const { desk, guest, relay, leases, start, resume, putOnStandby } = await sleepingDocs(t);
   const reconnect = await disconnectSender(t, relay, desk);
   const text = "Once even with a lost receipt";
   await tool(desk, "send_message", { to: "ses_docs", text });
@@ -221,7 +222,7 @@ test("a lost letter receipt after a day is checked without rejection or redelive
   reconnect();
   await resume();
   await until(() => fs.existsSync(done), "No original delivery", 35000);
-  await sleep();
+  await putOnStandby();
   const before = leases.wakes;
   await desk.process.stop();
   fs.unlinkSync(done);
@@ -240,12 +241,12 @@ test("a lost letter receipt after a day is checked without rejection or redelive
 for (const applied of [true, false])
 test("a bot runs after the editing computer leaves " + (applied ? "after applying its edit" : "before handing over its edit"), { timeout: 120000 }, async t => {
   const bot = "bot_reporter1", other = "bot_reporter2";
-  const { desk, guest, sleep, start } = await pair(t, (_, guest) => {
+  const { desk, guest, putOnStandby, start } = await pair(t, (_, guest) => {
     for (const id of [bot, other]) seedBot(guest, id);
   });
   await until(async () => (await desk.ask("GET", "kuvo/bots")).json.elsewhere?.some(row => row.id === bot),
     "The bot never arrived", 30000);
-  await sleep();
+  await putOnStandby();
   const changed = await desk.ask("PATCH", "kuvo/bots/" + bot, { name: "Updated" });
   assert.equal(changed.status, 202, changed.text);
   // Make the first edit temporarily unavailable while leaving the bot
@@ -271,8 +272,8 @@ test("a bot runs after the editing computer leaves " + (applied ? "after applyin
 
 test("a silent peer cannot strand scheduled bots or keep a rental running", { timeout: 120000 }, async t => {
   const bot = "bot_reporter1";
-  const { desk, guest, relay, sleep, start, rental } = await pair(t, (_, guest) => seedBot(guest, bot), true);
-  await sleep();
+  const { desk, guest, relay, putOnStandby, start, rental } = await pair(t, (_, guest) => seedBot(guest, bot), true);
+  await putOnStandby();
   setWakes(guest.home, bot, { wakes: { "1700000000-Wake1": "Due" } });
   const address = box => relayAddress(Buffer.from(readJSON(path.join(box.home, "run/link.json")).secret, "base64url"));
   t.after(relay.intercept(address(desk), address(guest), () => true));
@@ -328,11 +329,11 @@ test("a direct draft waits for the socket even with HTTP up", { timeout: 120000 
 
 test("a slow bot check leaves unrelated jobs on time and accepts the late reply", { timeout: 120000 }, async t => {
   const bot = "bot_reporter1";
-  const { desk, guest, relay, sleep, start } = await pair(t, (_, guest) => {
+  const { desk, guest, relay, putOnStandby, start } = await pair(t, (_, guest) => {
     guest.agents.seed("ses_other", { title: "Another job" });
     seedBot(guest, bot);
   });
-  await sleep();
+  await putOnStandby();
   for (const id of [bot, "ses_other"]) setWakes(guest.home, id, { wakes: { "1700000000-Wake1": "Due" } });
   const address = box => relayAddress(Buffer.from(readJSON(path.join(box.home, "run/link.json")).secret, "base64url"));
   const held = [];
@@ -457,9 +458,9 @@ test("a fourth draft behind a refused file starts the guest after a restart", { 
 });
 
 test("a 30 KiB and a 300 KiB paste each start a sleeping guest once and arrive intact", { timeout: 210000 }, async t => {
-  const { desk, guest, leases, sleep, waking } = await sleepingDocs(t);
+  const { desk, guest, leases, putOnStandby, waking } = await sleepingDocs(t);
   for (const kib of [30, 300]) {
-    if (kib === 300) await sleep();
+    if (kib === 300) await putOnStandby();
     const text = String(kib).padEnd(kib * 1024 - 4, "x") + " end";
     const operation = await waking(() => sendDraft(desk, guest, "msg_long" + kib, text));
     await committed(desk, [operation]);
@@ -470,13 +471,13 @@ test("a 30 KiB and a 300 KiB paste each start a sleeping guest once and arrive i
 });
 
 test("a letter posted offline asks for its first wake on reconnect", { timeout: 180000 }, async t => {
-  const { desk, guest, sleep, leases, relay, waking } = await pair(t, (desk, guest) => {
+  const { desk, guest, putOnStandby, leases, relay, waking } = await pair(t, (desk, guest) => {
     desk.agents.seed("ses_lead", { title: "Lead" });
     guest.agents.seed("ses_docs", { title: "Docs", updated: Date.now() });
   });
   await until(async () => (await tool(desk, "list_agents")).text.includes("address: ses_docs"),
     "The guest never announced Docs", 30000, 100);
-  await sleep();
+  await putOnStandby();
   const reconnect = await disconnectSender(t, relay, desk);
   const text = "Sent before reconnect";
   const held = await tool(desk, "send_message", { to: "ses_docs", text });
@@ -523,7 +524,7 @@ async function followDelivery(desk, operation) {
 for (const interrupted of [false, true])
 test("an ordinary day with five messages in two bursts" + (interrupted ? ", refusals, restart and clock rollback" : ""), { timeout: 360000 }, async t => {
   const bot = "bot_reporter1";
-  const { desk, guest, sleep, leases, relay, waking, start } = await pair(t, (desk, guest) => {
+  const { desk, guest, putOnStandby, leases, relay, waking, start } = await pair(t, (desk, guest) => {
     desk.agents.seed("ses_lead", { title: "Lead" });
     seedBot(guest, bot);
     guest.agents.seed("ses_docs", { title: "Docs", updated: Date.now() });
@@ -541,7 +542,7 @@ test("an ordinary day with five messages in two bursts" + (interrupted ? ", refu
   const edits = [60, 180, 300, 420, 550, 660, 780, 900, 950, 1140];
   let requests = 0, looks = 0, reads = 0, renamed = 0;
   for (let minute = 0; minute < 1440; minute++) {
-    if ([0, 542, 1040].includes(minute)) await sleep();
+    if ([0, 542, 1040].includes(minute)) await putOnStandby();
     const asleep = minute <= 480 || minute >= 542 && minute <= 960 || minute >= 1040;
     if (minute % 5 === 0) {
       const seen = await tool(desk, "bot_read", { bot });
@@ -578,6 +579,7 @@ test("an ordinary day with five messages in two bursts" + (interrupted ? ", refu
           await until(async () => (await desk.ask("GET", "kuvo/computers")).json.computers.some(row =>
             row.key === guest.key && row.sandbox?.standby), "Standby lost on restart", 30000);
           receipt = followDelivery(desk, operation);
+          // Give the restarted sender a full draft retry to catch a second hold.
           await delay(6500);
           assert.equal(leases.holds, 1, "a restart and clock rollback must not renew custody");
           assert.equal(leases.wakes, requests);
@@ -587,6 +589,7 @@ test("an ordinary day with five messages in two bursts" + (interrupted ? ", refu
             receipt = followDelivery(desk, await sendDraft(desk, guest, "msg_morning", messages[0]));
           }, 15000, async () => {
             answers = await post(messages.slice(1));
+            // Keep the guest asleep through a retry of both queues.
             await delay(6000);
             assert.equal(leases.wakes, 1);
           });
@@ -599,6 +602,7 @@ test("an ordinary day with five messages in two bursts" + (interrupted ? ", refu
         const operation = await sendDraft(desk, guest, "msg_afternoon", text);
         const receipt = followDelivery(desk, operation);
         answers = await post(messages.slice(1));
+        // Cover both the three-second letter and five-second draft retries offline.
         await delay(6000);
         assert.equal(leases.wakes, requests);
         if (interrupted) {
@@ -634,7 +638,7 @@ test("an ordinary day with five messages in two bursts" + (interrupted ? ", refu
 });
 
 test("a requested bot starts its sleeping owner once and is made there", { timeout: 180000 }, async t => {
-  const { desk, guest, sleep, waking, leases } = await pair(t, (desk, guest) => {
+  const { desk, guest, putOnStandby, waking, leases } = await pair(t, (desk, guest) => {
     installBotWords(desk, guest);
     for (const box of [desk, guest]) {
       write(path.join(box.home, "box/opencode.json"), "{}");
@@ -653,7 +657,7 @@ test("a requested bot starts its sleeping owner once and is made there", { timeo
   await until(async () => (await desk.ask("POST", "kuvo/agent-tools", {
     name: "list_models", arguments: { computer }, session: "ses_lead",
   })).json?.isError === false, "Guest never took work", 45000, 250);
-  await sleep();
+  await putOnStandby();
   assert.equal(leases.wakes, 0);
   const text = "Create Scout on " + computer + " to check the release board.";
   const input = { name: "bot_propose", arguments: {
@@ -675,7 +679,7 @@ test("a requested bot starts its sleeping owner once and is made there", { timeo
 
 test("remove a sleeping computer’s project, retry a refused wake and share the next one", { timeout: 240000 }, async t => {
   let directory, file;
-  const { desk, guest, sleep, leases, connect, waking } = await pair(t, (_, guest) => {
+  const { desk, guest, putOnStandby, leases, connect, waking } = await pair(t, (_, guest) => {
     directory = path.join(guest.env.HOME, "Sandbox round trip");
     file = path.join(guest.home, "box/projects.json");
     fs.mkdirSync(directory);
@@ -683,7 +687,7 @@ test("remove a sleeping computer’s project, retry a refused wake and share the
   });
   const query = "?computer=" + guest.key + "&directory=" + encodeURIComponent(directory);
   const preview = mode => desk.ask("GET", "kuvo/projects/remove" + query + "&confirm=" + mode);
-  await sleep();
+  await putOnStandby();
   const kept = await preview("kept");
   assert.equal(kept.status, 200, kept.text);
   assert.equal(kept.json.deleteFolder.can, true);
@@ -701,7 +705,7 @@ test("remove a sleeping computer’s project, retry a refused wake and share the
   assert.deepEqual(kept.json.deleteFolder, shown.json.deleteFolder);
   assert.equal(ready.status, 202, ready.text);
   assert.ok(!JSON.parse(fs.readFileSync(file)).projects[0].removed);
-  await sleep();
+  await putOnStandby();
   const removed = await waking(() => desk.ask("DELETE", "kuvo/projects" + query, {}));
   assert.equal(removed.status, 200, removed.text);
   assert.ok(JSON.parse(fs.readFileSync(file)).projects[0].removed);
@@ -712,7 +716,7 @@ for (const what of ["bot", "chat", "project"]) {
   test("move a " + what + " to standby and home again, looking first never wakes it", { timeout: 360000 }, async t => {
     const kind = what === "bot" ? "bot" : "chat";
     const session = "ses_traveller", id = kind === "bot" ? "bot_traveller1" : session;
-    const { desk, guest, sleep, connect, waking, leases } = await pair(t, (desk, guest) => {
+    const { desk, guest, putOnStandby, connect, waking, leases } = await pair(t, (desk, guest) => {
       const bot = path.join(desk.home, "bots", id);
       const directory = what === "project" ? path.join(desk.env.HOME, "travels")
         : kind === "bot" ? path.join(bot, "workspace") : path.join(desk.home, "chats");
@@ -746,7 +750,7 @@ for (const what of ["bot", "chat", "project"]) {
       assert.ok(fs.existsSync(path.join(to.home, "agents/sessions", session, "session.json")));
     };
     await ready(desk, guest);
-    await sleep();
+    await putOnStandby();
     await ready(desk, guest);
     assert.equal(leases.wakes, 0);
     await finish(desk, guest, await waking(() => move(desk, guest)));
@@ -758,7 +762,7 @@ for (const what of ["bot", "chat", "project"]) {
       const menu = await desk.ask("GET", "kuvo/sessions/" + session + "/actions?from=" + guest.key);
       return menu.status === 200;
     }, "Desk never got the new owner’s listing", 30000, 100);
-    await sleep();
+    await putOnStandby();
     for (let n = 0; n < 30; n++) {
       const menu = await desk.ask("GET", places + "&from=" + guest.key);
       assert.equal(menu.status, 200, menu.text);
@@ -799,12 +803,12 @@ for (const what of ["bot", "chat", "project"]) {
 }
 
 test("the guest leaves its last usage before standby without an open Insights page", { timeout: 180000 }, async t => {
-  const { desk, guest, leases, sleep, rental, traffic } = await pair(t, (desk, guest) => {
+  const { desk, guest, leases, putOnStandby, rental, traffic } = await pair(t, (desk, guest) => {
     used(desk, 1, 12000, 2000);
     used(guest, 7);
   }, true);
   await until(() => rental.drains > 0, () => guest.process.log(), 90000, 100);
-  await sleep();
+  await putOnStandby();
   // Count the complete encrypted exchange, including both sides of the receipt.
   const bytes = traffic.reduce((sum, [, n]) => sum + n, 0);
   t.diagnostic(`Drain after 12,000 local calls and one remote call: ${bytes} bytes ${JSON.stringify(traffic)}`);
@@ -836,7 +840,7 @@ test("standby read marks survive a restart and never read a later turn", { timeo
   };
   const ids = ["ses_apples", "ses_oranges", "ses_lemons", "ses_figs"];
   let folder;
-  const { desk, guest, leases, sleep, start, connect, waking } = await pair(t, (_, box) => {
+  const { desk, guest, leases, putOnStandby, start, connect, waking } = await pair(t, (_, box) => {
     seedBot(box, "bot_reporter1");
     folder = path.join(box.env.HOME, "Orchard");
     fs.mkdirSync(folder);
@@ -849,7 +853,7 @@ test("standby read marks survive a restart and never read a later turn", { timeo
   const merged = expected => waitForSessionList(desk, sessions =>
     ids.every((id, i) => sessions[id] && (sessions[id].unread ?? null) === expected[i]));
   await merged([time, time, time, time]);
-  await sleep();
+  await putOnStandby();
   const on = "?computer=" + guest.key;
   const one = () => desk.ask("POST", "kuvo/sessions/" + ids[0] + "/read" + on, {});
   assert.deepEqual((await one()).json, { read: true });
@@ -901,7 +905,7 @@ function seedTripBot(box, other) {
 }
 
 test("one sandbox wake covers a failed session, the next session and the bot", { timeout: 240000 }, async t => {
-  const { desk, guest, leases, sleep, waking } = await pair(t, (desk, guest) => {
+  const { desk, guest, leases, putOnStandby, waking } = await pair(t, (desk, guest) => {
     seedTripBot(desk, guest);
     const seed = (box, id, title, text) => {
       const directory = path.join(box.home, "chats");
@@ -917,7 +921,7 @@ test("one sandbox wake covers a failed session, the next session and the bot", {
   const place = async () => (await desk.ask("GET", "kuvo/moves/places?kind=bot&id=" + bot))
     .json?.places?.find(p => p.key === guest.key && p.ok);
   await until(place, logs, 30000);
-  await sleep();
+  await putOnStandby();
   const look = await place();
   assert.equal(look?.companions?.count, 2, JSON.stringify(look));
   assert.equal(look.companions.stayingCount, 0);
@@ -944,7 +948,7 @@ test("one sandbox wake covers a failed session, the next session and the bot", {
 });
 
 test("a sleeping bot offers its sessions on the first look and rechecks the exact selection on wake", { timeout: 300000 }, async t => {
-  const { desk, guest, leases, sleep, waking, connect } = await pair(t, (desk, guest) => {
+  const { desk, guest, leases, putOnStandby, waking, connect } = await pair(t, (desk, guest) => {
     seedTripBot(guest, desk);
     const chats = path.join(guest.home, "chats");
     fs.mkdirSync(chats, { recursive: true });
@@ -973,7 +977,7 @@ test("a sleeping bot offers its sessions on the first look and rechecks the exac
     const kept = await places(desk);
     return kept?.companions?.revision === live.companions.revision && kept.confirm.title === live.confirm.title;
   }, logs, 45000);
-  await sleep();
+  await putOnStandby();
   for (let n = 0; n < 30; n++) {
     const kept = await places(desk);
     assert.deepEqual(kept.companions, live.companions);
@@ -1013,7 +1017,7 @@ test("a sleeping bot offers its sessions on the first look and rechecks the exac
 
 for (const kind of ["chat", "bot"]) test(`an agent previews a sleeping ${kind} without waking its computer`, { timeout: 240000 }, async t => {
   const id = kind === "bot" ? root : "ses_sleep";
-  const { desk, guest, leases, sleep, waking } = await pair(t, (desk, guest) => {
+  const { desk, guest, leases, putOnStandby, waking } = await pair(t, (desk, guest) => {
     desk.agents.seed("ses_lead", { title: "Lead" });
     if (kind === "bot") return seedTripBot(guest, desk);
     const directory = path.join(guest.home, "chats");
@@ -1026,7 +1030,7 @@ for (const kind of ["chat", "bot"]) test(`an agent previews a sleeping ${kind} w
   // to have reached Desk before disconnecting its owner.
   await until(async () => (await desk.ask("GET", route)).json?.places?.some(p =>
     p.key === desk.key && p.ok && p.confirm?.title.includes("Trip")), logs, 45000);
-  await sleep();
+  await putOnStandby();
   const before = leases.wakes;
   const asks = "kuvo/sessions/ses_lead/asks";
   for (const answer of ["reject", "once"]) {
@@ -1048,7 +1052,7 @@ for (const kind of ["chat", "bot"]) test(`an agent previews a sleeping ${kind} w
 
 test("a bot card still offers Delete after a restart while its owner sleeps", { timeout: 180000 }, async t => {
   const bot = "bot_reporter1";
-  const { desk, guest, leases, sleep, start, waking } = await pair(t, (desk, guest) => {
+  const { desk, guest, leases, putOnStandby, start, waking } = await pair(t, (desk, guest) => {
     desk.agents.seed("ses_lead", { title: "Lead" });
     seedBot(guest, bot);
   });
@@ -1059,7 +1063,7 @@ test("a bot card still offers Delete after a restart while its owner sleeps", { 
   await tool(desk, "bot_delete", { bot });
   const open = await until(card, "The question never appeared", 10000);
   assert.equal(open.proposal.accept, "Delete");
-  await sleep();
+  await putOnStandby();
   await desk.process.stop();
   await start(desk);
   await until(async () => await offered() && (await desk.ask("GET", "kuvo/computers")).json.computers.some(
@@ -1072,4 +1076,38 @@ test("a bot card still offers Delete after a restart while its owner sleeps", { 
   }));
   assert.equal(answer.status, 200, answer.text);
   assert.equal(leases.wakes, 1);
+});
+
+test("a move approval already owns the queue while its sandbox wakes", { timeout: 180000 }, async t => {
+  const id = "ses_lead";
+  const { desk, guest, putOnStandby, waking } = await pair(t, desk => {
+    const directory = path.join(desk.home, "chats");
+    fs.mkdirSync(directory, { recursive: true });
+    for (const session of [id, "ses_barrier"]) {
+      desk.agents.seed(session, { directory, title: session, metadata: { kuvo: { chat: directory } } });
+    }
+  });
+  const logs = () => desk.process.log() + guest.process.log();
+  const place = await until(async () => (await desk.ask("GET", "kuvo/moves/places?kind=chat&id=" + id))
+    .json?.places?.find(p => p.key === guest.key && p.ok), logs, 30000);
+  await putOnStandby();
+  const args = { computer: place.name };
+  await desk.agents.holdTurn(id, { name: "move_session", args });
+  const waiting = { id: "msg_later", text: "Wait until arrival" };
+  const added = await desk.ask("POST", "kuvo/sessions/" + id + "/queue/add", waiting);
+  assert.equal(added.status, 200, added.text);
+  await tool(desk, "move_session", args);
+  const asks = "kuvo/sessions/" + id + "/asks";
+  const card = await until(async () => (await desk.ask("GET", asks)).json.asks.find(r => r.proposal?.accept), logs, 15000);
+  const yes = await waking(() => desk.ask("POST", asks + "/" + card.id, { answer: "once", version: card.proposal.version }), 10000, async () => {
+    await desk.agents.finishTurn(id);
+    await desk.agents.holdTurn("ses_barrier");
+    await desk.agents.finishTurn("ses_barrier");
+    assert.ok(!desk.agents.inputs().some(text => text.includes(waiting.text)), "the queue ran while waking");
+    const moves = (await desk.ask("GET", "kuvo/moves")).json.moves;
+    assert.equal(moves.length, 1, "no durable reservation before the wake");
+  });
+  assert.equal(yes.status, 200, yes.text);
+  await until(() => guest.agents.inputs().some(text => text.includes(waiting.text)), logs, 60000);
+  assert.equal(guest.agents.inputs().length, 1);
 });

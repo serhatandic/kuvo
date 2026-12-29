@@ -1797,6 +1797,16 @@ impl Queue {
         self.order.insert(0, id);
     }
 
+    /// A recovered agent can have moved an item between the line and the
+    /// resident queue. Both owners use these same ranks on release.
+    fn rank_move(&mut self, waiting: &[String], cut: Option<String>) {
+        self.order = waiting.to_vec();
+        if let Some(id) = cut.filter(|id| self.contains(id)) {
+            self.order.retain(|other| *other != id);
+            self.order.insert(0, id);
+        }
+    }
+
     /// Only edit the snapshot. If the move fails, a cut resumes locally
     /// with its original instruction and a completed turn stays quiet.
     fn going_on(&mut self, session: &str, next: crate::MoveNext<'_>) {
@@ -1826,13 +1836,15 @@ impl Queue {
 
 /// Keep the continuation in the queue owned by the conversation. Cancellation
 /// releases it here, a switch releases it there. Its id is stable across retries.
-pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str) -> io::Result<()> {
+pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str, waiting: Option<&[String]>) -> io::Result<()> {
     let _guard = engine.turn(session).await;
     let id = move_message_id(session, turn);
+    let waiting = waiting.map(<[String]>::to_vec);
     engine.queues.put(session, move |state| {
         if !state.contains(&id) {
-            state.move_message(id, "Your turn was interrupted. Continue the work you were doing from where you stopped.".into(), disk::now());
+            state.move_message(id.clone(), "Your turn was interrupted. Continue the work you were doing from where you stopped.".into(), disk::now());
         }
+        if let Some(waiting) = waiting { state.rank_move(&waiting, Some(id)); }
     }).await.map(drop)
 }
 
@@ -1856,10 +1868,15 @@ pub(crate) async fn pack_move(
             return Err(MoveEngineError::WaitingQueue);
         }
         // Check ownership *before* adding any instruction to the snapshot.
-        // A saved continuation makes the box select queued inputs, just as
-        // a pause does (Admission::in_turn). The agent still owns steers.
+        // The move reservation, a saved continuation or a pause keeps
+        // the agent from taking queued inputs. The agent still owns steers.
+        // A reservation covers the family, but a turn in one session
+        // cannot claim an independently running child's line.
+        let owns_line = state.in_turn() || next.is_some_and(|next| {
+            next.turns.is_some_and(|turns| turns[session].is_string())
+        });
         if !state.is_paused() && entries.iter().any(|entry| {
-            state.waiting.is_empty() || !entry.is_queued() || !entry.is_message()
+            !owns_line || !entry.is_queued() || !entry.is_message()
                 || entry.handed_over || entry.taken || entry.edit_hold || entry.turn_wait.is_some()
         }) {
             return Err(MoveEngineError::WaitingQueue);
@@ -1871,9 +1888,16 @@ pub(crate) async fn pack_move(
                 next.then = None;
                 next.answers_you = false;
             }
-            state.going_on(session, next);
+            // Preserve the approved order across a runtime handover. The
+            // continuation, if present, always precedes these ranks.
+            if let Some(order) = next.waiting.and_then(|by_session| by_session.get(session)) {
+                let cut = next.turns.and_then(|turns| turns[session].as_str())
+                    .map(|turn| move_message_id(session, turn));
+                state.rank_move(order, cut);
+            }
+            if !next.destination.is_empty() { state.going_on(session, next); }
         }
-        if !state.is_paused() && state.waiting.is_empty() {
+        if !state.is_paused() && state.waiting.is_empty() && entries.is_empty() {
             continue;
         }
         if state

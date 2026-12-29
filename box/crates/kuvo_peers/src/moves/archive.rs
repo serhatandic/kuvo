@@ -78,7 +78,7 @@ pub fn write_manifest_only(path: &Path, manifest: &Manifest) -> Result<(), Error
     if needs_files(manifest) {
         return Err(Error::RequiresFiles);
     }
-    write_chat(path, manifest, None, None, None)
+    write_chat(path, manifest, None, None, None).map(drop)
 }
 
 pub(super) fn write_chat(
@@ -87,7 +87,7 @@ pub(super) fn write_chat(
     staged: Option<&Path>,
     wake: Option<&Path>,
     carry: Option<&Path>,
-) -> Result<(), Error> {
+) -> Result<Option<String>, Error> {
     if manifest.folder.is_some() != wake.is_some() || manifest.lane.is_some() != carry.is_some() {
         return Err(Error::RequiresFiles);
     }
@@ -116,8 +116,9 @@ pub(super) fn write_chat(
             }
         })?;
     }
+    let mut proof = None;
     files::write_generated(path, |file| {
-        let mut archive = Builder::new(GzEncoder::new(file, Compression::default()));
+        let mut archive = Builder::new(Contents::new(GzEncoder::new(file, Compression::default())));
         // Wake folders can contain holes. Even older receivers expect
         // regular entries, and the bundle limit counts their full length.
         archive.sparse(false);
@@ -149,13 +150,72 @@ pub(super) fn write_chat(
             )?;
         }
         if let Some((wake, name)) = wake.zip(manifest.folder.as_deref()) {
-            archive.follow_symlinks(false);
-            archive.append_dir_all(name, wake)?;
+            if manifest.kind == super::Kind::Bot {
+                proof = Some(bot_entries(&mut archive, wake, name)?);
+            } else {
+                archive.follow_symlinks(false);
+                archive.append_dir_all(name, wake)?;
+            }
         }
-        archive.into_inner()?.finish()?;
+        archive.into_inner()?.out.finish()?;
         Ok(())
     })?;
-    Ok(())
+    Ok(proof)
+}
+
+// Hash exactly the bot entries written to the tar, before compression. A separate
+// scan at pack time could see a different file from the one we actually sent.
+struct Contents<W> {
+    out: W,
+    proof: Option<Sha256>,
+}
+
+impl<W> Contents<W> {
+    fn new(out: W) -> Self { Self { out, proof: None } }
+}
+
+impl<W: Write> Write for Contents<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.out.write(bytes)?;
+        if let Some(proof) = &mut self.proof { proof.update(&bytes[..n]); }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> { self.out.flush() }
+}
+
+fn bot_entries<W: Write>(archive: &mut Builder<Contents<W>>, root: &Path, name: &str) -> io::Result<String> {
+    archive.follow_symlinks(false);
+    archive.sparse(false);
+    archive.get_mut().proof = Some(Sha256::new());
+    // A rename into trash preserves the tree, but read_dir order isn't stable.
+    // Include empty directories, file modes and link targets as well as bytes.
+    let mut pending = vec![PathBuf::new()];
+    while let Some(relative) = pending.pop() {
+        let path = root.join(&relative);
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.is_dir() {
+            let mut names = fs::read_dir(&path)?
+                .map(|entry| entry.map(|entry| entry.file_name()))
+                .collect::<io::Result<Vec<_>>>()?;
+            names.sort_unstable();
+            pending.extend(names.into_iter().rev().map(|child| relative.join(child)));
+        } else if !meta.is_file() && !meta.is_symlink() {
+            return Err(io::Error::other("The bot’s folder changed. Check it and try again."));
+        }
+        archive.append_path_with_name(&path, Path::new(name).join(&relative))?;
+    }
+    Ok(encode(&archive.get_mut().proof.take().expect("hashing bot entries").finalize()))
+}
+
+pub(super) fn bot_proof(folder: &Path, name: &str) -> io::Result<String> {
+    wake_archive::measure(folder, MAX_BUNDLE_BYTES)?;
+    let mut archive = Builder::new(Contents::new(io::sink()));
+    bot_entries(&mut archive, folder, name)
+}
+
+pub(super) fn bot_matches(folder: &Path, name: &str, proof: &str) -> io::Result<bool> {
+    Ok(bot_proof(folder, name)? == proof)
 }
 
 pub(super) fn unpack_chat_files(

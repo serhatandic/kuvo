@@ -1190,7 +1190,8 @@ impl Service {
             // A late arrival must follow the same order as the handover.
             let (line, held, in_turn) = self.store.admitted_line(session).await?
                 .ok_or_else(|| missing(session))?;
-            (line, held, handover && in_turn)
+            let keep_queued = handover && (in_turn || line.is_empty() && self.store.move_holds_line(session).await?);
+            (line, held, keep_queued)
         } else {
             (self.store.line(session).await?.ok_or_else(|| missing(session))?, Vec::new(), false)
         };

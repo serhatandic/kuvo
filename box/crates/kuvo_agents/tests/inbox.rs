@@ -1263,6 +1263,23 @@ async fn a_stale_stop_does_not_touch_the_next_turn() {
     assert_eq!(case.idles(&id).await.iter().map(|row| row["outcome"].as_str().unwrap()).collect::<Vec<_>>(), ["succeeded", "succeeded"]);
 }
 
+// A move reads the cut immediately after pausing. The adapter's result
+// and the inbox learning that the turn ended are two separate events.
+#[tokio::test]
+async fn a_move_pause_releases_the_turn_before_the_cut_is_read() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let id = case.create("ses_moving");
+    let turn = case.send(&id, "first", Delivery::Steer).await;
+    until("the running turn", || case.runs.turns().get(&id) == Some(&turn)).await;
+    let (_cancel, cancelled) = tokio::sync::watch::channel(false);
+    answered(case.runs.pause_for_move(&id, &turn, tokio::time::Instant::now(), cancelled, || Ok(())))
+        .await.unwrap();
+    assert!(!case.runs.turns().contains_key(&id), "the inbox still owns the paused turn");
+    assert!(case.runs.cut_for_move(&id, &turn).await.unwrap());
+    assert_eq!(case.with(|script| script.stops), 1);
+}
+
 // A Stop names the turn that was on screen, and can reach its computer once the message that
 // waited has begun: that one was never asked to stop. Stopped while still starting, it ended
 // "interrupted" with its message out of the line, so its agent never got it.

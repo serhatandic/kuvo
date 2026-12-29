@@ -58,6 +58,52 @@ fn needed(
 }
 
 impl Placements {
+    /// Re-open the exact final pass after a restart. Advancing sending.json
+    /// invalidates the old seal even if the driver stops before it can save
+    /// its new stage. A pass is published only after its snapshot is durable.
+    pub(super) fn source_matches(&self, trip: &ProjectTrip, sent: Option<&str>) -> io::Result<bool> {
+        let at = root(&self.home, &trip.id)?;
+        let _guard = try_file_lock(&at.join(".transfer"))?;
+        let row = record(&at)?;
+        if !row.ready || !row.source || trip.peer != row.peer || trip.folder != row.folder
+            || row.identity != home::identity(&row.folder)?
+        {
+            return Err(io::Error::other("The project folder changed. Check it and try again."));
+        }
+        let pass: u32 = read(&at.join("sending.json"))?;
+        if pass > LAST { return Err(damaged()); }
+        let receipt = at.join(format!("pass-{pass}.json"));
+        if !receipt.try_exists()? { return Ok(false); }
+        let previous: Pass = read(&receipt)?;
+        if sent.is_some_and(|s| s != format!("{pass}:{}", previous.pack.id)) {
+            return Ok(false);
+        }
+        let base = at.join("base.json");
+        let prior: Snapshot = read(&base)?;
+        let visit = self.trip_at(&trip.folder);
+        let local = if let Some((id, origin)) = visit {
+            let folder = root(&self.home, &id)?;
+            let point = home::Point::at(&folder, &origin)?;
+            Some((folder.clone(), point.snapshot(&folder, true)?))
+        } else {
+            if trip.home || trip.folder.starts_with(self.home.join("run/trips")) { return Err(damaged()); }
+            None
+        };
+        let cache = local.as_ref().map_or(&at, |(folder, _)| folder).join("base");
+        let mut now = capture_pass(&trip.folder, &cache, &Disk::default(),
+            Some((&prior, &revisions_at(&at, pass)?)), &mut Revisions::new())?;
+        if let Some((_, arrival)) = local {
+            now.carry(&trip.folder, &cache, &arrival, &cache)?;
+        }
+        if now == prior { return Ok(true); }
+        if pass == LAST {
+            return Err(io::Error::other("The project is still changing too quickly to take along. Try again in a moment."));
+        }
+        retain_pass(&at, pass)?;
+        write(&at.join("sending.json"), &(pass + 1))?;
+        Ok(false)
+    }
+
     pub(super) async fn send_folder(&self, t: &ProjectTrip, last: bool) -> io::Result<LeftBehind> {
         let link = link(self)?;
         let key = decode_exact(&t.peer).ok_or_else(damaged)?;
@@ -185,6 +231,11 @@ impl Placements {
         let mut basis = None;
         let mut comparison = None;
         let visiting = visit.is_some();
+        let mut revisions = Revisions::new();
+        let prior_pass = if pass == 0 { None } else {
+            Some((read::<Snapshot>(&at.join(format!("first-{}.json", pass - 1)))?, revisions_at(&at, pass - 1)?))
+        };
+        let reuse = prior_pass.as_ref().map(|(shot, stamps)| (shot, stamps));
         let shot = if let Some((id, origin)) = visit {
             let local = root(&self.home, &id)?;
             let pinned = at.join("visitor");
@@ -200,20 +251,20 @@ impl Placements {
                 basis = Some(point.id().to_owned());
             }
             cache = local.join("base");
-            let mut shot = capture(&t.folder, &cache, disk)?;
+            let mut shot = capture_pass(&t.folder, &cache, disk, reuse, &mut revisions)?;
             shot.carry(&t.folder, &cache, &point.snapshot(&local, true)?, &cache)?;
             if (pass == 0 && t.home) || (last && !t.home) {
                 comparison = Some(point.snapshot(&local, false)?);
             }
             shot
         } else {
-            capture(&t.folder, &cache, disk)?
+            capture_pass(&t.folder, &cache, disk, reuse, &mut revisions)?
         };
         if pass != 0 {
             seed = None;
         }
-        let prior = if pass > 0 {
-            Some(read::<Snapshot>(&at.join(format!("first-{}.json", pass - 1)))?)
+        let prior = if let Some((shot, _)) = prior_pass {
+            Some(shot)
         } else if t.home {
             comparison.take()
         } else if let Some(candidate) = &seed
@@ -248,6 +299,7 @@ impl Placements {
             .saturating_add((choice.files.len() as u64) << 20);
         let sent = Pass { basis, seed, pack: built, left, space };
         write(&if last { at.join("base.json") } else { at.join(format!("first-{pass}.json")) }, &shot)?;
+        write(&at.join(format!("revisions-{pass}.json")), &revisions)?;
         write(&receipt, &sent)?;
         Ok(sent)
     }
