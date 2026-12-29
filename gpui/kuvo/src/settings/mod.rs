@@ -783,9 +783,10 @@ impl SettingsView {
         let Some(page) = self.computers_page.clone() else { return };
         let key = match self.side {
             Side::Yours if self.yours == "add" || self.yours == "plans" || self.yours.starts_with("plans:") => self.yours.clone(),
-            Side::Computer if self.section == OVERVIEW => self.computer.as_ref().map_or_else(|| "this".to_owned(), |key| format!("computer:{key}")),
-            _ => return,
+            Side::Computer if self.section() == OVERVIEW => self.computer.as_ref().map_or_else(|| "this".to_owned(), |key| format!("computer:{key}")),
+            _ => return page.update(cx, |page, cx| page.set_open(false, cx)),
         };
+        page.update(cx, |page, cx| page.set_open(true, cx));
         if page.read(cx).shown_key() != key {
             page.update(cx, |page, cx| page.show(Some(&key), cx));
         }
