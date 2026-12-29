@@ -1865,9 +1865,10 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     let two = TwoComputers::with_agent_update();
     let app = two.app();
     let follow = app.follow_setup_notices();
-    // Discover the update as Accounts would on B, without a bell following B.
-    let heard = until("B's available update on A's notice line", Duration::from_secs(60), || {
-        two.on_b().sign_in_accounts().expect("B's Accounts");
+    // Discover the update as Accounts would on B, without a bell following B. (The list a sign-in is
+    // chosen from checks no versions. A computer too busy to say Codex's asks it again after a minute.)
+    let heard = until("B's available update on A's notice line", Duration::from_secs(180), || {
+        two.on_b().sign_in_agent_accounts().expect("B's Accounts");
         while let Ok(Followed::Now(frame)) = follow.updates().try_recv() {
             if !frame.origins.iter().any(|origin| origin.computer.id == two.b.key && origin.telling && !origin.away) {
                 continue;
@@ -1914,7 +1915,7 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     assert!(app.transport().here());
     assert_eq!(app.connect().unwrap().name, "A");
     assert_eq!(two.on_b().connect().unwrap().name, "B");
-    let row = two.on_b().sign_in_accounts().unwrap().agents.into_iter()
+    let row = two.on_b().sign_in_agent_accounts().unwrap().agents.into_iter()
         .find(|row| row.integration.id == provider).unwrap();
     assert_eq!(row.program_version(), Some("1.0.0"));
     // Try Again uses the restored relay, even if the background connection is still backing off.
@@ -1922,7 +1923,7 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
     owner.update_agent(provider).expect("Try Again through the recovered relay");
     assert_eq!(owner.connect().unwrap().name, "B");
     until("B updated to 2.0.0", Duration::from_secs(60), || {
-        let accounts = owner.sign_in_accounts().expect("B's Accounts through A");
+        let accounts = owner.sign_in_agent_accounts().expect("B's Accounts through A");
         let row = accounts.agents.iter().find(|row| row.integration.id == provider)?;
         match row.program_update() {
             Some(ProgramUpdate::Updated { version }) => {
@@ -1960,7 +1961,7 @@ fn an_agent_update_on_b_reaches_the_app_on_a_and_updates_only_b() {
         None
     });
     until("A stayed on 1.0.0", Duration::from_secs(30), || {
-        let accounts = app.sign_in_accounts().expect("A's Accounts");
+        let accounts = app.sign_in_agent_accounts().expect("A's Accounts");
         let row = accounts.agents.iter().find(|row| row.integration.id == provider).expect("A's Codex");
         let version = row.program_version()?;
         assert_eq!(version, "1.0.0");
