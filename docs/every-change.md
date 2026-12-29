@@ -19,6 +19,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - After an update from beta 105 or 106, a Codex message that never started stops showing as working.
 - After a restart, Kuvo keeps each conversation’s questions and replies in order, even when another conversation takes longer to open.
 
+- Keeping plan limits open uses less data while other computers are offline. They get the latest readings when they return.
 - Messages for a computer that went offline wait here and go in order when it comes back, saving data while it’s away.
 - After a disconnect, Kuvo checks whether a sleeping sandbox received a message before asking it to start again. Messages stay in order even if the first one takes a long time to confirm.
 - If an agent’s message may have arrived, Kuvo says it couldn’t confirm delivery. It asks the recipient for the receipt when it reconnects.
