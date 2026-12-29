@@ -210,6 +210,7 @@ async fn a_program_that_didnt_say_its_version_is_asked_again_soon_and_its_update
             tokio::time::pause();
             tokio::time::advance(STEP).await;
             tokio::time::resume();
+            // (Real time for the asking to start, after each step of the clock.)
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let (at, since) = (tokio::time::Instant::now(), std::time::Instant::now());
@@ -223,6 +224,7 @@ async fn a_program_that_didnt_say_its_version_is_asked_again_soon_and_its_update
                 return (at, check["value"]["installed"].clone());
             }
             assert!(since.elapsed() < Duration::from_secs(20), "asked {} times: {:?}", times() - before, checked(Duration::ZERO));
+            // (Looked at again until the check is kept.)
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
@@ -238,6 +240,7 @@ async fn a_program_that_didnt_say_its_version_is_asked_again_soon_and_its_update
     let since = std::time::Instant::now();
     while notices.bell_list().is_empty() {
         assert!(since.elapsed() < Duration::from_secs(20), "{:?}", checked(Duration::ZERO));
+        // (Looked at again until the bell has it.)
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(serde_json::to_value(notices.bell_list()).unwrap()[0]["version"], "2.0.0");
