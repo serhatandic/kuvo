@@ -95,8 +95,9 @@ the departure is known, then all ten messages once in order on return.
 If reach is unknown, one check sends a 17-byte empty addressed frame between
 two 44-byte self echoes, 105 bytes before WebSocket framing. The relay returns
 both echoes and either delivers the 17 bytes or returns a 17-byte unreachable
-answer. The interval doubles from five seconds up to five minutes per computer.
-The stale unreachable case in `engine-delivery.test.mjs` counts these checks
+answer. A fresh unreachable answer starts the first five-second wait itself.
+After a failed empty check the interval grows from five seconds to five
+minutes per computer. The stale unreachable case in `engine-delivery.test.mjs` counts these checks
 even when the owner returns without a visible announcement.
 
 ### Measuring idle traffic
