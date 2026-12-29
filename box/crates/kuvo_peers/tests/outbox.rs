@@ -517,6 +517,25 @@ fn letters_in_one_millisecond_keep_publication_order_across_restart() {
 }
 
 #[test]
+fn an_unconfirmed_letter_releases_the_next_only_after_the_delivery_window() {
+    let run = tempfile::tempdir().unwrap();
+    let (first, next) = (id("ltr_first"), id("ltr_next"));
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    outbox.enqueue(&first, &letter(NOW, "First")).unwrap();
+    outbox.attempt(&first, &DESTINATION, NOW).unwrap().unwrap();
+    outbox.enqueue(&next, &letter(NOW + 1_000, "Second")).unwrap();
+    let last = NOW + 86_400_000;
+    let due = |outbox: &mut Outbox, at| outbox.due(at, true).unwrap()
+        .into_iter().map(|row| row.id).collect::<Vec<_>>();
+    assert_eq!(due(&mut outbox, last), [first.clone()]);
+    drop(outbox);
+    let mut outbox = Outbox::open(run.path()).unwrap();
+    assert_eq!(due(&mut outbox, last + 1), [next]);
+    assert!(outbox.attempt(&first, &DESTINATION, last + 1).unwrap().is_none());
+    assert_eq!(outbox.settle(&DESTINATION, &receipt(&first), last + 2).unwrap(), Settlement::Delivered);
+}
+
+#[test]
 fn a_day_old_letter_leaves_one_notice_instead_of_demand() {
     use kuvo_peers::outbox::FailureContext;
     let run = tempfile::tempdir().unwrap();
