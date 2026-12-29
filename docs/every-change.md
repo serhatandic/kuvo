@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- OpenCode keeps the last words of a long reply when a child finishes or the connection drops.
 - A busy OpenCode subagent can work as long as it needs. An earlier reply finishing can no longer hide a later failure.
 - Kuvo checks that OpenCode has finished the latest message. If it can’t tell after three minutes, it says so and lets you send another message.
 - After a restart, a subagent can no longer stall a different conversation or send it a reply while its own conversation is being cancelled.

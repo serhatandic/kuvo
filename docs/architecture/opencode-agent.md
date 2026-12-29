@@ -31,15 +31,17 @@ models and sign-ins are read.
   (`project-starts.md`). It lives as this one does, with the same database.
 - **A resident restart.** Before posting a prompt the resident saves its native ID, conversation
   and server. If that server survived, the next resident follows the same turn, replaying from
-  that ID and checking the inbox when delivery is still uncertain. It follows up to 16 older pages.
+  that ID and checking the inbox when delivery is still uncertain. It follows the native cursor back to the prompt.
   If the server died too, the queue checks the native receipts as for any interrupted handoff.
   If only the end is available, it keeps the saved beginning and marks the missing output.
-  A note alone never authorizes a new POST. When the live feed trails a delivery found by ID,
-  the listener waits for that ID before accepting another end. Execution events wake one
-  reader. The answer to the latest delivered message supplies the outcome. An incomplete
-  read is retried at increasing intervals up to 15 seconds. Three minutes without a result
-  or evidence of work ends the wait with an unknown outcome. Activity in the parent or
-  any of its children resets that clock.
+  A note alone never authorizes a new POST. Startup, reconnects, gaps and possible
+  ends all ask the same listener to read the transcript. A request has eight seconds.
+  Saving the rows and finishing a child have no such deadline. Each text block keeps
+  its byte count for this turn so an overlapping read adds only the missing words.
+  The listener checks activity and the parent of the latest answer before finishing.
+  An incomplete read is retried at increasing intervals up to 15 seconds. Three minutes
+  without a result or evidence of work ends the wait with an unknown outcome. Activity
+  in the parent or any of its children resets that clock.
 - **Its settings, however long** (`opencode/told.rs`). OpenCode takes settings that stand over a
   person's own (`OPENCODE_CONFIG` too) and a project's in one environment variable,
   `OPENCODE_CONFIG_CONTENT`, and in no other way. Linux allows 131,072 bytes for it, Windows 32,767

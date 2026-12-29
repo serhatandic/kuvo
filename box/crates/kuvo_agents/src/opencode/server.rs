@@ -459,6 +459,12 @@ impl Caller {
         self.inner.request(&self.record, method, path)
     }
 
+    /// One transcript or activity request. Time spent writing the reply,
+    /// paging through other requests or waiting on a child is never charged.
+    pub(super) async fn read(&self, path: &str, directory: Option<&Path>) -> Result<Value, Failure> {
+        self.inner.call(&self.record, Method::GET, path, None, directory, Duration::from_secs(8)).await
+    }
+
     pub async fn call(
         &self,
         method: Method,

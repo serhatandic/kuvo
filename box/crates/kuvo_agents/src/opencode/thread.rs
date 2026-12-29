@@ -591,9 +591,8 @@ impl Inner {
             return Err(error);
         }
         let mut listener = self.listener(used, &turn, &at, input.model.clone(), sink);
-        listener.deliveries.heard(&run.report);
         listener.delivered.insert(run.report.clone());
-        listener.sent.insert(run.report.clone());
+        listener.sent.push(run.report.clone());
         listener.first = run.report;
         tokio::spawn(listener.run(run.events, controls));
         Ok(turn)
@@ -629,11 +628,6 @@ impl Inner {
         let used = at.place.server.use_it().await?;
         let events = used.listen().await?;
         let native = under.native.clone();
-        // Subscribe first. If it was active here, its end is either in the
-        // snapshot below or on this feed. An idle turn may have no more events.
-        let active = used.call(Method::GET, "api/session/active", None, None).await
-            .ok().and_then(|reply| active_id(&reply["data"], &native));
-        let page = replay_rows(&used.caller(), &self.directory, &native, &under.first).await;
         let (control, controls) = mpsc::unbounded_channel();
         let turn = Arc::new(Live {
             caller: used.caller(),
@@ -645,24 +639,13 @@ impl Inner {
         *self.active.lock().await = Arc::downgrade(&turn);
         at.place.own.listens(&native, turn.control.clone());
         let mut listener = self.listener(used, &turn, &at, input.model.clone(), sink);
-        listener.sent.extend(under.sent.iter().cloned());
-        listener.first = under.first.clone();
+        self.carried.moved(&self.session, under.held).await?;
+        listener.sent = under.sent;
+        listener.first = under.first;
         listener.compact = under.compact;
-        match page {
-            Ok(page) => if let Some(outcome) = listener.replay_start(under, page, active, gone).await? {
-                if events.is_empty() {
-                    tokio::spawn(listener.finish(outcome));
-                    return Ok(turn);
-                }
-                listener.deliveries.hint();
-            },
-            Err(_) => {
-                listener.deliveries.starting = Some((under, gone));
-                listener.deliveries.missed();
-            }
-        }
+        listener.saved_children = under.children;
+        listener.hint();
         listener.asking.missed();
-        listener.look().await;
         tokio::spawn(listener.run(events, controls));
         Ok(turn)
     }
@@ -1053,56 +1036,50 @@ struct ReplayRows {
     gap: bool,
 }
 
-/// Newest page first. When the turn runs longer than a page, follow
-/// the native cursor back to its prompt. A server without earlier rows
-/// can still prove delivery by ID. Mark that gap before projecting the
-/// suffix so its first step cannot overwrite the saved beginning.
+/// Follow the native cursor to this turn's input. Child turns use
+/// their latest user message as the boundary.
 async fn replay_rows(
     caller: &server::Caller, directory: &Path, native: &str, first: &str,
 ) -> io::Result<ReplayRows> {
     let path = format!("api/session/{}/message?limit=200&order=desc", server::encode(native));
-    let mut page = caller.call(Method::GET, &path, None, Some(directory)).await?;
+    let mut url = path.clone();
     let mut rows = Vec::<Value>::new();
-    let mut delivered = None;
     let mut seen = HashSet::new();
     let mut gap = false;
     let mut queued = false;
     loop {
-        let Some(batch) = page["data"].as_array_mut() else {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "OpenCode did not return a message list."));
-        };
-        let found = batch.iter().any(|row| row["id"] == first);
-        if !rows.is_empty() && batch.first().is_some_and(|row| rows[0]["id"] == row["id"]) {
-            // Some versions ignore an unrecognized cursor.
+        let mut page = caller.read(&url, Some(directory)).await?;
+        let batch = page["data"].as_array_mut().ok_or(io::ErrorKind::InvalidData)?;
+        let start = batch.iter().position(|row| if first.is_empty() { row["type"] == "user" } else { row["id"] == first });
+        if let Some(at) = start {
+            batch.truncate(at + 1);
+            rows.append(batch);
             break;
+        }
+        if !rows.is_empty() && batch.first().is_some_and(|row| rows[0]["id"] == row["id"]) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "OpenCode repeated a message page."));
         }
         rows.append(batch);
-        if found {
-            break;
-        }
-        if delivered.is_none() {
-            match tokio::time::timeout(ASKS_ITS_INBOX, native_input(caller, directory, native, first, true)).await {
-                Ok(Ok(Some(NativeInput::Delivered(row)))) => delivered = Some(row),
-                Ok(Ok(Some(NativeInput::Queued))) => { queued = true; break; }
-                _ => break,
-            }
-        }
-        let next = page["cursor"]["next"].as_str().filter(|next| !next.is_empty());
-        if let Some(next) = next && seen.len() < 16 && seen.insert(next.to_owned()) {
-            let more = format!("{path}&cursor={}", server::encode(next));
-            page = caller.call(Method::GET, &more, None, Some(directory)).await?;
+        if let Some(next) = page["cursor"]["next"].as_str().filter(|s| !s.is_empty()) {
+            if !seen.insert(next.to_owned()) { return Err(io::ErrorKind::InvalidData.into()); }
+            url = format!("{path}&cursor={}", server::encode(next));
             continue;
         }
-        break;
-    }
-    if let Some(first_row) = delivered.filter(|_| !rows.iter().any(|row| row["id"] == first)) {
-        // The lookup can race delivery after the newest page was read.
-        // Never include rows older than this prompt.
-        if let Some(at) = first_row["time"]["created"].as_u64() {
-            rows.retain(|row| row["time"]["created"].as_u64().is_none_or(|time| time >= at));
+        // Servers that only expose a suffix can still prove receipt.
+        if !first.is_empty() {
+            match native_input(caller, directory, native, first, true).await? {
+                Some(NativeInput::Delivered(row)) => {
+                    if let Some(at) = row["time"]["created"].as_u64() {
+                        rows.retain(|r| r["time"]["created"].as_u64().is_none_or(|t| t >= at));
+                    }
+                    gap = !rows.is_empty();
+                    rows.push(row);
+                }
+                Some(NativeInput::Queued) => queued = true,
+                None => {}
+            }
         }
-        gap = !rows.is_empty();
-        rows.push(first_row);
+        break;
     }
     rows.reverse();
     Ok(ReplayRows { rows, queued, gap })
@@ -1120,7 +1097,7 @@ async fn native_input(
     let matches = |row: &Value| row["id"] == message
         && (row["type"] == "user" || include_reports && row["type"] == "synthetic");
     let inbox = caller
-        .call(Method::GET, &format!("{at}/inbox"), None, Some(directory))
+        .read(&format!("{at}/inbox"), Some(directory))
         .await;
     if let Ok(inbox) = &inbox
         && inbox["data"].as_array().is_some_and(|rows| {
@@ -1130,14 +1107,7 @@ async fn native_input(
     {
         return Ok(Some(NativeInput::Queued));
     }
-    let kept = caller
-        .call(
-            Method::GET,
-            &format!("{at}/message/{}", server::encode(message)),
-            None,
-            Some(directory),
-        )
-        .await;
+    let kept = caller.read(&format!("{at}/message/{}", server::encode(message)), Some(directory)).await;
     match kept {
         Ok(mut row) if matches(&row["data"]) => Ok(Some(NativeInput::Delivered(row["data"].take()))),
         Ok(_) => inbox.map(|_| None).map_err(io::Error::from),
@@ -1265,36 +1235,25 @@ pub(super) async fn stop_left(server: &Server, under: &Under) {
     }
 }
 
-/// Newer answers identify their input directly. Older native transcripts
-/// place an idle row after the answer and its input, without a parent ID.
-async fn read_outcome(turn: &Live, native: &str, expected: Option<&str>, tail: Option<&str>) -> Option<Ended> {
-    let path = format!("api/session/{}", server::encode(native));
-    let page = turn.caller.call(Method::GET, &format!("{path}/message?limit=10&order=desc"),
-        None, Some(&turn.directory)).await.ok()?;
-    let rows = page["data"].as_array()?;
-    if tail.is_some_and(|id| rows.first().is_none_or(|row| row["id"] != id)) { return None; }
-    // An unconfirmed send can already have a user row after the last
-    // answer. It has no result and cannot change that answer's parent.
-    let answer = rows.iter().position(|row| matches!(row["type"].as_str(), Some("assistant" | "idle")))?;
-    let last = &rows[answer];
-    if let Some(id) = expected {
-        let parent = rows[answer..].iter().find_map(|row| match row["type"].as_str()? {
+/// Read the outcome of this exact answer. On older transcripts the
+/// preceding user or synthetic message supplies its parent.
+async fn read_outcome(turn: &Live, native: &str, rows: &[Value], expected: Option<&str>) -> Option<Ended> {
+    let at = rows.iter().rposition(|r| matches!(r["type"].as_str(), Some("assistant" | "idle")))?;
+    let last = &rows[at];
+    if let Some(expected) = expected {
+        let parent = rows[..=at].iter().rev().find_map(|row| match row["type"].as_str()? {
             "assistant" | "idle" => row["parentID"].as_str().or_else(|| row["parentMessageID"].as_str()),
             "user" | "synthetic" => row["id"].as_str(),
             _ => None,
         });
-        if parent.is_some_and(|parent| parent != id) || (parent.is_none() && tail.is_none()) { return None; }
+        if parent != Some(expected) { return None; }
     }
-    let info;
-    let result = if last["outcome"].is_string() {
-        last
-    } else {
-        if answer != 0 { return None; }
-        info = turn.caller.call(Method::GET, &path, None, Some(&turn.directory)).await.ok()?;
-        if info["data"]["lastMessageID"].as_str().is_some_and(|id| last["id"] != id) { return None; }
-        &info["data"]
-    };
-    Ended::read(result)
+    if last["outcome"].is_string() { return Ended::read(last); }
+    if at + 1 != rows.len() { return None; }
+    let path = format!("api/session/{}", server::encode(native));
+    let info = turn.caller.read(&path, Some(&turn.directory)).await.ok()?;
+    if info["data"]["lastMessageID"].as_str().is_some_and(|id| last["id"] != id) { return None; }
+    Ended::read(&info["data"])
 }
 
 /// A subagent's session, shown as its own conversation.
@@ -1313,49 +1272,16 @@ enum PendingChild {
     NeedsReplay,
 }
 
-/// A terminal event only wakes the reader. Its session ID says nothing
-/// about which prompt ended. The transcript supplies both identity and result.
-#[derive(Default)]
-struct Deliveries {
-    starting: Option<(Under, bool)>,
-    through: String,
-    ahead: Option<String>,
-    checking: Option<Readback>,
-}
-
+/// One outstanding obligation. Only a complete read can discharge it.
 struct Readback {
-    /// A receipt found outside the page can use its outcome only while
-    /// this very row is still the idle tail.
-    tail: Option<String>,
-    gap: bool,
     until: Instant,
     due: Instant,
     delay: Duration,
 }
 
-impl Deliveries {
-    fn hint(&mut self) -> &mut Readback {
-        let now = Instant::now();
-        let read = self.checking.get_or_insert_with(|| Readback {
-            tail: None, gap: false, until: now + Duration::from_secs(180), due: now, delay: Duration::from_secs(1),
-        });
-        read.due = now;
-        read
-    }
-
-    fn missed(&mut self) {
-        self.ahead = None;
-        let read = self.hint();
-        read.tail = None;
-        read.gap = true;
-    }
-
-    fn heard(&mut self, id: &str) {
-        if self.ahead.as_deref().is_some_and(|next| next != id) { return; }
-        self.ahead = None;
-        self.through = id.to_owned();
-        self.checking = None;
-    }
+enum Progress {
+    Working,
+    Finished(Outcome),
 }
 
 struct Listener {
@@ -1374,16 +1300,18 @@ struct Listener {
     /// Sessions it started for a subagent, not yet tied to the step that started them.
     pending_children: HashMap<String, PendingChild>,
     delivered: HashSet<String>,
-    sent: HashSet<String>,
+    sent: Vec<String>,
     submitting: HashSet<String>,
-    /// Exact receipts whose native delivery event must precede the final event.
+    /// Receipt acknowledged, but the input may still be in the native inbox.
     admitted: HashSet<String>,
     /// Background subagents whose completion has yet to be admitted to the parent.
     background_waiting: HashSet<String>,
     background_notified: HashSet<String>,
     background_reports: HashSet<String>,
     stopping: bool,
-    deliveries: Deliveries,
+    owed: Option<Readback>,
+    // Child session and call IDs from the holder, including those outside the available pages.
+    saved_children: Vec<super::carried::ChildNote>,
     first: String,
     compact: bool,
     asks: tokio::task::JoinSet<()>,
@@ -1412,14 +1340,15 @@ impl Listener {
             children: HashMap::new(),
             pending_children: HashMap::new(),
             delivered: HashSet::new(),
-            sent: HashSet::new(),
+            sent: Vec::new(),
             submitting: HashSet::new(),
             admitted: HashSet::new(),
             background_waiting: HashSet::new(),
             background_notified: HashSet::new(),
             background_reports: HashSet::new(),
             stopping: false,
-            deliveries: Deliveries::default(),
+            owed: None,
+            saved_children: Vec::new(),
             first: String::new(),
             compact: false,
             asks: tokio::task::JoinSet::new(),
@@ -1430,61 +1359,11 @@ impl Listener {
         }
     }
 
-    /// Replay the startup snapshot and decide whether to keep hearing the live feed.
-    async fn replay_start(
-        &mut self, under: Under, page: ReplayRows, active: Option<bool>, gone: bool,
-    ) -> io::Result<Option<Outcome>> {
-        let ReplayRows { rows, queued, gap } = page;
-        let (mut told, ended) = self.projection.replay(&rows, &under.first);
-        if gap {
-            told.insert(0, TurnEvent::ReplayGap);
-        }
-        self.delivered.extend(rows.iter().filter_map(|row| row["id"].as_str())
-            .filter(|id| self.sent.contains(*id)).map(str::to_owned));
-        // Admission can precede delivery. Only an exact transcript row
-        // lets the listener follow this turn's steps and terminal event.
-        if queued {
-            self.admitted.insert(self.first.clone());
-        }
-        self.carried.moved(&self.session, under.held).await?;
-        for child in &under.children {
-            let input = rows.iter().flat_map(|row| row["content"].as_array().into_iter().flatten())
-                .find(|part| part["id"] == child.call)
-                .map(|part| part["state"]["input"].clone());
-            self.adopt_child(&child.native, &child.call, true, input).await?;
-        }
-        self.restore_background(&rows).await?;
-        // Older deliveries can be outside even the oldest available
-        // page. A failed lookup needs another snapshot before success.
-        self.deliveries.through = under.sent.iter().rev().find(|id| self.delivered.contains(*id))
-            .cloned().unwrap_or_else(|| self.first.clone());
-        let receipts = self.recover_deliveries(under.sent, Delivery::Replay).await;
-        for mut event in told {
-            self.link_event(&mut event);
-            self.sink.event(EventEnvelope {
-                position: None, delivery: Delivery::Replay, event,
-            }).await?;
-        }
-        self.sink.event(EventEnvelope {
-            position: None, delivery: Delivery::Replay, event: TurnEvent::ReplayCaughtUp,
-        }).await?;
-        if let Ok(Some(id)) = receipts.as_ref() {
-            // Keep the receipt across unsuccessful reads. A queued end is
-            // older until we hear this ID or verify the original idle tail.
-            self.deliveries.through = id.clone();
-            self.deliveries.ahead = Some(id.clone());
-            self.deliveries.hint().tail = rows.last().and_then(|row| row["id"].as_str()).map(str::to_owned);
-            return Ok(self.settled().await);
-        }
-        if receipts.is_err() || self.waiting_for_first() || active.is_none() {
-            self.deliveries.missed();
-        } else if ended.is_some() {
-            self.deliveries.hint();
-            return Ok(self.settled().await);
-        } else if self.compact || gone || active != Some(true) {
-            self.deliveries.missed();
-        }
-        Ok(None)
+    fn hint(&mut self) {
+        let now = Instant::now();
+        self.owed.get_or_insert_with(|| Readback {
+            until: now + Duration::from_secs(180), due: now, delay: Duration::from_secs(1),
+        }).due = now;
     }
 
     /// Its session's rules, as yours are now.
@@ -1501,7 +1380,7 @@ impl Listener {
     }
 
     fn note_sent(&mut self, id: &str) {
-        self.sent.insert(id.to_owned());
+        if !self.sent.iter().any(|sent| sent == id) { self.sent.push(id.to_owned()); }
     }
 
     async fn run(
@@ -1532,15 +1411,15 @@ impl Listener {
             // Drain hints queued during the previous read before starting
             // one more. The periodic tick also covers a continuously busy feed.
             if events.is_empty() && !self.stopping
-                && self.deliveries.checking.as_ref().is_some_and(|r| r.due <= Instant::now())
-                && let Some(outcome) = self.check_feed(&events).await { break outcome; }
+                && self.owed.as_ref().is_some_and(|r| r.due <= Instant::now())
+                && let Some(outcome) = self.check_feed(&mut events).await { break outcome; }
             tokio::select! {
                 Some(output) = async { printed.as_mut()?.recv().await } => {
                     if let Err(error) = self.printed(output).await {
                         eprintln!("Could not show what an OpenCode command printed: {error}");
                     }
                 },
-                event = events.recv(), if self.deliveries.starting.is_none() || self.stopping => match event {
+                event = events.recv() => match event {
                     Ok(event) => match self.on(&event).await {
                         Ok(Some(outcome)) => break outcome,
                         Ok(None) => {}
@@ -1555,7 +1434,7 @@ impl Listener {
                         }
                     },
                     Err(broadcast::error::RecvError::Lagged(_)) => {
-                        self.deliveries.missed();
+                        self.hint();
                         self.asking.missed();
                     }
                     Err(broadcast::error::RecvError::Closed) => break self.exited().await,
@@ -1566,15 +1445,15 @@ impl Listener {
                         eprintln!("OpenCode wasn't told of your changed permissions in its turn: {error}");
                     }
                 },
-                _ = recheck.tick(), if self.stopping || self.deliveries.checking.is_some() || self.may_be_asked() => {
+                _ = recheck.tick(), if self.stopping || self.owed.is_some() || self.may_be_asked() => {
                     if self.may_be_asked() && self.asking.due() {
                         self.look().await;
                     }
                     if self.stopping {
                         if self.stop_settled().await { break Outcome::Interrupted; }
                         let _ = self.stop_root().await;
-                    } else if self.deliveries.checking.as_ref().is_some_and(|read| Instant::now() >= read.due)
-                        && let Some(outcome) = self.check_feed(&events).await {
+                    } else if self.owed.as_ref().is_some_and(|read| Instant::now() >= read.due)
+                        && let Some(outcome) = self.check_feed(&mut events).await {
                         break outcome;
                     }
                 },
@@ -1585,7 +1464,7 @@ impl Listener {
                             // Drop ready before the POST, so the caller can queue it.
                             continue;
                         }
-                        self.sent.insert(id.clone());
+                        self.note_sent(&id);
                         self.submitting.insert(id);
                         let _ = ready.send(());
                     }
@@ -1644,7 +1523,7 @@ impl Listener {
             Kind::Exited if data["intentional"] == true => return Ok(Some(Outcome::Interrupted)),
             Kind::Exited => return Ok(Some(self.exited().await)),
             Kind::Reconnected => {
-                self.deliveries.missed();
+                self.hint();
                 self.asking.missed();
                 return Ok(None);
             }
@@ -1665,7 +1544,7 @@ impl Listener {
         // The native server may still be running an older, autonomous
         // shell-completion turn. Its steps and end do not belong to our
         // queued first input. On a healthy feed the exact inbox delivery
-        // event is the boundary; after a gap reconcile_after_gap proves it
+        // event is the boundary; after a gap a full read proves it
         // from the native transcript. Compaction has no user inbox receipt.
         // What that run asks is answered here, though: no other turn hears
         // it, and our input waits behind it.
@@ -1680,6 +1559,7 @@ impl Listener {
             && !matches!(event.kind, Kind::InboxEnqueued | Kind::InboxDelivered)
         {
             if ours && matches!(event.kind, Kind::Succeeded | Kind::Failed | Kind::Interrupted) {
+                self.hint();
                 // (Its asks went with it.)
                 self.sink.cancel_asks().await?;
             }
@@ -1726,7 +1606,7 @@ impl Listener {
         if event.kind == Kind::InboxEnqueued && data["item"]["type"] == "synthetic" {
             if let Some(id) = data["inboxID"].as_str() {
                 self.background_notification(id, &data["item"]["payload"]["metadata"], false).await;
-                if self.stopping && self.sent.contains(id) {
+                if self.stopping && self.sent.iter().any(|sent| sent == id) {
                     // Its completion can wake an otherwise idle root. Cancel
                     // the pending report, or stop the run if it was promoted.
                     self.turn.cancel_background_report(id).await;
@@ -1741,11 +1621,8 @@ impl Listener {
         if event.kind == Kind::InboxDelivered
             && let Some(id) = data["inboxID"].as_str()
         {
-            if self.sent.contains(id) && (!self.delivered.contains(id) || self.deliveries.ahead.as_deref() == Some(id)) {
-                self.deliveries.heard(id);
-            }
             if self.delivered.insert(id.to_owned()) {
-                if self.sent.contains(id) && id != self.first && !self.background_reports.contains(id) {
+                if self.sent.iter().any(|sent| sent == id) && id != self.first && !self.background_reports.contains(id) {
                     self.sink.event(envelope(super::events::read(id))).await?;
                 }
             }
@@ -1758,7 +1635,7 @@ impl Listener {
                 }
                 return Ok(None);
             }
-            self.deliveries.hint();
+            self.hint();
             return Ok(None);
         }
         if matches!(
@@ -2029,6 +1906,9 @@ impl Listener {
     }
 
     async fn stop_settled(&mut self) -> bool {
+        if self.children.values().any(|c| c.run.is_some()) {
+            let _ = self.settled().await;
+        }
         if !self.background_waiting.is_empty()
             || self.children.values().any(|child| child.run.is_some())
         {
@@ -2127,42 +2007,11 @@ impl Listener {
             self.sink.subagent(task).await?
         };
         let id = turn.id().to_owned();
-        let mut run = turn.running_turn().is_some().then(|| ChildRun {
+        let run = turn.running_turn().is_some().then(|| ChildRun {
             turn,
             projection: Projection::default(),
         });
-        if replay && let Some(child) = &mut run {
-            // A native conversation is its own durable record; no buffering or polling of its live event body.
-            let read = self
-                .turn
-                .caller
-                .call(
-                    Method::GET,
-                    &format!("api/session/{native}/message?limit=200&order=asc"),
-                    None,
-                    Some(&self.turn.directory),
-                )
-                .await
-                .map_err(io::Error::from)?;
-            let rows = read["data"].as_array().cloned().unwrap_or_default();
-            let first = if continued {
-                rows.iter().rfind(|row| row["type"] == "user")
-            } else {
-                rows.iter().find(|row| row["type"] == "user")
-            };
-            if let Some(first) = first
-                .and_then(|row| row["id"].as_str())
-            {
-                let (events, ended) = child.projection.replay(&rows, first);
-                for event in events {
-                    child.turn.event(event).await?;
-                }
-                if let Some(ended) = ended {
-                    child.turn.finish(ended.outcome(None)).await?;
-                    run = None;
-                }
-            }
-        }
+        if replay && run.is_some() { self.hint(); }
         if let Err(error) = self.carried.child(&self.session, native, call).await {
             eprintln!("Kuvo could not keep OpenCode's subagent: {error}");
         }
@@ -2182,6 +2031,8 @@ impl Listener {
     }
 
     async fn child(&mut self, session: &str, event: &Event) -> io::Result<()> {
+        let ended = matches!(event.kind, Kind::Succeeded | Kind::Failed | Kind::Interrupted);
+        if ended { self.hint(); }
         let Some(child) = self.children.get_mut(session) else {
             if let Some(pending) = self.pending_children.get_mut(session) {
                 *pending = PendingChild::NeedsReplay;
@@ -2191,10 +2042,7 @@ impl Listener {
         let Some(run) = &mut child.run else {
             return Ok(());
         };
-        if matches!(event.kind, Kind::Succeeded | Kind::Failed | Kind::Interrupted) {
-            self.deliveries.hint();
-            return Ok(());
-        }
+        if ended { return Ok(()); }
         for told in run.projection.on(event.kind, &event.data) {
             run.turn.event(told).await?;
         }
@@ -2223,14 +2071,14 @@ impl Listener {
         self.background_notified.insert(native.to_owned());
         self.background_waiting.remove(native);
         self.background_reports.insert(id.to_owned());
-        if self.sent.insert(id.to_owned()) {
+        if !self.sent.iter().any(|sent| sent == id) {
+            self.sent.push(id.to_owned());
             if let Err(error) = self.carried.sent(&self.session, id).await {
                 eprintln!("Kuvo could not keep OpenCode's subagent report: {error}");
             }
         }
         self.admitted.insert(id.to_owned());
         if delivered {
-            self.deliveries.heard(id);
             self.delivered.insert(id.to_owned());
         }
     }
@@ -2258,10 +2106,9 @@ impl Listener {
         for (native, (at, call, state)) in latest {
             // A feed gap may have hidden both session.created and tool.progress.
             if !self.children.contains_key(native) {
-                let info = self.turn.caller.call(
-                    Method::GET, &format!("api/session/{}", server::encode(native)),
-                    None, Some(&self.turn.directory),
-                ).await.map_err(io::Error::from)?;
+                let info = self.turn.caller.read(
+                    &format!("api/session/{}", server::encode(native)), Some(&self.turn.directory),
+                ).await?;
                 if info["data"]["parentID"] != self.native {
                     continue;
                 }
@@ -2279,14 +2126,13 @@ impl Listener {
             }
         }
         if !self.children.is_empty() {
-            let inbox = self.turn.caller.call(
-                Method::GET, &format!("api/session/{}/inbox", self.native),
-                None, Some(&self.turn.directory),
-            ).await.map_err(io::Error::from)?;
+            let inbox = self.turn.caller.read(
+                &format!("api/session/{}/inbox", self.native), Some(&self.turn.directory),
+            ).await?;
             for row in inbox["data"].as_array().into_iter().flatten() {
                 if row["type"] == "synthetic" && let Some(id) = row["id"].as_str() {
                     self.background_notification(id, &row["payload"]["metadata"], false).await;
-                    if self.stopping && self.sent.contains(id) {
+                    if self.stopping && self.sent.iter().any(|sent| sent == id) {
                         self.turn.cancel_background_report(id).await;
                     }
                 }
@@ -2298,227 +2144,187 @@ impl Listener {
         Ok(())
     }
 
-    /// Only replay and a known feed gap may replace a delivery event with a
-    /// row. On a live connection the steps leading up to it must arrive first.
-    /// The newest confirmed input outside this page, in sending order.
-    async fn recover_deliveries(&mut self, sent: Vec<String>, delivery: Delivery) -> io::Result<Option<String>> {
-        let mut recovered = None;
-        for id in sent {
-            if self.delivered.contains(&id) {
-                // A more recent input is already in the page. An earlier
-                // lookup cannot move its delivery boundary backwards.
-                recovered = None;
-                continue;
-            }
-            if id == self.first || self.submitting.contains(&id) || self.background_reports.contains(&id) {
-                continue;
-            }
-            let found = tokio::time::timeout(ASKS_ITS_INBOX, native_input(
-                &self.turn.caller, &self.turn.directory, &self.native, &id, false,
-            )).await.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
-            match found {
-                Some(NativeInput::Delivered(_)) => {
-                    self.sink.event(EventEnvelope {
-                        position: None, delivery, event: super::events::read(&id),
-                    }).await?;
-                    self.delivered.insert(id.clone());
-                    recovered = Some(id);
-                }
-                Some(NativeInput::Queued) => { self.admitted.insert(id); }
-                None => {}
-            }
-        }
-        Ok(recovered)
+    async fn native_busy(&mut self) -> Option<bool> {
+        let active = self.turn.caller.read("api/session/active", None).await.ok()?;
+        active_id(&active["data"], &self.native)
     }
 
-    /// Called only after an actual feed gap. On a healthy feed, a snapshot
-    /// ahead of the listener is not permission to skip pending events.
-    async fn reconcile_after_gap(&mut self) -> io::Result<()> {
-        let read = self.turn.caller.call(
-            Method::GET, &format!("api/session/{}/message?limit=200&order=desc", self.native),
-            None, Some(&self.turn.directory),
-        ).await.map_err(io::Error::from)?;
-        let mut rows = read["data"].as_array().cloned().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-        rows.reverse();
-        for row in &rows {
-            if let Some(id) = row["id"].as_str() && self.sent.contains(id)
-                && self.delivered.insert(id.to_owned())
-                && id != self.first && row["type"] == "user"
-            {
-                self.sink.event(envelope(super::events::read(id))).await?;
+    // Drain the actual subscription, including events already queued before
+    // the read. A hint arriving during a look requests just one more pass.
+    async fn check_feed(&mut self, events: &mut broadcast::Receiver<Arc<Event>>) -> Option<Outcome> {
+        let result = self.settled().await;
+        for _ in 0..events.len() {
+            match events.try_recv() {
+                Ok(event) => {
+                    let session = event.data["sessionID"].as_str().unwrap_or("");
+                    if session == self.native || self.children.contains_key(session)
+                        || self.pending_children.contains_key(session) || event.data["parentID"] == self.native
+                    {
+                        self.hint();
+                    }
+                    match self.on(&event).await {
+                        Ok(Some(end)) => return Some(end),
+                        Ok(None) => {}
+                        Err(_) => self.hint(),
+                    }
+                }
+                Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                    self.asking.missed();
+                    self.hint();
+                    break;
+                }
+                Err(_) => break,
             }
         }
-        self.restore_background(&rows).await?;
-        let missing = self.sent.difference(&self.delivered).cloned().collect();
-        self.recover_deliveries(missing, Delivery::Live).await?;
-        if let Some(id) = rows.iter().rev().filter_map(|row| row["id"].as_str()).find(|id| self.delivered.contains(*id)) {
-            self.deliveries.through = id.to_owned();
+        result.filter(|_| self.owed.is_none())
+    }
+
+    async fn exited(&mut self) -> Outcome {
+        self.settled().await.unwrap_or(Outcome::AgentExited(None))
+    }
+
+    async fn settled(&mut self) -> Option<Outcome> {
+        self.hint();
+        match self.full_look().await {
+            Some(Progress::Finished(outcome)) => {
+                self.owed = None;
+                Some(outcome)
+            }
+            Some(Progress::Working) => {
+                self.owed = None;
+                None
+            }
+            None => {
+                let read = self.owed.as_mut()?;
+                if Instant::now() >= read.until {
+                    self.owed = None;
+                    return Some(Outcome::Failed(TurnError {
+                        kind: "engine".into(), status: None, limit: None,
+                        message: "Kuvo couldn’t tell whether OpenCode finished. You can send another message.".into(),
+                    }));
+                }
+                read.due = Instant::now() + read.delay;
+                read.delay = (read.delay * 2).min(Duration::from_secs(15));
+                None
+            }
+        }
+    }
+
+    /// A POST receipt admits an input, it doesn't identify an answer. Never
+    /// let the same receipt consume the look that discovered it.
+    async fn receipts(&mut self, rows: &[Value]) -> io::Result<()> {
+        let answer = rows.iter().rposition(|row| matches!(row["type"].as_str(), Some("assistant" | "idle")));
+        for id in &self.sent {
+            if self.delivered.contains(id) || self.submitting.contains(id) { continue; }
+            let row = rows.iter().position(|row| row["id"] == *id);
+            if row.is_some_and(|at| answer.is_some_and(|last| at < last) || id == &self.first) {
+                self.delivered.insert(id.clone());
+                continue;
+            }
+            if id == &self.first { continue; }
+            match native_input(&self.turn.caller, &self.turn.directory, &self.native, id, true).await {
+                Ok(Some(NativeInput::Queued)) => {
+                    self.admitted.insert(id.clone());
+                }
+                Ok(Some(NativeInput::Delivered(_))) => {
+                    if !self.background_reports.contains(id) {
+                        self.sink.event(envelope(super::events::read(id))).await?;
+                    }
+                    self.delivered.insert(id.clone());
+                }
+                // An unacknowledged POST retains its own receipt for later
+                // reconciliation. A failed probe cannot decide its fate.
+                Err(error) if self.admitted.contains(id) => return Err(error),
+                Err(_) | Ok(None) => {}
+            }
         }
         Ok(())
     }
 
-    /// A successful turn may be followed by a second complete native turn
-    /// before our listener even reads the first success event. Native inactivity
-    /// cannot end the portable turn while the delivery/step events of an
-    /// admitted steer are still ahead of us in the feed.
-    async fn awaiting_delivery(&mut self) -> bool {
-        let waiting: Vec<_> = self.sent.iter()
-            .filter(|id| *id != &self.first && !self.delivered.contains(*id))
-            .cloned().collect();
-        for id in waiting {
-            if self.admitted.contains(&id) {
-                return true;
+    async fn write_rows(&mut self, page: &ReplayRows) -> io::Result<()> {
+        let mut projection = self.projection.clone();
+        let (mut told, _) = projection.replay(&page.rows, &self.first);
+        if page.gap && !self.delivered.contains(&self.first) {
+            told.insert(0, TurnEvent::ReplayGap);
+        }
+        let last = page.rows.iter().rposition(|row| matches!(row["type"].as_str(), Some("assistant" | "idle"))).unwrap_or(0);
+        for mut event in told {
+            self.link_event(&mut event);
+            if let TurnEvent::Message { id, .. } = &event {
+                // A trailing user row may still be awaiting delivery.
+                if self.delivered.contains(id) || !self.sent.contains(id)
+                    || !page.rows[..last].iter().any(|row| row["id"] == *id) { continue; }
             }
-            let receipt = SteerReceipt {
-                thread: self.native.clone(), turn: self.first.clone(),
-                message: id.clone(), holder: None,
-            };
-            if tokio::time::timeout(ASKS_ITS_INBOX, confirmed(
-                &self.turn.caller, &self.turn.directory, &receipt,
-            )).await.unwrap_or(false) {
-                self.admitted.insert(id);
-                return true;
-            }
+            self.sink.event(EventEnvelope { position: None, delivery: Delivery::Replay, event }).await?;
         }
-        false
+        self.sink.event(EventEnvelope {
+            position: None, delivery: Delivery::Replay, event: TurnEvent::ReplayCaughtUp,
+        }).await?;
+        self.projection = projection;
+        Ok(())
     }
 
-    /// Native activity, not absence of an inbox delivery event, decides whether
-    /// there is any more work. Check the inbox before active runs because an
-    /// admitted input can move from the former into the latter.
-    async fn native_work_pending(&mut self) -> Option<bool> {
-        // A steer without a POST answer was just checked by awaiting_delivery.
-        // An unavailable inbox must not keep an otherwise idle turn open
-        // forever. Its saved receipt can still be checked after this turn.
-        if self.sent.iter().any(|id| !self.delivered.contains(id)
-            && (id == &self.first || self.admitted.contains(id)))
-        {
-            let inbox = self
-                .turn
-                .caller
-                .call(
-                    Method::GET,
-                    &format!("api/session/{}/inbox", server::encode(&self.native)),
-                    None,
-                    Some(&self.turn.directory),
-                )
-                .await
-                .ok()?;
-            let rows = inbox["data"].as_array()?;
-            for row in rows {
-                let id = row["id"].as_str()?;
-                if self.sent.contains(id) && !self.delivered.contains(id) {
-                    return Some(true);
-                }
-            }
-        }
-        self.native_busy().await
-    }
-
-    async fn native_busy(&mut self) -> Option<bool> {
-        let active = self
-            .turn
-            .caller
-            .call(Method::GET, "api/session/active", None, None)
-            .await
-            .ok()?;
-        active_id(&active["data"], &self.native)
-    }
-
-    /// Look only at events that arrived during this read. The normal
-    /// receiver still owns them. Any number of relevant hints invalidates
-    /// just this result, without letting other sessions delay this one.
-    async fn check_feed(&mut self, events: &broadcast::Receiver<Arc<Event>>) -> Option<Outcome> {
-        let mut during = events.resubscribe();
-        let end = self.settled().await?;
-        for _ in 0..during.len() {
-            let Ok(event) = during.try_recv() else {
-                self.deliveries.missed();
-                return None;
-            };
-            let id = event.data["sessionID"].as_str().unwrap_or("");
-            if id == self.native || self.children.contains_key(id) || event.kind == Kind::Reconnected {
-                self.deliveries.hint();
-                return None;
-            }
-        }
-        Some(end)
-    }
-
-    async fn exited(&mut self) -> Outcome {
-        if self.deliveries.checking.is_some() && let Some(end) = self.settled().await { return end; }
-        Outcome::AgentExited(None)
-    }
-
-    /// At most one read runs. Check the clock *after* reading so even a
-    /// suspended listener can discover a healthy run when it wakes.
-    async fn settled(&mut self) -> Option<Outcome> {
-        let read = self.deliveries.hint();
-        read.due = Instant::now() + read.delay;
-        read.delay = (read.delay * 2).min(Duration::from_secs(15));
-        let end = tokio::time::timeout(Duration::from_secs(8), self.read_end()).await.ok().flatten();
-        if end.is_none() && self.deliveries.checking.as_ref().is_some_and(|r| Instant::now() >= r.until) {
-            return Some(Outcome::Failed(TurnError {
-                kind: "engine".into(), status: None, limit: None,
-                message: "Kuvo couldn’t tell whether OpenCode finished. You can send another message.".into(),
-            }));
-        }
-        end
-    }
-
-    async fn read_end(&mut self) -> Option<Outcome> {
-        if self.deliveries.starting.is_some() {
-            let active = self.native_busy().await;
-            let page = replay_rows(&self.turn.caller, &self.turn.directory, &self.native, &self.first).await.ok()?;
-            let (under, gone) = self.deliveries.starting.take()?;
-            self.deliveries.checking = None;
-            return Box::pin(self.replay_start(under, page, active, gone)).await.unwrap_or_else(|error| {
-                Some(Outcome::Failed(TurnError { kind: "engine".into(), message: error.to_string(), status: None, limit: None }))
-            });
-        }
-        if self.stopping { return self.stop_settled().await.then_some(Outcome::Interrupted); }
-        let active = self.turn.caller.call(Method::GET, "api/session/active", None, None).await.ok()?;
-        let active = &active["data"];
-        let busy = active_id(active, &self.native)?;
-        let child_busy = self.background_waiting.iter().chain(self.children.keys()).chain(self.pending_children.keys())
-            .any(|id| active_id(active, id) == Some(true));
-        let read = self.deliveries.checking.as_mut()?;
-        if busy || child_busy { read.until = Instant::now() + Duration::from_secs(180); }
-        let gap = read.gap;
-        if gap { self.reconcile_after_gap().await.ok()?; }
-        if self.waiting_for_first() {
-            match native_input(&self.turn.caller, &self.turn.directory, &self.native, &self.first, true).await.ok()? {
-                Some(NativeInput::Delivered(_)) => {
-                    self.delivered.insert(self.first.clone());
-                    let _ = self.sink.event(envelope(TurnEvent::ReplayGap)).await;
-                }
-                None if !busy && !self.admitted.contains(&self.first) => return Some(Outcome::Interrupted),
-                _ => return None,
-            }
-        }
+    async fn settle_children(&mut self, active: &Value) -> Option<()> {
         for (native, child) in &mut self.children {
-            if child.run.is_none() || active_id(active, native)? { continue; }
-            let Some(ended) = read_outcome(&self.turn, native, None, None).await else { continue };
-            let mut run = child.run.take()?;
-            if gap {
-                run.turn.event(TurnEvent::Notice("Some agent output could not be replayed after reconnecting.".into())).await.ok()?;
-            }
-            for event in run.projection.end(&ended) { run.turn.event(event).await.ok()?; }
+            let Some(run) = &mut child.run else { continue };
+            let busy = active_id(active, native)?;
+            let page = replay_rows(&self.turn.caller, &self.turn.directory, native, "").await.ok()?;
+            let first = page.rows.first()?.get("id")?.as_str()?;
+            let mut projection = run.projection.clone();
+            let (events, _) = projection.replay(&page.rows, first);
+            for event in events { run.turn.event(event).await.ok()?; }
+            run.projection = projection;
+            if busy { continue; }
+            let ended = read_outcome(&self.turn, native, &page.rows, Some(first)).await?;
+            let mut projection = run.projection.clone();
+            for event in projection.end(&ended) { run.turn.event(event).await.ok()?; }
             run.turn.finish(ended.outcome(None)).await.ok()?;
+            child.run = None;
         }
-        if busy || child_busy || !self.submitting.is_empty() || !self.background_waiting.is_empty()
-            || self.children.values().any(|child| child.run.is_some()) { return None; }
-        if self.native_work_pending().await? {
-            self.deliveries.checking.as_mut()?.until = Instant::now() + Duration::from_secs(180);
-            return None;
+        Some(())
+    }
+
+    /// The same read for restart, missing events and a possible end.
+    async fn full_look(&mut self) -> Option<Progress> {
+        let page = replay_rows(&self.turn.caller, &self.turn.directory, &self.native, &self.first).await.ok()?;
+        if page.queued { self.admitted.insert(self.first.clone()); }
+        for child in self.saved_children.clone() {
+            if self.children.contains_key(&child.native) { continue; }
+            let input = page.rows.iter().flat_map(|row| row["content"].as_array().into_iter().flatten())
+                .find(|part| part["id"] == child.call).map(|part| part["state"]["input"].clone());
+            self.adopt_child(&child.native, &child.call, true, input).await.ok()?;
         }
-        if !gap && self.awaiting_delivery().await { return None; }
+        self.restore_background(&page.rows).await.ok()?;
+        self.write_rows(&page).await.ok()?;
+        self.receipts(&page.rows).await.ok()?;
+        let status = self.turn.caller.read("api/session/active", None).await.ok()?;
+        let active = &status["data"];
+        let busy = active_id(active, &self.native)? || self.background_waiting.iter()
+            .chain(self.children.keys()).chain(self.pending_children.keys())
+            .any(|id| active_id(active, id) == Some(true));
+        let settled = self.settle_children(active).await;
+        if busy {
+            self.owed.as_mut()?.until = Instant::now() + Duration::from_secs(180);
+        }
+        settled?;
+        if busy { return Some(Progress::Working); }
+        // The first POST may never have happened. The native inbox can
+        // still own later steers, which finish() leaves for the next turn.
+        if self.waiting_for_first() {
+            return (!self.admitted.contains(&self.first)).then_some(Progress::Finished(Outcome::Interrupted));
+        }
+        if !self.submitting.is_empty() || !self.background_waiting.is_empty()
+            || !self.admitted.is_subset(&self.delivered) { return None; }
         let expected = if self.compact { None } else {
-            Some(if self.deliveries.through.is_empty() { &self.first } else { &self.deliveries.through })
+            // Use native delivery order when available. A newer exact
+            // receipt outside the page still rules out an older answer.
+            let last = self.sent.iter().rev().find(|id| self.delivered.contains(*id)).unwrap_or(&self.first);
+            let latest = page.rows.iter().rev().filter_map(|row| row["id"].as_str())
+                .find(|id| self.delivered.contains(*id) && self.sent.iter().any(|sent| sent == id));
+            Some(if page.rows.iter().any(|row| row["id"] == *last) { latest.unwrap_or(last) } else { last })
         };
-        let tail = self.deliveries.checking.as_ref()?.tail.as_deref();
-        let ended = read_outcome(&self.turn, &self.native, expected.map(String::as_str), tail).await?;
-        Some(ended.outcome(self.projection.limit.take()))
+        let ended = read_outcome(&self.turn, &self.native, &page.rows, expected).await?;
+        Some(Progress::Finished(ended.outcome(self.projection.limit.clone())))
     }
 
     async fn finish(mut self, outcome: Outcome) {
@@ -3894,9 +3700,9 @@ mod tests {
 
     fn reading(home: &Path, port: u16) -> (Listener, Arc<Heard>) {
         let (mut reader, sink) = replay_listener(home, port);
-        reader.sent.insert(reader.first.clone());
+        reader.sent.push(reader.first.clone());
         reader.delivered.insert(reader.first.clone());
-        reader.deliveries.hint();
+        reader.hint();
         (reader, sink)
     }
 
@@ -3925,7 +3731,7 @@ mod tests {
             json!({"type":"synthetic","id":"report","metadata":{"childID":"child","source":"subagent"}}),
         ]);
         *state.rows.lock().unwrap() = rows;
-        reader.deliveries.missed();
+        reader.hint();
         assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)));
         assert!(reader.delivered.contains("report"));
         http.abort();
@@ -3937,17 +3743,13 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let (mut reader, sink) = reading(scratch.path(), port);
         *state.rows.lock().unwrap() = final_rows();
-        reader.deliveries.starting = Some((Under {
-            session: reader.session.clone(), turn:"turn".into(), native:reader.native.clone(),
-            directory: scratch.path().display().to_string(), held:false, first:reader.first.clone(),
-            sent:vec![reader.first.clone()], compact:false, children:vec![],
-        }, false));
+        reader.delivered.clear();
         state.fail.store(true, Ordering::SeqCst);
         assert!(reader.settled().await.is_none());
         sink.slow.store(true, Ordering::SeqCst);
         let mut outcome = reader.settled().await;
         if outcome.is_none() {
-            assert!(reader.deliveries.checking.is_some(), "the retry was cancelled without another look");
+            assert!(reader.owed.is_some(), "the retry was cancelled without another look");
             outcome = reader.settled().await;
         }
         assert!(matches!(outcome, Some(Outcome::Succeeded)));
@@ -3964,7 +3766,7 @@ mod tests {
         let (feed, mut events) = broadcast::channel(4);
         feed.send(Arc::new(Event { kind:Kind::TextEnded, name:String::new(),
             data:json!({"assistantMessageID":"last","sessionID":"ses_run","text":"last words"}) })).unwrap();
-        let mut end = reader.check_feed(&events).await;
+        let mut end = reader.check_feed(&mut events).await;
         if end.is_none() {
             while let Ok(event) = events.try_recv() { reader.on(&event).await.unwrap(); }
             end = reader.settled().await;
@@ -3995,28 +3797,40 @@ mod tests {
         for order in all {
             let (mut reader, sink) = reading(scratch.path(), port);
             reader.pending_children.insert("child".into(), PendingChild::New);
-            *state.rows.lock().unwrap() = final_rows()[..2].to_vec();
+            let (feed, mut events) = broadcast::channel(8);
+            let mut rows = final_rows()[..2].to_vec();
+            rows[1]["content"][0]["text"] = json!("last");
+            rows[1]["time"] = Value::Null;
+            *state.rows.lock().unwrap() = rows;
             for change in &order {
-                let (kind, data) = match change {
-                    Reconnect => (Kind::Reconnected, Value::Null),
-                    ChildEnd => (Kind::Succeeded, json!({"sessionID":"child"})),
-                    Text => (Kind::TextEnded, json!({"sessionID":"ses_run","assistantMessageID":"last","text":"last words"})),
-                    FailedRead | SlowRead => {
-                        match change {
-                            FailedRead => state.fail.store(true, Ordering::SeqCst),
-                            _ => state.slow.store(true, Ordering::SeqCst),
-                        }
-                        assert!(reader.settled().await.is_none(), "{order:?}");
+                match change {
+                    Reconnect | ChildEnd => {
+                        let (kind, data) = match change {
+                            Reconnect => (Kind::Reconnected, Value::Null),
+                            _ => (Kind::Succeeded, json!({"sessionID":"child"})),
+                        };
+                        assert!(reader.on(&Event {kind, data, name:String::new()}).await.unwrap().is_none());
+                    }
+                    Text => {
+                        // Published after persistence. It can already be waiting
+                        // in the live channel when a timer starts the next read.
+                        *state.rows.lock().unwrap() = final_rows()[..2].to_vec();
+                        feed.send(Arc::new(Event {kind: Kind::TextEnded, name: String::new(),
+                            data:json!({"sessionID":"ses_run","assistantMessageID":"last","text":"last words"})})).unwrap();
                         continue;
                     }
-                };
-                assert!(reader.on(&Event {kind, data, name:String::new()}).await.unwrap().is_none());
-                if matches!(change, Reconnect | ChildEnd) {
-                    assert!(reader.settled().await.is_none(), "{order:?}");
+                    FailedRead => state.fail.store(true, Ordering::SeqCst),
+                    SlowRead => state.slow.store(true, Ordering::SeqCst),
                 }
+                assert!(reader.check_feed(&mut events).await.is_none(), "{order:?}");
             }
             *state.rows.lock().unwrap() = final_rows();
-            assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)), "{order:?}");
+            let mut outcome = reader.check_feed(&mut events).await;
+            if outcome.is_none() {
+                while let Ok(event) = events.try_recv() { reader.on(&event).await.unwrap(); }
+                outcome = reader.settled().await;
+            }
+            assert!(matches!(outcome, Some(Outcome::Succeeded)), "{order:?}");
             assert_eq!(&*sink.text.lock().unwrap(), "last words", "{order:?}");
         }
         http.abort();
@@ -4063,7 +3877,9 @@ mod tests {
                                             {"id":"new_answer","type":"assistant","parentID":"msg_early"},{"id":"msg_early","type":"user"}]),
                                     "/api/session/ses_run/message" if after && !case.starts_with("older") =>
                                         json!([{"id":"new_end","type":"idle","outcome":"failed"},{"id":"msg_early","type":"user"}]),
-                                    "/api/session/ses_run/message" => json!([{"id":"old_end","type":"idle","outcome":"succeeded"}]),
+                                    "/api/session/ses_run/message" if case.starts_with("older") =>
+                                        json!([{"id":"old_end","type":"idle","outcome":"succeeded","parentID":"msg_early"}]),
+                                    "/api/session/ses_run/message" => json!([{"id":"old_end","type":"idle","outcome":"succeeded","parentID":"msg_first"}]),
                                     path => panic!("unexpected lookup {path}"),
                                 };
                                 Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(json!({"data":body}).to_string()))))
@@ -4082,34 +3898,27 @@ mod tests {
                 sent: vec![reader.first.clone(), "msg_early".into()], compact: false, children: vec![],
             };
             reader.sent.extend(under.sent.iter().cloned());
-            let active = reader.native_busy().await;
-            let page = replay_rows(&reader.turn.caller, scratch.path(), &under.native, &under.first).await.unwrap();
-            assert!(page.gap);
+            reader.hint();
             if case == "snapshot" {
                 // B was taken between subscribing and reading the page. A's
                 // success is buffered, B's failure is now readable.
-                let mut page = page;
-                page.rows.pop();
-                reader.replay_start(under, page, Some(true), false).await.unwrap();
                 let old = Event { kind: Kind::Succeeded, name: String::new(), data: json!({"sessionID":"ses_run"}) };
                 assert!(reader.on(&old).await.unwrap().is_none(), "A's success ended B");
                 assert!(matches!(reader.settled().await, Some(Outcome::Failed(_))));
             } else if case == "older_retry" {
-                assert!(reader.replay_start(under, page, active, false).await.unwrap().is_none());
+                assert!(reader.settled().await.is_none());
                 assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)));
             } else if case == "older" {
-                assert!(matches!(reader.replay_start(under, page, active, false).await.unwrap(), Some(Outcome::Succeeded)));
+                assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)));
             } else {
                 // The subscription exists before startup reads. Let either side
                 // of attachment enqueue the previous run's terminal event.
                 let (feed, mut events) = broadcast::channel(8);
-                let mut startup = Some((under, page));
                 reader.pending_children.insert("child".into(), PendingChild::New);
                 for step in order {
                     let kind = match step {
                         Attach => {
-                            let (under, page) = startup.take().unwrap();
-                            assert!(reader.replay_start(under, page, active, false).await.unwrap().is_none());
+                            assert!(reader.settled().await.is_none());
                             continue;
                         }
                         Ask => Kind::PermissionAsked,
@@ -4131,7 +3940,7 @@ mod tests {
                 let mut finished = false;
                 while let Ok(event) = events.try_recv() {
                     if event.kind == Kind::InboxDelivered {
-                        assert_eq!(reader.deliveries.ahead.as_deref(), Some("msg_early"));
+                        assert!(reader.delivered.contains("msg_early"));
                         running.store(false, Ordering::SeqCst);
                     }
                     let outcome = reader.on(&event).await.unwrap();
@@ -4164,7 +3973,7 @@ mod tests {
                     let service = service_fn(|request: Request<Incoming>| async move {
                         let body = match request.uri().path() {
                             "/api/session/active" => json!(["child"]),
-                            "/api/session/ses_run/message" => json!([{"id":"end","type":"idle","outcome":"succeeded","parentID":"msg_first"}]),
+                            "/api/session/ses_run/message" => json!([{"id":"end","type":"idle","outcome":"succeeded","parentID":"msg_first"},{"type":"user","id":"msg_first"}]),
                             path => panic!("unexpected lookup {path}"),
                         };
                         Ok::<_, std::convert::Infallible>(Response::new(Full::new(Bytes::from(json!({"data":body}).to_string()))))
@@ -4176,12 +3985,13 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let (mut reader, _) = replay_listener(scratch.path(), port);
         reader.delivered.insert(reader.first.clone());
-        reader.sent.insert(reader.first.clone());
+        reader.sent.push(reader.first.clone());
         reader.background_waiting.insert("child".into());
         let idle = Event { kind: Kind::Succeeded, name: String::new(), data: json!({"sessionID":"ses_run"}) };
         assert!(reader.on(&idle).await.unwrap().is_none());
         for _ in 0..3 {
-            reader.deliveries.checking.as_mut().unwrap().until = Instant::now();
+            reader.hint();
+            reader.owed.as_mut().unwrap().until = Instant::now();
             assert!(reader.settled().await.is_none(), "healthy child was reported failed");
         }
         reader.background_waiting.clear();
@@ -4229,7 +4039,7 @@ mod tests {
             let ids = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect::<HashSet<_>>();
             let (mut reader, sink) = replay_listener(home, port);
             reader.delivered = ids(&["msg_first", "msg_read"]);
-            reader.sent = ids(&["msg_first", "msg_read", "msg_answered", "msg_inbox", "msg_lost"]);
+            reader.sent = ["msg_first", "msg_read", "msg_answered", "msg_inbox", "msg_lost"].map(String::from).to_vec();
             reader.admitted = ids(&["msg_answered"]);
             if port != 1 {
                 // Crash after the note but before the POST. No feed event is
@@ -4239,15 +4049,15 @@ mod tests {
                 reader.delivered.insert("msg_first".into());
                 // The first and last pages can be recovered while this
                 // steer's delivery has fallen outside the replay window.
-                reader.sent.insert("msg_early".into());
-                reader.reconcile_after_gap().await.unwrap();
+                reader.sent.push("msg_early".into());
+                reader.receipts(&[]).await.unwrap();
                 assert!(reader.delivered.contains("msg_early"));
                 assert!(!reader.delivered.contains("msg_inbox"));
                 assert!(!reader.delivered.contains("msg_lost"));
-                let all = std::mem::replace(&mut reader.sent, ids(&["msg_first", "msg_early"]));
-                reader.deliveries.missed();
+                let all = std::mem::replace(&mut reader.sent, vec!["msg_first".into(), "msg_early".into()]);
+                reader.hint();
                 assert!(reader.settled().await.is_none());
-                let read = reader.deliveries.checking.as_mut().expect("the final outcome read failed, keep checking");
+                let read = reader.owed.as_mut().expect("the final outcome read failed, keep checking");
                 assert!(read.delay > Duration::from_secs(1));
                 read.until = Instant::now();
                 assert!(matches!(reader.settled().await, Some(Outcome::Failed(_))));
