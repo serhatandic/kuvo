@@ -583,7 +583,7 @@ fn a_rebuild_after_signing_and_before_installing_a_password_leaves_it_for_settle
         vault.settle_fleet_pending(&waiting, &signed, &here).unwrap();
         assert_eq!(vault.values(&id).unwrap()["password"].expose(), "new-fixture");
         assert!(!vault.waits(&id));
-        assert_eq!((preview, rebuilt), (1, 1));
+        assert_eq!((preview.all, rebuilt.all), (1, 1));
     }
 }
 

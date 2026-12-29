@@ -914,18 +914,19 @@ fn a_rebuild_matches_local_values_before_confirmation_and_counts_each_gap_once()
         std::fs::write(&file, b"damaged fixture").unwrap();
         let mut vault = open();
         let preview = |vault: &mut Vault, list: &Catalogue, alone| vault.rebuild_rows(list, "setup", "mac", alone, false).unwrap();
+        let count = |all, shared| Unavailable { all, shared };
         // On another computer's shared copy, only the original host can prove the revision.
-        assert_eq!(preview(&mut vault, &list, false), 2);
+        assert_eq!(preview(&mut vault, &list, false), count(2, 1));
         list.items[1].fields.push("unknown".into());
-        assert_eq!(preview(&mut vault, &list, true), 2);
+        assert_eq!(preview(&mut vault, &list, true), count(2, 0));
         list.items[1].fields.pop();
         list.items[1].ssh_public_key = Some("other key".into());
-        assert_eq!(preview(&mut vault, &list, true), 2);
+        assert_eq!(preview(&mut vault, &list, true), count(2, 0));
         list.items[1].ssh_public_key = None;
-        assert_eq!(preview(&mut vault, &list, true), 1);
+        assert_eq!(preview(&mut vault, &list, true), count(1, 0));
         assert_eq!(std::fs::read(&file).unwrap(), b"damaged fixture");
         assert!(!file.with_file_name("damaged").exists());
-        assert_eq!(vault.rebuild_rows(&list, "setup", "mac", true, true).unwrap(), 1);
+        assert_eq!(vault.rebuild_rows(&list, "setup", "mac", true, true).unwrap(), count(1, 0));
         vault.set_fleet_fence("setup", "mac", &Arc::new(list), None).unwrap();
         assert_eq!(vault.values(&first).unwrap()["password"].expose(), "first-secret");
         assert_eq!(vault.values(&second).unwrap()["password"].expose(), "second-secret");
@@ -961,7 +962,7 @@ fn a_rebuild_keeps_another_revision_to_give_back_without_the_lists_permissions()
     assert_eq!(db.execute("UPDATE head SET signature = 'damaged' WHERE kind = 2", []).unwrap(), 1);
     drop(db);
     let mut vault = fixture(home.path());
-    assert_eq!(vault.rebuild_rows(&list, "setup", "lab", false, true).unwrap(), 1);
+    assert_eq!(vault.rebuild_rows(&list, "setup", "lab", false, true).unwrap(), Unavailable { all: 1, shared: 1 });
     vault.reconcile_fleet_grants(&list).unwrap();
     let grants: Vec<Grant> = vault.read_for_change(File::Grants).unwrap().unwrap();
     assert!(grants.is_empty());

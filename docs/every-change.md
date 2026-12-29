@@ -51,6 +51,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Long conversations with many subagents save only the child sessions that changed.
 - A removed computer can join again with a code while keeping unsent bot edits stopped for you to check. Kuvo sets aside any it can’t verify.
 - When a bot’s new permission prevents replacing a key, the typed key stays separate on that computer and you can edit or remove the original.
+- If a computer’s Vault is damaged, Settings › Vault says so and offers **Rebuild…**. Before you confirm, it says how many items come back from your other computers and how many stay unavailable. It sets the damaged file aside and recovers matching passwords even on a single computer. On another computer, it names the one to open Kuvo on.
+- If your only computer loses its Work Queue, the page offers **Start Empty…** and asks before it makes a new, empty list.
+- A new Work Queue item, comment or reply waits for a picture you’re still pasting, so it’s never sent without it. If the picture can’t be added, your text stays and Kuvo says so.
 - Before you confirm a Vault rebuild, Kuvo counts the items it can’t reopen here. It sets the damaged file aside and recovers matching passwords even on a single computer.
 - If your only computer loses its Work Queue, Kuvo can start an empty one after you confirm.
 - A paused group chat remembers that you took a task back, even after 50 more edits.
