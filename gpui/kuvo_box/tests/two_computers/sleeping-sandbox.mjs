@@ -67,13 +67,25 @@ try {
   clearTimeout(starting);
   console.log(JSON.stringify({ relay: relay.url, A: { home: a.home, key: a.key }, B: { home: b.home, key: b.key } }));
   const takes = {
+    // During A's update keep its first answers independent of the next plan read.
+    "box.stop": async () => {
+      sandbox.service.unavailable(true);
+      await a.process.stop();
+    },
+    "box.start": async () => {
+      assert.equal(await start(a), a.key);
+      return (await row())?.sandbox?.botStatus ?? null;
+    },
     "sandbox.sleep": async () => {
       await b.process.stop();
       await plan(true);
       await until(async () => (await row())?.sandbox?.standby, "The sandbox never reached standby.", 45000);
     },
     "sandbox.starts": () => leases.wakes,
-    "sandbox.start": wake,
+    "sandbox.start": async () => {
+      sandbox.service.unavailable(false);
+      await wake();
+    },
     "box.paired": async () => {
       let grant;
       await until(async () => {

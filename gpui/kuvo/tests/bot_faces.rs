@@ -965,7 +965,7 @@ fn a_cached_bot_page_follows_a_late_sandbox_read(cx: &mut TestAppContext) {
     sandbox.row = json!({"reach":"away", "title":"Available"});
     sandbox.said = json!({"standby":{"words":"Standby · wakes automatically"},
         "botStatus":{"asleep":true, "words":"Asleep on devbox"}});
-    local.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+    local.cloud(Cloud::signed_in(vec![sandbox.clone()], Licence::Included));
     workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert_eq!(drawn(cx, "bot_docs"), Some(State::Asleep));
@@ -974,7 +974,22 @@ fn a_cached_bot_page_follows_a_late_sandbox_read(cx: &mut TestAppContext) {
     // (A look picked while it sleeps waits here for it. Offline, nothing can be picked.)
     assert!(bounds(cx, "bot-avatar-edit").is_some());
 
-    local.computers_readable(false);
+    for down in [true, false] {
+        if !down { local.replace_server(); }
+        local.set_down(down);
+        workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+        cx.run_until_parked();
+        assert_eq!(workspace.read_with(cx, |workspace, _| workspace.computers_current()), !down);
+        assert_eq!(drawn(cx, "bot_docs"), Some(State::Asleep));
+        assert!(bounds(cx, "bot-line-bot_docs-Asleep on devbox").is_some());
+        assert!(bounds(cx, "bot-lives-devbox, asleep").is_some());
+        assert_eq!(local.wakes_asked("key_devbox"), 0);
+    }
+
+    // A newer answer can end standby, even if the sandbox still doesn't answer.
+    sandbox.state = "ended";
+    sandbox.said = json!({});
+    local.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
     workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
     cx.run_until_parked();
     assert_eq!(drawn(cx, "bot_docs"), Some(State::Offline));

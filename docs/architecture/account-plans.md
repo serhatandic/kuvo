@@ -134,8 +134,10 @@ Signed out is `-`. Signed in is a fingerprint of the account ID and Computers ro
 No clock or ownership generation orders the fingerprints. When it differs, a member
 requests the rows through the usual account call and stores the fingerprint from
 that answer with them. A failed lookup leaves the member looking for its holder.
-Replies from a replaced holder are discarded. Losing a sleep reading on restart
-invalidates the fingerprint. A session check alone cannot erase the saved rows.
+Replies from a replaced holder are discarded. Confirmed sleep is kept with the
+account cache, separately for each rented computer. A restart can show it before
+the next check. The saved list alone still carries no fingerprint when a sleep
+reading was separated from it. A session check alone cannot erase the saved rows.
 A computer with no app open still needs the rows to route work and
 recognize standby. Older holders still receive the existing periodic subscription calls.
 

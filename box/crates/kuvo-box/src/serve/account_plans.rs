@@ -278,13 +278,52 @@ impl KnownAccount {
         Some(encode(&Sha256::digest(state)[..12]))
     }
 
-    // Sleep readings are transient. Strip them only from the disk copies.
-    fn forget_sleep(&mut self) {
-        let mut changed = false;
-        for rental in self.rows.iter_mut().flatten() {
-            changed |= rental.sleeping.take().is_some();
+    // Sleep changes independently of billing. Keep that one bit of the account
+    // cache per joined rental, so a sleep or wake never rewrites the plan list.
+    fn sleep_path(file: &Path, rental: &Rental) -> Option<PathBuf> {
+        use sha2::{Digest, Sha256};
+        let Some(kuvo_protocol::json::Nullable::Value(key)) = &rental.computer_key else { return None };
+        if !kuvo_peers::setup_lists::RentalPlan::of(rental).live() { return None; }
+        let id = Sha256::new().chain_update(rental.id.as_bytes()).chain_update([0]).chain_update(key.as_bytes()).finalize();
+        Some(file.with_extension(format!("{}.asleep-v1", encode(&id))))
+    }
+
+    fn load(file: &Path) -> Self {
+        let mut known: Self = std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        for rental in known.rows.iter_mut().flatten() {
+            if Self::sleep_path(file, rental).is_some_and(|path| path.is_file()) {
+                rental.sleeping = Some(true);
+            }
         }
-        if changed { self.digest = None; }
+        known
+    }
+
+    fn separate_sleep(&mut self, file: &Path) -> BTreeSet<PathBuf> {
+        let mut asleep = BTreeSet::new();
+        for rental in self.rows.iter_mut().flatten() {
+            if let Some(sleeping) = rental.sleeping.take() {
+                // As before, the list alone can't vouch for a holder's whole answer.
+                self.digest = None;
+                if sleeping && let Some(path) = Self::sleep_path(file, rental) {
+                    asleep.insert(path);
+                }
+            }
+        }
+        asleep
+    }
+
+    fn save(mut self, file: &Path, mut previous: Self) -> std::io::Result<()> {
+        let before = previous.separate_sleep(file);
+        let now = self.separate_sleep(file);
+        let mut writes: Vec<_> = now.difference(&before).map(|path| (path.clone(), Vec::new())).collect();
+        let gone: Vec<_> = before.difference(&now).cloned().collect();
+        if self != previous {
+            writes.push((file.to_owned(), serde_json::to_vec(&self)?));
+        }
+        if writes.is_empty() && gone.is_empty() { return Ok(()); }
+        let folder = file.parent().expect("account folder");
+        kuvo_store::files::create_private_dirs(folder)?;
+        kuvo_store::files::write_atomic_batch(folder, &writes, &gone, |_| {})
     }
 }
 
@@ -514,10 +553,7 @@ impl Account {
     fn cache(&self, scope: &Option<String>) -> std::sync::MutexGuard<'_, RentalCache> {
         let mut cache = self.cache.lock().expect("account cache");
         if !cache.loaded || &cache.scope != scope {
-            let known = std::fs::read(self.cache_path(scope))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
+            let known = KnownAccount::load(&self.cache_path(scope));
             *cache = RentalCache {
                 scope: scope.clone(),
                 loaded: true,
@@ -537,15 +573,10 @@ impl Account {
         if known == cache.known {
             return;
         }
-        let mut previous = std::mem::replace(&mut cache.known, known);
+        let previous = std::mem::replace(&mut cache.known, known);
         cache.revision = cache.revision.wrapping_add(1);
-        let mut saved = cache.known.clone();
-        previous.forget_sleep();
-        saved.forget_sleep();
-        if saved != previous && let Ok(bytes) = serde_json::to_vec(&saved) {
-            let file = self.cache_path(&cache.scope);
-            let _ = kuvo_store::files::create_private_dirs(file.parent().expect("account folder"))
-                .and_then(|_| kuvo_store::files::write_atomic(&file, &bytes));
+        if let Err(error) = cache.known.clone().save(&self.cache_path(&cache.scope), previous) {
+            eprintln!("Saving the last known rentals: {error}");
         }
         self.changed
             .send_modify(|stamp| *stamp = stamp.wrapping_add(1));
@@ -2007,6 +2038,11 @@ impl Account {
         let mut directory = peers.reader();
         let mut changes = self.subscribe();
         tokio::spawn(async move {
+            // Group chats and Insights need the same first reading as Computers,
+            // even when looking up the holder takes time.
+            if let Some(rows) = account.known_rentals() {
+                peers.rental_plans(super::rental::plans(&rows)).await;
+            }
             // A route is usable only together with the holder it resolved to.
             let mut following: Option<Following> = None;
             loop {
@@ -2547,6 +2583,37 @@ mod tests {
     fn subscription(id: &str, plan: &str, state: &str) -> serde_json::Value {
         let sandbox = json!({"id":format!("sb_{id}"),"plan":plan,"billing":"monthly","state":state,"pendingPlan":null,"pendingBilling":null,"overCapacity":false});
         json!({"id":id,"kind":"sandbox","status":"active","billing":"monthly","periodEnd":null,"sandbox":sandbox})
+    }
+
+    #[test]
+    fn only_the_rental_that_sleeps_or_wakes_changes_on_disk() {
+        use super::KnownAccount;
+        use kuvo_store::files::file_stamp;
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("setup.rentals.json");
+        let rental = |id, sleeping| {
+            let mut sub = subscription(id, "pro", "ready");
+            sub["sandbox"]["computerKey"] = json!(id);
+            sub["sandbox"]["sleeping"] = json!(sleeping);
+            rental_from_subscription(&sub).unwrap()
+        };
+        let plans = |sleeping| KnownAccount {
+            signed_in: Some(true), rows: Some(vec![rental("one", true), rental("two", sleeping)]), ..Default::default()
+        };
+        let save = |next: KnownAccount| next.save(&file, KnownAccount::load(&file)).unwrap();
+        save(plans(false));
+        let first = KnownAccount::sleep_path(&file, &plans(false).rows.unwrap()[0]).unwrap();
+        let stamps = || (file_stamp(&file).unwrap().unwrap(), file_stamp(&first).unwrap().unwrap());
+        let before = stamps();
+        save(plans(true));
+        assert_eq!(KnownAccount::load(&file).rows, plans(true).rows);
+        save(plans(false));
+        assert_eq!(stamps(), before);
+        let rows = KnownAccount::load(&file).rows.unwrap();
+        assert_eq!(rows[0].sleeping, Some(true));
+        assert_ne!(rows[1].sleeping, Some(true));
+        save(KnownAccount::default());
+        assert!(!first.exists());
     }
 
     /// A checkout's spot reaches the app; one from a service before reservations, or with a state
