@@ -188,7 +188,8 @@ struct Records {
     restorable: Vec<Saved>,
     #[serde(default, rename = "handedOver", skip_serializing_if = "Map::is_empty")]
     handed_over: Map<String, Value>,
-    /// Those being put away or brought back now.
+    /// One journal in memory. On disk the earlier reader sees only
+    /// directions it knows how to settle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     moving: Vec<room::Moving>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -199,9 +200,37 @@ struct Records {
 }
 
 impl Records {
-    /// Every row of `key` could be read: without that, nobody can say one isn't there.
-    fn all_read(&self, key: &str) -> bool {
-        !self.unread.contains_key(key)
+    /// An unreadable move matters only where it could belong to this checkout.
+    fn moves_read(&self, root: &Path) -> bool {
+        ["moving", "recovering"].iter().all(|key| {
+            self.unread.get(*key).is_none_or(|unread| {
+                unread.as_array().is_some_and(|rows| rows.iter().all(|row| {
+                    row["root"].as_str().is_some_and(|path| Path::new(path) != root)
+                }))
+            })
+        })
+    }
+
+    fn fields(mut self) -> serde_json::Result<Map<String, Value>> {
+        // 0.8.0 blocks every missing checkout on an unknown direction in
+        // moving, but carries unknown top-level fields through unchanged.
+        let recovering: Vec<_> = self.moving.extract_if(.., |row| {
+            !matches!(row.to, room::To::Away | room::To::Gone | room::To::Back)
+        }).collect();
+        let unread = std::mem::take(&mut self.unread);
+        let value = serde_json::to_value(self)?;
+        let mut fields = value.as_object().cloned().unwrap_or_default();
+        if !recovering.is_empty() {
+            fields.insert("recovering".into(), serde_json::to_value(recovering)?);
+        }
+        for (key, kept) in unread {
+            match (fields.get_mut(&key), kept) {
+                (Some(Value::Array(rows)), Value::Array(kept)) => rows.extend(kept),
+                (None, kept) => drop(fields.insert(key, kept)),
+                _ => {}
+            }
+        }
+        Ok(fields)
     }
 }
 
@@ -277,7 +306,11 @@ fn records_in(kept: Option<Value>) -> Result<Records, Refusal> {
         handed_over: named("handedOver"),
         worktrees: rows(&mut fields, "worktrees"),
         restorable: rows(&mut fields, "restorable"),
-        moving: rows(&mut fields, "moving"),
+        moving: {
+            let mut moves = rows(&mut fields, "moving");
+            moves.extend(rows::<room::Moving>(&mut fields, "recovering"));
+            moves
+        },
         returned: rows(&mut fields, "returned"),
         unread: fields,
     })
@@ -297,16 +330,7 @@ async fn change(home: &Path, f: impl FnOnce(&mut Records) + Send) -> Result<(), 
     let changed = work::WORKTREES.change(&home.join("run"), |kept| {
         let mut records = records_in(kept.take()).map_err(Unchanged)?;
         f(&mut records);
-        let unread = std::mem::take(&mut records.unread);
-        let value = serde_json::to_value(records).map_err(|error| Unchanged(storage(error)))?;
-        let mut fields = value.as_object().cloned().unwrap_or_default();
-        for (key, kept) in unread {
-            match (fields.get_mut(&key), kept) {
-                (Some(Value::Array(rows)), Value::Array(kept)) => rows.extend(kept),
-                (None, kept) => drop(fields.insert(key, kept)),
-                _ => {}
-            }
-        }
+        let fields = records.fields().map_err(|error| Unchanged(storage(error)))?;
         *kept = Some(WORKTREE_RECORDS.encode(fields));
         Ok::<_, Unchanged>(())
     });

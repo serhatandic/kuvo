@@ -220,21 +220,34 @@ fn holds_something(root: &Path) -> bool {
     }
 }
 
-/// Has Git forget the worktree at `root` that Kuvo marked with `mark`, whose folder is gone. Never
-/// one someone else made there.
-pub(crate) async fn unregister(git: Git, project: &Path, root: &Path, mark: Option<&str>) {
-    if let Some(mark) = mark
-        && let Some(gitdir) = super::registered(git, project, root).await
-        && kuvo_engine::mark(&gitdir).is_ok_and(|found| found.as_deref() == Some(mark))
-    {
-        forget_at(git, project, root).await;
-    }
+/// What allows the live index to go. Only an agreed deletion has
+/// no saved tree. A checkout digest can have been taken after the pack.
+pub(in crate::git) enum Index {
+    Saved { tree: String, objects: String },
+    AgreedDeletion,
 }
 
-async fn forget_at(git: Git, project: &Path, root: &Path) {
-    if gone(root) {
-        let _ = git.own(project, &["worktree", "remove", "--force", &root.to_string_lossy()]).await;
+/// Check the staged tree at the point that destroys the registration,
+/// whether called from put-away, restart recovery or a return.
+pub(in crate::git) async fn unregister(
+    git: Git, project: &Path, root: &Path, mark: Option<&str>, index: Index,
+) -> Result<(), String> {
+    let Some(mark) = mark else { return Ok(()) };
+    let Some(dir) = super::registered(git, project, root).await else { return Ok(()) };
+    if !kuvo_engine::mark(&dir).is_ok_and(|found| found.as_deref() == Some(mark)) {
+        return Ok(());
     }
+    super::underway(&dir).map_err(|why| why.why)?;
+    if let Index::Saved { tree, objects } = index
+        && !gone(&dir.join("index"))
+        && !same_index(git, project, &dir, &tree, &objects).await
+    {
+        return Err("Its staged files changed while it was away. Both copies are kept.".to_owned());
+    }
+    if gone(root) {
+        git.own(project, &["worktree", "remove", "--force", &root.to_string_lossy()]).await?;
+    }
+    Ok(())
 }
 
 /// Deletes a folder and all in it, also what's marked read-only.
@@ -298,22 +311,13 @@ pub(in crate::git) async fn same_index(
 
 async fn fill(git: Git, back: &Back<'_>, objects: &str) -> Result<Came, String> {
     let mut came = Came::default();
-    // A stop between saving and unregistering can leave the original index.
-    // Never drop a different one, including a beta's HEAD-only recovery.
-    if let Some(gitdir) = super::registered(git, back.project, back.root).await
-        && back.marked.is_some()
-        && kuvo_engine::mark(&gitdir).ok().flatten().as_deref() == back.marked
-    {
-        let expected = match (back.commit, back.kept) {
-            (Some(commit), Some(_)) => format!("{commit}^2^{{tree}}"),
-            _ => back.head.to_owned(),
-        };
-        let state = super::State::leftover(&gitdir, back.head).map_err(|why| why.why)?;
-        if state.index.is_some() && !same_index(git, back.project, &gitdir, &expected, objects).await {
-            return Err("Its staged files changed while it was away. Both copies are kept.".to_owned());
-        }
-        unregister(git, back.project, back.root, back.marked).await;
-    }
+    // A beta may have saved only HEAD, with no separate staged parent.
+    let tree = match (back.commit, back.kept) {
+        (Some(commit), Some(_)) => format!("{commit}^2^{{tree}}"),
+        _ => back.head.to_owned(),
+    };
+    let index = Index::Saved { tree, objects: objects.to_owned() };
+    unregister(git, back.project, back.root, back.marked, index).await?;
     let aside = back.aside.to_string_lossy();
     let on = branch(git, back).await.unwrap_or_else(|why| {
         came.off_branch = Some(why);

@@ -149,6 +149,16 @@ impl Store {
         Ok(saved)
     }
 
+    /// The second parent captures exactly what was staged when the
+    /// snapshot was made, independently of any later change to the index.
+    pub(in crate::git) fn saved_index(&self) -> Result<super::Index> {
+        let row = self.read()?.ok_or("The saved worktree is missing.")?;
+        Ok(super::Index::Saved {
+            tree: format!("{}^2^{{tree}}", row.commit),
+            objects: self.reading()?,
+        })
+    }
+
     /// The first parent is the checkout tip in every snapshot, including
     /// those made before the tip could be in the private pack.
     pub(crate) async fn unfinished(&self, git: Git) -> Result<Option<(String, String)>> {

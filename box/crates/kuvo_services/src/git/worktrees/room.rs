@@ -477,7 +477,7 @@ impl Owner {
             let records = read(&self.home).map_err(|_| unread(()))?;
             let here = records.worktrees.iter().any(|tree| tree.root == root);
             let moving = records.moving.iter().find(|moving| here && matches!(moving.to, To::Away | To::Saving | To::Resume) && moving.root == root).cloned();
-            if here && moving.is_none() && !records.all_read("moving") && left_empty(root) {
+            if here && moving.is_none() && !records.moves_read(root) && left_empty(root) {
                 return Err(unread(()));
             }
             Ok(moving.map(|moving| (records, moving)))
@@ -634,13 +634,19 @@ impl Owner {
         let Ok(parent) = put_away::checkout_parent(&moving.root) else { return false };
         if let Some(expected) = &moving.contents
             && moving.owns(&moving.aside)
-            && let Some(dir) = put_away::aside_dir(git, &moving.project, &moving.root, &moving.aside, moving.mark.as_deref()).await
+            && put_away::aside_dir(git, &moving.project, &moving.root, &moving.aside, moving.mark.as_deref()).await.is_some()
             && put_away::still_same(git, &moving.aside, expected).await
-            && put_away::underway(&dir).is_ok()
             && parent.check().is_ok()
         {
-            put_away::unregister(git, &moving.project, &moving.root, moving.mark.as_deref()).await;
-            return parent.check().is_ok();
+            let index = match moving.to {
+                To::Gone | To::Removing => Ok(put_away::Index::AgreedDeletion),
+                _ => put_away::Store::new(&self.home, &moving.project, &moving.id).saved_index(),
+            };
+            if let Ok(index) = index
+                && put_away::unregister(git, &moving.project, &moving.root, moving.mark.as_deref(), index).await.is_ok()
+            {
+                return parent.check().is_ok();
+            }
         }
         // A late staged edit may exist only in the old registration.
         // Reconnect it at the new name before allowing a fresh checkout.
@@ -749,6 +755,8 @@ impl Owner {
         }
         let _ = std::fs::remove_dir(&tree.root);
         let mark = saved.mark.clone();
+        let index = id.as_ref().map(|id| put_away::Store::new(&self.home, &tree.project, id).saved_index())
+            .transpose().map_err(unread)?;
         change(&self.home, move |records| {
             records.let_go(&saved);
             if let Some(id) = &id {
@@ -761,7 +769,9 @@ impl Owner {
         })
         .await
         .map_err(|_| unread(()))?;
-        put_away::unregister(git, &tree.project, &tree.root, mark.as_deref()).await;
+        if let Some(index) = index {
+            put_away::unregister(git, &tree.project, &tree.root, mark.as_deref(), index).await.map_err(Stays::for_now)?;
+        }
         Ok(())
     }
 
