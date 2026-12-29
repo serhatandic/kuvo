@@ -858,39 +858,54 @@ impl Account {
             let Some(id) = random_id() else { return Answer::unavailable() };
             let mut entry = json!({"id":id,"setup":scope,"call":call});
             if call.path == LIST { entry["plans"] = json!(if rows { "rows" } else { "page" }); }
-            if relay.sender.mail(host.clone(), account_mail("accountCall", entry)).await.is_err() {
-                return Answer::unavailable();
-            }
-            let mut unreachable = false;
-            let received = tokio::time::timeout(timeout, async {
+            let mail = account_mail("accountCall", entry);
+            // An address-only failure can belong to earlier mail, even after
+            // the holder reconnects. Only /me needs proof about this send.
+            let mut delivery = None;
+            let sent = if session {
+                let (failed, receiver) = tokio::sync::oneshot::channel();
+                delivery = Some(receiver);
+                relay.sender.owner_mail(host.clone(), vec![mail], failed).await
+            } else {
+                relay.sender.mail(host.clone(), mail).await
+            };
+            if sent.is_err() { return Answer::unavailable(); }
+            let reply = async {
                 loop {
                     match events.recv().await {
-                        Ok(event) => match event.as_ref() {
-                            RelayEvent::Unreachable(address) if *address == host.address => unreachable = true,
-                            RelayEvent::Connected(_) | RelayEvent::Disconnected(_) => unreachable = false,
-                            RelayEvent::Gone { address, replaced: true } if *address == host.address => unreachable = false,
-                            RelayEvent::Mail { key, envelope, .. } if *key == owner => {
-                                unreachable = false;
-                                if let Some(answer) = envelope.0.get("accountAnswer")
-                                    && answer["id"] == id
-                                    && answer["setup"] == scope.as_deref().map_or(Value::Null, Value::from)
-                                    && let Ok(answer) = serde_json::from_value::<Answer>(answer["answer"].clone())
-                                {
-                                    return answer;
-                                }
+                        Ok(event) => {
+                            if let RelayEvent::Mail { key, envelope, .. } = event.as_ref()
+                                && *key == owner
+                                && let Some(answer) = envelope.0.get("accountAnswer")
+                                && answer["id"] == id
+                                && answer["setup"] == scope.as_deref().map_or(Value::Null, Value::from)
+                                && let Ok(answer) = serde_json::from_value::<Answer>(answer["answer"].clone())
+                            {
+                                return answer;
                             }
-                            _ => {}
-                        },
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => unreachable = false,
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(_) => return Answer::unavailable(),
                     }
                 }
-            }).await;
-            if let Ok(answer) = received {
-                let answer = if rows { answer } else { forwarded(call, answer) };
-                let lookup = Lookup::Peer { holder: owner, route, revision, call, answer: &answer, rows };
-                return if self.apply_lookup(&scope, lookup).is_some() { answer } else { Answer::unavailable() };
-            }
+            };
+            // A closed channel means no refusal. If Computers is still
+            // connecting, leave the normal retry deadline in place.
+            let refused = async {
+                delivery?.await.ok()?;
+                self.peers.view().listed_away(&owner, self.peers.now()).then_some(())
+            };
+            let unreachable = tokio::select! {
+                Some(()) = refused => true,
+                received = tokio::time::timeout(timeout, reply) => {
+                    if let Ok(answer) = received {
+                        let answer = if rows { answer } else { forwarded(call, answer) };
+                        let lookup = Lookup::Peer { holder: owner, route, revision, call, answer: &answer, rows };
+                        return if self.apply_lookup(&scope, lookup).is_some() { answer } else { Answer::unavailable() };
+                    }
+                    false
+                }
+            };
 
             // Only a missing /me reply gets a second try. Never repeat a
             // mutation, a service refusal or a read of a superseded holder.

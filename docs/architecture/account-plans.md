@@ -9,9 +9,10 @@ Until then the new main may answer a session read through the old main. If the
 old main goes offline before sending the session, the transfer needs it to return.
 
 When that computer is away, Settings › Account names it from the roster and offers Sign In.
-This requires the relay to report the holder unreachable during the session read
-and Computers to still show it away. A saved absence, a slow reply or a service
-error leaves the account unconfirmed. A missing reply to `me` gets one repeat
+The offer appears as soon as the relay confirms it could not deliver this
+`me` request and Computers still shows the holder away. An earlier message's
+failure, a saved absence, a slow reply or a service error leaves the account
+unconfirmed. A missing reply to `me` gets one repeat
 while the same holder is still responsible. Its own first plan announcement
 can arrive before the reply without invalidating it.
 The box uses the service's setup-scoped digest of a computer key to find the holder among

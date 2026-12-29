@@ -13,6 +13,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Paid sandboxes stay listed through a temporary outage after restarting. Opening Plans checks current prices and which upgrades are available.
 - Signing in on another computer keeps your sandboxes listed even if the old computer replies late. An interrupted plan check retries on the next request.
 - Kuvo no longer asks you to sign in again while the computer with your account is reconnecting or slow to reply.
+- When the computer with your account is switched off, Kuvo offers Sign In as soon as it confirms that computer is away.
 - After an update, Kuvo keeps track of prompts and Claude Code task results sent to an older running agent, and keeps a subagent’s reply when its conversation takes longer to reopen.
 
 - Development builds stay disconnected from Kuvo’s public services unless you name the services to use.
