@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A move requested in chat keeps waiting messages behind the current job, even if the computer restarts while copying project files.
 - Previewing a chat or bot move leaves its sandbox asleep.
 
 - You can choose whether to take a bot’s sessions along before its sandbox wakes. During the move, Kuvo shows which session is moving, for example “Website header”, 2 of 3.

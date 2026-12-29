@@ -1856,10 +1856,11 @@ pub(crate) async fn pack_move(
             return Err(MoveEngineError::WaitingQueue);
         }
         // Check ownership *before* adding any instruction to the snapshot.
-        // A saved continuation makes the box select queued inputs, just as
-        // a pause does (Admission::in_turn). The agent still owns steers.
+        // The move reservation, a saved continuation or a pause keeps
+        // the agent from taking queued inputs. The agent still owns steers.
+        let owns_line = next.is_some() || !state.waiting.is_empty();
         if !state.is_paused() && entries.iter().any(|entry| {
-            state.waiting.is_empty() || !entry.is_queued() || !entry.is_message()
+            !owns_line || !entry.is_queued() || !entry.is_message()
                 || entry.handed_over || entry.taken || entry.edit_hold || entry.turn_wait.is_some()
         }) {
             return Err(MoveEngineError::WaitingQueue);
@@ -1873,7 +1874,7 @@ pub(crate) async fn pack_move(
             }
             state.going_on(session, next);
         }
-        if !state.is_paused() && state.waiting.is_empty() {
+        if !state.is_paused() && state.waiting.is_empty() && entries.is_empty() {
             continue;
         }
         if state

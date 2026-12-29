@@ -2171,7 +2171,7 @@ impl Driver {
             }
             let mut released = true;
             for session in &row.sessions {
-                released &= self.engine.release(session).await?;
+                released &= self.engine.release_waiting(session, row.extra.contains_key("toolDestination")).await?;
             }
             if released {
                 row.extra.insert("released".into(), true.into());

@@ -113,9 +113,15 @@ impl Engine {
     /// its coding agent can't be reached yet (it's tried again).
     /// A session that isn't here any more (deleted, or moved) has nothing to go: true.
     pub async fn release(&self, session: &str) -> io::Result<bool> {
+        self.release_waiting(session, false).await
+    }
+
+    /// A failed tool move can have held the agent's line even when the box
+    /// had no messages of its own. Give that line its missed idle event.
+    pub async fn release_waiting(&self, session: &str, include_line: bool) -> io::Result<bool> {
         if self.holds(session) { return Ok(false); }
         let _turn = self.turn(session).await;
-        if !self.queues.get(session).await?.has_waiting() { return Ok(true); }
+        if !include_line && !self.queues.get(session).await?.has_waiting() { return Ok(true); }
         let Ok(_admitted) = crate::session_move::admit(self, session, None).await else { return Ok(false) };
         if self.agent_source().is_none() { return Ok(false); }
         let place = match queue::Place::agents(self, session).await {

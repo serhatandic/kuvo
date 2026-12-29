@@ -1217,3 +1217,29 @@ async fn one_cut_off_is_said_to_be_settled_still_until_its_agent_was_asked() {
     tokio::time::sleep(SETTLES).await;
     assert!(!settling().await);
 }
+
+#[tokio::test]
+async fn a_tool_move_keeps_the_waiting_line_through_an_update_during_copying() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let runs = case.next(Vec::new(), None).await;
+    case.ended().await;
+    let send = |id: &str, text: &str, delivery| {
+        let input = Input::new(id.into(), text.into(), Vec::new(), delivery);
+        runs.prompt("ses_held".into(), input, None)
+    };
+    send("msg_move", "wait", Delivery::Steer).await.unwrap();
+    until("the turn under way", || prompts(&case) == 1).await;
+    send("msg_second", "second", Delivery::Queue).await.unwrap();
+    let folder = case.root.join("run/moves");
+    std::fs::create_dir_all(&folder).unwrap();
+    let journal = json!({
+        "formatVersion": 2, "id": "mov_held", "thing": "ses_held", "sessions": ["ses_held"],
+        "role": "from", "stage": "holding", "phase": "copying", "trip": {}, "toolDestination": "Lab"
+    });
+    std::fs::write(folder.join("mov_held.json"), journal.to_string()).unwrap();
+    runs.hand_over(Default::default()).await.unwrap();
+    send("msg_third", "third", Delivery::Queue).await.unwrap();
+    let line = case.store.line("ses_held").await.unwrap().unwrap();
+    assert_eq!(line.iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), ["msg_second", "msg_third"]);
+    assert!(line.iter().all(|input| input.delivery == Delivery::Queue && !input.held));
+}

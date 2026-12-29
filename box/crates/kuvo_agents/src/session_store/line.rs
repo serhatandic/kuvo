@@ -214,13 +214,31 @@ impl SessionStore {
         tokio::task::spawn_blocking(move || lines.waiting_sessions()).await?
     }
 
+    /// Also used on handover, before an old resident can convert queued
+    /// messages to steers for the next resident.
+    pub(crate) async fn move_holds_line(&self, session: &str) -> io::Result<bool> {
+        let Some(home) = self.home() else { return Ok(false) };
+        let id = session.to_owned();
+        tokio::task::spawn_blocking(move || {
+            use kuvo_store::move_fence::{self, Admission};
+            move_fence::held(&home.join("run"), &id, Admission::AgentLine)
+        }).await?
+    }
+
     /// What waits in the conversation's line, which of it the box holds, and whether the box hands
     /// what's queued over itself.
     pub(crate) async fn admitted_line(&self, session: &str) -> io::Result<Option<(Vec<Input>, Vec<String>, bool)>> {
-        self.read_line(session, |line| {
+        let Some((inputs, mut held, in_turn)) = self.read_line(session, |line| {
             let held = line.queue.held(&line.inputs);
             (line.inputs, held, line.queue.in_turn())
-        }).await
+        }).await? else { return Ok(None) };
+        let moving = !inputs.is_empty() && self.move_holds_line(session).await?;
+        if moving {
+            // An existing steer can finish with the current turn. Ordinary
+            // inputs (including routine news) must wait for the decision.
+            held.extend(inputs.iter().filter(|i| i.delivery == Delivery::Queue).map(|i| i.id.clone()));
+        }
+        Ok(Some((inputs, held, in_turn || moving)))
     }
 
     /// Earlier residents promoted the whole line to steers on handover. Only undo

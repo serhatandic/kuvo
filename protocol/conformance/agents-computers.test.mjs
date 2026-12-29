@@ -423,14 +423,16 @@ test("a project move carries only the settings and other conversations picked on
   assert.deepEqual(lab.agents.inputs(), [], "Finished work stays quiet.");
 });
 
-test("a project cut while moving itself resumes one job after source restart, even with a next step", { timeout: 180000 }, async t => {
+for (const [phase, cancel] of [["cut"], ["copying"], ["copying", true]]) test(cancel
+  ? "cancelling a tool move releases waiting work once on the source"
+  : `a project ${phase} while moving itself resumes one job after source restart, even with a next step`, { timeout: 180000 }, async t => {
   const id = "ses_cut";
   const pair = await computers(t, { seed({ studio }) {
     const directory = movable(studio, id, "project");
     write(path.join(directory, ".env"), "TEST_ONLY=1");
     studio.agents.seed("ses_stay", { directory });
     studio.env.KUVO_TEST_SHORT_MOVE_STEP = "1";
-    studio.env.KUVO_TEST_HOLD_TRIP = "cut";
+    studio.env.KUVO_TEST_HOLD_TRIP = phase;
   } });
   const { studio, lab, card, answer, logs, asksToMove } = pair;
   const args = { computer: "Lab", then: "Check the uncommitted page" };
@@ -441,11 +443,31 @@ test("a project cut while moving itself resumes one job after source restart, ev
   await asksToMove(args, id);
   const yes = await answer(id, await card(id), "once");
   assert.equal(yes.status, 200, yes.text);
-  await until(() => studio.agents.cancelled(id), logs, 30000);
+  if (phase === "copying") {
+    await until(() => moveAt(studio, row => row.thing === id && row.phase === phase && !row.givingUp && row.step !== "check"), logs, 30000);
+  } else {
+    await until(() => studio.agents.cancelled(id), logs, 30000);
+  }
   await studio.agents.finishTurn(id);
+  if (phase === "copying") {
+    // Give the agent line and queue driver a full turn on an unrelated conversation.
+    await studio.agents.holdTurn("ses_asks");
+    await studio.agents.finishTurn("ses_asks");
+    assert.ok(!studio.agents.inputs().some(text => text.includes(waiting.text)), "waiting work ran on the source");
+  }
   const move = moveAt(studio, row => row.thing === id);
-  assert.equal(move.phase, "step");
+  assert.equal(move.phase, phase === "copying" ? phase : "step");
   assert.deepEqual(savedLine(studio.home, id).map(row => row.id), [waiting.id]);
+  if (cancel) {
+    const stopped = await pair.ask("POST", "kuvo/moves/" + move.id + "/cancel", {}, app);
+    assert.equal(stopped.status, 200, stopped.text);
+    const runs = () => studio.agents.inputs().filter(text => text.includes(waiting.text));
+    await until(() => runs().length, logs, 30000);
+    await until(async () => (await pair.ask("GET", "kuvo/moves/receipt?id=" + move.id, undefined, app)).json.state === "failed", logs, 30000);
+    assert.equal(runs().length, 1);
+    assert.ok(kept(studio, id) && !kept(lab, id));
+    return;
+  }
   delete studio.env.KUVO_TEST_HOLD_TRIP;
   const again = studio.connect(await pair.restart({ crash: true }));
   const describe = () => JSON.stringify({
@@ -465,7 +487,7 @@ test("a project cut while moving itself resumes one job after source restart, ev
   for (const task of [args.then, waiting.text]) {
     assert.equal(lab.agents.inputs().filter(text => text.includes(task)).length, 1);
   }
-  assert.equal(studio.agents.inputs().length, 1);
+  assert.equal(studio.agents.inputs().length, phase === "copying" ? 2 : 1);
 });
 
 test("an agent's idea, a letter, a watch, a wake-up and the other modes still need a move card", { timeout: 180000 }, async t => {
