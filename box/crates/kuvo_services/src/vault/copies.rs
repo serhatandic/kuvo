@@ -172,6 +172,14 @@ impl Proposal {
     pub(super) fn fits(&self, catalogue: &Catalogue) -> bool {
         self.follows(catalogue.item(&self.id))
     }
+    // A key approved for an integration must never inherit command permissions.
+    // Recognize this from the signed list, even with a main that answers only 409.
+    fn conflicts_with_grant(&self, catalogue: &Catalogue) -> bool {
+        !self.inline_key && self.before.is_some()
+            && self.item.as_ref().is_some_and(|item| !item.integration_approvals.is_empty())
+            && catalogue.grants.iter().any(|grant| grant.item == self.id)
+    }
+
     /// Whether it's a change of the item as the list has it.
     fn follows(&self, listed: Option<&Item>) -> bool {
         listed.and_then(|item| item.revision.as_deref()) == self.before.as_deref()
@@ -200,6 +208,10 @@ pub(super) struct GrantChange {
     pub setup: String,
     pub sender: String,
     pub revision: String,
+    // COMPAT(2027-03-11): beta grants and their pending files lack this field.
+    // Remove the original-item fallback once all supported writers bind the item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_revision: Option<String>,
     pub item: String,
     pub who: Who,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -220,6 +232,48 @@ pub(super) struct GrantChange {
 }
 
 impl GrantChange {
+    // A scope reduction can only use access the target actually had. A
+    // project is not covered by "all bots", and Ask must never become Own.
+    // Require the exact previous grant and scope stamps, even after an edit.
+    fn narrows(&self, catalogue: &Catalogue) -> bool {
+        let Some(how) = self.how else { return false };
+        let prior = self.current(catalogue);
+        if prior.map(|g| (g.how, g.at)) != self.before.zip(self.before_at) {
+            return false;
+        }
+        if !self.replace_scope || self.bots_before.is_none() && self.everyone_before.is_none() {
+            return self.before == Some(How::Own) && how == How::Ask;
+        }
+        if self.bots_before != broad_at(catalogue, &self.item, true)
+            || self.everyone_before != broad_at(catalogue, &self.item, false)
+        {
+            return false;
+        }
+        let broad = |who: Who| catalogue.grants.iter().find(|g| g.item == self.item && g.who == who);
+        let covered = prior
+            .or_else(|| matches!(self.who, Who::Bot { .. }).then(|| broad(Who::Bots { bots: true })).flatten())
+            .or_else(|| broad(Who::Everyone { everyone: true }));
+        covered.is_some_and(|g| how == How::Ask || g.how == How::Own)
+    }
+
+    fn may_retry(&self, catalogue: &Catalogue) -> bool {
+        self.item_revision.is_some() || self.how.is_none() || self.narrows(catalogue)
+    }
+
+    fn same_item(&self, catalogue: &Catalogue) -> bool {
+        if self.narrows(catalogue) || self.how.is_none() && self.current(catalogue).is_none_or(|grant| {
+            Some(grant.at) == self.before_at && Some(grant.how) == self.before
+        }) {
+            return true;
+        }
+        let item = catalogue.item(&self.item);
+        match &self.item_revision {
+            Some(revision) => item.and_then(|item| item.revision.as_ref()) == Some(revision),
+            // An inline replacement advances changed and clears grants.
+            None => self.how.is_none() || item.is_some_and(|item| item.created == item.changed),
+        }
+    }
+
     fn current<'a>(&self, catalogue: &'a Catalogue) -> Option<&'a Grant> {
         catalogue.grants.iter().find(|grant| {
             grant.item == self.item && grant.who == self.who && grant.computer == self.computer
@@ -230,13 +284,18 @@ impl GrantChange {
             Some(how) => self.current(catalogue).is_some_and(|grant| grant.how == how && grant.at == self.at),
             None => self.current(catalogue).is_none(),
         };
-        target && (!self.replace_scope || !catalogue.grants.iter().any(|grant| grant.item == self.item && grant.who.broad()))
+        // Once the reduction is applied, its previous grant no longer exists.
+        // The exact target and date can settle the receipt, never authorize a write.
+        let reduced = self.before == Some(How::Own) && self.how == Some(How::Ask)
+            || self.replace_scope && (self.bots_before.is_some() || self.everyone_before.is_some());
+        target && (reduced || self.same_item(catalogue))
+            && (!self.replace_scope || !catalogue.grants.iter().any(|grant| grant.item == self.item && grant.who.broad()))
     }
     /// What's stricter counts also where the list said something else as it was asked for: the change
     /// then goes on from what the list says now, unless that was chosen later.
     fn stricter_on(&mut self, catalogue: &Catalogue) -> bool {
         let Some((how, at)) = self.current(catalogue).map(|grant| (grant.how, grant.at)) else { return false };
-        if at > self.at || !(self.how.is_none() || self.how == Some(How::Ask) && how == How::Own) {
+        if !self.same_item(catalogue) || at > self.at || !(self.how.is_none() || self.how == Some(How::Ask) && how == How::Own) {
             return false;
         }
         (self.before, self.before_at) = (Some(how), Some(at));
@@ -246,7 +305,8 @@ impl GrantChange {
         true
     }
     fn fits(&self, catalogue: &Catalogue) -> bool {
-        self.current(catalogue).map(|grant| grant.how) == self.before
+        self.same_item(catalogue)
+            && self.current(catalogue).map(|grant| grant.how) == self.before
             && self.current(catalogue).map(|grant| grant.at) == self.before_at
             && (!self.replace_scope || broad_at(catalogue, &self.item, true) == self.bots_before
                 && broad_at(catalogue, &self.item, false) == self.everyone_before)
@@ -722,6 +782,14 @@ impl Fleet {
             if status == 200 {
                 Ok(message)
             } else {
+                let message = if message == super::TAMPERED {
+                    let view = self.peers.view();
+                    let name = view.roster.members.iter().find(|peer| peer.key == key)
+                        .map_or("the other computer", |peer| peer.name.as_str());
+                    format!("The Vault on {name} is damaged, so nothing was changed. To rebuild it, open Kuvo on {name} and go to Settings › Vault.")
+                } else {
+                    message
+                };
                 Err(Error::refused(status, message))
             }
         }
@@ -945,9 +1013,9 @@ impl Fleet {
         // Choose the grant store under the same lock as migration, so the item
         // cannot move into the catalogue between this check and the write.
         let catalogue = setup.catalogue()?;
-        if catalogue.item(id).is_none() {
+        let Some(item) = catalogue.item(id) else {
             return resident.grant_local(id, who, how, now, activity, replace_scope).await;
-        }
+        };
         self.capable_setup(&setup)?;
         self.catalogue_available(resident, &setup).await?;
         let here = self.here()?;
@@ -960,6 +1028,7 @@ impl Fleet {
             setup: setup.id.clone(),
             sender: here,
             revision: token()?,
+            item_revision: Some(item.revision.clone().ok_or_else(conflict)?),
             item: id.into(),
             who,
             computer,
@@ -1040,6 +1109,20 @@ impl Fleet {
             return Ok(());
         }
         if !change.fits(&catalogue) {
+            if change.item_revision.is_none() && !change.same_item(&catalogue) {
+                let view = self.peers.view();
+                let name = view.roster.members.iter().find(|peer| encode(&peer.key) == from)
+                    .map(|peer| peer.name.as_str()).filter(|name| !name.trim().is_empty())
+                    .unwrap_or("this computer");
+                let update = format!("Kuvo on {name} needs an update.");
+                // Keep the reply within the old conflict message even for a long name.
+                let words = if json!(update).to_string().len() <= json!(conflict().to_string()).to_string().len() {
+                    update
+                } else {
+                    "Kuvo on this computer needs an update.".into()
+                };
+                return Err(Error::refused(409, words));
+            }
             return Err(conflict());
         }
         catalogue.grants.retain(|grant| {
@@ -1611,7 +1694,9 @@ impl Fleet {
             } else if pending.change.accepted(&catalogue) {
                 blocking(resident, move |vault| vault.settle_pending_grant(&pending)).await?;
                 resident.vault_changed();
-            } else if (pending.change.fits(&catalogue) || pending.change.stricter_on(&catalogue))
+            // An unbound beta intent can remove or narrow a matching grant only.
+            } else if pending.change.may_retry(&catalogue)
+                && (pending.change.fits(&catalogue) || pending.change.stricter_on(&catalogue))
                 && catalogue.item(&pending.change.item).is_some()
             {
                 if !may_ask {
@@ -1647,6 +1732,12 @@ impl Fleet {
                     vault.settle_fleet_pending(&proposal, &catalogue, &here)
                 })
                 .await?;
+                resident.vault_changed();
+                continue;
+            }
+            if setup.has_list() && proposal.sender == here && proposal.conflicts_with_grant(&catalogue) {
+                let here = here.clone();
+                blocking(resident, move |vault| vault.keep_conflicting_key(&proposal, &here)).await?;
                 resident.vault_changed();
                 continue;
             }
@@ -2092,6 +2183,91 @@ async fn lend<S: Send + 'static, T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lost_grant_reply_never_allows_the_replacement() {
+        let mut list: Catalogue = serde_json::from_value(json!({"items":[{
+            "id":"v_key","name":"Service","kind":"key","sites":[],"fields":["value"],
+            "created":2,"changed":2,"revision":"a".repeat(22)
+        }]})).unwrap();
+        let mail = json!({"setup":"set_1","sender":"lab","revision":"r","item":"v_key",
+            "itemRevision":"a".repeat(22),"who":{"bots":true},"how":"own","at":3});
+        let change: GrantChange = serde_json::from_value(mail.clone()).unwrap();
+        let mut old = mail.clone();
+        old.as_object_mut().unwrap().remove("itemRevision");
+        let old: GrantChange = serde_json::from_value(old).unwrap();
+        assert!(old.fits(&list));
+        let bytes = |grant: &GrantChange| serde_json::to_vec(&json!({"kind":"grant","change":grant})).unwrap().len();
+        assert_eq!(bytes(&change) - bytes(&old), 40);
+        for n in 0..5000 {
+            let mut item = list.items[0].clone();
+            item.id = format!("v_{n:010}");
+            list.items.push(item);
+        }
+        assert_eq!(bytes(&change) - bytes(&old), 40);
+        assert!(change.fits(&list));
+        list.grants.push(Grant { item: change.item.clone(), who: change.who.clone(),
+            how: How::Own, at: 3, computer: None });
+        assert!(change.accepted(&list));
+        list.items[0].revision = Some("b".repeat(22));
+        list.grants.clear();
+        assert!(!change.fits(&list));
+        list.items[0].changed = 4;
+        let old = GrantChange { at: 10_000, ..old };
+        assert!(!old.fits(&list));
+        let mut retry: GrantChange = serde_json::from_value(mail).unwrap();
+        retry.how = Some(How::Ask);
+        list.grants.push(Grant { item: change.item.clone(), who: change.who.clone(),
+            how: How::Own, at: 3, computer: None });
+        assert!(!change.accepted(&list));
+        assert!(!retry.stricter_on(&list));
+        let revoke = GrantChange { how: None, before: Some(How::Own), before_at: Some(3), ..change };
+        assert!(revoke.fits(&list));
+        list.grants[0].at = 5;
+        assert!(!revoke.fits(&list));
+    }
+
+    #[test]
+    fn narrower_permissions_survive_an_edit_but_never_move_to_a_new_grant() {
+        let mut list: Catalogue = serde_json::from_value(json!({"items":[{
+            "id":"v_key","name":"Service","kind":"key","sites":[],"fields":["value"],
+            "created":2,"changed":6,"revision":"different"
+        }],"grants":[{"item":"v_key","who":{"bots":true},"how":"own","at":3}]})).unwrap();
+        for revision in [None, Some("earlier")] {
+            let change = |who: Value| {
+                let mut raw = json!({"setup":"set_1","sender":"lab","revision":"r","item":"v_key",
+                    "itemRevision":revision,"who":who,"how":"ask","at":5});
+                if who["bots"] == true {
+                    raw["before"] = "own".into();
+                    raw["beforeAt"] = 3.into();
+                } else {
+                    raw["replaceScope"] = true.into();
+                    raw["botsBefore"] = 3.into();
+                }
+                serde_json::from_value::<GrantChange>(raw).unwrap()
+            };
+            let ask = change(json!({"bots":true}));
+            let one = change(json!({"bot":"bot_mail"}));
+            assert!(ask.may_retry(&list) && ask.fits(&list));
+            assert!(one.may_retry(&list) && one.fits(&list));
+            assert!(!change(json!({"project":"/work"})).fits(&list));
+            list.grants[0].how = How::Ask;
+            list.grants[0].at = 5;
+            assert!(ask.accepted(&list));
+            list.grants[0].at = 3;
+            assert!(!GrantChange { how: Some(How::Own), ..one }.fits(&list));
+            list.grants[0].how = How::Own;
+            list.grants[0].at = 7;
+            assert!(!ask.fits(&list) && !change(json!({"bot":"bot_mail"})).fits(&list));
+            list.grants[0].at = 3;
+        }
+        list.grants.clear();
+        let mut old: GrantChange = serde_json::from_value(json!({"setup":"set_1","sender":"lab",
+            "revision":"r","item":"v_key","who":{"bots":true},"how":"own","at":8})).unwrap();
+        assert!(!old.may_retry(&list) && !old.fits(&list));
+        old.how = None;
+        assert!(old.may_retry(&list));
+    }
 
     #[test]
     fn what_waited_and_is_stricter_goes_on_from_an_older_list_and_never_over_a_later_choice() {

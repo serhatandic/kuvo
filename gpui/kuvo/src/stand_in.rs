@@ -338,6 +338,8 @@ struct State {
     /// Those following a folder's changed files (`kuvo/git/files/events`): the folder, and where its
     /// lines go.
     git_followers: HashMap<u64, (String, Sender<String>)>,
+    /// Those following Accounts on all your computers (`kuvo/settings/every-account/events`).
+    accounts_followers: HashMap<u64, Sender<String>>,
     /// How it answers for the app's areas, and the moment its samples are made at.
     areas: areas::Areas,
     /// What was handed over (`kuvo/library`).
@@ -1015,6 +1017,11 @@ impl StandIn {
     /// Whether its Work Queue fails outright (500), as a real failure does.
     pub fn queue_broken(&self, broken: bool) {
         self.state().queue.broken = broken;
+    }
+
+    /// Its saved Work Queue is gone, and how that stands (`None`: it's there).
+    pub fn queue_missing(&self, missing: Option<crate::stand_in::queue::Missing>) {
+        self.state().queue.missing = missing;
     }
 
     /// Whether it has just started, its Work Queue and what waits on you not readable yet (503,
@@ -2292,6 +2299,15 @@ impl StandIn {
     pub fn used_elsewhere(&self, used: Option<&[(&str, bool)]>) {
         let rows = |used: &[(&str, bool)]| used.iter().map(|(id, agent)| json!({ "id": id, "side": if *agent { "agents" } else { "engine" } })).collect::<Vec<_>>();
         self.state().settings.used_elsewhere = Some(used.map(|used| json!(rows(used))));
+        // (They come with your other computers' accounts, which Accounts shows.)
+        if self.accounts_followed() && let Some(page) = self.every_account() {
+            self.state().accounts_followers.retain(|_, follower| follower.send(page.to_string()).is_ok());
+        }
+    }
+
+    /// Whether Accounts is followed on it now.
+    pub fn accounts_followed(&self) -> bool {
+        !self.state().accounts_followers.is_empty()
     }
 
     pub fn providers_failed(&self, message: &str) {
@@ -5992,6 +6008,7 @@ impl StandIn {
                 let defaults = query(path, "for") == Some("defaults");
                 if state.nothing_runs {
                     let mut said = json!({ "models": [], "known": { "engine": true, "agents": true }, "starting": null, "scoped": defaults, "startChoice": { "label": "Choose a Model", "refusal": "Choose a model to send it." } });
+                    state.list_signed_in(&mut said);
                     if query(path, "signIns").is_some() { state.offer_to_sign_in(&mut said, query(path, "signInsRevision")); }
                     return answer(200, said);
                 }
@@ -6072,6 +6089,7 @@ impl StandIn {
                     }
                     said["providers"] = json!(providers);
                 }
+                state.list_signed_in(&mut said);
                 if query(path, "signIns").is_some() { state.offer_to_sign_in(&mut said, query(path, "signInsRevision")); }
                 answer(200, said)
             }
@@ -7223,6 +7241,27 @@ impl StandIn {
             let inner = self.inner.clone();
             let closer = Closer::new(move || {
                 inner.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).git_followers.remove(&id);
+            });
+            if !hold(closer.clone()) {
+                closer.close();
+            }
+            return Ok(Stream { status: 200, content_type: Some("application/x-ndjson".into()), reader: Box::new(Pieces { receiver, piece: Vec::new(), at: 0, sse: false }), closer });
+        }
+        // Accounts on all your computers, followed: as it is now, then a line as it changes.
+        if route == "kuvo/settings/every-account/events" && !self.state().down && let Some(page) = self.every_account() {
+            let (sender, receiver) = channel();
+            let id = {
+                let mut state = self.state();
+                state.seen.push(Seen { method: request.method.clone(), path: request.path.clone(), body: None });
+                let id = state.next;
+                state.next += 1;
+                let _ = sender.send(page.to_string());
+                state.accounts_followers.insert(id, sender);
+                id
+            };
+            let inner = self.inner.clone();
+            let closer = Closer::new(move || {
+                inner.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).accounts_followers.remove(&id);
             });
             if !hold(closer.clone()) {
                 closer.close();

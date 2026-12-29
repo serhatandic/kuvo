@@ -1067,15 +1067,16 @@ impl Owner {
             let url = next.relay.as_deref().ok_or(Error::Conflict)?;
             let config = relay_config(&next, &own, url, self.kind)?;
             let renewal = Rotation { own, relay: rotation, config };
-            // Held bot changes are sealed with the old relay secret.
-            // Keep them readable until they can move with the setup.
             let _held = kuvo_store::locks::try_file_lock(
                 &self.files.path("run").join(kuvo_store::locks::HELD_EDITS),
             ).map_err(|_| Error::Conflict)?;
-            if self.files.names("run/bots-held")?.iter().any(|name| name.starts_with("bot_") && name.ends_with(".json")) {
-                return Err(installer::desktop::unmovable());
-            }
+            let held = crate::held_edits::prepare(&self.files.path("run/bots-held"),
+                self.identity.as_ref().map(|identity| &identity.secret), &renewal.own.secret)
+                .map_err(|_| installer::desktop::unmovable())?;
             self.commit_link(next, Some(Box::new(renewal))).await?;
+            if let Err(error) = crate::held_edits::finish(held) {
+                eprintln!("Kept both seals for held bot edits: {error}");
+            }
         }
         let path = self.files.path(LINK);
         kuvo_store::files::seal_state(&path).map_err(|source| Error::File { action: "save", path, source })?;

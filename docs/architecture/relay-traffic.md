@@ -16,6 +16,14 @@ one Linux computer, never against the live relay. Do `npm ci` in `relay/` first.
 Not counted by either: Cloudflare, bare TCP answers, and an app's own connection to another
 computer (one more, only while it asks that computer something).
 
+An export on another personal computer uses encrypted mail only for the list and
+renewals. `export_mail_for_fifty_gib_and_renewal` measures one request and all
+reply frames with numbers and relay headers. For a synthetic 50 GiB snapshot with
+800 chunks of 64 MiB and signed storage URLs, the list costs 74,970 bytes and
+each renewal 40,345 bytes. With 3,200 chunks of 16 MiB the figures are 298,605
+and 159,196 bytes. Renewals omit the keys, hashes and file metadata. The archive
+and inventory come straight from storage. Export on the holder uses no peer mail.
+
 On a repeated conversation move offer for the same generation, `ready` adds
 `received` only when the destination has a contiguous prefix. At the 1 GB
 limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to
@@ -987,3 +995,16 @@ and reset when the copy succeeds, the holder changes or it comes back online.
 If only one row fails validation or a constraint, the holder commits the
 other rows and acknowledges the refused revision. Even after a restart
 the rental sends that conversation again only when it changes.
+
+A Vault grant includes the item revision with the existing request. A 22-character
+revision adds 40 JSON bytes per grant attempt, independent of the list or history
+(`a_lost_grant_reply_never_allows_the_replacement`, 5,001 items). No new messages
+or idle bytes. The signed list and its distribution are unchanged.
+
+When a person’s handoff leaves the last 50 events, the same Work Queue change
+adds 31 JSON bytes for `assigneeByUser`. A peer that needs the full field stamp
+gets 106 additional bytes including the stamp with a 13-digit time and 11-character
+writer. An agent's edit adds one more byte for the minus sign. The other
+three names are shorter. Each field travels only when it changes. No added message or idle traffic. The regression
+`keeping_a_persons_decision_costs_one_field_when_history_moves_on` compares
+both encodings with 3,001 items and 3,000 notes on the edited item.

@@ -40,7 +40,7 @@ pub struct SshBox {
 impl SshBox {
     /// Connections to it are shared, as the Mac app shares them ([`app_sharing_folder`]).
     pub fn new(destination: impl Into<String>) -> SshBox {
-        SshBox { wsl_distro: None, destination: destination.into(), program: PathBuf::from("ssh"), root: ".kuvo-code".into(), computer: None, app: option_env!("KUVO_APP_VERSION").unwrap_or("").into(), known_hosts: None, sharing: app_sharing_folder() }
+        SshBox { wsl_distro: None, destination: destination.into(), program: PathBuf::from("ssh"), root: ".kuvo-code".into(), computer: None, app: crate::this_app::version().unwrap_or("").into(), known_hosts: None, sharing: app_sharing_folder() }
     }
 
     /// Ask only the enrolled computer with this public key, even if its SSH address has changed.

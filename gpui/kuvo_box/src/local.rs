@@ -146,7 +146,7 @@ impl LocalServer {
         let mut head = format!("{} /{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n", request.method.to_ascii_uppercase(), path, port);
         let token = base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"));
         head.push_str(&format!("Authorization: Basic {token}\r\nx-kuvo-from: {}\r\n", self.speaker.header()));
-        if let Some(version) = option_env!("KUVO_APP_VERSION") {
+        if let Some(version) = crate::this_app::version() {
             head.push_str(&format!("x-kuvo-client-version: {version}\r\n"));
         }
         for (name, value) in request.wire_headers() {
@@ -238,7 +238,7 @@ impl Transport for LocalServer {
         let (stream, port, password) = self.connect()?;
         let token = base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}"));
         let mut headers = vec![("authorization".to_owned(), format!("Basic {token}")), ("x-kuvo-from".to_owned(), self.speaker.header().to_owned())];
-        if let Some(version) = option_env!("KUVO_APP_VERSION") {
+        if let Some(version) = crate::this_app::version() {
             headers.push(("x-kuvo-client-version".to_owned(), version.to_owned()));
         }
         headers.extend(request.wire_headers().filter(|(name, _)| !name.eq_ignore_ascii_case("content-type")).map(|(name, value)| (name.to_owned(), value.to_owned())));

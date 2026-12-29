@@ -1,4 +1,4 @@
-//! Client for the unchanged Kuvo Helper host protocol. This runs on blocking
+//! Client for the Kuvo Helper host protocol. This runs on blocking
 //! workers, including when called through the backup service's synchronous seam.
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -196,6 +196,14 @@ impl Keychain {
             Priming::Ready if !self.unkept.is_empty() => Some(UNKEPT),
             Priming::Ready => None,
         }
+    }
+
+    pub(super) fn ids(&self) -> Result<BTreeSet<String>> {
+        #[derive(Deserialize)]
+        struct Answer {
+            ids: BTreeSet<String>,
+        }
+        self.call::<Answer>("vault/ids", &json!({}), true)?.map(|answer| answer.ids).ok_or_else(unavailable)
     }
 
     pub(super) fn values(&self, id: &str) -> Result<Values> {

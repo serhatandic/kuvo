@@ -8,11 +8,23 @@ keeping the main-computer lease, authorized roster and Work Queue number floor i
 registrations and pushes are closed: an old phone or box may still send them, and they're dropped unread.
 Signed setup members can also hold a peer-encrypted owner request at `POST /custody` while a
 rented computer wakes. The relay verifies the current setup signing roster, cannot read the
-ciphertext, and holds it in `DATA_DIR/custody.sqlite` until the recipient acknowledges durable
-acceptance or five minutes expire. Each setup can hold 32 operations, 256 KiB of ciphertext total,
+ciphertext, and holds it in `DATA_DIR/custody.sqlite` until the recipient releases it or five
+minutes expire. Each setup can hold 32 operations, 256 KiB of ciphertext total,
 24 KiB per operation; the relay as a whole holds 4,096 operations and 16 MiB. Acknowledgment deletes
 the ciphertext immediately; only a short-lived receipt remains to prevent a repeated operation
 from restoring it. The sender retains its local outbox until the owner itself acknowledges.
+
+The signed envelope accepts either `data` (the original base64url) or `json` (the exact signed
+JSON text). Both use the same signing domain and bounds. In the text form the sealed mail is
+base64url only once. For 12 KiB of ciphertext, the signed request in `test/custody.test.ts`
+falls from 22,319 to 16,797 bytes. Deploy the relay before senders begin using this form.
+
+A signed `take` without `head` returns all pending messages as before. Use `head: null` to read
+only the oldest. If the recipient still holds that message it can send
+`head: {sender, id, expires}` instead and get just those fields back. A mismatch returns the oldest message with its
+payload. No read moves the queue. Only that recipient's signed `ack` releases the message before
+expiry while both computers remain members. After a failed commit or a restart, use `head: null`.
+
 A signed wake-only action on the same route stores no message, coalesces demand for ten seconds, and is bounded per setup and globally. Expired custody and wake records are removed periodically, even when no new requests arrive. Deploy the revised relay with the existing private broker URL/secret and custody volume; no new public route is needed.
 See the [Kuvo Link protocol](../protocol/PROTOCOL.md).
 

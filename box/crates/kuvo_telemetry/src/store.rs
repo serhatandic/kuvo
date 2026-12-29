@@ -257,6 +257,15 @@ impl Store {
             .collect()
     }
 
+    /// A day with just its start time has no usage. Older installations
+    /// sometimes have a queue before the first daily file is written.
+    pub(crate) fn has_unmarked_usage(&self, daily: &Daily, had_switch: bool) -> bool {
+        !daily.counts.is_empty() || !daily.memory_mb.is_empty() || !daily.cpu_percent.is_empty()
+            || daily.pauses != [0; 4] || (daily.last != 0 || !had_switch)
+                && ["queue.jsonl", "crashed", "running", "limits.json", "tasks.json", "routines.json"]
+                    .iter().any(|name| self.path(name).try_exists().unwrap_or(true))
+    }
+
     /// When the last daily events went, and the samples taken since.
     pub fn daily(&self) -> Daily {
         files::read(&self.path("daily.json"))
@@ -354,6 +363,10 @@ pub struct CrashMark {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Daily {
     pub last: u64,
+    // COMPAT(2027-03-11): older samples lack the setup switch revision.
+    // The first confirmed switch supplies it for an older daily file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<(String, u64)>,
     #[serde(default)]
     pub memory_mb: Vec<u64>,
     #[serde(default)]

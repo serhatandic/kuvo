@@ -8,6 +8,9 @@
 //! - along the bottom, where they apply (the composer's), Standard | Fast for a provider with a fast
 //!   mode, and the conversation's permissions.
 //!
+//! Those signed in on its computer come first; the others stand below a line, dimmed, and over
+//! the models of one is its Sign In ([`signed_out`]).
+//!
 //! At the search's end, a refresh that asks for the list's models again; at the foot, what the
 //! person can act on ([`look`]). The picker keeps its height while it's open: the list fills it,
 //! and gives up a line's room for that.
@@ -19,6 +22,9 @@
 //! hundreds; what's typed is matched off the UI thread, and a newer search drops the one before it.
 
 mod look;
+mod signed_out;
+
+pub use signed_out::SignsIn;
 
 use kuvo_ui::{Raised as _, popover};
 use std::{
@@ -36,7 +42,7 @@ use gpui::{
 use kuvo_box::{
     approval::{Approval, Shown as ApprovalShown},
     client::BoxClient,
-    models::{Offered, OfferedFor, OfferedModel, ProviderGroup, Side, Speed, Starred, effort_title},
+    models::{Needs, Offered, OfferedFor, OfferedModel, ProviderGroup, Side, Speed, Starred, effort_title},
     typed::ModelRef,
 };
 use kuvo_ui::{
@@ -135,6 +141,8 @@ pub struct Entry {
     /// Its name where its agent is said beside it or over it: "Claude Opus 5.5" for Antigravity's
     /// "Claude Opus 5.5 (Antigravity)".
     pub own_name: SharedString,
+    /// The sign-in it waits for, by its place in [`Catalog::needs`]; none where it runs.
+    pub waits: Option<usize>,
     pub efforts: Vec<String>,
     /// The speeds it runs at besides Standard, as the box offers them.
     pub speeds: Vec<Speed>,
@@ -166,6 +174,8 @@ pub struct RailEntry {
     /// Your accounts with its coding agent, in the box's order, where there are two or more: its
     /// list shows one at a time, switched between above it.
     pub accounts: Vec<AccountChoice>,
+    /// None of its models runs there until it's signed in to.
+    pub signed_out: bool,
 }
 
 /// One of your accounts with a coding agent, as the box names it (`models.offered.accounts`).
@@ -220,6 +230,10 @@ pub struct Catalog {
     pub entries: Vec<Entry>,
     pub rails: Vec<RailEntry>,
     pub unset: Vec<Unset>,
+    /// What the models that don't run there yet wait for.
+    pub needs: Vec<Needs>,
+    /// No agent is signed in there, and none is used anywhere: there's nothing to list.
+    pub nobody: bool,
     /// The speed picked for each provider on its box (`models.speed`; none: Standard).
     pub speeds: std::collections::HashMap<String, String>,
 }
@@ -228,12 +242,14 @@ impl Catalog {
     /// The models offered that `keep` keeps (and a picker shows: none retiring or hidden), in the
     /// box's order.
     pub fn new(offered: &Offered, keep: impl Fn(&OfferedModel) -> bool) -> Catalog {
-        let mut catalog = Catalog::default();
-        for model in offered.pickable().filter(|model| model.is_offered() && keep(model)) {
-            let provider = offered.providers.iter().find(|each| each.id == model.provider_id);
+        let mut catalog = Catalog { needs: offered.to_sign_in.iter().map(|to| to.needs.clone()).collect(), ..Catalog::default() };
+        // (Those that run there first, so their rails stand over the signed-out ones.)
+        let all = offered.models.iter().map(|model| (None, model)).chain(offered.waiting().map(|(at, model)| (Some(at), model)));
+        for (waits, model) in all.filter(|(_, model)| model.is_offered() && keep(model)) {
+            let provider = offered.providers.iter().find(|each| waits.is_none() && each.id == model.provider_id);
             // (One to sign in to first isn't among those that run here.)
-            let to_sign_in = || offered.to_sign_in.iter().find(|to| to.needs.account.id == model.provider_id).map(|to| to.needs.account.name.clone());
-            let name = provider.map(|each| each.name.clone()).or_else(to_sign_in).unwrap_or_else(|| model.provider_id.clone());
+            let needs = waits.map(|at| &offered.to_sign_in[at].needs);
+            let name = provider.map(|each| each.name.clone()).or_else(|| needs.map(|needs| needs.account.name.clone())).unwrap_or_else(|| model.provider_id.clone());
             let group = provider.and_then(|each| each.group.as_ref());
             let mark = kuvo_ui::icon::provider_mark(&model.provider_id);
             // A grouped provider has its own heading even when it shares a mark (Zen and Go).
@@ -242,18 +258,23 @@ impl Catalog {
                 _ => model.provider_id.as_str(),
             };
             let account = provider.and_then(|each| each.account.as_ref());
-            let rail = match catalog.rails.iter().position(|rail| rail.id.as_ref() == id) {
+            let (id, at) = match waits {
+                None => (id.to_owned(), catalog.rails.iter().position(|rail| rail.id.as_ref() == id)),
+                Some(waits) => catalog.rail_to_sign_in(id, waits, model),
+            };
+            let rail = match at {
                 Some(at) => at,
                 None => {
                     // (A coding agent's rail is its agent's, not its first account's.)
-                    let rail_name = account.map_or(&name, |account| &account.agent_name).clone();
+                    let rail_name = account.map(|account| account.agent_name.as_str()).or_else(|| needs.map(|needs| needs.account.program())).unwrap_or(&name).to_owned();
                     catalog.rails.push(RailEntry {
                         group: group.cloned(),
-                        id: id.to_owned().into(),
+                        id: id.into(),
                         name: rail_name.into(),
                         mark: mark.map(|(_, path)| path),
                         color: kuvo_ui::icon::provider_mark_color(&model.provider_id),
                         accounts: Vec::new(),
+                        signed_out: waits.is_some(),
                     });
                     catalog.rails.len() - 1
                 }
@@ -262,11 +283,13 @@ impl Catalog {
             if model.free {
                 line.push_str(" · Free");
             }
-            if let Some(account) = account {
+            let account = account
+                .map(|account| (&account.name, account.short_name.as_ref().filter(|short| !short.is_empty()).unwrap_or(&account.name).as_str()))
+                .or_else(|| needs.filter(|_| model.side == Side::Agents).map(|needs| (&needs.account.name, needs.account.short())));
+            if let Some((name, short)) = account {
                 let accounts = &mut catalog.rails[rail].accounts;
                 if !accounts.iter().any(|each| each.provider.as_ref() == model.provider_id) {
-                    let short = account.short_name.clone().filter(|short| !short.is_empty()).unwrap_or_else(|| account.name.clone());
-                    accounts.push(AccountChoice { provider: model.provider_id.clone().into(), name: account.name.clone().into(), short: short.into() });
+                    accounts.push(AccountChoice { provider: model.provider_id.clone().into(), name: name.clone().into(), short: short.to_owned().into() });
                 }
             }
             catalog.entries.push(Entry {
@@ -276,6 +299,7 @@ impl Catalog {
                 name: model.name.clone().into(),
                 line: line.into(),
                 detail: None,
+                waits,
                 switched: false,
                 provider: model.provider_id.clone().into(),
                 agent: model.side == Side::Agents,
@@ -323,8 +347,27 @@ impl Catalog {
             let model = &entry.reference;
             entry.rest_key = format!("{} {} {} {}", model.id, model.provider_id, entry.line, entry.aliases.join(" ")).to_lowercase();
         }
+        catalog.nobody = offered.nobody && catalog.entries.is_empty();
         catalog.speeds = offered.providers.iter().filter_map(|each| Some((each.id.clone(), each.speed.clone()?))).collect();
         catalog
+    }
+
+    /// The rail of a model that waits for the sign-in `waits`: its id, and its place where it's
+    /// there already. Another account of an agent's is under that agent's switch; anything else to
+    /// sign in to has a rail of its own, also where it shares its mark with one that runs.
+    fn rail_to_sign_in(&self, id: &str, waits: usize, model: &OfferedModel) -> (String, Option<usize>) {
+        if let Some(own) = self.entries.iter().find(|entry| entry.waits == Some(waits)) {
+            return (self.rails[own.rail].id.to_string(), Some(own.rail));
+        }
+        let at = self.rails.iter().position(|rail| rail.id.as_ref() == id);
+        match at {
+            Some(at) if model.side == Side::Agents && !self.rails[at].accounts.is_empty() => (id.to_owned(), Some(at)),
+            Some(_) => {
+                let taken = |id: &str| self.rails.iter().any(|rail| rail.id.as_ref() == id);
+                (if taken(&model.provider_id) { format!("{}-signed-out", model.provider_id) } else { model.provider_id.clone() }, None)
+            }
+            None => (id.to_owned(), None),
+        }
     }
 
     /// With one more choice ahead of the models, for a setting that can be left to something else.
@@ -342,13 +385,13 @@ impl Catalog {
 /// The models matching `query`, best first: every word of it must be found, in the name (the
 /// letters in order, as a fuzzy finder does: "cop" finds "Claude Opus") or as written in where
 /// it's from (its id, its provider). A match in the name, from a word's start, and the letters
-/// together come first; the box's order otherwise. `None` once `cancel` is set (a newer search).
+/// together come first, and those that run ahead of those to sign in to; the box's order otherwise. `None` once `cancel` is set (a newer search).
 pub fn matching(catalog: &Catalog, query: &str, cancel: &AtomicBool) -> Option<Vec<usize>> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     if words.is_empty() {
         return Some((0..catalog.entries.len()).collect());
     }
-    let mut found: Vec<(i64, usize)> = Vec::new();
+    let mut found: Vec<(bool, bool, i64, usize)> = Vec::new();
     for (ix, entry) in catalog.entries.iter().enumerate() {
         if ix % 64 == 0 && cancel.load(Ordering::Relaxed) {
             return None;
@@ -365,11 +408,14 @@ pub fn matching(catalog: &Catalog, query: &str, cancel: &AtomicBool) -> Option<V
             }
         }
         if all {
-            found.push((total, ix));
+            // (As written in its name, for every word: those come before any other find, and among
+            // each kind those that run before those to sign in to.)
+            let named = total >= 600 * words.len() as i64;
+            found.push((!named, entry.waits.is_some(), -total, ix));
         }
     }
-    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    Some(found.into_iter().map(|(_, ix)| ix).collect())
+    found.sort_unstable();
+    Some(found.into_iter().map(|(.., ix)| ix).collect())
 }
 
 /// How well `word` is found in a model's name, or in the rest it's found by; none where it isn't.
@@ -541,6 +587,14 @@ pub struct ModelPicker {
     star_queue: std::collections::VecDeque<(Vec<Starred>, bool)>,
     star_sending: Option<Task<()>>,
     box_starred: Vec<Starred>,
+    /// Where its models are signed in to (none: a picker that lists only those that run).
+    signs_in: Option<SignsIn>,
+    sign_in: Option<signed_out::Line>,
+    /// What its box last offered, for a picker that reads for itself.
+    offered: Option<Offered>,
+    rail_scroll: gpui::ScrollHandle,
+    /// The rail's shown one is to come into sight.
+    reveals_rail: bool,
     _field: Subscription,
     _account_filter: Subscription,
 }
@@ -635,6 +689,11 @@ impl ModelPicker {
             account_highlight: 0,
             account_filter,
             account_query: String::new(),
+            signs_in: None,
+            sign_in: None,
+            offered: None,
+            rail_scroll: gpui::ScrollHandle::new(),
+            reveals_rail: true,
             _field: subscription,
             _account_filter: filter_subscription,
         };
@@ -718,28 +777,26 @@ impl ModelPicker {
         self.side = match &scope { RefreshModels::Offered { side, .. } => *side, RefreshModels::Defaults => None };
         self.catalog_states = before.as_ref().map(Offered::catalog_states).unwrap_or_default().into_iter().map(|(provider, state)| (provider.into(), state.into())).collect();
         self.catalog_note = before.as_ref().and_then(|offered| offered.note.clone()).map(Into::into);
+        self.offered = before;
         let wanted = self.current.clone();
         let follow = client.streams().then(|| client.follow_model_changes());
         self.model_events.push(cx.spawn_in(window, async move |this, cx| {
-            let mut before = before;
-            let mut refresh = true;
+            let (mut refresh, mut sign_ins) = (true, true);
             let mut wait = std::time::Duration::from_secs(1);
             loop {
                 let (client, wanted, scope) = (client.clone(), wanted.clone(), scope.clone());
-                let mut offered = cx.background_executor().spawn(async move {
+                let offered = cx.background_executor().spawn(async move {
                     match scope {
                         // (Those to sign in to: once each time it opens.)
-                        RefreshModels::Offered { folder, session, .. } => client.models_offered(OfferedFor { wanted: wanted.as_ref(), folder: folder.as_deref(), session: session.as_deref(), side: None, refresh, sign_ins: refresh }),
+                        RefreshModels::Offered { folder, session, .. } => client.models_offered(OfferedFor { wanted: wanted.as_ref(), folder: folder.as_deref(), session: session.as_deref(), side: None, refresh, sign_ins }),
                         RefreshModels::Defaults => client.models_for_defaults(refresh),
                     }.unwrap_or_default()
                 }).await;
-                if let Some(before) = &before {
-                    offered.keep_sign_ins_of(before);
-                }
                 let complete = offered.is_whole();
-                if before.as_ref() != Some(&offered) {
-                    before = Some(offered.clone());
-                    if this.update_in(cx, |this, window, cx| this.take_offered(offered, window, cx)).is_err() { break; }
+                let Ok(taken) = this.update_in(cx, |this, window, cx| this.take_read(offered, window, cx)) else { break };
+                (refresh, sign_ins) = (false, !taken);
+                if sign_ins {
+                    continue;
                 }
                 match &follow {
                     None => {
@@ -771,10 +828,25 @@ impl ModelPicker {
                         wait = (wait * 2).min(std::time::Duration::from_secs(30));
                     }
                 }
-                refresh = false;
             }
         }));
         self
+    }
+
+    /// What its box offers now, as it was read for this picker; not taken where one that ran is
+    /// gone from it: that's to be read with those to sign in to.
+    fn take_read(&mut self, mut offered: Offered, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(before) = &self.offered {
+            if before.with_sign_ins && !offered.with_sign_ins && offered.lost_one_of(before) {
+                return false;
+            }
+            offered.keep_sign_ins_of(before);
+        }
+        if self.offered.as_ref() != Some(&offered) {
+            self.offered = Some(offered.clone());
+            self.take_offered(offered, window, cx);
+        }
+        true
     }
 
     fn take_offered(&mut self, offered: Offered, window: &mut Window, cx: &mut Context<Self>) {
@@ -830,7 +902,17 @@ impl ModelPicker {
             self.shown = Shown::Rail(current.map_or(0, |at| catalog.entries[at].rail));
         } else if let Shown::Rail(at) = self.shown {
             let rail = self.catalog.rails.get(at);
-            self.shown = Shown::Rail(rail.and_then(|rail| catalog.rails.iter().position(|entry| entry.id == rail.id)).unwrap_or(0));
+            // (By whose models it shows: signed in to meanwhile, those are in another place, and
+            // may be under another rail's switch.)
+            let shown = self.account_shown(at).map(|account| account.provider.clone()).or_else(|| self.catalog.entries.iter().find(|entry| entry.rail == at).map(|entry| entry.provider.clone()));
+            let has = |rail: usize| catalog.entries.iter().any(|entry| entry.rail == rail && Some(&entry.provider) == shown.as_ref());
+            let same = rail.and_then(|rail| catalog.rails.iter().position(|entry| entry.id == rail.id));
+            let to = same.filter(|rail| has(*rail)).or_else(|| (0..catalog.rails.len()).find(|rail| has(*rail))).or(same).unwrap_or(0);
+            if let (Some(rail), Some(shown)) = (catalog.rails.get(to), shown) && rail.accounts.iter().any(|account| account.provider == shown) {
+                self.accounts.insert(rail.id.clone(), shown);
+            }
+            self.reveals_rail |= to != at;
+            self.shown = Shown::Rail(to);
         }
     }
 
@@ -869,7 +951,7 @@ impl ModelPicker {
 
     /// Why the shown rail's agent has only its usual aliases yet, where its rail is on screen.
     fn shown_catalog_state(&self) -> Option<(&RailEntry, &str)> {
-        if !self.query.trim().is_empty() || self.notice.is_some() {
+        if !self.query.trim().is_empty() || self.notice.is_some() || self.waits_here().is_some() {
             return None;
         }
         let Shown::Rail(at) = self.shown else { return None };
@@ -1225,6 +1307,7 @@ impl ModelPicker {
         let at = all.iter().position(|each| *each == self.shown).unwrap_or(0) as isize;
         let next = (at + by).clamp(0, all.len() as isize - 1) as usize;
         self.choose(all[next], cx);
+        self.reveals_rail = true;
     }
 
     /// Picks row `row` of the list shown, or, while a search is on its way, of what it finds.
@@ -1521,6 +1604,7 @@ impl ModelPicker {
                     );
                 }
                 let number = (row < NUMBERED).then(|| kuvo_ui::button::keys_said(SharedString::from(format!("⌘{}", row + 1))));
+                let waits = matches!(kind, Row::Model(ix) if self.catalog.entries[ix].waits.is_some());
                 let (selector, name, detail, mark, current, star, account) = match kind {
                     Row::Unset(at) => {
                         let unset = self.catalog.unset.get(at)?;
@@ -1537,6 +1621,8 @@ impl ModelPicker {
                         } else {
                             entry.detail.clone().filter(|_| !(switched && entry.switched)).or_else(|| mixed.then(|| rail.name.clone()))
                         };
+                        // (Beside others that run, it says that it doesn't yet.)
+                        let detail = if mixed && waits { detail.map(|from| format!("{from} · {}", signed_out::NOT_YET).into()) } else { detail };
                         // (Its agent said once: by its own list, or by the words after its name.)
                         let said = !mixed || detail.as_ref().is_some_and(|detail| detail.contains(rail.name.as_ref()));
                         let name = if said { entry.own_name.clone() } else { entry.name.clone() };
@@ -1558,7 +1644,7 @@ impl ModelPicker {
                     None => div().size(px(16.)).into_any_element(),
                 };
                 let item = PickerItem::new(SharedString::from(selector), name.clone())
-                    .leading(div().flex().flex_none().items_center().justify_center().size(px(16.)).child(mark))
+                    .leading(div().flex().flex_none().items_center().justify_center().size(px(16.)).when(mixed && waits, |d| d.opacity(signed_out::DIMMED)).child(mark))
                     .highlighted(selected)
                     .checked(current)
                     .checked_selector("model-current")
@@ -1608,15 +1694,17 @@ impl ModelPicker {
             .collect()
     }
 
-    fn rail(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let searching = !self.query.trim().is_empty();
-        let button = |id: String, shown: Shown, tip: SharedString, mark: AnyElement, cx: &mut Context<Self>| {
+        let button = |id: String, shown: Shown, tip: SharedString, more: Option<SharedString>, mark: AnyElement, cx: &mut Context<Self>| {
             // (While searching, all of them are searched: none is marked.)
             let on = !searching && self.shown == shown;
             let selector = id.clone();
+            let said = more.as_ref().map_or_else(|| tip.clone(), |more| format!("{tip}, {more}").into());
             div()
                 .relative()
+                .flex_none()
                 .flex()
                 .justify_center()
                 .w_full()
@@ -1624,6 +1712,9 @@ impl ModelPicker {
                     div()
                         .id(SharedString::from(id))
                         .debug_selector(move || selector)
+                        .role(gpui::Role::Button)
+                        .aria_label(said)
+                        .aria_selected(on)
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1632,7 +1723,7 @@ impl ModelPicker {
                         .cursor_pointer()
                         .when(on, |d| d.bg(c.selected))
                         .hover(|d| d.bg(c.hover))
-                        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).build(cx))
+                        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(tip.clone()).detail(more.clone().unwrap_or_default()).build(cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.choose(shown, cx)))
                         .child(mark),
                 )
@@ -1642,12 +1733,18 @@ impl ModelPicker {
         // (Favourites head the rail, as tall as the search and Reasoning beside them: the line
         // under the three is one.)
         let header = self.starred.is_some().then(|| {
-            let star = button("model-rail-starred".into(), Shown::Starred, "Favourites".into(), Icon::new(IconName::StarFilled).size(IconSize::Medium).color(c.text).into_any_element(), cx);
+            let star = button("model-rail-starred".into(), Shown::Starred, "Favourites".into(), None, Icon::new(IconName::StarFilled).size(IconSize::Medium).color(c.text).into_any_element(), cx);
             picker_header("model-rail", star, false)
         });
         let mut items: Vec<AnyElement> = Vec::new();
         let mut previous = None;
+        let mut at_shown = None;
         for (ix, rail) in self.catalog.rails.iter().enumerate() {
+            // (The line between those that run there and those to sign in to.)
+            if ix > 0 && rail.signed_out && !self.catalog.rails[ix - 1].signed_out {
+                items.push(kuvo_ui::Divider::horizontal().inset().strong().selector("model-signed-out-divider").into_any_element());
+                previous = None;
+            }
             let group_id = rail.group.as_ref().map(|group| &group.id);
             if previous != group_id {
                 if previous.is_some() {
@@ -1672,7 +1769,16 @@ impl ModelPicker {
                 None => div().text_ui(TypeSize::Small).medium().text_color(c.text_muted).child(rail.name.chars().next().map(|first| first.to_uppercase().to_string()).unwrap_or_default()).into_any_element(),
             };
             let tip = rail.group.as_ref().map_or_else(|| rail.name.clone(), |group| group.heading.clone().into());
-            items.push(button(format!("model-rail-{}", rail.id), Shown::Rail(ix), tip, mark, cx).into_any_element());
+            let mark = if rail.signed_out { div().opacity(signed_out::DIMMED).child(mark).into_any_element() } else { mark };
+            let more = rail.signed_out.then(|| self.not_signed_in(ix));
+            if self.shown == Shown::Rail(ix) {
+                at_shown = Some(items.len());
+            }
+            let id = format!("model-rail-{}", rail.id);
+            items.push(crate::shot_points::capture(id.clone(), button(id, Shown::Rail(ix), tip, more, mark, cx)).into_any_element());
+        }
+        if std::mem::take(&mut self.reveals_rail) && let Some(at) = at_shown {
+            self.rail_scroll.scroll_to_item(at);
         }
         div()
             .flex()
@@ -1682,7 +1788,7 @@ impl ModelPicker {
             .border_r_1()
             .border_color(c.border)
             .children(header)
-            .child(div().id("model-rail").flex().flex_col().flex_1().min_h_0().gap(space::S1).py(space::S2).overflow_y_scroll().children(items))
+            .child(div().id("model-rail").flex().flex_col().flex_1().min_h_0().gap(space::S1).py(space::S2).overflow_y_scroll().track_scroll(&self.rail_scroll).children(items))
             .into_any_element()
     }
 
@@ -1743,8 +1849,10 @@ impl ModelPicker {
         let items = listed.iter().map(|&at| {
             let account = &accounts[at];
             let current = Some(&account.provider) == shown.as_ref();
+            let waits = self.catalog.entries.iter().any(|entry| entry.rail == rail && entry.provider == account.provider && entry.waits.is_some());
             PickerItem::new(SharedString::from(format!("model-account-{}", account.provider)), account.short.clone())
                 .end_kept()
+                .when(waits, |item| item.detail(signed_out::NOT_YET).detail_selector(format!("model-account-out-{}", account.provider)))
                 .checked(current)
                 .highlighted(at == self.account_highlight)
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -1979,9 +2087,11 @@ pub fn approval_icon(approval: &Approval) -> IconName {
 }
 
 impl Render for ModelPicker {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let c = &theme.colors;
+        let sign_in = self.sign_in_line(window, cx);
+        let card = self.sign_in_card();
         // (Tall enough for Reasoning's efforts too.)
         let rows_tall = if self.reasoning_shown().is_some() { (self.height - 8.).max(6. * ROW) + 8. } else { self.height };
         let height = scaled(px(rows_tall));
@@ -1993,7 +2103,9 @@ impl Render for ModelPicker {
         // (Those over the list are among the rows the picker is tall for.)
         let list_height = list_height - scaled(px(ahead as f32 * ROW));
         let over = (ahead > 0).then(|| div().flex().flex_col().px(popover::CARD_INSET).pt(popover::CARD_INSET).children(self.rows_in(0..ahead, cx)));
-        let list = if rows == 0 {
+        let list = if rows == 0 && self.catalog.nobody && sign_in.is_some() {
+            gpui::Empty.into_any_element()
+        } else if rows == 0 {
             div().p(space::S2).child(kuvo_ui::Empty::new("model-picker-empty", self.empty_words()).dense()).into_any_element()
         } else {
             uniform_list("model-rows", rows - ahead, cx.processor(move |this, range: Range<usize>, _, cx| this.rows_in(range.start + ahead..range.end + ahead, cx)))
@@ -2036,7 +2148,13 @@ impl Render for ModelPicker {
             .children(over)
             .children(heading)
             .children(self.account_switch(cx))
-            .child(div().debug_selector(|| "model-list".into()).relative().flex_grow(1.).flex_shrink_0().flex_basis(list_height).min_h_0().child(div().absolute().inset_0().child(list)).children(self.account_list(cx)))
+            // (The line to sign in takes its room from the list: the picker stays as it is.)
+            .child(
+                div().relative().flex().flex_col().flex_grow(1.).flex_shrink_0().flex_basis(list_height).min_h_0()
+                    .children(sign_in.map(|line| div().flex_none().px(popover::CARD_INSET).pt(popover::CARD_INSET).child(line)))
+                    .child(div().debug_selector(|| "model-list".into()).relative().flex_1().min_h_0().child(div().absolute().inset_0().child(list)))
+                    .children(self.account_list(cx)),
+            )
             .children(self.problem.clone().map(|problem| div().px(popover::content_side()).pb(space::S1).child(kuvo_ui::Notice::said("model-picker-problem", kuvo_ui::Tone::Warning, problem))))
             .children(self.catalog_note.clone().or_else(|| self.note.clone()).map(|note| {
                 div().flex().flex_col().child(kuvo_ui::Divider::horizontal().strong().mx(popover::content_side())).child(div().px(popover::content_side()).py(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))
@@ -2062,7 +2180,8 @@ impl Render for ModelPicker {
         div()
             .id("model-picker")
             .debug_selector(|| "model-picker".into())
-            .key_context(CONTEXT)
+            // (While a sign-in asks for something, the keys are its card's.)
+            .when(!card, |d| d.key_context(CONTEXT))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &NextRail, _, cx| this.step_rail(1, cx)))
@@ -2088,8 +2207,11 @@ impl Render for ModelPicker {
             .on_action(cx.listener(|this, _: &Row7, window, cx| this.pick_number(6, window, cx)))
             .on_action(cx.listener(|this, _: &Row8, window, cx| this.pick_number(7, window, cx)))
             .on_action(cx.listener(|this, _: &Row9, window, cx| this.pick_number(8, window, cx)))
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                this.finish(window, cx);
+            .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
+                // (A press outside puts the card away first, and one in the card is outside too.)
+                if !card {
+                    this.finish(window, cx);
+                }
             }))
             .occlude()
             .relative()
@@ -2329,6 +2451,38 @@ mod tests {
         assert_eq!(catalog.entries.iter().map(|entry| entry.own_name.to_string()).collect::<Vec<_>>(), ["Orchestrator (Carbon)", "Gemini Neon", "Opus (Antigravity)"]);
         assert_eq!(catalog.entries[0].name.as_ref(), "Orchestrator (Carbon) (Antigravity)");
         assert_eq!(matching(&catalog, "antigravity", &AtomicBool::new(false)).unwrap().len(), 3);
+    }
+
+    /// Those to sign in to stand below those that run, whatever they share a mark with: each rail
+    /// needs one sign-in at most, but for an agent's accounts, which are under its switch.
+    #[test]
+    fn agents_to_sign_in_to_have_rails_below_those_that_run() {
+        let model = |provider: &str, id: &str, side: &str, free: bool| json!({ "providerID": provider, "id": id, "name": id, "side": side, "efforts": [], "aliases": [], "free": free });
+        let waits = |provider: &str, name: &str, short: &str, side: &str| json!({
+            "needs": { "first": "signIn", "why": "never", "account": { "id": provider, "name": name, "shortName": short }, "side": side, "words": "" },
+            "models": [model(provider, "waits", side, false)]
+        });
+        let offered: Offered = serde_json::from_value(json!({
+            "models": [model("opencode", "pickle", "engine", true), model("claude-code", "opus", "agents", false)],
+            "providers": [{ "id": "opencode", "name": "OpenCode Zen" }, { "id": "claude-code", "name": "Claude Code", "account": { "agent": "claude", "id": "default", "agentName": "Claude Code", "name": "Claude Code · Max", "shortName": "Max" } }],
+            "toSignIn": [waits("codex-cli@a", "Codex · Work", "Work", "agents"), waits("codex-cli", "Codex", "Codex", "agents"), waits("claude-code@w", "Claude Code · Work", "Work", "agents"), waits("opencode-go", "OpenCode Go", "OpenCode Go", "engine"), waits("opencode", "OpenCode Zen", "OpenCode Zen", "engine")],
+            "known": { "engine": true, "agents": true }
+        })).unwrap();
+        let catalog = Catalog::new(&offered, |_| true);
+        let rails: Vec<_> = catalog.rails.iter().map(|rail| (rail.id.to_string(), rail.name.to_string(), rail.signed_out, rail.accounts.iter().map(|account| account.short.to_string()).collect::<Vec<_>>().join(", "))).collect();
+        let is = |id: &str, name: &str, out: bool, accounts: &str| (id.to_owned(), name.to_owned(), out, accounts.to_owned());
+        assert_eq!(rails, [
+            is("opencode", "OpenCode Zen", false, ""),
+            is("claude", "Claude Code", false, "Max, Work"),
+            is("codex", "Codex", true, "Work, Codex"),
+            is("opencode-go", "OpenCode Go", true, ""),
+            is("opencode-signed-out", "OpenCode Zen", true, ""),
+        ]);
+        // No row says a provider's bare id.
+        assert_eq!(catalog.entries.iter().map(|entry| entry.detail.as_deref().unwrap_or("").to_owned()).collect::<Vec<_>>(), ["Free", "Max", "Work", "Codex", "Work", "", ""]);
+        // Found by a search as well as one that runs, it comes after it.
+        let found = matching(&catalog, "o", &AtomicBool::new(false)).unwrap();
+        assert_eq!(catalog.entries[found[0]].reference.id, "opus");
     }
 
     #[test]

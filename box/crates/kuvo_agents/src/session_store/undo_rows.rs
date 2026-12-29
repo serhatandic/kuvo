@@ -364,7 +364,36 @@ pub(super) fn read<T>(folder: &Path, read: impl FnOnce(&Undo<'_>) -> io::Result<
 fn has_moved(folder: &Path, agent: &Map<String, Value>) -> io::Result<bool> {
     let Some(to) = agent.get(MOVING) else { return Ok(false) };
     let header = FORMAT.read(&folder.join("session.json")).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
-    Ok(header.is_some_and(|header| header.fields.get("location").and_then(|location| location.get("directory")) == Some(to)))
+    let header = header.ok_or(ErrorKind::NotFound)?;
+    Ok(header.fields.get("location").and_then(|location| location.get("directory")) == Some(to))
+}
+
+pub(super) const MOVING_REDO: &str = "movingRedo";
+
+/// The header commits a move. A staged Redo belongs only to the source, even
+/// before the first writer calls end_move. Never present it to the destination
+/// as a half-finished Undo, which would restore files into the new project.
+pub(super) fn resolve_redo(folder: &Path, agent: &mut Map<String, Value>) -> io::Result<()> {
+    if !agent.contains_key(MOVING) {
+        return Ok(());
+    }
+    let moved = has_moved(folder, agent)?;
+    let redo = agent.shift_remove(MOVING_REDO);
+    if moved {
+        for key in super::snapshot_notes::REVERT {
+            agent.shift_remove(key);
+        }
+    } else if let Some(redo) = redo {
+        let Value::Object(mut redo) = redo else {
+            return Err(io::Error::new(ErrorKind::InvalidData, "Invalid staged Redo in agent.json"));
+        };
+        for key in super::snapshot_notes::REVERT {
+            if let Some(value) = redo.shift_remove(key) {
+                agent.insert(key.into(), value);
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Place {
@@ -431,7 +460,7 @@ impl Place {
 
     /// The conversation's database, with what an earlier Kuvo kept in `agent.json` taken in. None while
     /// that has to stay there.
-    fn opened(&self, folder: &Path) -> io::Result<Option<Connection>> {
+    pub(super) fn opened(&self, folder: &Path) -> io::Result<Option<Connection>> {
         self.end_move(folder)?;
         let file = folder.join(TRANSCRIPT);
         let there = file.try_exists()?;

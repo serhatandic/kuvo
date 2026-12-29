@@ -28,6 +28,9 @@ pub(super) struct Enrolled {
     /// The name each rental was given here before it joined ("Sandbox", "Sandbox 2"…), by id.
     #[serde(default)]
     pub names: std::collections::BTreeMap<String, String>,
+    /// The key each rental was invited with, by id: which computer it is from the moment it joins.
+    #[serde(default)]
+    pub keys: std::collections::BTreeMap<String, String>,
     /// The checkouts that may still let computers in.
     #[serde(default)]
     checkouts: Vec<Checkout>,

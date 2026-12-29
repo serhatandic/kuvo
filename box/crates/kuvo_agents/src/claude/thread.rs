@@ -295,8 +295,8 @@ impl Pipe {
 
     /// A message of the conversation, and after it a note never written before: the holder took
     /// the message if its record has the note. A message nothing shows it took is never sent again.
-    async fn say(&mut self, frame: &Value) -> io::Result<()> {
-        self.input.write(frame.to_string()).await?;
+    async fn say(&mut self, frame: &Value, meta: Metadata) -> io::Result<()> {
+        self.input.write_noted(frame.to_string(), meta).await?;
         self.input
             .note(Metadata::from_iter([(
                 "claudeSaid".into(),
@@ -1863,11 +1863,6 @@ impl Actor {
         if !completion_ids.is_empty() || pending_own {
             meta.extend(pipe.task_meta(self.tasks.snapshot(), None));
         }
-        if let Err(error) = pipe.input.note(meta).await {
-            // We didn't get as far as the user's frame.
-            sink.refused();
-            return Err(pipe.classify_loss(error));
-        }
         // One it began on its own that nobody took: what it asked is asked in this turn, and its
         // end, if it's still to come, isn't this turn's.
         let mut notification = Vec::new();
@@ -1906,7 +1901,7 @@ impl Actor {
                 );
             }
         }
-        if let Err(error) = pipe.say(&message).await {
+        if let Err(error) = pipe.say(&message, meta).await {
             let error = pipe.classify_loss(error);
             self.running.take();
             self.pipe.take();
@@ -2517,14 +2512,12 @@ impl Actor {
             false,
         );
         let pipe = self.pipe.as_mut().ok_or_else(stopped)?;
-        pipe.say(&frame).await?;
         if let Some(state) = turn.note.state.as_mut().and_then(Value::as_object_mut) {
             state.remove("taskNotifications");
             state.insert("taskNotificationSent".into(), json!(true));
             state.insert("taskNotificationPrompt".into(), json!(turn.prompt));
-            pipe.input.note(turn_note(Some(&turn.note))?).await?;
         }
-        Ok(())
+        pipe.say(&frame, turn_note(Some(&turn.note))?).await
     }
 
     /// A turn it began on its own that isn't taken: it stops (nothing would show what it does),
@@ -2769,8 +2762,7 @@ impl Actor {
         let state = active.note.state.get_or_insert_with(|| json!({}));
         state["steered"] = json!(active.steered);
         state["compact"] = json!(active.explicit_compaction);
-        pipe.input.note(turn_note(Some(&active.note))?).await?;
-        if pipe.say(&frame).await.is_err() {
+        if pipe.say(&frame, turn_note(Some(&active.note))?).await.is_err() {
             return Ok(Steer::InDoubt(SteerReceipt {
                 thread: self.session.clone(),
                 turn: turn.into(),
@@ -4865,7 +4857,7 @@ fn remember_child(state: &mut VendorState, call: &str, known: KnownChild) -> io:
     }
     if !map.contains_key(call) && map.len() >= 100 {
         if let Some(old) = map.keys().next().cloned() {
-            map.remove(&old);
+            map.shift_remove(&old);
         }
     }
     map.insert(call.into(), value);

@@ -73,11 +73,18 @@ impl AgentSessionSource for Agents {
 /// A computer of its own: Kuvo's folder, a project and one worktree of it.
 pub(super) struct Here {
     pub(super) home: tempfile::TempDir,
-    _base: tempfile::TempDir,
+    base: tempfile::TempDir,
     pub(super) project: PathBuf,
     pub(super) root: PathBuf,
     pub(super) agents: Arc<Agents>,
     pub(super) owner: Owner,
+}
+
+impl Drop for Here {
+    fn drop(&mut self) {
+        // TempDir alone can't remove work()'s read-only folder on Linux.
+        let _ = super::super::put_away::remove(&self.base.path().join("trees"));
+    }
 }
 
 fn git_command(folder: &Path) -> Command {
@@ -147,7 +154,7 @@ impl Here {
             inventories: Default::default(),
         });
         let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
-        let here = Self { owner: on(engine, home.path()), home, _base: base, project, root, agents };
+        let here = Self { owner: on(engine, home.path()), home, base, project, root, agents };
         here.record(&here.root, "kuvo/one").await;
         here.session("ses_one", &here.root, 0);
         here
@@ -173,11 +180,14 @@ impl Here {
         self.agents.rows.lock().unwrap().push(json!({"id":id,"title":"One","location":{"directory":folder},"time":{"created":1,"updated":used,"activity":used}}));
     }
 
-    /// The person deletes its last session now, after a question that named what's in its worktree, as
-    /// the engine writes it down.
+    /// A sweep saw it in use before the person deleted its last session.
     async fn lets_go(&self) {
-        // (A sweep saw it in use before: from then on it goes with its last session.)
         self.sweep().await;
+        self.delete_last_session().await;
+    }
+
+    /// Record only what the deletion question can see at this moment.
+    async fn delete_last_session(&self) {
         self.agents.rows.lock().unwrap().clear();
         use kuvo_engine::WorktreeGit;
         let mark = self.records().worktrees.first().and_then(|tree| tree.mark.clone()).unwrap_or_default();
@@ -244,6 +254,17 @@ impl Here {
         self.agents.told.lock().unwrap().get(&(session.to_owned(), "kuvo.worktree-back".to_owned())).cloned().flatten()
     }
 
+    fn private(&self) -> PathBuf {
+        std::fs::read_dir(self.home.path().join("box/put-away-git")).unwrap().next().unwrap().unwrap().path()
+    }
+
+    fn saved_git(&self, args: &[&str]) -> String {
+        let out = git_command(&self.project).args(args)
+            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", self.private().join("objects")).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
     fn refs(&self) -> String {
         git_in(&self.project, &["for-each-ref", "--format=%(refname) %(objectname)", "refs/kuvo", "refs/heads"])
     }
@@ -251,7 +272,7 @@ impl Here {
     /// Nothing of a worktree that's here is still kept but for its week after coming back, nor half done.
     pub(super) fn assert_settled(&self) {
         let returned = self.records().returned.len();
-        assert_eq!(self.refs().matches("refs/kuvo").count(), returned, "{}", self.refs());
+        assert_eq!(self.refs().matches("refs/kuvo/worktrees").count(), 0, "{}", self.refs());
         assert_eq!(kuvo_store::files::list_of(&self.home.path().join("box/put-away")).len(), returned);
         assert!(self.records().moving.is_empty() && self.records().restorable.is_empty());
         let beside: Vec<_> = kuvo_store::files::list_of(self.root.parent().unwrap());
@@ -336,6 +357,7 @@ async fn everything_someone_made_comes_back_as_it_was_and_only_packages_and_buil
     let here = Here::new().await;
     work(&here.root);
     let before = whole(&here.root);
+    write(&here.root.join("node_modules/payload"), &"x".repeat(128 * 1024));
     let freed = here.away().await.unwrap();
     assert!(freed > 0);
     assert!(!here.root.exists());
@@ -837,7 +859,7 @@ async fn an_empty_leftover_goes_and_with_a_session_comes_back_as_its_last_commit
     assert!(!git_in(&here.project, &["worktree", "list"]).contains("trees/one"));
     here.go_on(&here.root).await.unwrap();
     assert_eq!(git_in(&here.root, &["rev-parse", "HEAD"]), head);
-    assert!(here.told("ses_one").unwrap().contains("wasn't committed isn't there"));
+    assert!(here.told("ses_one").unwrap().contains("weren't staged may be missing"));
 
     // Without one, its last commit is remembered for a week; its branch never goes.
     std::fs::remove_dir_all(&here.root).unwrap();
@@ -861,7 +883,7 @@ async fn deleting_the_last_session_takes_what_was_kept_but_never_a_branch() {
     let here = Here::new().await;
     work(&here.root);
     here.away().await.unwrap();
-    assert!(here.refs().contains("refs/kuvo/worktrees/one-"));
+    assert!(here.private().join("saved.json").is_file());
     here.lets_go().await;
     here.sweep().await;
     here.assert_settled();
@@ -910,7 +932,13 @@ async fn a_full_disk_leaves_it_as_it_was() {
     std::fs::write(here.root.join("notes/noise"), noise).unwrap();
     stays(&here, "free space").await;
     std::fs::remove_file(here.root.join("notes/noise")).unwrap();
+    // The project's object database and the saved pack are on different
+    // volumes. Git must be able to publish the pack and read it back.
+    let before = whole(&here.root);
     here.away().await.unwrap();
+    git_in(&here.project, &["gc", "-q", "--prune=now"]);
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(whole(&here.root), before);
     drop(here);
     drop(disk);
 }
@@ -1212,7 +1240,7 @@ async fn whats_kept_stays_a_week_after_it_came_back() {
     let kept = here.records().returned[0].saved.clone();
     let files = here.home.path().join("box/put-away").join(kept.id.unwrap()).join("files");
     assert_eq!(std::fs::read_to_string(files.join(".env")).unwrap(), "KEY=1\n");
-    assert_eq!(git_in(&here.project, &["show", &format!("{}:code.txt", kept.snapshot.unwrap())]), "one\nstaged\nand not\n");
+    assert_eq!(here.saved_git(&["show", &format!("{}:code.txt", kept.snapshot.unwrap())]), "one\nstaged\nand not\n");
     here.assert_settled();
     assert_eq!(days_later(1).await, 0);
     here.assert_settled();
@@ -1241,6 +1269,8 @@ async fn what_changed_after_its_last_session_was_deleted_is_kept() {
     for (what, change_it) in changes {
         let here = Here::new().await;
         work(&here.root);
+        // With a private umask the checkout already gives run.sh mode 0700.
+        std::fs::set_permissions(here.root.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut sleep = Command::new("/bin/sleep").arg("60").current_dir(here.root.join("web")).spawn().unwrap();
         here.lets_go().await;
         here.sweep().await;
@@ -1318,7 +1348,7 @@ async fn commits_only_its_history_has_are_kept_though_all_else_may_go() {
     here.sweep().await;
     assert!(!here.root.exists());
     let kept = here.records().restorable[0].snapshot.clone().unwrap();
-    assert!(git_in(&here.project, &["rev-list", &kept]).contains(undone.trim()));
+    assert!(here.saved_git(&["rev-list", &kept]).contains(undone.trim()));
 }
 
 /// Kuvo stopped as its folder was set aside, and its last session is deleted before that's put right:
@@ -1331,7 +1361,9 @@ async fn one_set_aside_as_its_last_session_was_deleted_is_kept() {
     here.sweep().await;
     at_step(&here, Step::Renamed, async |_| {}).await;
     here.restarted();
-    here.lets_go().await;
+    // The first sweep on restart would already put the folder back.
+    assert!(!here.root.exists());
+    here.delete_last_session().await;
     assert!(here.records().worktrees[0].named.is_none());
     here.owner.recover().await;
     here.away_alone().await.unwrap();
@@ -1354,7 +1386,7 @@ async fn whats_kept_stays_while_its_row_cant_be_read() {
     here.keep(&bad);
     here.restarted();
     here.owner.recover().await;
-    assert!(here.refs().contains("refs/kuvo/worktrees/one-"));
+    assert!(here.private().join("saved.json").is_file());
     // An older or newer Kuvo that can read it has all of it.
     here.keep(&good);
     here.restarted();
@@ -1381,7 +1413,7 @@ async fn a_folder_half_deleted_is_never_taken_for_the_whole_worktree() {
     here.restarted();
     here.owner.recover().await;
     assert!(!here.root.exists(), "half of it isn't it");
-    assert!(here.refs().contains("refs/kuvo/worktrees/one-"));
+    assert!(here.private().join("saved.json").is_file());
     assert_eq!(kuvo_store::files::list_of(&here.home.path().join("box/put-away")).len(), 1);
 
     here.keep(&good);
@@ -1505,6 +1537,396 @@ async fn one_restored_from_a_backup_says_what_isnt_there() {
     assert!(!here.root.join(".env").exists());
     let told = here.told("ses_one").unwrap();
     assert!(told.contains("restored from a backup") && told.contains("Tell the user"), "{told}");
+}
+
+#[tokio::test]
+async fn saved_files_stay_private_even_when_git_mirrors_and_prunes() {
+    let here = Here::new().await;
+    work(&here.root);
+    let before = whole(&here.root);
+    let blob = git_in(&here.root, &["hash-object", "web/new page é.txt"]);
+    here.away().await.unwrap();
+    let remote = tempfile::tempdir().unwrap();
+    git_in(remote.path(), &["init", "--bare", "-q"]);
+    git_in(&here.project, &["push", "--mirror", remote.path().to_str().unwrap()]);
+    let has = |dir: &Path| git_command(dir).args(["cat-file", "-e", blob.trim()]).output().unwrap().status.success();
+    assert!(!has(remote.path()), "the mirror received an untracked file");
+    assert!(!has(&here.project), "a local clone can copy even unreachable objects");
+    git_in(&here.project, &["reflog", "expire", "--expire=now", "--all"]);
+    git_in(&here.project, &["gc", "-q", "--prune=now"]);
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(whole(&here.root), before);
+    assert!(!has(&here.project));
+}
+
+#[tokio::test]
+async fn saved_files_from_an_interrupted_beta_save_lose_the_project_ref_on_rollback() {
+    for step in [Step::Kept, Step::Renamed] {
+        let mut here = Here::new().await;
+        work(&here.root);
+        let before = whole(&here.root);
+        at_step(&here, step, async |_| {}).await;
+        let id = here.records().moving[0].id.clone();
+        let name = room::reference(&here.root, &id);
+        let store = super::super::put_away::Store::new(here.home.path(), &here.project, &id);
+        let (commit, _) = store.unfinished().unwrap().unwrap();
+        for entry in std::fs::read_dir(here.private().join("objects/pack")).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), here.project.join(".git/objects/pack").join(entry.file_name())).unwrap();
+        }
+        git_in(&here.project, &["update-ref", &name, &commit]);
+        store.drop_pin(super::super::put_away::Git { low: false }, Some(&commit)).await.unwrap();
+        here.restarted();
+        here.owner.recover().await;
+        assert!(!here.refs().contains(&name));
+        assert_eq!(whole(&here.root), before);
+        here.assert_settled();
+    }
+}
+
+/// Make the earlier two-parent snapshot in the project's repository, with
+/// the indexed and working versions different. The beta kept these same rows.
+async fn beta_snapshot(here: &Here) -> (String, String) {
+    write(&here.root.join("code.txt"), "indexed\n");
+    git_in(&here.root, &["add", "code.txt"]);
+    let staged = git_in(&here.root, &["write-tree"]);
+    let parent = git_in(&here.root, &["commit-tree", staged.trim(), "-p", "HEAD", "-m", "index"]);
+    write(&here.root.join("code.txt"), "edited\n");
+    write(&here.root.join("new"), "draft");
+    git_in(&here.root, &["add", "--all"]);
+    let all = git_in(&here.root, &["write-tree"]);
+    let snapshot = git_in(&here.root, &["commit-tree", all.trim(), "-p", "HEAD", "-p", parent.trim(), "-m", "saved"]);
+    let head = git_in(&here.root, &["rev-parse", "HEAD"]);
+    let id = "aba105";
+    let name = room::reference(&here.root, id);
+    git_in(&here.root, &["update-ref", &name, snapshot.trim()]);
+    git_in(&here.project, &["worktree", "remove", "--force", here.root.to_str().unwrap()]);
+    let kept = here.home.path().join("box/put-away").join(id);
+    write(&kept.join("files/.env"), "kept");
+    write(&kept.join("kept.json"), &json!({"formatVersion":1,"root":here.root,"project":here.project}).to_string());
+    let mut rows = here.kept();
+    let mut tree = rows["worktrees"].as_array_mut().unwrap().pop().unwrap();
+    tree["snapshot"] = json!(snapshot.trim());
+    tree["head"] = json!(head.trim());
+    tree["id"] = json!(id);
+    rows["restorable"] = json!([tree]);
+    here.keep(&rows);
+    (name, snapshot.trim().to_owned())
+}
+
+#[tokio::test]
+async fn saved_files_from_a_beta_move_once_and_stay_readable_across_a_restart() {
+    let mut here = Here::new().await;
+    let (name, snapshot) = beta_snapshot(&here).await;
+    let before = here.kept();
+    git_in(&here.project, &["pack-refs", "--all"]);
+    here.restarted();
+    here.sweep().await;
+    assert!(!here.refs().contains(&name));
+    git_in(&here.project, &["reflog", "expire", "--expire=now", "--all"]);
+    git_in(&here.project, &["gc", "--prune=now", "-q"]);
+    // A stop after the old ref went but before the new location was recorded.
+    here.keep(&before);
+    here.restarted();
+    here.sweep().await;
+    assert!(here.records().restorable[0].private);
+    assert_eq!(here.saved_git(&["show", &format!("{snapshot}:new")]), "draft");
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(git_in(&here.root, &["show", ":code.txt"]), "indexed\n");
+    for (file, expected) in [("code.txt", "edited\n"), ("new", "draft"), (".env", "kept")] {
+        assert_eq!(std::fs::read_to_string(here.root.join(file)).unwrap(), expected);
+    }
+}
+
+#[tokio::test]
+async fn saved_files_include_the_index_even_when_the_checkout_is_gone() {
+    for tidy in [true, false] {
+        let here = Here::new().await;
+        write(&here.root.join("code.txt"), "only staged\n");
+        git_in(&here.root, &["add", "code.txt"]);
+        write(&here.root.join("code.txt"), "overwritten\n");
+        std::fs::remove_dir_all(&here.root).unwrap();
+        std::fs::create_dir(&here.root).unwrap();
+        if tidy {
+            here.away().await.unwrap();
+            git_in(&here.project, &["gc", "-q", "--prune=now"]);
+        }
+        here.go_on(&here.root).await.unwrap();
+        assert_eq!(git_in(&here.root, &["show", ":code.txt"]), "only staged\n");
+    }
+}
+
+#[tokio::test]
+async fn saved_files_survive_a_stop_after_copying_the_last_index() {
+    let mut here = Here::new().await;
+    write(&here.root.join("code.txt"), "only staged\n");
+    git_in(&here.root, &["add", "code.txt"]);
+    std::fs::remove_dir_all(&here.root).unwrap();
+    at_step(&here, Step::Kept, async |_| {}).await;
+    git_in(&here.project, &["worktree", "prune", "--expire=now"]);
+    git_in(&here.project, &["gc", "-q", "--prune=now"]);
+    here.restarted();
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(git_in(&here.root, &["show", ":code.txt"]), "only staged\n");
+    here.assert_settled();
+}
+
+#[tokio::test]
+async fn saved_files_include_work_done_beside_an_interrupted_restore() {
+    for renamed in [false, true] {
+        let mut here = Here::new().await;
+        here.away().await.unwrap();
+        let (reached, mut told) = tokio::sync::mpsc::unbounded_channel();
+        *here.owner.steps.0.lock().unwrap() = Some(Box::new(move |step| step == Step::MadeAside && reached.send(()).is_ok()));
+        tokio::select! {
+            _ = here.owner.come_back(&here.root) => panic!("didn't stop"),
+            _ = told.recv() => {}
+        }
+        let aside = here.records().moving[0].aside.clone();
+        write(&aside.join("draft"), "mine");
+        if renamed {
+            // A stop inside Git after rename, before it changes the reverse link.
+            std::fs::rename(&aside, &here.root).unwrap();
+        }
+        here.restarted();
+        here.go_on(&here.root).await.unwrap();
+        assert_eq!(std::fs::read_to_string(here.root.join("draft")).unwrap(), "mine");
+        here.assert_settled();
+    }
+}
+
+#[tokio::test]
+async fn saved_files_wait_for_an_unavailable_project_before_expiring() {
+    for beta in [false, true] {
+        let mut here = Here::new().await;
+        let name = if beta {
+            beta_snapshot(&here).await.0
+        } else {
+            here.away().await.unwrap();
+            git_in(&here.project, &["for-each-ref", "--format=%(refname)", "refs/kuvo/bases"]).trim().to_owned()
+        };
+        let mut rows = here.kept();
+        let mut returned = rows["restorable"].as_array_mut().unwrap().pop().unwrap();
+        returned["back"] = json!(1);
+        rows["returned"] = json!([returned]);
+        here.keep(&rows);
+        // A broken link to an unavailable volume is inconclusive, unlike
+        // deleting the project from an accessible drive.
+        let unplugged = here.project.with_file_name("unplugged");
+        std::fs::rename(&here.project, &unplugged).unwrap();
+        symlink(here.project.with_file_name("offline"), &here.project).unwrap();
+        here.restarted();
+        here.sweep().await;
+        assert_eq!(here.records().returned.len(), 1);
+        if !beta { assert!(here.private().join("saved.json").is_file()); }
+        std::fs::remove_file(&here.project).unwrap();
+        std::fs::rename(unplugged, &here.project).unwrap();
+        here.sweep().await;
+        assert!(!here.refs().contains(&name));
+        assert!(here.records().returned.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn saved_files_expire_with_their_row_when_the_project_or_repository_is_gone() {
+    for beta in [false, true] {
+        for project_gone in [false, true] {
+            let mut here = Here::new().await;
+            if beta {
+                beta_snapshot(&here).await;
+            } else {
+                write(&here.root.join(".env"), "kept");
+                here.away().await.unwrap();
+            }
+            let saved = here.records().restorable.remove(0);
+            let kept = here.home.path().join("box/put-away").join(saved.id.as_ref().unwrap());
+            let pack = super::super::put_away::Store::new(here.home.path(), &here.project, &saved.pin()).path;
+            assert!(kept.join("files/.env").exists());
+            assert_eq!(pack.exists(), !beta);
+            std::fs::remove_dir_all(if project_gone { here.project.clone() } else { here.project.join(".git") }).unwrap();
+            here.agents.rows.lock().unwrap().clear();
+            here.restarted();
+            here.sweep().await;
+            assert_eq!(here.records().restorable.len(), 1);
+            assert!(kept.exists());
+            here.alone_for(8).await;
+            assert!(here.records().restorable.is_empty());
+            assert!(!kept.exists() && !pack.exists());
+        }
+    }
+}
+
+#[tokio::test]
+async fn saved_files_include_commits_deep_in_the_worktrees_history() {
+    let here = Here::new().await;
+    git_in(&here.root, &["checkout", "-q", "--detach"]);
+    git_in(&here.root, &["commit", "-qm", "only in the log", "--allow-empty"]);
+    let undone = git_in(&here.root, &["rev-parse", "HEAD"]);
+    git_in(&here.root, &["reset", "--hard", "-q", "HEAD^"]);
+    // Import a long, linear history cheaply. Switching through its commits leaves
+    // more than 200 different names after the one that only this reflog knows.
+    use std::io::Write;
+    let mut import = git_command(&here.root).arg("fast-import").arg("--quiet")
+        .stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let mut input = import.stdin.take().unwrap();
+    for n in 1..=205 {
+        writeln!(input, "commit refs/heads/long\ncommitter T <t@localhost> {n} +0000\ndata 1\nx\n").unwrap();
+    }
+    drop(input);
+    assert!(import.wait().unwrap().success());
+    let log = PathBuf::from(git_in(&here.root, &["rev-parse", "--absolute-git-dir"]).trim()).join("logs/HEAD");
+    let mut file = std::fs::OpenOptions::new().append(true).open(log).unwrap();
+    let head = git_in(&here.root, &["rev-parse", "HEAD"]);
+    let mut old = head.trim();
+    let history = git_in(&here.root, &["rev-list", "--reverse", "long"]);
+    for next in history.lines().chain([head.trim()]) {
+        writeln!(file, "{old} {next} T <t@localhost> 1700000000 +0000\tcheckout").unwrap();
+        old = next;
+    }
+    drop(file);
+    let other = here.root.with_file_name("other");
+    let other = other.to_str().unwrap();
+    git_in(&here.project, &["worktree", "add", "-q", "--detach", other, undone.trim()]);
+    here.away().await.unwrap();
+    git_in(&here.project, &["worktree", "remove", other]);
+    git_in(&here.project, &["reflog", "expire", "--expire=now", "--all"]);
+    git_in(&here.project, &["gc", "-q", "--prune=now"]);
+    here.go_on(&here.root).await.unwrap();
+    git_in(&here.root, &["cat-file", "-e", undone.trim()]);
+}
+
+#[tokio::test]
+async fn saved_files_in_shallow_and_partial_clones_do_not_copy_history() {
+    for kind in ["--depth=1", "--filter=blob:none", "--no-tags"] {
+        let here = Here::new().await;
+        let project = &here.project;
+        let source = project.with_file_name("source");
+        let root = here.root.to_str().unwrap();
+        let mark = here.records().worktrees[0].mark.clone().unwrap();
+        git_in(project, &["worktree", "remove", root]);
+        git_in(project, &["branch", "-D", "kuvo/one"]);
+        write(&project.join("old"), &"old".repeat(100_000));
+        git_in(project, &["add", "old"]);
+        git_in(project, &["commit", "-qm", "old content"]);
+        let old = git_in(project, &["rev-parse", "HEAD:old"]);
+        git_in(project, &["rm", "old"]);
+        git_in(project, &["commit", "-qm", "base"]);
+        git_in(project, &["config", "uploadpack.allowFilter", "true"]);
+        git_in(project, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+        std::fs::rename(project, &source).unwrap();
+        git_in(&source, &["clone", "-q", "--no-local", kind, source.to_str().unwrap(), project.to_str().unwrap()]);
+        git_in(project, &["worktree", "add", "-q", "-b", "kuvo/one", root]);
+        kuvo_engine::set_mark(Path::new(git_in(&here.root, &["rev-parse", "--absolute-git-dir"]).trim()), &mark).unwrap();
+        git_in(&here.root, &["commit", "-qm", "unique base", "--allow-empty"]);
+        std::fs::rename(&source, source.with_file_name("offline")).unwrap();
+        work(&here.root);
+        let head = git_in(&here.root, &["rev-parse", "HEAD"]);
+        let before = whole(&here.root);
+        here.away().await.unwrap();
+        let packs = here.private().join("objects/pack");
+        for entry in std::fs::read_dir(packs).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().unwrap() == "idx" {
+                let listed = git_in(project, &["verify-pack", "-v", path.to_str().unwrap()]);
+                assert!(!listed.contains(head.trim()) && !listed.contains(old.trim()), "{kind} copied history");
+            }
+        }
+        let bases = git_in(project, &["for-each-ref", "--format=%(refname)", "refs/kuvo/bases"]);
+        let base = bases.lines().find(|name| name.ends_with(head.trim())).unwrap();
+        assert_eq!(git_in(project, &["rev-parse", base]), head);
+        git_in(project, &["update-ref", "-d", base.trim()]);
+        here.sweep().await;
+        assert_eq!(git_in(project, &["rev-parse", base.trim()]), head);
+        git_in(project, &["branch", "-D", "kuvo/one"]);
+        git_in(project, &["reflog", "expire", "--expire=now", "--all"]);
+        git_in(project, &["gc", "-q", "--prune=now"]);
+        here.go_on(&here.root).await.unwrap();
+        assert_eq!(whole(&here.root), before, "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn saved_files_charge_the_private_pack_and_copies_against_bytes_freed() {
+    let here = Here::new().await;
+    write(&here.root.join(".env"), &"z".repeat(256 * 1024));
+    write(&here.root.join("node_modules/one"), &"z".repeat(512 * 1024));
+    let freed = here.away().await.unwrap();
+    assert!(freed > 400 * 1024 && freed < 640 * 1024, "{freed}");
+    here.go_on(&here.root).await.unwrap();
+    assert!(change(here.home.path(), |records| records.returned[0].back = 1).await.is_ok());
+    here.sweep().await;
+    assert!(git_in(&here.project, &["for-each-ref", "refs/kuvo/bases"]).is_empty());
+    assert!(std::fs::read_dir(here.home.path().join("box/put-away-git")).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn saved_files_resume_on_the_branch_after_an_unfinished_beta_checkout() {
+    for edited in [false, true] {
+        let mut here = Here::new().await;
+        here.away().await.unwrap();
+        let (reached, mut told) = tokio::sync::mpsc::unbounded_channel();
+        *here.owner.steps.0.lock().unwrap() = Some(Box::new(move |step| step == Step::MadeAside && reached.send(()).is_ok()));
+        tokio::select! {
+            _ = here.owner.come_back(&here.root) => panic!("didn't stop"),
+            _ = told.recv() => {}
+        }
+        // No confirmation of a completed checkout, as on a stop in Git or
+        // an earlier version. Nothing is allowed to discard later edits.
+        assert!(change(here.home.path(), |records| records.moving[0].ready = false).await.is_ok());
+        let aside = here.records().moving[0].aside.clone();
+        if edited {
+            write(&aside.join(".env"), "kept");
+            write(&aside.join("code.txt"), "only staged");
+            git_in(&aside, &["add", "code.txt"]);
+            write(&aside.join("code.txt"), "one\n");
+        }
+        here.restarted();
+        here.go_on(&here.root).await.unwrap();
+        if !edited { here.assert_settled(); }
+        assert!(here.records().moving.is_empty());
+        assert_eq!(git_in(&here.root, &["symbolic-ref", "--short", "HEAD"]).trim(), "kuvo/one");
+        assert_eq!(aside.exists(), edited);
+        if edited {
+            assert!(git_in(&aside, &["branch", "--show-current"]).is_empty());
+            assert_eq!(git_in(&aside, &["show", ":code.txt"]), "only staged");
+            assert_eq!(std::fs::read_to_string(aside.join(".env")).unwrap(), "kept");
+        }
+    }
+}
+
+#[tokio::test]
+async fn saved_files_fall_back_to_head_when_the_checkout_and_index_are_both_missing() {
+    let here = Here::new().await;
+    let dir = PathBuf::from(git_in(&here.root, &["rev-parse", "--absolute-git-dir"]).trim());
+    std::fs::remove_dir_all(&here.root).unwrap();
+    std::fs::remove_file(dir.join("index")).unwrap();
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(git_in(&here.root, &["show", ":code.txt"]), "one\n");
+    assert_eq!(std::fs::read_to_string(here.root.join("code.txt")).unwrap(), "one\n");
+    here.assert_settled();
+}
+
+#[tokio::test]
+async fn saved_files_reuse_a_verified_pack_after_a_failed_beta_move() {
+    let mut here = Here::new().await;
+    let (name, _) = beta_snapshot(&here).await;
+    let blocked = here.project.join(".git/refs/kuvo/bases");
+    write(&blocked, "unavailable");
+    here.sweep().await;
+    assert!(here.refs().contains(&name));
+    let packs = here.private().join("objects/pack");
+    let pack = std::fs::read_dir(packs).unwrap().map(|e| e.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "pack")).unwrap();
+    let held = here.home.path().join("before");
+    std::fs::hard_link(&pack, &held).unwrap();
+    std::fs::remove_file(&blocked).unwrap();
+    here.restarted();
+    here.sweep().await;
+    assert!(!here.refs().contains(&name));
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(std::fs::metadata(held).unwrap().ino(), std::fs::metadata(pack).unwrap().ino());
+    here.go_on(&here.root).await.unwrap();
+    assert_eq!(std::fs::read_to_string(here.root.join("new")).unwrap(), "draft");
 }
 
 /// Exercise the session starter's real Git adapter. A hook can fail after Git has

@@ -740,7 +740,7 @@ fn every_kind_of_row_is_drawn_from_the_boxs_description(cx: &mut TestAppContext)
 
 /// One search for all of Settings (#5285): your own topics, and every computer's tabs, each
 /// computer's found by its own box (`kuvo/settings?q=`). One page of results, grouped by where each
-/// lives; a computer that couldn't be asked says it didn't answer, rather than being left out.
+/// lives; a computer that couldn't be asked says why, rather than being left out.
 #[gpui::test]
 fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -760,10 +760,10 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     assert_eq!(view.read_with(cx, |view, _| view.found_groups()), vec!["This Mac › Advanced".to_owned(), "devbox › Advanced".to_owned()]);
     assert!(shown(cx, "found-here-advanced-logs-folder") && shown(cx, "found-key_devbox-advanced-logs-folder"));
     assert!(!shown(cx, "row-logs-folder") && !shown(cx, "settings-tabs"), "the page open gives way to the results");
-    // Away, and on an older Kuvo: asked nothing, and each says so.
-    for (key, name) in [("key_studio", "studio-mini"), ("key_old", "old-mini")] {
-        assert!(shown(cx, &format!("search-no-answer-{key}")), "{name}");
-        assert!(view.read_with(cx, |view, _| view.page_words()).contains(&format!("{name} didn’t answer.")));
+    // Away, and not reached from this app: asked nothing, and each says why, with nothing to press.
+    for (key, why) in [("key_studio", "studio-mini is offline. Its settings aren’t in here."), ("key_old", "This app can’t reach old-mini yet. Its settings aren’t in here.")] {
+        assert!(shown(cx, &format!("search-unreached-{key}")) && !shown(cx, &format!("search-unreached-{key}-action")), "{why}");
+        assert!(view.read_with(cx, |view, _| view.page_words()).contains(why), "{why}");
     }
     // What counts on every computer is found once, on its topic, however many computers say it.
     cx.simulate_keystrokes("secondary-a backspace");
@@ -806,6 +806,48 @@ fn the_search_asks_every_computer_and_groups_what_it_finds_by_where_it_lives(cx:
     assert!(shown(cx, "settings-tabs") && !shown(cx, "settings-nothing-found"));
 }
 
+/// Only a computer that was asked and didn't answer is said to be at fault. One that couldn't be
+/// asked says how it stands, a sandbox asleep too, which isn't woken for it; and one whose plan
+/// ended has no settings to be missing.
+#[gpui::test]
+fn a_computer_a_search_couldnt_ask_says_how_it_stands(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Permissions");
+    let view = settings(&workspace, cx);
+    let told = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, _, cx| workspace.read_at_once(cx));
+        park(cx);
+        let said = view.read_with(cx, |view, _| view.page_words());
+        said.lines().filter(|line| line.contains("devbox") && !line.contains('›')).map(str::to_owned).collect::<Vec<_>>()
+    };
+    click(cx, "settings-search");
+    cx.simulate_input("recent kuvo");
+    park(cx);
+    assert_eq!(told(cx), Vec::<String>::new(), "it answered");
+    // (The search starts again as each stands so: what a computer answered stays.)
+    let again = |cx: &mut VisualTestContext| {
+        cx.simulate_keystrokes("secondary-a backspace");
+        cx.simulate_input("recent kuvo");
+        park(cx);
+    };
+    sandbox_reach(&stand_in, "away");
+    told(cx);
+    again(cx);
+    assert_eq!(told(cx), vec!["devbox is on standby. Its settings aren’t in here.".to_owned()]);
+    assert!(shown(cx, "search-unreached-key_devbox") && !shown(cx, "search-no-answer-key_devbox"));
+    assert!(stand_in.seen_at("POST", WAKE).is_empty(), "a search wakes nothing");
+    // Being woken, the same line follows it.
+    sandbox_reach(&stand_in, "connecting");
+    assert_eq!(told(cx), vec!["Connecting to devbox…".to_owned()]);
+    // Its plan ended: nothing is missing.
+    let mut ended = kuvo::stand_in::cloud::Sandbox::new("devbox", "pro", "monthly", "ended", "2027-01-02T00:00:00.000Z")
+        .saying(json!({ "planOnly": true, "line": { "words": "Ended · 3 days to export", "tone": "quiet" } }), json!({ "reach": "away", "actions": [] }));
+    ended.key = Some("key_devbox".into());
+    stand_in.cloud(kuvo::stand_in::cloud::Cloud::signed_in(vec![ended], kuvo::stand_in::cloud::Licence::Included));
+    assert_eq!(told(cx), Vec::<String>::new());
+}
+
 /// Your computers changing while a search shows: one reached since is asked, and what the others
 /// answered (even not answering) stays, unasked again, whatever else changed about them.
 #[gpui::test]
@@ -830,13 +872,19 @@ fn a_computer_reached_during_a_search_is_asked_and_the_others_arent_again(cx: &m
     click(cx, "settings-search");
     cx.simulate_input("recent kuvo");
     park(cx);
-    assert!(shown(cx, "search-no-answer-key_devbox"));
+    assert!(shown(cx, "search-unreached-key_devbox") && !shown(cx, "search-no-answer-key_devbox"));
+    assert_eq!(asked(&devbox), 0);
+    // On a Kuvo too old for this app: still not asked, and it says what it needs.
+    let held: kuvo_box::info::Compatibility = serde_json::from_value(json!({ "state": "held", "missing": ["messages.send"] })).unwrap();
+    view.update(cx, |view, cx| view.set_computers(with(&|computer| computer.compatibility = held.clone()), cx));
+    park(cx);
+    assert!(view.read_with(cx, |view, _| view.page_words()).contains("Kuvo on devbox needs an update before it can be used here."));
     assert_eq!(asked(&devbox), 0);
     // Reached: asked, and what it finds shows.
     view.update(cx, |view, cx| view.set_computers(with(&|computer| computer.reach = "connected".into()), cx));
     park(cx);
     assert_eq!(asked(&devbox), 1);
-    assert!(shown(cx, "found-key_devbox-advanced-logs-folder") && !shown(cx, "search-no-answer-key_devbox"));
+    assert!(shown(cx, "found-key_devbox-advanced-logs-folder") && !shown(cx, "search-unreached-key_devbox"));
     // Asked and not answering: what's at work there changing asks nobody again.
     devbox.settings_readable(false);
     cx.simulate_input(" ask");
@@ -1195,6 +1243,25 @@ fn escape_closes_the_confirm(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     park(cx);
     assert!(!shown(cx, "settings-confirm"));
+}
+
+/// A maker's plan has no chip on Accounts for its card to open from: its key is asked for at its row.
+#[gpui::test]
+fn a_makers_plan_asks_for_its_key_at_its_row(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.settings(|settings| {
+        settings.more_plans();
+        settings.end_key("alibaba-coding-plan");
+    });
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "Accounts");
+    let row = has(&view, cx, "alibaba");
+    click(cx, &format!("{row}-trouble-0-button"));
+    assert!(shown(cx, "account-row") && shown(cx, "opening-card") && shown(cx, "sign-in-key"), "{}", view.read_with(cx, |view, _| view.page_words()));
+    cx.simulate_input("sk-stand-in");
+    cx.simulate_keystrokes("enter");
+    park(cx);
+    assert!(!shown(cx, "opening-card") && !shown(cx, &format!("{row}-trouble-0-button")));
 }
 
 /// Its row says why, and Try Again starts another one there.
@@ -1808,12 +1875,51 @@ fn a_computers_plans_wait_until_they_are_known(cx: &mut TestAppContext) {
     click(cx, "computer-plans-more");
     assert!(workspace.read_with(cx, |workspace, cx| workspace.opening().is_some_and(|opening| opening.read(cx).title() == "Sign in on This Mac.")));
     workspace.update(cx, |workspace, cx| workspace.drop_opening(cx));
-    // Nobody uses any elsewhere: every plan there is.
-    stand_in.used_elsewhere(Some(&[]));
-    let sign_ins = view.read_with(cx, |view, cx| view.plans().map(|plans| plans.read(cx).list().read(cx).sign_ins().clone())).unwrap();
-    sign_ins.update(cx, |sign_ins, cx| sign_ins.read(cx));
-    cx.run_until_parked();
-    assert!(rows(cx).is_some_and(|rows| rows > 3) && !shown(cx, "computer-plans-waits-0"));
+    // Nobody uses any elsewhere: every plan there is, as soon as the computer has heard so.
+    told_late(cx, &stand_in, &[], |cx| rows(cx).is_some_and(|rows| rows > 3));
+    assert!(!shown(cx, "computer-plans-waits-0"));
+}
+
+/// Another computer's page: its plans come once that computer has heard of your others' accounts,
+/// even where this one knew them all along.
+#[gpui::test]
+fn a_new_computers_plans_come_when_it_hears_of_your_others(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    devbox.set_computer(|computer| computer.idle = Some(kuvo_protocol::settings_pages::computer::NoAgent::SignedOut));
+    devbox.settings(|settings| settings.accounts_are(&[], &["claude-code", "codex-cli"]));
+    devbox.used_elsewhere(None);
+    stand_in.share_setup_lists();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Computer");
+    pick(&workspace, cx, "devbox");
+    let view = settings(&workspace, cx);
+    let keys = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.plans().map(|plans| plans.read(cx).rows(cx).into_iter().map(|row| row.key.to_string()).collect::<Vec<_>>()));
+    assert_eq!(keys(cx), Some(Vec::new()));
+    told_late(cx, &devbox, &[("codex-cli", true)], |cx| keys(cx).is_some_and(|keys| !keys.is_empty()));
+    assert_eq!(keys(cx), Some(vec!["agent-codex-cli".to_owned()]));
+    assert!(shown(cx, "opening-plan-agent-codex-cli") && !shown(cx, "computer-plans-waits-0"));
+}
+
+/// The accounts of your other computers reach `computer` late, through what it tells whoever follows
+/// Accounts there. Its page follows that only until it knows.
+fn told_late(cx: &mut VisualTestContext, computer: &StandIn, used: &[(&str, bool)], mut there: impl FnMut(&mut VisualTestContext) -> bool) {
+    heard(cx, "Accounts followed", |_| computer.accounts_followed());
+    computer.used_elsewhere(Some(used));
+    heard(cx, "its plans", |cx| there(cx));
+    heard(cx, "Accounts let go of", |_| !computer.accounts_followed());
+}
+
+/// Waits for what comes over the computer's own line, on a thread of its own.
+fn heard(cx: &mut VisualTestContext, what: &str, mut so: impl FnMut(&mut VisualTestContext) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        cx.run_until_parked();
+        if so(cx) { return; }
+        assert!(std::time::Instant::now() < deadline, "waited too long for {what}");
+        // Between two looks at the condition: the line's own thread answers meanwhile.
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// On another Mac's page, Allow… is asked of that Mac, which opens the pane on its own screen:
@@ -2062,6 +2168,54 @@ fn a_computers_vault_lists_what_waits_its_items_and_activity_in_the_boxs_words(c
     assert!(!shown(cx, &format!("row-{github}-badge")) && shown(cx, &format!("row-{github}-menu")));
     assert!(shown(cx, "row-item-v_vercel0001-badge"), "Paused is set apart");
     assert!(shown(cx, "row-pause-switch") && shown(cx, "row-paused-bot_ranger-let-go-on"));
+}
+
+/// A damaged Vault is said in one card in place of its items (never an empty list, nor Add), and
+/// Rebuild asks first with what stays unavailable. It fails: said, with the card still there.
+#[gpui::test]
+fn a_damaged_vault_is_rebuilt_after_a_question(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.show_vault();
+    stand_in.with_vault(|vault| vault.damage("failed"));
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let view = section(&workspace, cx, "vault");
+    assert_eq!(view.read_with(cx, |view, _| view.page_rows()), vec!["row-vault-damaged".to_owned()]);
+    click(cx, "row-vault-damaged-rebuild");
+    let (title, body, button) = view.read_with(cx, |view, _| view.confirm_words()).expect("asked first");
+    assert_eq!((title.as_str(), button.as_str()), ("Rebuild the Vault on this Mac?", "Rebuild"));
+    assert_eq!(body, "Kuvo will set the damaged file aside and rebuild your Vault, leaving 2 items unavailable here.");
+    assert!(view.read_with(cx, |view, _| view.confirm_is_calm()), "nothing is deleted: not red");
+    click(cx, "confirm-cancel");
+    assert!(vault_sent(&stand_in).is_empty());
+    click(cx, "row-vault-damaged-rebuild");
+    click(cx, "confirm-go");
+    assert_eq!(vault_sent(&stand_in), vec!["rebuild".to_owned()]);
+    assert!(shown(cx, "row-vault-damaged-rebuild"), "it can be tried again");
+    stand_in.with_vault(|vault| vault.rebuild_fails = false);
+    click(cx, "row-vault-damaged-rebuild");
+    click(cx, "confirm-go");
+    assert!(!shown(cx, "row-vault-damaged") && shown(cx, &format!("row-{}", vault_item("GitHub"))), "its items are back");
+}
+
+/// What can't be rebuilt from here offers no Rebuild; where waiting helps, Try Again reads it anew.
+#[gpui::test]
+fn a_damaged_vault_offers_only_what_helps_now(cx: &mut TestAppContext) {
+    for (state, again) in [("waits", true), ("asleep", true), ("elsewhere", true), ("updating", true), ("unchecked", true), ("never", false)] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.show_vault();
+        stand_in.with_vault(|vault| vault.damage(state));
+        let (workspace, cx) = open(cx, stand_in.clone());
+        section(&workspace, cx, "vault");
+        assert!(shown(cx, "row-vault-damaged") && !shown(cx, "row-vault-damaged-rebuild"), "{state}");
+        assert_eq!(shown(cx, "row-vault-damaged-try-again"), again, "{state}");
+        if again {
+            stand_in.with_vault(|vault| vault.damage("none"));
+            click(cx, "row-vault-damaged-try-again");
+            park(cx);
+            assert!(shown(cx, "row-vault-damaged-rebuild"), "{state}");
+        }
+        assert!(vault_sent(&stand_in).is_empty());
+    }
 }
 
 /// An integration token's row opens its own sheet over the Vault page, never Integrations: the

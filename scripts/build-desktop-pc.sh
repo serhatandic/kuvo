@@ -5,19 +5,22 @@
 # Kuvo-linux-aarch64.tar.gz; and once both are in the output folder, built from one commit and
 # carrying one release, the install.sh that downloads them (scripts/linux-installer.py). For each, also
 # the pack installed apps are updated from, app-<version>-<target>.tar.gz (scripts/app-pack.mjs).
+# With --generated, the route data made from the commit is kept in that folder, by its commit and with its
+# checksums, and the next target of the same commit takes it.
 set -euo pipefail
 umask 022
 export COPYFILE_DISABLE=1
 here=$(cd "$(dirname "$0")" && pwd -P)
 root=$(git -C "$here" rev-parse --show-toplevel)
-usage() { echo 'Usage: KUVO_WIN_HOST=kuvo@host KUVO_WIN_KEY=key build-desktop-pc.sh [--clean] [--commit ref] [--out directory] (--box-release directory | --binary-only --version version) target' >&2; exit 2; }
-clean=0 ref=HEAD out="$root/.claude/desktop-builds" release= target= version= binary_only=0
+usage() { echo 'Usage: KUVO_WIN_HOST=kuvo@host KUVO_WIN_KEY=key build-desktop-pc.sh [--clean] [--commit ref] [--out directory] [--generated directory] (--box-release directory | --binary-only --version version) target' >&2; exit 2; }
+clean=0 ref=HEAD out="$root/.claude/desktop-builds" release= target= version= binary_only=0 generated=
 while (($#)); do
     case "$1" in
         --clean) clean=1; shift ;;
         --commit) (($# >= 2)) || usage; ref=$2; shift 2 ;;
         --out) (($# >= 2)) || usage; out=$2; shift 2 ;;
         --box-release) (($# >= 2)) || usage; release=$2; shift 2 ;;
+        --generated) (($# >= 2)) || usage; generated=$2; shift 2 ;;
         --binary-only) binary_only=1; shift ;;
         --version) (($# >= 2)) || usage; version=$2; shift 2 ;;
         windows-x64|windows-arm64|linux-x64|linux-arm64) [[ -z "$target" ]] || usage; target=$1; shift ;;
@@ -90,9 +93,24 @@ mkdir "$work/source" "$work/kuvo"
 # Only tracked source, not the caller's modified files or its home. Build generated route data
 # from that exact snapshot before shipping it; native Cargo does not need Bun.
 git -C "$root" archive "$commit" gpui box protocol catalog scripts LICENSE mac/AppIcon.icon | tar -xf - -C "$work/source"
-(cd "$work/source" && scripts/build-built.sh) 2>&1 | tee "$log"
+made=(protocol/vectors/routes/shapes/answers.json protocol/vectors/routes/features.json)
+kept="$generated/$commit"
+if [[ -n "$generated" && -d "$kept" ]]; then
+    (cd "$kept" && shasum -a 256 -c --quiet SHA256SUMS && tar -cf - "${made[@]}") | tar -xf - -C "$work/source" ||
+        { echo "The route data kept in $kept isn't as it was made: delete that folder and build again." >&2; exit 1; }
+    echo "The route data of $commit, made for an earlier target." | tee "$log"
+else
+    (cd "$work/source" && scripts/build-built.sh) 2>&1 | tee "$log"
+    if [[ -n "$generated" ]]; then
+        mkdir "$work/generated"
+        (cd "$work/source" && tar -cf - "${made[@]}") | tar -xf - -C "$work/generated"
+        (cd "$work/generated" && shasum -a 256 "${made[@]}" > SHA256SUMS)
+        mkdir -p "$generated"
+        mv "$work/generated" "$kept"
+    fi
+fi
 # Ship only the build inputs, not node_modules, and no credentials or local build output.
-tar -czf "$work/source.tar.gz" -C "$work/source" gpui box/Cargo.toml box/Cargo.lock box/rust-toolchain.toml box/crates protocol/vectors/routes/shapes/answers.json protocol/vectors/routes/features.json protocol/gate-required.txt LICENSE catalog
+tar -czf "$work/source.tar.gz" -C "$work/source" gpui box/Cargo.toml box/Cargo.lock box/rust-toolchain.toml box/crates "${made[@]}" protocol/gate-required.txt LICENSE catalog
 ((binary_only)) || cp -R "$release" "$work/kuvo/box-release"
 # Hold the shared PC lane for transfer, build and download. The runner scripts live in the
 # local checkout; the application sources and generated files are exclusively from the commit.

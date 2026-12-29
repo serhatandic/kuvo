@@ -159,6 +159,20 @@ impl Process {
             .await;
     }
 
+    /// The holder must know which answer ends the turn from the first
+    /// moment it can pass the prompt on. Serialize changes across sessions
+    /// sharing this process until the RPC connection has assigned the ID.
+    pub(super) async fn prompt(&self, session: &str, params: Value, note: Value) -> Result<u64, crate::rpc::Failure> {
+        let _notes = self.notes.lock().await;
+        let turns = change(&self.turns, session, Some(note));
+        let meta = Metadata::from_iter([("turns".into(), Value::Object(turns))]);
+        let id = self.rpc.send_noted("session/prompt", Some(params), Some((session, meta))).await?;
+        if let Some(note) = lock(&self.turns).get_mut(session) {
+            note["request"] = json!(id);
+        }
+        Ok(id)
+    }
+
     /// Keeps what `session` is in it (its conversation, what it offered, what it has going).
     pub(crate) async fn note_session(&self, session: &str, note: Option<Value>) {
         let _notes = self.notes.lock().await;

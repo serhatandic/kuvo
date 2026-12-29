@@ -104,9 +104,10 @@ pub fn ended(session: &str, completed: bool) {
     });
 }
 
-pub(crate) fn forget(store: &Store) {
-    let _ = store.remove_named("routines.json");
+pub(crate) fn forget(store: &Store) -> std::io::Result<()> {
+    let removed = store.remove_named("routines.json");
     if let Ok(mut waiting) = WAITING.lock() {
         *waiting = None;
     }
+    removed
 }

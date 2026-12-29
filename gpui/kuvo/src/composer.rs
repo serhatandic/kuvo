@@ -403,6 +403,8 @@ pub struct Composer {
     attachment_generation: u64,
     /// Files still being picked, pasted or copied into this item draft.
     item_files_pending: usize,
+    /// Why one of those couldn't be added, until what waited for it takes it.
+    item_files_failed: Option<String>,
     /// Stable keys for attachments in an item description.
     item_keys: Vec<usize>,
     item_key: usize,
@@ -741,6 +743,7 @@ impl Composer {
             item_attaching: false,
             attachment_generation: 0,
             item_files_pending: 0,
+            item_files_failed: None,
             item_keys: Vec::new(),
             item_key: 0,
             home: client.clone(),
@@ -1386,6 +1389,12 @@ impl Composer {
         if let Some(offered) = &mut offered {
             self.wants_sign_ins &= !offered.with_sign_ins;
             if self.model_menu.is_open() && let Some(before) = &self.models.offered {
+                // (One whose sign-in ended while it's open is among those to sign in to now: read
+                // with them, once, so that it never goes from the list.)
+                if before.with_sign_ins && !offered.with_sign_ins && offered.lost_one_of(before) {
+                    self.wants_sign_ins = true;
+                    return self.read_what_runs(cx);
+                }
                 offered.keep_sign_ins_of(before);
             }
             let choose = match &state { Some(Said::Is(state)) => state.choose, _ => false };
@@ -1550,6 +1559,11 @@ impl Composer {
     pub fn open_picker_unavailable(&self, cx: &App) -> Option<String> {
         let picker = self.model_menu.view()?.downcast::<ModelPicker>().ok()?;
         picker.read(cx).unavailable_shown().map(|why| why.to_string())
+    }
+
+    /// The picker, while it's open (tests and shots).
+    pub fn open_picker(&self) -> Option<Entity<ModelPicker>> {
+        self.model_menu.view().and_then(|view| view.downcast::<ModelPicker>().ok())
     }
 
     /// The models the open picker lists now, by their ids (tests).
@@ -2449,6 +2463,7 @@ impl Composer {
         self.attachment_generation += 1;
         self.send_when_back = None;
         self.item_files_pending = 0;
+        self.item_files_failed = None;
         self.item_keys.clear();
         self.item_key = 0;
         self.attached.clear();
@@ -2475,7 +2490,39 @@ impl Composer {
         self.item_files_pending != 0
     }
 
+    /// A picture still being added, kept so (the shots).
+    pub fn adding_for_shot(&mut self) {
+        self.begin_files();
+    }
+
+    /// Why a file couldn't be added since this was last asked, for what was to go with it.
+    pub(crate) fn take_item_files_failed(&mut self) -> Option<String> {
+        self.item_files_failed.take()
+    }
+
+    /// Says under an item's field, until what's written changes, why it didn't go.
+    pub(crate) fn say_unsent(&mut self, words: String, cx: &mut Context<Self>) {
+        self.set_note(Note { text: words.into(), warning: true }, cx);
+        cx.notify();
+    }
+
+    /// A comment went as `sent` with the files under `keys`: they go from its box, and what was
+    /// written or added since stays.
+    pub(crate) fn item_sent(&mut self, sent: &str, keys: &[usize], cx: &mut Context<Self>) {
+        let text = self.field.read(cx).text().to_owned();
+        let more = text != sent || self.waiting_for_item_files() || self.item_keys.iter().any(|key| !keys.contains(key));
+        if !more {
+            self.clear_attachments(cx);
+            return self.field.update(cx, |field, cx| field.set_text("", cx));
+        }
+        if let Some(rest) = text.strip_prefix(sent) {
+            self.field.update(cx, |field, cx| field.set_text(rest.trim_start().to_owned(), cx));
+            for key in keys { self.detach(*key, cx); }
+        }
+    }
+
     fn begin_files(&mut self) -> u64 {
+        self.item_files_failed = None;
         if self.item_editor { self.item_files_pending += 1; }
         self.attachment_generation
     }
@@ -2648,6 +2695,7 @@ impl Composer {
                     match saved {
                         Ok(path) => this.attach_named_into(into, vec![path], cx),
                         Err(error) => {
+                            if this.item_editor { this.item_files_failed = Some(error.clone()); }
                             this.set_note(Note { text: error.into(), warning: true }, cx);
                             cx.notify();
                         }
@@ -3112,6 +3160,7 @@ impl Composer {
         // Another side's models (the engine's, or the coding agents') carry the conversation
         // over to a new session there, which this app can't do yet.
         let note = self.picker_note();
+        let signs_in = self.picker_signs_in(cx);
         let catalog_states = self.models.offered.as_ref().map(Offered::catalog_states).unwrap_or_default();
         let (this, kept) = (cx.entity().downgrade(), cx.entity().downgrade());
         let (current, client) = (self.model(), self.client.clone());
@@ -3164,6 +3213,7 @@ impl Composer {
             .unavailable(unavailable)
             .catalog_states(catalog_states)
             .note(note)
+            .signs_in(signs_in)
             .on_starred(Rc::new(move |starred: Vec<Starred>, cx| {
                 kept.update(cx, |this, _| {
                     if let Some(offered) = this.models.offered.as_mut() {
@@ -3622,7 +3672,7 @@ impl Render for Composer {
             let selector = self.item_selector;
             return div().id(selector).debug_selector(move || selector.into()).w_full().flex().flex_col().gap(space::S2)
                 .child(self.field.clone())
-                .children(self.note.as_ref().map(|note| div().child(note.text.clone())))
+                .children(self.note.as_ref().map(|note| kuvo_ui::Notice::said("item-note", if note.warning { kuvo_ui::Tone::Warning } else { kuvo_ui::Tone::Info }, note.text.clone())))
                 .when(self.item_attaching, |editor| editor.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_named(paths.paths().to_vec(), cx))))
                 .into_any_element();
         }

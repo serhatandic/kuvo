@@ -25,7 +25,8 @@ const ED_SPKI = Buffer.from('302a300506032b6570032100', 'hex');
 const ID = /^[A-Za-z0-9_-]{6,80}$/;
 const KEY = /^[A-Za-z0-9_-]{43}$/;
 const SETUP = /^set_[A-Za-z0-9_-]{22}$/;
-const MAX_REQUEST = 48 * 1024; // includes both base64url envelopes
+const MAX_REQUEST = 48 * 1024;
+const MAX_SIGNED = MAX_REQUEST * 3 / 4;
 const DEFAULTS = { messageBytes: 24 * 1024, setupCount: 32, setupBytes: 256 * 1024,
   totalCount: 4096, totalBytes: 16 * 1024 * 1024, ttlMs: 5 * 60_000 };
 export type CustodyLimits = Partial<typeof DEFAULTS>;
@@ -120,7 +121,11 @@ export class Custody {
       envelope = JSON.parse(sent.toString());
     } catch { return reply(400); }
     if (!object(envelope)) return reply(400);
-    const data = decode(envelope.data, MAX_REQUEST * 3 / 4);
+    // The exact signed JSON can travel as text. The sealed payload inside is already
+    // base64url. Older boxes wrap the same signed bytes in another layer of base64url.
+    if ('json' in envelope && ('data' in envelope || typeof envelope.json !== 'string')) return reply(400);
+    const data = typeof envelope.json === 'string' ? Buffer.from(envelope.json) : decode(envelope.data, MAX_SIGNED);
+    if (data && data.length > MAX_SIGNED) return reply(413);
     const signature = decode(envelope.signature, 64);
     if (!data || !signature || signature.length !== 64) return reply(400);
     let body: unknown;
@@ -180,12 +185,29 @@ export class Custody {
       return reply(201, { held: true, expires });
     }
     if (action === 'take') {
-      const rows = this.db.prepare('SELECT sender,id,payload,expires FROM held WHERE setup=? AND recipient=? AND payload IS NOT NULL ORDER BY sequence').all(setup, computer) as unknown as Stored[];
+      // A marked take reads only the oldest live row. Suppress its payload if this
+      // recipient still has it (e.g. a lost ack response). No cursor is saved or
+      // advanced by a read. A restart or failed commit can always ask with null.
+      const {head} = body;
+      if (head !== undefined && head !== null && (!object(head) || !valid(head.sender, KEY)
+          || !valid(head.id, ID) || !Number.isSafeInteger(head.expires))) return reply(400);
+      const pending = this.db.prepare('SELECT sender,id,payload,expires FROM held WHERE setup=? AND recipient=? AND payload IS NOT NULL ORDER BY sequence');
+      // Node 22 before 22.13 only offers all(). The setup byte limit bounds that read.
+      const rows = pending.iterate?.(setup, computer) ?? pending.all(setup, computer);
       const messages = [];
-      for (const row of rows) {
+      const removed = [];
+      for (const row of rows as unknown as Iterable<Stored>) {
         if (!roster[row.sender]) {
-          this.db.prepare('DELETE FROM held WHERE setup=? AND sender=? AND id=?').run(setup, row.sender, row.id);
-        } else messages.push({ sender: row.sender, id: row.id, expires: row.expires, payload: Buffer.from(row.payload!).toString('base64url') });
+          removed.push(row);
+          continue;
+        }
+        const {sender,id,expires} = row;
+        const have = head && head.sender === sender && head.id === id && head.expires === expires;
+        messages.push({sender, id, expires, payload:have ? undefined : Buffer.from(row.payload!).toString('base64url')});
+        if (head !== undefined) break;
+      }
+      for (const row of removed) {
+        this.db.prepare('DELETE FROM held WHERE setup=? AND sender=? AND id=?').run(setup, row.sender, row.id);
       }
       return reply(200, { messages });
     }

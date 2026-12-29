@@ -4,6 +4,7 @@ use super::pages::computer_title;
 use super::tabs::status;
 use super::*;
 use crate::vault::{Grant, How, Item, Kind, Who, site_of};
+use kuvo_protocol::settings_pages::damaged;
 use serde::Deserialize;
 use serde_json::Map;
 use std::collections::BTreeMap;
@@ -1325,6 +1326,14 @@ pub async fn read(ctx: &Context) -> Value {
             },
         );
     }
+    if state.tampered && let Some(rebuild) = ctx.settings.vault.rebuilding().await {
+        // (In place of the rest: what's in it isn't known, so it's never drawn as empty.)
+        let rebuild = if crate::vault::on_this_computer(&ctx.request) { rebuild } else { damaged::Rebuild::There };
+        // (Named here also where the page is one of a tab's: it may be read from another computer.)
+        let named = self::computer(ctx).await;
+        // (With its revision, which holds what the question says: nobody agrees to other counts than they read.)
+        return stamped(page("vault", "Vault", vec![damaged::vault(&named, &rebuild)]));
+    }
     if state.tampered {
         notes.push(json!({"words":"Its files were damaged or changed outside Kuvo, so it uses none of them, nothing can be added, and every agent’s use is paused. The files and the passwords are left as they are.","tone":"warning"}));
     }
@@ -1906,6 +1915,16 @@ async fn add_item(ctx: &Context, given: Value) -> Result<Value, Refusal> {
     item_refused(added, kind).await?;
     Ok(item)
 }
+/// Rebuilds the damaged Vault, once the person said yes. (What went wrong is in the log.)
+async fn rebuild(ctx: &Context) -> Result<(), Refusal> {
+    let Err(error) = ctx.ask(Method::POST, "kuvo/vault/rebuild", Some(json!({"confirm":true}))).await else { return Ok(()) };
+    let reply = error.reply();
+    let status = reply.status;
+    let said = reply.body.collect().await.ok().and_then(|body| serde_json::from_slice::<Value>(&body.to_bytes()).ok()).unwrap_or_default();
+    eprintln!("Kuvo could not rebuild the Vault: {}", text(&said["message"]));
+    let then = if kuvo_store::kuvo_updates::on_trial(&ctx.settings.home) { "Try again once Kuvo has finished updating." } else { "Try again in a moment." };
+    Err(refused(status, format!("The Vault couldn’t be rebuilt. {then}")))
+}
 pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> Result<(), Refusal> {
     let known = facts(ctx, false).await?;
     let id = text(&at["id"]);
@@ -1915,6 +1934,9 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
         // COMPAT(2027-03-11): (An app from before these sheets presses them as actions: they're the app's own.)
         // Goes when all supported peers, clients and rollback releases use the replacement.
         return Err(refused(StatusCode::CONFLICT, "Update Kuvo on this computer to do this here."));
+    }
+    if id == damaged::VAULT && action == damaged::REBUILD {
+        return rebuild(ctx).await;
     }
     if let Some(adds) = adding(id, action) {
         let given = add_given(&known, adds, values)?;

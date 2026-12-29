@@ -143,6 +143,36 @@ resident_test!(nothing_goes_while_a_conversation_cant_be_read_and_a_restart_goes
     assert!(orphan.exists() && shared.exists());
 });
 
+resident_test!(one_branch_write_cannot_exhaust_the_sweep, {
+    let here = Here::new();
+    let inherited = here.files("ses_parent");
+    let orphan = here.files("ses_orphan");
+    let engine = here.engine();
+    // One publication stays open longer than any number of cached scans.
+    // Let the runtime finish its runnable work before advancing the clock.
+    let branch = attachment_changes::begin();
+    tokio::time::pause();
+    let mut sweeping = std::pin::pin!(engine.reconcile_attachments());
+    let early = tokio::time::timeout(Duration::from_secs(1), &mut sweeping).await;
+    assert!(early.is_err(), "sweep ended during the write: {early:?}");
+    assert_eq!(here.conversations.read(), ["ses_a", "ses_b", "ses_c", "ses_d"]);
+    assert!(orphan.exists() && inherited.exists());
+
+    // Deletions while the sweep waits go together in the next turn.
+    let later = [here.files("ses_later"), here.files("ses_last")];
+    engine.deleted_attachments("ses_later");
+    engine.deleted_attachments("ses_last");
+    assert!(tokio::time::timeout(Duration::from_secs(1), &mut sweeping).await.is_err());
+    assert_eq!(engine.deleted_now.lock().unwrap().deleted.len(), 2);
+    here.conversations.set("ses_branch", Some("1"), Some(&inherited.to_string_lossy()));
+    drop(branch);
+    sweeping.await.unwrap();
+    assert!(inherited.exists());
+    assert!(!orphan.exists());
+    let _turn = engine.turn("attachment-retention").await;
+    assert!(later.iter().all(|file| !file.exists()));
+});
+
 resident_test!(a_file_a_group_chat_names_stays, {
     let here = Here::new();
     let (posted, orphan) = (here.files("ses_posted"), here.files("ses_orphan"));
@@ -254,3 +284,68 @@ fn a_file_is_found_however_its_path_is_written() {
     }
     assert_eq!(names.into_iter().collect::<Vec<_>>(), ["ses_encoded", "ses_nested", "ses_one", "ses_plain", "ses_two", "ses_windows"]);
 }
+
+resident_test!(saved_files_named_only_by_bot_memory_stay_until_the_memory_goes, {
+    let here = Here::new();
+    let home = here.home.path();
+    let sources = [
+        "bots/bot_a/MEMORY.md", "bots/bot_b/memory/notes/first.md",
+        "trash/20261228-123456-2/bot_c/memory/old.md", "trash/20261228-123456-2/bot_d/MEMORY.md",
+        "trash/notes/note_a/old.md",
+    ];
+    let kept = ["ses_first", "ses_second", "ses_third", "ses_fourth", "ses_fifth"].map(|id| here.files(id));
+    for (path, file) in sources.iter().zip(&kept) {
+        let before = attachment_changes::revision();
+        kuvo_store::files::write_secret(&home.join(path), file.to_string_lossy().as_bytes()).unwrap();
+        assert!(attachment_changes::if_unchanged(before, || ()).is_none());
+    }
+    let orphan = here.files("ses_orphan");
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(kept.each_ref().map(|path| path.exists()), [true; 5]);
+    assert!(!orphan.exists());
+    for path in sources { std::fs::remove_file(home.join(path)).unwrap(); }
+    let large = home.join("bots/bot_a/MEMORY.md");
+    let mut bytes = vec![b' '; 64 * 1024 + 17 * 60 * 1024 - 3];
+    bytes.extend_from_slice(b"attachments/ses_first/copy/notes.txt");
+    std::fs::write(&large, bytes).unwrap();
+    let memory = home.join("bots/bot_b/memory");
+    std::fs::write(memory.join("picture.png"), vec![0u8; 1024 * 1024 + 1]).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let outside = home.join("outside");
+        std::fs::write(&outside, "attachments/ses_second/copy/notes.txt").unwrap();
+        symlink(outside, memory.join("link.md")).unwrap();
+    }
+    here.engine().reconcile_attachments().await.unwrap();
+    assert_eq!(kept.each_ref().map(|path| path.exists()), [true, false, false, false, false]);
+    std::fs::remove_file(large).unwrap();
+    here.engine().reconcile_attachments().await.unwrap();
+    assert!(kept.iter().all(|path| !path.exists()));
+});
+
+#[cfg(unix)]
+resident_test!(saved_files_named_only_in_notes_with_native_file_names_are_kept, {
+    let here = Here::new();
+    let memory = here.home.path().join("bots/bot_a/memory");
+    let trash = here.home.path().join("trash/20261228-123456-2/bot_b/memory");
+    #[cfg(target_os = "linux")]
+    use std::os::unix::ffi::OsStrExt;
+    let notes = [
+        (memory.join("2026-12-28 10:30.md"), here.files("ses_clock")),
+        (trash.join("10:30").join("notes.md"), here.files("ses_trash")),
+        #[cfg(target_os = "linux")]
+        (memory.join(std::ffi::OsStr::from_bytes(b"topic-\xff.md")), here.files("ses_raw")),
+    ];
+    for (note, file) in &notes {
+        std::fs::create_dir_all(note.parent().unwrap()).unwrap();
+        std::fs::write(note, file.to_string_lossy().as_bytes()).unwrap();
+    }
+    let orphan = here.files("ses_orphan");
+    here.engine().reconcile_attachments().await.unwrap();
+    assert!(notes.iter().all(|(_, file)| file.exists()));
+    assert!(!orphan.exists());
+    for (note, _) in &notes { std::fs::remove_file(note).unwrap(); }
+    here.engine().reconcile_attachments().await.unwrap();
+    assert!(notes.iter().all(|(_, file)| !file.exists()));
+});

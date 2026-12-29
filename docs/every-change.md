@@ -9,6 +9,33 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - When the main computer updates first, the others hear about changes to app access as soon as it starts up again.
 - When you open a project through a folder link, Kuvo finds Claude Code’s conversation titles, transcripts and project memory in the same place as Claude Code.
+- A message you send just after a turn fails can start the next turn without waiting for you to resume the queue.
+- Kuvo passes a prompt and its turn number to the agent process together, so a crash between them can’t leave a turn marked as working.
+- Kuvo checks whether the agent read a message sent as a turn ended. An unconfirmed answer to a question offers only the option to send it again.
+- If Kuvo can’t read a queued conversation’s agent record at startup, it tries again on its own.
+- Kuvo saves a subagent’s final reply even when its conversation is busy. A damaged copy no longer blocks later turns.
+- Redo keeps track of your files if Kuvo stops before a conversation finishes moving to a project, even if you go back to the previous version.
+
+- Saved worktrees expire on schedule after you delete the project or its Git repository. Kuvo waits if the drive is unavailable.
+- If Claude Code, Codex or Antigravity can’t remove a transcript when you delete a conversation, Kuvo tries again after a restart and every six hours for up to 30 days.
+- Files named in a bot’s memory stay available after the conversation is deleted, including notes with a time like 10:30 in the name and notes in the Trash.
+- Older undone commits come back even after a long worktree history and Git cleanup.
+- If a worktree’s folder disappears, Kuvo brings back what was staged. After an interrupted restore, Kuvo keeps edits in the prepared folder and frees the branch for the next try.
+- Kuvo keeps a worktree’s changes in its own folder without copying the project’s history. Storage subtracts what Kuvo kept from the space freed.
+- Searching Settings says when a computer is offline, on standby or needs an update, instead of that it didn’t answer.
+- Sign in to an agent right in the model picker. Agents not signed in on that computer stand dimmed below a line, and picking one shows Sign In above its models. The picker stays open, and the agent moves up once you’re signed in. A plan bought from a provider asks for its key at once there, at the message box and in Settings.
+- After you pay for a sandbox, “Payment received” stays until the sandbox is in your list, then its page opens. Sandboxes getting ready have the names they’ll keep, and each is listed once while it joins. When you switch to a plan without the work licence, Kuvo says when the licence ends.
+- When a sandbox’s plan has ended, its page shows only the plan, with Export Data and Resubscribe. Until your files are ready to export, it says they’re being saved.
+- On a new computer’s page, the agents you use on your other computers show by themselves as soon as it hears of them.
+- When a coding agent corrects its usage log, an old copy from another computer can no longer bring a removed call back on the original computer.
+
+- After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
+- Export an ended sandbox to any of your own computers while the computer holding your Kuvo Account is online.
+- An ended sandbox keeps its name and plan card while Kuvo saves its files.
+- Subscription emails say how to get your files back after a sandbox plan ends.
+- If you turn off a skill and then delete it, you can undo both changes in reverse order.
+- When a computer goes offline, cards wait for it to come back before offering to create or delete a bot there or change its job.
+- Branching a conversation while Kuvo starts no longer leaves unrelated attachments behind when a save takes time.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
 - Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.
@@ -23,6 +50,18 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - When a session comes home, it brings untracked files Git lists even in folders like build and dist. Deleting the session away from home warns about new files Git ignores outside generated folders.
 - On Windows, Kuvo no longer counts the previous version closing during an update as a failure of the new version.
+- Long conversations with many subagents save only the child sessions that changed.
+- A removed computer can join again with a code while keeping unsent bot edits stopped for you to check. Kuvo sets aside any it can’t verify.
+- When a bot’s new permission prevents replacing a key, the typed key stays separate on that computer and you can edit or remove the original.
+- If a computer’s Vault is damaged, Settings › Vault says so and offers **Rebuild…**. Before you confirm, it says how many items come back from your other computers and how many stay unavailable. It sets the damaged file aside and recovers matching passwords even on a single computer. On another computer, it names the one to open Kuvo on.
+- If your only computer loses its Work Queue, the page offers **Start Empty…** and asks before it makes a new, empty list.
+- A new Work Queue item, comment or reply waits for a picture you’re still pasting, so it’s never sent without it. If the picture can’t be added, your text stays and Kuvo says so.
+- Before you confirm a Vault rebuild, Kuvo counts the items it can’t reopen here. It sets the damaged file aside and recovers matching passwords even on a single computer.
+- If your only computer loses its Work Queue, Kuvo can start an empty one after you confirm.
+- A paused group chat remembers that you took a task back, even after 50 more edits.
+- After a failed update, Kuvo brings over the settings you changed in 0.7.2, including any new rules that deny access. An unreadable settings file no longer blocks the update.
+- A computer that missed you turning usage sharing off and back on discards what it recorded while away.
+- A Vault permission that was waiting for an answer no longer gives an agent access to a replacement item. Changes that only reduce access still apply after an edit.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.
 - When a bot works by itself, a small line at the end of its chat says why and what it’s doing, like “Working for Neon · Reading the build”. Its row in the sidebar says why too, until its last message is back.
 - Settings you change while the main computer is offline no longer need another change to reach it when it comes back.

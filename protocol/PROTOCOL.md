@@ -832,12 +832,18 @@ Settings › Kuvo Account draws a subscription's `paid` (the licence's) or its s
 cost and renewal, or what's wrong), `warning`, `billingLabel` where paying it needs doing (the billing
 action), and `cancel` (`label`, `title`, `message`). A cost or day the box doesn't know isn't said.
 A rented computer is on standby only while its plan runs; one whose plan ended is never woken.
+On a Computers row, `sandbox.planOnly: true` means show only the plan card, even when another
+tab was selected. Hide the tabs and the switch for allowing other computers to start work here.
+The row has no computer actions. While `sandbox.savingFiles` is true, show `banner.title` and
+`banner.exportNote`. The deadline and file name are empty until the export window opens.
 `GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams
 one tar with its exact `Content-Length`. The app can send the space available at the
-destination in bytes as `x-kuvo-export-space`. For layered snapshots the buying computer
+destination in bytes as `x-kuvo-export-space`. For layered snapshots the exporting computer
 opens the layers and selects each surviving home path from its source in the final
-inventory. Other file exports have a `README.txt` and the listed files. Only the buying
-computer receives the signed links and any opening keys. The last two tar blocks are
+inventory. Other file exports have a `README.txt` and the listed files. With `rental.export.peer`
+the account holder sends the signed links and opening keys to the requesting personal
+computer over encrypted mail. That computer downloads directly from storage. Renewals
+carry just the new links and lifetime after the holder checks the file identities again. The last two tar blocks are
 sent only after verification. The app writes beside the selected file, syncs the complete
 archive, replaces the destination atomically and then sends
 `POST …/export/saved {bytes, path}`, and the box says `saved` (verified) or `failed`.
@@ -2457,8 +2463,9 @@ What a client must know that the routes don't say.
 - **Worktrees.** Kuvo puts away worktrees it made: by itself after 14 days without a session or a
   change to a file (after a day, longest unused first, while the disk is almost full), when the
   last session in one is archived, or when Storage is asked to. What only that folder has is kept
-  first: commits, staged and unstaged changes and new files in the project's repository under
-  `refs/kuvo/worktrees/`, and what Git ignores in `box/put-away/`, but not installed packages and
+  first. Kuvo keeps new files, changes and otherwise unreferenced commits in a private pack
+  under `box/put-away-git/`. Only existing base commits are pinned in the project under
+  `refs/kuvo/bases/`. Ignored files go in `box/put-away/`, except installed packages and
   build output. It's then listed as `restorable`. One that's in use, or holds something that can't
   be kept, stays, and the Storage page says why. It comes back by itself, for every session in it,
   as soon as something needs its files: a message, a terminal, Changes, Undo, opening a file.

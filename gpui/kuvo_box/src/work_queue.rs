@@ -680,6 +680,8 @@ fn item_route(item: &str) -> String {
     format!("kuvo/work-queue/items/{}", paths::segment(item))
 }
 
+const START_EMPTY: &str = "kuvo/work-queue/start-empty";
+
 impl BoxClient {
     pub fn work_queue_preferences(&self) -> Result<QueuePreferences> {
         self.get("kuvo/work-queue/preferences")
@@ -695,6 +697,17 @@ impl BoxClient {
     /// of it): what the Work Queue itself shows, each status as far as its first [`PAGE`].
     pub fn work_queue_view(&self) -> Result<QueueSaid> {
         self.queue_view(&Narrow::default().route())
+    }
+
+    /// Whether the saved list is gone from the only computer there is, so that it can be started
+    /// again, empty (`work-queue.start-empty`). Nothing changes.
+    pub fn work_queue_can_start_empty(&self) -> bool {
+        self.done(&Request::post(START_EMPTY, json!({ "confirm": false }))).is_ok()
+    }
+
+    /// Starts it empty, once the person said yes.
+    pub fn start_work_queue_empty(&self) -> Result<()> {
+        self.done(&Request::post(START_EMPTY, json!({ "confirm": true })))
     }
 
     /// The Work Queue opened on this computer: its count starts again from now

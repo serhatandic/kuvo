@@ -4,7 +4,7 @@ use std::{
 };
 
 use http::StatusCode;
-use kuvo_protocol::{JsonStatus, RouteSpec, routes::*};
+use kuvo_protocol::{JsonStatus, RouteSpec, routes::*, settings_pages::damaged::Rebuild};
 use kuvo_server::{Access, DispatchRequest, Refusal, Registry, RouteReply};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
@@ -129,6 +129,14 @@ impl Resident {
                     grant["who"]["computerName"] = json!(name);
                 }
             }
+        }
+    }
+
+    /// What can be done here about the Vault's damaged records. None: they aren't damaged.
+    pub(crate) async fn rebuilding(self: &Arc<Self>) -> Option<Rebuild> {
+        match self.fleet.get() {
+            Some(fleet) => fleet.rebuilding(self).await,
+            None => Some(Rebuild::Unchecked),
         }
     }
 
@@ -656,6 +664,16 @@ impl Resident {
             let entry = Entry::client(if how.is_some() { Action::Granted } else { Action::Ungranted }, Some(&item), bot, given.get("how").and_then(Value::as_str).map(str::to_owned), by, now)?;
             local.vault.set_grant(id, who, how, now, vec![entry])?;
             Ok(json!({ "grants": local.grants()? }))
+        });
+        let resident = self.clone();
+        routes.register::<post_kuvo_vault_rebuild::Spec, _, _>(Access::LocalApp, move |call| {
+            let resident = resident.clone();
+            async move {
+                let confirm = call.body.confirm;
+                let fleet = resident.fleet.get().ok_or_else(|| refusal(Error::refused(409, "There’s no setup list to rebuild from.")))?;
+                let unavailable = fleet.rebuild(&resident, confirm).await.map_err(refusal)?;
+                typed::<post_kuvo_vault_rebuild::Spec, 200>(json!({"rebuilt":confirm,"unavailable":unavailable.all}))
+            }
         });
         let resident = self.clone();
         routes.register::<post_kuvo_vault_pause::Spec, _, _>(Access::Any, move |call| {

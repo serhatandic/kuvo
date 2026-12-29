@@ -87,7 +87,177 @@ fn unwritten(error: vault_rows::Error) -> Error {
     Error::disk("Couldn't write the vault's metadata.", error.into())
 }
 
+/// The items a rebuilt Vault can't open here at once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::vault) struct Unavailable {
+    pub all: usize,
+    /// Those of them another computer shares, and sends again.
+    pub shared: usize,
+}
+
 impl Vault {
+    /// Whether what a rebuild makes anew, its items or who may use them, is damaged.
+    pub(in crate::vault) fn records_damaged(&self) -> bool {
+        self.signed.was_tampered(File::Items) || self.signed.was_tampered(File::Grants)
+    }
+
+    /// Start with the IDs alone, including those that no surviving list names.
+    /// A rebuild never writes, moves or deletes a value.
+    fn local_value_ids(&self) -> Result<BTreeSet<String>> {
+        if let Backend::Keychain(store) = &self.backend {
+            return store.ids();
+        }
+        let unreadable = |error| Error::disk("Couldn't read the vault's encrypted values.", error);
+        let entries = match std::fs::read_dir(self.home.join("box/vault/values")) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+            Err(error) => return Err(unreadable(error)),
+        };
+        let mut ids = BTreeSet::new();
+        for entry in entries {
+            let name = entry.map_err(unreadable)?.file_name();
+            if let Some(id) = name.to_str().filter(|id| check_id(id).is_ok()) {
+                ids.insert(id.to_owned());
+            }
+        }
+        Ok(ids)
+    }
+
+    fn matches_local_value(&self, item: &Item) -> Result<bool> {
+        // A temporary refusal by the Keychain or disk is not a missing value.
+        match self.backend_values(&item.id) {
+            Ok(values) => Ok(!values.is_empty() && values.keys().eq(item.fields.iter()) && item.key_matches(&values)),
+            Err(error) if error.status == 409 => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(in crate::vault) fn rebuild_rows(
+        &mut self,
+        catalogue: &crate::vault::copies::Catalogue,
+        setup: &str,
+        here: &str,
+        alone: bool,
+        confirm: bool,
+    ) -> Result<Unavailable> {
+        let _writer = Writer::acquire(&self.home)?;
+        if kuvo_store::kuvo_updates::on_trial(&self.home) || !self.signed.in_rows()? {
+            return Err(Error::refused(409, "The Vault can’t be rebuilt during an update."));
+        }
+        let key = self.require_file_key()?;
+        let inventory = self.signed.read::<Vec<Item>>(File::Items, Some(&key))?.unwrap_or_default();
+        let _ = self.signed.read::<Vec<Grant>>(File::Grants, Some(&key))?;
+        if !self.records_damaged() {
+            return Err(Error::refused(409, "The Vault’s records are intact."));
+        }
+        self.read_for_change::<Pause>(File::Paused)?.ok_or_else(|| Error::refused(409, TAMPERED))?;
+        let listed = catalogue.by_id();
+        if listed.len() != catalogue.items.len() {
+            return Err(Error::refused(409, TAMPERED));
+        }
+        let mut unavailable = self.local_value_ids()?;
+        let mut items = Vec::new();
+        let mut known = BTreeMap::new();
+        for mut local in inventory {
+            if listed.contains_key(local.id.as_str()) {
+                known.insert(local.id.clone(), local);
+            } else {
+                // A local item outside the setup's list has no recoverable permissions.
+                local.integration_approvals.clear();
+                if self.matches_local_value(&local)? {
+                    unavailable.remove(&local.id);
+                } else {
+                    unavailable.insert(local.id.clone());
+                }
+                items.push(local);
+            }
+        }
+        let mut verified = BTreeSet::new();
+        for current in &catalogue.items {
+            let held_here = current.only_on_computer.as_deref().is_none_or(|owner| owner == here);
+            if held_here {
+                unavailable.insert(current.id.clone());
+            }
+            let eligible = held_here && current.fleet_setup.as_deref() == Some(setup) && current.revision.is_some();
+            let original = match known.remove(&current.id) {
+                Some(local) if eligible && local.revision == current.revision && local.fleet_setup == current.fleet_setup => local.local_original,
+                Some(local) => {
+                    // A restored main may need this exact revision back. Keep
+                    // its proof, without the permissions of the listed one.
+                    items.push(local);
+                    continue;
+                }
+                None if eligible && (alone || current.only_on_computer.is_some()) => {
+                    // The list can be signed before the value is installed.
+                    // Leave the row absent so settlement writes the waiting
+                    // password before it retires the only copy of that change.
+                    if let Some(change) = self.waiting_change(&current.id, &key)?
+                        && change.setup == setup && current.revision.as_ref() == Some(&change.revision)
+                    {
+                        continue;
+                    }
+                    Some(current.origin.as_deref() == Some(here) || current.only_on_computer.is_some())
+                }
+                None => continue,
+            };
+            if !self.matches_local_value(current)? {
+                continue;
+            }
+            let mut item = current.clone();
+            item.local_original = original;
+            unavailable.remove(&item.id);
+            verified.insert(item.id.clone());
+            items.push(item);
+        }
+        // (Another computer that shares an item sends its copy again.)
+        let shared = catalogue.items.iter().filter(|item| !alone && item.only_on_computer.is_none() && unavailable.contains(&item.id)).count();
+        let unavailable = Unavailable { all: unavailable.len(), shared };
+        if !confirm {
+            return Ok(unavailable);
+        }
+        let grants: Vec<_> = catalogue.grants.iter().filter(|grant| verified.contains(&grant.item)).collect();
+        let mut rows = Vec::new();
+        for (kind, data) in [(Kind::Items, entries(Kind::Items, &items)?), (Kind::Grants, entries(Kind::Grants, &grants)?)] {
+            let after = self.signed.newest(File::of(kind)).unwrap_or_default().checked_add(1)
+                .ok_or_else(|| Error::refused(409, CONFLICT))?;
+            rows.push(Rows { kind, before: None, after, change: Change::between(&[], data) });
+        }
+        let staged = vault_rows::VaultRows::rebuilding(&self.home);
+        let original = self.home.join(vault_rows::FILE).try_exists()
+            .map_err(|error| Error::disk("Couldn't check the Vault’s records.", error))?;
+        // After the old file has moved only the signed replacement can still
+        // prove the revision of a local-only item. Never start over without it.
+        if original || staged.head(Kind::Items).map_err(unread)?.is_none() {
+            let mut left = UnderWay::default();
+            if self.on_host() {
+                left.remember.extend(rows.iter().map(|row| Remember { kind: row.kind, number: row.after, first: false }));
+            }
+            staged.clear().map_err(unwritten)?;
+            self.commit_to(&staged, &rows, &left)?;
+        }
+        for row in &rows {
+            let kept = staged.read(row.kind).map_err(unread)?.ok_or_else(|| Error::refused(409, CONFLICT))?;
+            if kept.head.number < row.after ||
+                kept.head.signature != rows_signature(&key, row.kind, kept.head.number, &kept.head.digest)
+            {
+                return Err(Error::refused(409, CONFLICT));
+            }
+        }
+        staged.seal_rebuild().map_err(unwritten)?;
+        crate::vault::cut("replacement ready")?;
+        self.signed.mark_moved()?;
+        self.signed.rows.set_aside().map_err(unwritten)?;
+        crate::vault::cut("set aside")?;
+        self.signed.rows.publish_rebuild(staged).map_err(unwritten)?;
+        crate::vault::cut("replacement published")?;
+        self.unfinished = None;
+        self.recover_in_rows()?;
+        self.say_changed();
+        let _: Option<Vec<Item>> = self.read_for_change(File::Items)?;
+        let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
+        Ok(unavailable)
+    }
+
     pub(super) fn start_in_rows(&mut self, transaction: Transaction) -> Result<()> {
         if transaction.values.is_some() && transaction.items.is_none() {
             return Err(Error::refused(409, "The kept vault transaction has no item metadata."));
@@ -219,6 +389,10 @@ impl Vault {
 
     /// Puts these rows in, together with what's then still to do.
     fn commit(&self, rows: &[Rows], left: &UnderWay) -> Result<()> {
+        self.commit_to(&self.signed.rows, rows, left)
+    }
+
+    fn commit_to(&self, db: &vault_rows::VaultRows, rows: &[Rows], left: &UnderWay) -> Result<()> {
         let key = self.require_file_key()?;
         let sealed = match left.is_empty() {
             true => None,
@@ -234,7 +408,7 @@ impl Vault {
             number: rows.after,
             change: &rows.change,
         }).collect();
-        self.signed.rows.commit(&next, sealed.as_deref(), |kind, number, digest| rows_signature(&key, kind, number, digest)).map_err(unwritten)
+        db.commit(&next, sealed.as_deref(), |kind, number, digest| rows_signature(&key, kind, number, digest)).map_err(unwritten)
     }
 
     fn read_under_way(&self) -> Result<Option<UnderWay>> {

@@ -67,7 +67,7 @@ pub(super) fn keep(agent: &mut Map<String, Value>, before: Vec<(String, String)>
 }
 
 /// Each entry's slot and native ID, as written. An unreadable list is an error, never an empty one.
-fn entries(agent: &Map<String, Value>) -> io::Result<Vec<(&str, &str)>> {
+pub(super) fn entries(agent: &Map<String, Value>) -> io::Result<Vec<(&str, &str)>> {
     let unreadable = || {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -96,15 +96,6 @@ pub(super) fn threads(agent: &Map<String, Value>) -> io::Result<Vec<(Provider, S
         .into_iter()
         .filter_map(|(provider, id)| Some((Provider::parse(provider)?, id.to_owned())))
         .collect())
-}
-
-/// Whether an earlier one is `kind`'s `native`. One with the same ID whose agent or account isn't
-/// known here may be, so it counts too.
-pub(super) fn claims(agent: &Map<String, Value>, kind: AgentKind, native: &str) -> io::Result<bool> {
-    Ok(entries(agent)?.into_iter().any(|(provider, id)| {
-        id.eq_ignore_ascii_case(native)
-            && Provider::parse(provider).is_none_or(|provider| provider.kind == kind)
-    }))
 }
 
 impl SessionStore {

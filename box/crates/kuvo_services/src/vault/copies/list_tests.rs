@@ -534,6 +534,59 @@ fn what_only_one_computer_still_has_comes_back_as_strict_as_it_was_or_stricter()
     assert!(row(&item(30).id).last && rows::lost(&row(&item(10).id).row.json, true).unwrap().grants.is_empty());
 }
 
+#[test]
+fn a_rebuild_after_signing_and_before_installing_a_password_leaves_it_for_settlement() {
+    use crate::vault::{Vault, cut_at};
+    for only_here in [false, true] {
+        let mut setup = Setup::of(if only_here { 2 } else { 1 });
+        let home = setup.computers[0]._home.path().to_owned();
+        let here = encode(&setup.computers[0].key);
+        let mut vault = Vault::open_fixture(&home);
+        vault.prime().unwrap();
+        vault.make().unwrap();
+        let card = json!({"kind":"login","name":"Shop","sites":["shop.example.test"],
+            "values":{"password":"old-fixture"},"onlyHere":only_here});
+        let add = vault.prepare_fleet_edit("set_1", &here, &Catalogue::default(), "mac".into(),
+            Edit::Add(card.as_object().unwrap().clone(), Some(vec![]))).unwrap();
+        let id = add.id.clone();
+        vault.keep_fleet_pending(&add).unwrap();
+        setup.change_rows(|list| list.items.push(add.item.clone().unwrap()), [id.clone()].into());
+        let before = setup.computers[0].list.catalogue().unwrap().unwrap();
+        vault.settle_fleet_pending(&add, &before, &here).unwrap();
+        vault.set_fleet_fence("set_1", &here, &before, None).unwrap();
+        let change = json!({"values":{"password":"new-fixture"}});
+        let edit = vault.prepare_fleet_edit("set_1", &here, &before, "mac".into(),
+            Edit::Change(id.clone(), change.as_object().unwrap().clone())).unwrap();
+        vault.keep_fleet_pending(&edit).unwrap();
+        setup.change_rows(|list| list.items[0] = edit.item.clone().unwrap(), [id.clone()].into());
+        let signed = setup.computers[0].list.catalogue().unwrap().unwrap();
+        assert!(edit.accepted(&signed));
+        cut_at(Some("vault made"));
+        let stopped = vault.settle_fleet_pending(&edit, &signed, &here);
+        cut_at(None);
+        assert!(stopped.is_err_and(|error| error.message.contains("vault made")));
+        assert_eq!(vault.values(&id).unwrap()["password"].expose(), "old-fixture");
+        drop(vault);
+        drop(edit);
+        std::fs::write(home.join(kuvo_store::vault_rows::FILE), b"damaged fixture").unwrap();
+
+        let mut list = List::open(&home, "set_1").unwrap();
+        list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
+        let signed = list.catalogue().unwrap().unwrap();
+        let mut vault = Vault::open_fixture(&home);
+        vault.prime().unwrap();
+        let preview = vault.rebuild_rows(&signed, "set_1", &here, !only_here, false).unwrap();
+        let rebuilt = vault.rebuild_rows(&signed, "set_1", &here, !only_here, true).unwrap();
+        vault.set_fleet_fence("set_1", &here, &signed, None).unwrap();
+        let waiting = vault.fleet_pending().unwrap().pop().unwrap();
+        assert!(waiting.accepted(&signed));
+        vault.settle_fleet_pending(&waiting, &signed, &here).unwrap();
+        assert_eq!(vault.values(&id).unwrap()["password"].expose(), "new-fixture");
+        assert!(!vault.waits(&id));
+        assert_eq!((preview.all, rebuilt.all), (1, 1));
+    }
+}
+
 /// Stopped between keeping a change and signing it: the next start goes by the document.
 #[test]
 fn a_main_stopped_before_or_after_signing_goes_by_what_was_signed() {

@@ -2,9 +2,9 @@
 """Writes a release's commit and version into its finished Rust programs, before anything is signed.
 
     python3 -I scripts/stamp-programs.py <commit> <version> <program>...
-    python3 -I scripts/stamp-programs.py check <commit> <version, or - for any> <program>...
+    python3 -I scripts/stamp-programs.py check <commit, or - for any> <version, or - for any> <program>...
 
-A program has room for both (box/crates/kuvo_keeper/src/build_stamp.rs). Compiled in, a new commit
+A program has room for both (box/crates/kuvo_keeper/src/build_stamp.rs, which the Mac app has too). Compiled in, a new commit
 of the same source had most of the box and every final link built again. Each program must have the
 room once, and empty: one that doesn't, or was stamped before, is refused, and none is changed.
 A Mac program with a signature gets a new ad-hoc one (no key), as its linker gave it: the system
@@ -43,7 +43,7 @@ def check(commit, version, *programs):
             wrong.append(f"{program} has {data.count(MARK)} stamps, not one")
         elif has == "-" * COMMIT:
             wrong.append(f"{program} was never stamped")
-        elif has != commit[:COMMIT]:
+        elif not re.fullmatch(r"[0-9a-f]{12}", has) or commit != "-" and has != commit[:COMMIT]:
             wrong.append(f"{program} is stamped {has}, not {commit[:COMMIT]}")
         elif not re.fullmatch(RELEASE, of) or version not in ("-", of):
             wrong.append(f"{program} is stamped {of or 'with no version'}, not {version}")
@@ -67,6 +67,6 @@ if __name__ == "__main__":
     given = sys.argv[2:] if checking else sys.argv[1:]
     if len(given) < 3:
         sys.exit(__doc__)
-    if not re.fullmatch(r"[0-9a-f]{40}", given[0]):
+    if not re.fullmatch(r"[0-9a-f]{40}", given[0]) and not (checking and given[0] == "-"):
         sys.exit("stamp-programs: a commit is its 40 hex digits.")
     (check if checking else main)(*given)
