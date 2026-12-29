@@ -949,8 +949,8 @@ mod notice_and_peer_tests {
         let turn = Window { source: Source::Turn, ..limit(at, 0., at + 5 * HOUR) };
         for (why, kept, next) in [
             ("read earlier", 0., limit(START - MIN, 0., reset + 2 * MIN)),
-            ("untouched, reset well before", 0., limit(at, 0., reset - 3_000)),
-            ("in use, reset well before", 0.5, limit(at, 0.5, reset - 3_000)),
+            ("untouched, reset well before", 0., limit(at, 0., reset - 5 * MIN - 1)),
+            ("in use, reset well before", 0.5, limit(at, 0.5, reset - 5 * MIN - 1)),
             ("in use, reset well after", 0.5, limit(at, 0.5, at + 5 * HOUR)),
             ("a refill seen once", 0.5, limit(at, 0., at + 5 * HOUR)),
             ("reset further off than the limit lasts", 0., limit(at, 0., at + 5 * HOUR + 6 * MIN)),
@@ -962,7 +962,7 @@ mod notice_and_peer_tests {
             assert_eq!(heard, None, "{why}");
             assert_eq!(direct.current, kept, "{why}");
             let mut shared = Trail::new(kept.clone()).unwrap();
-            shared.merge_for(&Provider::Antigravity, &Trail::new(next).unwrap(), at);
+            shared.merge_for(&Provider::Antigravity, Trail::new(next).unwrap(), at);
             assert_eq!(shared.current, kept, "shared: {why}");
         }
 
@@ -976,11 +976,6 @@ mod notice_and_peer_tests {
                 assert_eq!(trail.current.used, if taken { used } else { 0.5 });
             }
         }
-
-        // Only Antigravity's readings are known to waver like this.
-        let mut other = Trail::new(limit(START, 0.5, reset)).unwrap();
-        let next = limit(at, 0.5, reset - 1_000);
-        assert_eq!(other.observe_for(&Provider::Grok, next, Some(&BTreeSet::new()), at), None);
     }
 
     // A holder can return after a rollback with a real, already accepted reading.
@@ -1270,6 +1265,159 @@ mod notice_and_peer_tests {
         assert_read(0.8);
     }
 
+    // The maker can round either way for hours. Local readings, accepted peer readings and
+    // the sign-in credited with a reading all have to agree, including at the warning crossing.
+    fn check_reset_jitter(provider: Provider, first: Window) {
+        let reset = first.resets_at.unwrap();
+        let almost = Milestone::UnderTenPercent;
+        let toggles = BTreeSet::from([almost]);
+        let mut local = Trail::new(first.clone()).unwrap();
+        let mut peer = local.clone();
+        for (i, offset) in [-1_000, 7_000, -12_000, 300_000, -300_000].into_iter().enumerate() {
+            let read = START + (i as u64 + 1) * 40 * MIN;
+            let used = [0.54, 0.78, 0.91, 0.92, 0.95][i];
+            let next = Window { read, used, resets_at: Some(reset.checked_add_signed(offset).unwrap()), ..first.clone() };
+            let fired = local.observe_for(&provider, next.clone(), Some(&toggles), read);
+            assert_eq!(fired, Some(if i == 2 { vec![almost] } else { vec![] }));
+            peer.merge_for(&provider, Trail::new(next.clone()).unwrap(), read);
+            for trail in [&local, &peer] {
+                assert!(trail.current.same_observation(&next));
+                assert_eq!(trail.current.resets_at, Some(reset));
+                assert_eq!(trail.current.read, read);
+            }
+        }
+        assert_eq!(local.occurrence(almost), 1);
+
+        // A different sign-in can still be on the previous window.
+        let read = START + 201 * MIN;
+        let older = Window { read, used: 0.99, resets_at: Some(reset - 60 * MIN), ..first };
+        assert_eq!(local.observe_for(&provider, older.clone(), Some(&toggles), read), None);
+        peer.merge_for(&provider, Trail::new(older).unwrap(), read);
+        assert_eq!(local.current.used, 0.95);
+        assert_eq!(peer.current, local.current);
+    }
+
+    #[test]
+    fn codex_reset_jitter() {
+        for source in [Source::Turn, Source::Usage] {
+            check_reset_jitter(Provider::Codex, Window { source, ..weekly(START, 0.43) });
+        }
+    }
+
+    #[test]
+    fn claude_reset_jitter() {
+        check_reset_jitter(Provider::Claude, Window { source: Source::Usage, ..weekly(START, 0.43) });
+    }
+
+    #[test]
+    fn rolling_reset_jitter() {
+        check_reset_jitter(Provider::Opencode, Window {
+            source: Source::Usage, id: "rolling".into(), minutes: Some(300),
+            resets_at: Some(START + 300 * MIN), ..weekly(START, 0.43)
+        });
+    }
+
+    #[test]
+    fn joined_go_sign_ins_keep_the_same_reset_as_they_take_turns_reading() {
+        let reset = START + 300 * MIN;
+        let reading = |read, used, at| {
+            let window = Window {
+                source: Source::Usage, id: "rolling".into(), minutes: Some(300),
+                resets_at: Some(at), ..weekly(read, used)
+            };
+            BTreeMap::from([(window.id.clone(), Trail::new(window).unwrap())])
+        };
+        let other = reading(START + MIN, 0.54, reset - 7_000);
+        for (at, used, expected) in [(START, 0.43, 0.54), (START + 2 * MIN, 0.55, 0.55)] {
+            let lead = reading(at, used, reset);
+            let joined = joined_trails(&Provider::Opencode, [&lead, &other].into_iter(), START + 2 * MIN);
+            let current = &joined.values().next().unwrap().current;
+            assert_eq!((current.used, current.resets_at), (expected, Some(reset)));
+        }
+    }
+
+    #[test]
+    fn reset_jitter_does_not_admit_an_older_week_or_prove_a_refill() {
+        let reset = START + WEEK;
+        let mut trail = Trail::new(weekly(START, 0.43)).unwrap();
+        let sample = |minutes, used, at| Window {
+            resets_at: Some(at), ..weekly(START + minutes * MIN, used)
+        };
+        let toggles = BTreeSet::new();
+        let older = sample(1, 0.99, reset - 5 * MIN - 1);
+        assert_eq!(trail.observe(older.clone(), &toggles), None);
+        trail.merge_for(&Provider::Codex, Trail::new(older).unwrap(), START + MIN);
+        assert_eq!(trail.current.used, 0.43);
+        assert_eq!(trail.observe(sample(2, 0.01, reset - 7_000), &toggles), None);
+        assert_eq!(trail.current.used, 0.43);
+        assert_eq!(trail.observe(sample(3, 0.02, reset + 4_000), &toggles), Some(vec![]));
+        assert_eq!(trail.current.resets_at, Some(reset));
+        assert_eq!(trail.current.used, 0.02);
+    }
+
+    #[tokio::test]
+    async fn reset_jitter_between_computers_does_not_echo_their_readings() {
+        let (_a, mini, codex) = codex_fixture().await;
+        let (_b, mut studio, _) = codex_fixture().await;
+        studio.key = "studio".into();
+        let scope = Some("set_fixture");
+        let now = START + MIN;
+        let reset = START + WEEK;
+        for (here, there, read, used, at) in [
+            (&mini, "studio", START, 0.43, reset),
+            (&studio, "mini", now, 0.54, reset - 1_000),
+        ] {
+            here.peer_roster(&BTreeMap::from([(there.into(), there.into())]), scope, START);
+            here.observe(codex.clone(), vec![Window {
+                source: Source::Usage, id: "secondary".into(), resets_at: Some(at), ..weekly(read, used)
+            }], read).unwrap();
+        }
+        let snapshot = |service: &Service| service.peer_snapshot(scope.map(str::to_owned), now).wire();
+        let readings = [snapshot(&mini), snapshot(&studio)];
+        for _ in 0..3 {
+            for (here, there, wire, at) in [
+                (&mini, "studio", &readings[1], reset),
+                (&studio, "mini", &readings[0], reset - 1_000),
+            ] {
+                here.take_peer(there, there, Reading::from(wire, now, scope).unwrap(), now);
+                let answer = here.answer(now);
+                let ring = &answer["data"]["rows"][0]["rings"]["long"];
+                assert_eq!(ring["used"], 0.54);
+                assert_eq!(ring["resetsAt"], at);
+            }
+            assert_eq!([snapshot(&mini), snapshot(&studio)], readings);
+        }
+    }
+
+    #[tokio::test]
+    async fn reset_jitter_heals_a_saved_group_on_the_first_read() {
+        let (home, service, codex) = codex_fixture().await;
+        let reset = START + WEEK;
+        let at = START + 3 * HOUR;
+        let week = |read, used, at| Window {
+            id: "secondary".into(), source: Source::Usage, resets_at: Some(at), ..weekly(read, used)
+        };
+        // A sign-in's own trail can start fresh while its account keeps the older reading.
+        service.observe(codex.clone(), vec![week(at - MIN, 0.53, reset - 1_000)], at - MIN).unwrap();
+        let path = home.path().join("agents/usage/accepted-limits-peers.json");
+        let mut book = Book::default();
+        let old = week(START, 0.43, reset);
+        let key = old.limit_key();
+        let row = codex.row("mini");
+        book.groups.insert(row.clone(), BTreeMap::from([(key.clone(), Trail::new(old).unwrap())]));
+        book.store(&path).unwrap();
+        let reopened = Service::new(home.path().to_owned(), service.settings.clone(), Default::default(),
+            "Mini".into(), "mini".into());
+        reopened.observe(codex, vec![week(at, 0.54, reset - 1_000)], at).unwrap();
+        let answer = reopened.answer(at);
+        let ring = &answer["data"]["rows"][0]["rings"]["long"];
+        assert_eq!(ring["used"], 0.54);
+        assert_eq!(ring["state"], "fresh");
+        assert_eq!(ring["resetsAt"], reset);
+        assert_eq!(Book::read(&path).unwrap().groups[&row][&key].current, week(at, 0.54, reset));
+        assert!(reopened.describe_at(None, at).contains("54% used"));
+    }
+
     #[test]
     fn claude_reset_timestamp_jitter_does_not_lose_a_limit_warning() {
         let first = Window { source: Source::Usage, ..weekly(START + MIN, 0.89) };
@@ -1278,12 +1426,15 @@ mod notice_and_peer_tests {
         let toggles = BTreeSet::from([Milestone::UnderTenPercent]);
         let next = Window { used: 0.91, read: START + 2 * MIN,
             resets_at: Some(reset - 1), ..first.clone() };
-        assert_eq!(trail.observe_claude(next, Some(&toggles)), Some(vec![Milestone::UnderTenPercent]));
+        assert_eq!(
+            trail.observe_for(&Provider::Claude, next, Some(&toggles), START + 2 * MIN),
+            Some(vec![Milestone::UnderTenPercent])
+        );
         assert_eq!(trail.current.used, 0.91);
         assert_eq!(trail.current.resets_at, Some(reset));
         let next = Window { used: 0.92, read: START + 3 * MIN,
             resets_at: Some(reset + 1), ..first };
-        assert_eq!(trail.observe_claude(next, Some(&toggles)), Some(vec![]));
+        assert_eq!(trail.observe_for(&Provider::Claude, next, Some(&toggles), START + 3 * MIN), Some(vec![]));
         assert_eq!(trail.current.used, 0.92);
         assert_eq!(trail.current.resets_at, Some(reset));
     }
@@ -1311,10 +1462,10 @@ mod notice_and_peer_tests {
         second.account = Some("second".into());
         second.identity = Some("0123456789abcdef".into());
         let facts = |read| Facts { checked: Some(read), plan: Some("Max 5x".into()), ..Default::default() };
-        // A turn's rounded reset is later than the actual provider reset and
+        // A turn's cached reset is well beyond the actual provider reset and
         // the reported utilization is higher. Neither should pin the meter.
         let turn = weekly(at - MIN, 0.94);
-        let maker = Window { source: Source::Usage, resets_at: Some(START + WEEK - MIN),
+        let maker = Window { source: Source::Usage, resets_at: Some(START + WEEK - 6 * MIN),
             ..weekly(at, 0.21) };
         let old_model = Window { id: "seven_day_opus".into(), model: Some("Opus".into()), ..turn.clone() };
         a.observe(shared.clone(), vec![turn.clone(), old_model.clone()], at - MIN).unwrap();

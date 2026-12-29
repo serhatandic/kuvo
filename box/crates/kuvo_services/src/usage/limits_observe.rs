@@ -616,7 +616,7 @@ impl Service {
                         .filter(|old_id| **old_id != trail.current.id)
                     {
                         for fact in &mut entry.notices {
-                            if fact.window == *old_id && fact.resets_at == trail.current.resets_at {
+                            if fact.window == *old_id && same_reset(fact.resets_at, trail.current.resets_at) {
                                 fact.window = trail.current.id.clone();
                             }
                         }
@@ -724,7 +724,7 @@ impl Service {
                 && entry
                     .trails
                     .get(&fact.window)
-                    .is_some_and(|t| t.current.resets_at == fact.resets_at)
+                    .is_some_and(|t| same_reset(t.current.resets_at, fact.resets_at))
         });
         entry.notices.extend(facts.clone());
         window_order.retain(|id| entry.trails.contains_key(id));
@@ -738,7 +738,7 @@ impl Service {
             !same_sign_in(&old.account, &entry.account)
                 || entry.trails.values().any(|trail| {
                     old.trails.get(&trail.current.id).is_none_or(|prior| {
-                        prior.current.resets_at != trail.current.resets_at
+                        !same_reset(prior.current.resets_at, trail.current.resets_at)
                             || prior.notice_is_dormant() != trail.notice_is_dormant()
                     })
                 })

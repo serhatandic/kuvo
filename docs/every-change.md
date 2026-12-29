@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Plan usage keeps updating on every computer when the provider moves a reset time slightly earlier or later.
+
 - New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
 
 - Your computers check for changes to sandbox plans without asking each other for the whole list every few seconds.
