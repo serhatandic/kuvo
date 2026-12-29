@@ -1066,15 +1066,15 @@ impl Composer {
                 (key, name, said, row.away)
             })
             .collect();
-        let (this, picked) = (cx.entity().downgrade(), self.on.clone());
+        let (this, picked, home) = (cx.entity().downgrade(), self.on.clone(), self.home.clone());
         move |cx| {
-            let (rows, this, picked) = (rows.clone(), this.clone(), picked.clone());
+            let (rows, this, picked, home) = (rows.clone(), this.clone(), picked.clone(), home.clone());
             cx.new(|cx| {
                 let mut menu = Menu::new(cx).width(px(240.)).header("Runs on");
                 for (key, name, said, away) in rows {
                     let this = this.clone();
                     let checked = key == picked;
-                    let mut entry = MenuEntry::new(name).icon(IconName::Computer).checked(checked).disabled(away);
+                    let mut entry = MenuEntry::new(name).icon(crate::computers::icon_of(&home, key.as_deref())).checked(checked).disabled(away);
                     if let Some(said) = said {
                         entry = entry.detail(said);
                     }
@@ -1117,6 +1117,11 @@ impl Composer {
         }
     }
 
+    /// The icon beside a computer's name in Runs on, by its key (none: this one's).
+    pub fn computer_icon(&self, key: Option<&str>) -> IconName {
+        crate::computers::icon_of(&self.home, key)
+    }
+
     /// Where the session in this conversation can go: Runs on's menu under it (none in a new one).
     fn session_runs_on_menu(&self) -> Option<impl Fn(&mut Window, &mut App) -> Entity<Menu> + 'static> {
         let Target::Session { id, .. } = &self.target else { return None };
@@ -1139,7 +1144,7 @@ impl Composer {
             return None;
         }
         let computer = self.session_runs_on();
-        let chip = Button::new("runs-on-chip", computer.clone()).ghost().size(ButtonSize::Small).icon(IconName::Computer);
+        let chip = Button::new("runs-on-chip", computer.clone()).ghost().size(ButtonSize::Small).icon(self.computer_icon(self.session_on.as_deref()));
         let selected = div().debug_selector(|| "runs-on-chip".into());
         if goes.project && !self.client.advertises(kuvo_box::moves::PROJECTS) {
             return Some(selected.child(chip.said().tooltip(format!("Runs on {computer}"))).into_any_element());
@@ -1167,7 +1172,7 @@ impl Composer {
                 .disabled(self.home.gate().is_held() || self.sending)
                 .ghost()
                 .size(ButtonSize::Small)
-                .icon(IconName::Computer)
+                .icon(self.computer_icon(self.on.as_deref()))
                 .tooltip(if self.target == Target::NewBot { "Runs on: the computer the bot works on" } else { "Runs on: the computer the session works on" }),
         );
         let build = self.runs_on_menu(cx);

@@ -1522,6 +1522,12 @@ pub fn system_icon(computer: &Computer) -> IconName {
     }
 }
 
+/// The icon of the computer `key` beside its name, where only that is known (none: this one's): a
+/// cloud for a rented sandbox, else a monitor.
+pub(crate) fn icon_of(client: &BoxClient, key: Option<&str>) -> IconName {
+    if key.is_some_and(|key| client.rented(key)) { IconName::Cloud } else { IconName::Computer }
+}
+
 /// What's said of a computer whose Kuvo is older than this app: its title and what follows, as the
 /// box says them; `unsaid`: this app's own, for a box that doesn't.
 /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.

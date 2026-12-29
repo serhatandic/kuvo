@@ -37,6 +37,8 @@ pub struct BranchesView {
     place: Option<Place>,
     shown: bool,
     branches: Load<Branches>,
+    /// Its computer is being woken, as its panel says.
+    waking: bool,
     /// What's on its way: a branch switched to, a merge, a new branch.
     busy: Option<String>,
     said: Option<Said>,
@@ -64,6 +66,7 @@ impl BranchesView {
             place: None,
             shown: false,
             branches: Load::Loading,
+            waking: false,
             busy: None,
             said: None,
             naming: false,
@@ -72,6 +75,10 @@ impl BranchesView {
             focus: cx.focus_handle(),
             _name: subscription,
         }
+    }
+
+    pub(crate) fn set_waking(&mut self, waking: bool) {
+        self.waking = waking;
     }
 
     pub fn branches(&self) -> &Load<Branches> {
@@ -135,7 +142,7 @@ impl BranchesView {
             this.branches = match read {
                 Ok(branches) => Load::Ready(branches),
                 // (Its computer sleeps: what showed stays.)
-                Err(_) if this.client.asleep() && matches!(this.branches, Load::Ready(_)) => return,
+                Err(_) if (this.waking || this.client.asleep()) && matches!(this.branches, Load::Ready(_)) => return,
                 Err(error) => Load::Failed(error.to_string()),
             };
             cx.notify();

@@ -447,6 +447,11 @@ impl BoxClient {
         self.transport.asleep()
     }
 
+    /// Whether the user's computer `key` is a rented one ([`Transport::rented`]).
+    pub fn rented(&self, key: &str) -> bool {
+        self.transport.rented(key)
+    }
+
     /// Whether it's being woken for something asked of it here.
     pub fn waking(&self) -> bool {
         self.transport.waking()

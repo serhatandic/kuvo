@@ -1278,6 +1278,11 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asleep-move-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-move-sessions-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-move-sessions-again", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    // The side panel beside a sleeping sandbox's conversation, and Runs on with it.
+    Screen { slug: "standby-panel-open", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(standby_panel_open) },
+    Screen { slug: "standby-panel-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(standby_panel_waking) },
+    Screen { slug: "standby-panel-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(standby_panel_failed) },
+    Screen { slug: "standby-runs-on", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(runs_on_open) },
     Screen { slug: "asleep-remove-idle", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-remove-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asleep-remove-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -4319,6 +4324,26 @@ fn r5065_delayed(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Wor
 }
 fn r5065_wake_failed(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     r5065_conversation(workspace, r5065_wake("retry", "Couldn’t wake Sandbox", Some("Try Again")), cx);
+}
+/// Beside a sleeping sandbox's conversation: the tab that's there as the panel opens.
+fn standby_panel_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.open_read_at_once("ses_invoices", window, cx);
+    workspace.toggle_panel(cx);
+}
+/// A terminal opened there while its conversation wakes it, and once that couldn't be done.
+fn standby_panel(workspace: &mut Workspace, wake: Option<kuvo_box::messages::RentalWake>, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.open_read_at_once("ses_invoices", window, cx);
+    let view = workspace.conversation().expect("the conversation").clone();
+    let mut conversation = kuvo::conversation::read_now(view.read(cx).client(), "ses_invoices").expect("its last copy");
+    conversation.wake = wake;
+    view.update(cx, |view, cx| view.take(kuvo_box::follow::ConversationUpdate::Conversation(conversation), cx));
+    workspace.show_panel(Kind::Terminal(0), cx);
+}
+fn standby_panel_waking(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    standby_panel(workspace, r5065_wake("starting", "Waking devbox…", None), window, cx);
+}
+fn standby_panel_failed(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    standby_panel(workspace, r5065_wake("retry", "Couldn’t wake devbox", Some("Try Again")), window, cx);
 }
 /// Its Files and terminal tabs say it wakes as its conversation does.
 fn r5065_files_waking(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
@@ -8511,6 +8536,11 @@ fn main() -> anyhow::Result<()> {
                 });
             },
             "settings-a-unreached" => stand_in.forget_peers(),
+            _ if screen.slug.starts_with("standby-") => {
+                stand_in.share_setup_lists();
+                devbox_away(&stand_in, true);
+                stand_in.hold_wakes();
+            },
             _ if screen.slug.starts_with("asleep-") => {
                 stand_in.share_setup_lists();
                 if screen.slug.starts_with("asleep-move-") {

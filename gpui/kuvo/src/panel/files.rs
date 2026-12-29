@@ -77,6 +77,8 @@ pub struct FilesView {
     /// What the box found for the filter's text, and the text it was asked.
     found: Option<(String, Load<Found>)>,
     focus: FocusHandle,
+    /// Its computer is being woken, as its panel says: what can't be read there is still coming.
+    waking: bool,
     _filter: Subscription,
 }
 
@@ -94,7 +96,18 @@ impl FilesView {
             }
             TextFieldEvent::Cancel => this.filter.update(cx, |field, cx| field.set_text("", cx)),
         });
-        FilesView { client, live, place: None, shown: false, generation: None, folders: HashMap::new(), open: HashSet::new(), rows: Default::default(), selected: None, revealing: None, scroll_to: None, awaiting: HashSet::new(), scroll: UniformListScrollHandle::new(), filter, found: None, focus: cx.focus_handle(), _filter: watch }
+        FilesView { client, live, place: None, shown: false, generation: None, folders: HashMap::new(), open: HashSet::new(), rows: Default::default(), selected: None, revealing: None, scroll_to: None, awaiting: HashSet::new(), scroll: UniformListScrollHandle::new(), filter, found: None, focus: cx.focus_handle(), waking: false, _filter: watch }
+    }
+
+    /// Whether its folder was read: there's something to show.
+    pub(crate) fn has_read(&self) -> bool {
+        self.place.as_ref().is_some_and(|place| matches!(self.folders.get(&place.directory), Some(Read::Listed(_))))
+    }
+
+    pub(crate) fn set_waking(&mut self, waking: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.waking, waking) != waking {
+            cx.notify();
+        }
     }
 
     pub fn filter(&self) -> &Entity<TextField> {
@@ -280,6 +293,9 @@ impl FilesView {
             self.folders.insert(folder.clone(), Read::Loading);
             self.read(folder, false, cx);
         }
+        if matches!(self.found, Some((_, Load::Failed(_)))) {
+            self.find(cx);
+        }
         cx.notify();
     }
 
@@ -395,6 +411,8 @@ impl FilesView {
                 // (In the files' place, at the tree's own row height and indent.)
                 let place = |piece: AnyElement| column_row_of(ColumnRowHeight::Dense).w_full().pl(indent(*depth) + px(18.)).pr(space::S1).child(piece).into_any_element();
                 match read {
+                    // (That it wakes is said once, over the tree.)
+                    Read::Failed(_) if self.waking => Self::line(format!("note-{folder}")).pl(indent(*depth) + px(18.)).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("tree-loading-{folder}")), "Reading…").compact()).into_any_element(),
                     Read::Loading => Self::line(format!("note-{folder}")).pl(indent(*depth) + px(18.)).child(kuvo_ui::small::LoadingLabel::new(SharedString::from(format!("tree-loading-{folder}")), crate::waking::words(&self.client).unwrap_or_else(|| "Reading…".into())).compact()).into_any_element(),
                     Read::Listed(_) => place(kuvo_ui::Empty::new(SharedString::from(format!("note-{folder}")), "Empty").in_row().into_any_element()),
                     Read::Unreadable(Unreadable { reason, message }) => place(self.unreadable(folder, reason.clone().unwrap_or_else(|| message.clone()), cx)),
@@ -435,8 +453,10 @@ impl FilesView {
     fn found_list(&self, query: &str, found: &Load<Found>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let selected_bg = cx.theme().colors.selected;
+        let finding = || div().p(space::S3).child(kuvo_ui::small::LoadingLabel::new("files-finding", "Finding…").compact()).into_any_element();
         match found {
-            Load::Loading => div().p(space::S3).child(kuvo_ui::small::LoadingLabel::new("files-finding", "Finding…").compact()).into_any_element(),
+            Load::Loading => finding(),
+            Load::Failed(_) if self.waking => finding(),
             Load::Failed(why) => div().p(space::S1).child(kuvo_ui::CouldntLoad::new("files-find-failed", format!("Couldn’t search: {why}")).on_retry(cx.listener(|this, _, _, cx| this.find(cx))).dense()).into_any_element(),
             Load::Ready(found) if found.files.is_empty() => div().p(space::S1).child(kuvo_ui::Empty::new("files-found-none", format!("No files match “{query}”.")).dense()).into_any_element(),
             Load::Ready(found) => div()

@@ -332,6 +332,10 @@ impl Transport for Via {
         self.woken_by().is_some_and(|(boxes, target)| boxes.sleeps(target))
     }
 
+    fn rented(&self, key: &str) -> bool {
+        self.boxes.upgrade().is_some_and(|inner| Boxes { inner }.rented(key))
+    }
+
     fn waking(&self) -> bool {
         self.woken_by().is_some_and(|(boxes, target)| boxes.is_waking(target))
     }
@@ -467,6 +471,10 @@ impl OwnerPeer {
 impl Transport for OwnerPeer {
     fn asleep(&self) -> bool {
         self.current().is_some_and(|peer| peer.asleep())
+    }
+
+    fn rented(&self, key: &str) -> bool {
+        self.from.transport().rented(key)
     }
 
     fn waking(&self) -> bool {

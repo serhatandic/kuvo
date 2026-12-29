@@ -35,6 +35,10 @@ const BOUND_WITHIN: Duration = Duration::from_secs(10);
 /// How long a box from before [`WAITS_FOR_WORK`], which answers at once, is given to bring it back.
 const CONNECTED_WITHIN: Duration = Duration::from_secs(120);
 
+/// How long a wake may take before it counts as failed, whatever the nearest box does with the ask:
+/// longer than a box itself gives one (90 seconds), or [`CONNECTED_WITHIN`].
+const ENDS_WITHIN: Duration = Duration::from_secs(150);
+
 /// Whether `request` does something on its computer, so it's woken for it. What only reads by
 /// POST, what the app says by itself (that something was read, how it's followed), and what has
 /// nothing left to stop on a computer that sleeps, don't.
@@ -81,28 +85,60 @@ pub(crate) fn failed(name: &str, why: Option<Refusal>) -> Error {
 }
 
 /// A wake under way, to wait for: shared by everything asked of that computer meanwhile.
-pub struct Wake(async_channel::Receiver<Result<()>>);
+pub struct Wake {
+    told: async_channel::Receiver<Result<()>>,
+    /// How long a thread waits for one a test must end: a wait on the thread that would end it
+    /// fails the test, rather than stopping it for good.
+    #[cfg(feature = "stand-in")]
+    test_waits: Option<Duration>,
+}
 
 impl Wake {
     /// One a stand-in says the end of.
     #[cfg(feature = "stand-in")]
     pub fn stand_in(told: async_channel::Receiver<Result<()>>) -> Wake {
-        Wake(told)
+        Wake { told, test_waits: Some(Duration::from_secs(20)) }
+    }
+
+    fn told_by(told: async_channel::Receiver<Result<()>>) -> Wake {
+        Wake {
+            told,
+            #[cfg(feature = "stand-in")]
+            test_waits: None,
+        }
     }
 
     /// Once it's up; what failed otherwise ([`wake_failed`]).
     pub async fn ready(self) -> Result<()> {
-        self.0.recv().await.unwrap_or_else(|_| Err(stopped()))
+        self.told.recv().await.unwrap_or_else(|_| Err(stopped()))
     }
 
     /// The same, on a thread that may wait.
     pub(crate) fn wait(self) -> Result<()> {
-        self.0.recv_blocking().unwrap_or_else(|_| Err(stopped()))
+        #[cfg(feature = "stand-in")]
+        if let Some(limit) = self.test_waits {
+            let began = Instant::now();
+            while self.told.is_empty() && !self.told.is_closed() {
+                assert!(began.elapsed() < limit, "A request waited {limit:?} for a wake nothing ended: was it sent on the window's thread?");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        self.told.recv_blocking().unwrap_or_else(|_| Err(stopped()))
     }
 }
 
 fn stopped() -> Error {
     Error::Unreachable("Stopped.".into())
+}
+
+/// What `ask` gives within `limit`, or that it stopped: it's no longer waited for then.
+fn ends_within(limit: Duration, ask: impl FnOnce() -> Result<Response> + Send + 'static) -> Result<Response> {
+    let (tell, told) = std::sync::mpsc::channel();
+    let asks = std::thread::Builder::new().name("kuvo-boxes-wake-ask".into()).spawn(move || tell.send(ask()).ok());
+    if asks.is_err() {
+        return Err(stopped());
+    }
+    told.recv_timeout(limit).unwrap_or_else(|_| Err(stopped()))
 }
 
 impl State {
@@ -115,6 +151,10 @@ impl State {
 impl Boxes {
     pub(super) fn sleeps(&self, key: &str) -> bool {
         self.state().sleeps(key)
+    }
+
+    pub(super) fn rented(&self, key: &str) -> bool {
+        self.state().list.iter().any(|computer| computer.key == key && computer.sandbox.is_some())
     }
 
     pub(super) fn is_waking(&self, key: &str) -> bool {
@@ -130,7 +170,7 @@ impl Boxes {
             let mut state = self.state();
             if let Some(waiting) = state.waking.get_mut(key) {
                 waiting.push(tell);
-                return Some(Wake(told));
+                return Some(Wake::told_by(told));
             }
             if !state.sleeps(key) {
                 return None;
@@ -143,13 +183,16 @@ impl Boxes {
         let boxes = self.clone();
         let asked = (key.clone(), name.clone());
         let started = std::thread::Builder::new().name("kuvo-boxes-wake".into()).spawn(move || {
-            let answer = boxes.ask_awake(&nearest, &request, &asked.0);
+            let answer = ends_within(ENDS_WITHIN, {
+                let (boxes, key) = (boxes.clone(), asked.0.clone());
+                move || boxes.ask_awake(&nearest, &request, &key)
+            });
             boxes.woken(&asked.0, &asked.1, answer);
         });
         if started.is_err() {
             self.woken(&key, &name, Err(stopped()));
         }
-        Some(Wake(told))
+        Some(Wake::told_by(told))
     }
 
     fn ask_awake(&self, nearest: &BoxClient, request: &Request, key: &str) -> Result<Response> {
@@ -203,6 +246,16 @@ impl Boxes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wake_nothing_answers_ends() {
+        let (never, answered) = std::sync::mpsc::channel::<Response>();
+        let ended = ends_within(Duration::from_millis(20), move || answered.recv().map_err(|_| stopped()));
+        assert!(ended.is_err());
+        drop(never);
+        let answer = ends_within(Duration::from_secs(20), || Ok(Response { status: 202, content_type: None, body: Vec::new() }));
+        assert!(answer.is_ok_and(|answer| answer.is_success()));
+    }
 
     #[test]
     fn what_is_done_there_wakes_it_and_looking_does_not() {

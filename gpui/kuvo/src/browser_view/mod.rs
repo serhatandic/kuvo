@@ -421,6 +421,13 @@ impl BrowserView {
 
     // MARK: Its socket
 
+    /// Connects where it couldn't (its computer is back: woken).
+    pub(crate) fn retry_unconnected(&mut self, cx: &mut Context<Self>) {
+        if (self.shown || self.overview.is_none()) && !matches!(self.state, BrowserState::Connecting | BrowserState::Open) {
+            self.try_again(cx);
+        }
+    }
+
     fn connect(&mut self, cx: &mut Context<Self>) {
         self.reopened = None;
         self.open_socket(None, cx);

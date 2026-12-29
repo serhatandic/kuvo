@@ -197,9 +197,14 @@ pub struct SidePanel {
     focus_search: bool,
     focus: FocusHandle,
     _search: Subscription,
-    /// The conversation in view's rented computer being woken: said over its Files, file and
-    /// terminal tabs as over its composer (#5065); whether it was, to read again once it's back.
-    waking: Option<(Entity<crate::waking::Waking>, bool, Subscription)>,
+    /// The conversation in view's rented computer being woken: said in its tabs that work there as
+    /// over its composer (#5065); how it stood, to read again once it's back.
+    waking: Option<(Entity<crate::waking::Waking>, Stood, Subscription)>,
+    /// The computer of the conversation named being woken for a tab opened here, or why it couldn't
+    /// be.
+    opening: Option<(Option<String>, Opening)>,
+    /// The tab being opened is from last time: nobody asks for it, so it wakes nothing.
+    from_last_time: bool,
     /// It was woken while the panel was hidden: what couldn't be read is read as it shows.
     woke_hidden: bool,
     /// The kind of tab last open in any conversation's panel.
@@ -229,6 +234,8 @@ impl SidePanel {
             focus: cx.focus_handle(),
             _search: watch,
             waking: None,
+            opening: None,
+            from_last_time: false,
             woke_hidden: false,
             last: crate::yours::place(cx).panel,
         };
@@ -450,10 +457,12 @@ impl SidePanel {
     pub(crate) fn restore_selection(&mut self, selection: &Selection, cx: &mut Context<Self>) {
         if self.conversation(cx).started { return; }
         self.asked(cx);
+        self.from_last_time = true;
         match selection {
             Selection::Tab(kind) => self.open(kind.clone(), cx),
             Selection::Browser(page) => self.show_browser_page(page.clone(), cx),
         }
+        self.from_last_time = false;
     }
 
     /// The tab showing.
@@ -594,25 +603,115 @@ impl SidePanel {
         }
     }
 
-    /// The conversation in view's rented computer being woken (its view's): its Files, file and
-    /// terminal tabs say so too, and read again once it's back.
+    /// The conversation in view's rented computer being woken (its view's): its tabs that work there
+    /// say so too, and read again once it's back.
     pub fn set_waking(&mut self, waking: Option<Entity<crate::waking::Waking>>, cx: &mut Context<Self>) {
         if self.waking.as_ref().map(|(shown, ..)| shown.entity_id()) == waking.as_ref().map(|waking| waking.entity_id()) {
             return;
         }
         self.waking = waking.map(|waking| {
-            let was = waking.read(cx).wake().is_some();
+            let stood = Stood::of(waking.read(cx));
             let watch = cx.observe(&waking, |this: &mut SidePanel, waking, cx| {
-                let now = waking.read(cx).wake().is_some();
-                let was = this.waking.as_mut().map(|(_, was, _)| std::mem::replace(was, now)).unwrap_or(false);
-                if was && !now {
+                let now = Stood::of(waking.read(cx));
+                let was = this.waking.as_mut().map(|(_, was, _)| std::mem::replace(was, now)).unwrap_or(now);
+                this.tell_waking(cx);
+                if was.waking && !now.waking || !was.up && now.up {
                     this.woke(cx);
                 }
                 cx.notify();
             });
-            (waking, was, watch)
+            (waking, stood, watch)
         });
+        self.tell_waking(cx);
         cx.notify();
+    }
+
+    /// The conversation in view's computer is on its way: what it's woken for only waits.
+    fn is_coming(&self, cx: &App) -> bool {
+        self.waking.as_ref().is_some_and(|(waking, ..)| waking.read(cx).is_coming())
+            || matches!(&self.opening, Some((key, Opening::Waking(_))) if *key == self.key)
+    }
+
+    /// Its views that show what they have meanwhile, told: that it wakes is said once, over them.
+    fn tell_waking(&mut self, cx: &mut Context<Self>) {
+        let coming = self.is_coming(cx);
+        let Some(conversation) = self.current() else { return };
+        if let Some(files) = &conversation.files {
+            files.update(cx, |files, cx| files.set_waking(coming, cx));
+        }
+        for view in conversation.views.values() {
+            match view {
+                View::Changes(view) => view.update(cx, |view, cx| view.set_waking(coming, cx)),
+                View::Branches(view) => view.update(cx, |view, _| view.set_waking(coming)),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether the tab showing works on the conversation's computer and has nothing to show yet.
+    fn waits(&self, conversation: &Conversation, cx: &App) -> bool {
+        let tab = conversation.strip.active();
+        if tab.kind == Kind::Files {
+            return conversation.place.is_some() && conversation.files.as_ref().is_some_and(|files| !files.read(cx).has_read());
+        }
+        match conversation.views.get(&tab.id) {
+            Some(View::File(view)) => view.read(cx).read().ready().is_none(),
+            Some(View::Changes(view)) => conversation.place.is_some() && view.read(cx).files().ready().is_none(),
+            Some(View::Branches(view)) => conversation.place.is_some() && view.read(cx).branches().ready().is_none(),
+            Some(View::Process(view)) => !view.read(cx).has_read(),
+            Some(View::Subagents(view)) => !view.read(cx).has_read(cx),
+            Some(View::Terminal(view)) => !view.read(cx).has_run(),
+            Some(View::Browser(view)) => view.read(cx).state() != crate::browser_view::BrowserState::Open,
+            Some(View::SideChat(_) | View::Job(_)) | None => false,
+        }
+    }
+
+    /// Wakes the conversation's computer for the tab showing, which reads or starts what it waits
+    /// for once it's up.
+    fn wake_for_tab(&mut self, cx: &mut Context<Self>) {
+        let (client, key) = (self.computer().clone(), self.key.clone());
+        let task = cx.spawn({
+            let key = key.clone();
+            async move |this, cx| {
+                let up = client.wake().await;
+                this.update(cx, |this, cx| {
+                    if !matches!(&this.opening, Some((at, Opening::Waking(_))) if *at == key) {
+                        return;
+                    }
+                    let there = this.key == key;
+                    match up {
+                        Ok(()) => {
+                            this.opening = None;
+                            this.tell_waking(cx);
+                            // (Another conversation in view: its tabs are read as it shows again.)
+                            if there {
+                                this.woke(cx);
+                            }
+                        }
+                        Err(error) => {
+                            this.opening = Some((key, Opening::Failed(error.to_string())));
+                            this.tell_waking(cx);
+                        }
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        self.opening = Some((key, Opening::Waking(task)));
+        self.tell_waking(cx);
+        cx.notify();
+    }
+
+    /// The user opened the tab showing: where its computer sleeps and nothing of it is kept here,
+    /// it's woken for it. (A terminal and a file ask for it themselves.)
+    fn opened_by_user(&mut self, cx: &mut Context<Self>) {
+        if self.from_last_time || !self.computer().asleep() || self.waking.as_ref().is_some_and(|(waking, ..)| waking.read(cx).wake().is_some()) {
+            return;
+        }
+        if self.current().is_some_and(|conversation| self.waits(conversation, cx)) {
+            self.wake_for_tab(cx);
+        }
     }
 
     /// Its rented computer is back: what couldn't be read or started on it, again (once it shows:
@@ -622,23 +721,27 @@ impl SidePanel {
             self.woke_hidden = true;
             return;
         }
+        self.opening = None;
+        let up = self.waking.as_ref().is_some_and(|(waking, ..)| waking.read(cx).is_up());
         let Some(conversation) = self.conversations.get(&self.key) else { return };
-        if let Some(files) = conversation.files.clone() {
+        if let Some(files) = &conversation.files {
             files.update(cx, |files, cx| files.retry_unread(cx));
         }
-        let terminals: Vec<_> = conversation.views.values().filter_map(|view| match view {
-            View::Terminal(view) => Some(view.clone()),
-            _ => None,
-        }).collect();
-        let unread: Vec<_> = conversation.views.values().filter_map(|view| match view {
-            View::File(view) if matches!(view.read(cx).read(), Load::Failed(_)) => Some(view.clone()),
-            _ => None,
-        }).collect();
-        for terminal in terminals {
-            terminal.update(cx, |terminal, cx| terminal.start_if_never_started(cx));
+        for view in conversation.views.values() {
+            match view {
+                View::File(view) if matches!(view.read(cx).read(), Load::Failed(_)) => view.update(cx, |view, cx| view.reload(cx)),
+                View::Terminal(view) => view.update(cx, |view, cx| view.start_if_never_started(up, cx)),
+                View::Changes(view) => view.update(cx, |view, cx| view.retry_unread(cx)),
+                View::Branches(view) if view.read(cx).branches().ready().is_none() => view.update(cx, |view, cx| view.read_again(cx)),
+                View::Process(view) => view.update(cx, |view, cx| view.retry_unread(cx)),
+                View::Subagents(view) => view.update(cx, |view, cx| view.retry_unread(cx)),
+                View::Browser(view) => view.update(cx, |view, cx| view.retry_unconnected(cx)),
+                // (A side chat follows its conversation, which says its own.)
+                View::File(_) | View::Branches(_) | View::SideChat(_) | View::Job(_) => {}
+            }
         }
-        for file in unread {
-            file.update(cx, |file, cx| file.reload(cx));
+        if matches!(self.found, Some((_, Load::Failed(_)))) {
+            self.find(cx);
         }
     }
 
@@ -695,6 +798,7 @@ impl SidePanel {
         let next = &mut self.next;
         self.conversations.get_mut(&self.key).expect("made above").strip.open(kind, next);
         self.after_move(cx);
+        self.opened_by_user(cx);
     }
 
     /// Shows the page an ask is about in the conversation's browser: the tab it has, or a new one.
@@ -812,6 +916,7 @@ impl SidePanel {
             }
         }
         self.after_move(cx);
+        self.opened_by_user(cx);
     }
 
     /// Shows what the conversation sent you to.
@@ -981,7 +1086,7 @@ impl SidePanel {
     /// Makes the showing tab's view, where it has none yet.
     fn ensure_view(&mut self, cx: &mut Context<Self>) {
         let client = self.current().and_then(|conversation| conversation.client.clone()).unwrap_or_else(|| self.client.clone());
-        let live = self.live;
+        let (live, last_time, asleep) = (self.live, self.from_last_time, client.asleep());
         let commands = self.commands.clone();
         let key = self.key.clone();
         let Some(conversation) = self.conversations.get_mut(&self.key) else { return };
@@ -1002,7 +1107,10 @@ impl SidePanel {
         match tab.kind {
             Kind::File(path) if !conversation.views.contains_key(&tab.id) => {
                 let tree = conversation.files.clone().expect("made above");
-                conversation.views.insert(tab.id, View::File(cx.new(|cx| FileView::new(client, live, path, tree, cx))));
+                conversation.views.insert(tab.id, View::File(cx.new(|cx| {
+                    let view = FileView::new(client, live, path, tree, cx);
+                    if last_time || asleep { view.only_read() } else { view }
+                })));
             }
             Kind::Process { session, command } if !conversation.views.contains_key(&tab.id) => {
                 let known = commands.get(&command).cloned();
@@ -1023,7 +1131,7 @@ impl SidePanel {
             }
             Kind::Terminal(_) if !conversation.views.contains_key(&tab.id) => {
                 let directory = conversation.place.as_ref().map(|place| place.directory.clone());
-                let view = cx.new(|cx| crate::terminal::TerminalView::new(client, live, directory, cx));
+                let view = cx.new(|cx| if last_time || asleep { crate::terminal::TerminalView::not_started(client, live, directory, cx) } else { crate::terminal::TerminalView::new(client, live, directory, cx) });
                 let id = tab.id;
                 conversation.subscriptions.entry(Some(tab.id)).or_default().push(cx.subscribe(&view, move |this: &mut SidePanel, _, event: &crate::terminal::TerminalEvent, cx| match event {
                     // A new terminal in the ended one's place.
@@ -1037,6 +1145,7 @@ impl SidePanel {
                             conversation.remove_view(id);
                         }
                         this.after_move(cx);
+                        this.opened_by_user(cx);
                     }
                     crate::terminal::TerminalEvent::Changed => cx.notify(),
                 }));
@@ -1155,6 +1264,7 @@ impl SidePanel {
                 files.update(cx, |view, cx| view.set_place(conversation.place.clone(), tree, cx));
             }
         }
+        self.tell_waking(cx);
     }
 
     fn web_search_available(&self) -> bool {
@@ -1422,10 +1532,15 @@ impl SidePanel {
     }
 
     fn body(&self, conversation: &Conversation, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // (Its computer being woken is said once: in the tab's place while it has nothing to show,
+        // else over what it shows. What it couldn't read meanwhile isn't an error.)
+        let waits = self.waits(conversation, cx);
+        if waits && let Some(page) = self.waking.as_ref().and_then(|(waking, ..)| crate::waking::page(waking, WAKE, cx)).or_else(|| self.asleep(conversation, cx)) {
+            return div().flex().flex_col().size_full().child(page).into_any_element();
+        }
         let body = self.tab_body(conversation, window, cx);
-        // (Its computer being woken, said over what reads it, as over its composer.)
-        let on_computer = matches!(conversation.strip.active().kind, Kind::Files | Kind::File(_) | Kind::Terminal(_));
-        let said = self.waking.as_ref().filter(|_| on_computer).and_then(|(waking, ..)| crate::waking::said(waking, "panel-rental-wake", cx));
+        let on_computer = matches!(conversation.strip.active().kind, Kind::Files | Kind::File(_) | Kind::Changes | Kind::Branches | Kind::Process { .. } | Kind::Subagents | Kind::Terminal(_) | Kind::Browser(_));
+        let said = self.waking.as_ref().filter(|_| on_computer).and_then(|(waking, ..)| crate::waking::said(waking, WAKE, cx));
         let Some(said) = said else { return body };
         let c = cx.theme().colors.clone();
         div()
@@ -1445,6 +1560,31 @@ impl SidePanel {
             )
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
             .into_any_element()
+    }
+
+    /// In the place of a tab whose computer sleeps, with nothing of it kept here: that it does, and
+    /// Open, which wakes it.
+    fn asleep(&self, conversation: &Conversation, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tab = conversation.strip.active();
+        let then = match &tab.kind {
+            Kind::Terminal(_) => "A terminal opens here once it’s awake.",
+            Kind::File(_) => "The file shows here once it’s awake.",
+            Kind::Files => "Its files show here once it’s awake.",
+            Kind::Changes => "Its changes show here once it’s awake.",
+            Kind::Branches => "Its branches show here once it’s awake.",
+            Kind::Process { .. } => "The output shows here once it’s awake.",
+            Kind::Subagents => "Its subagents show here once it’s awake.",
+            Kind::Browser(_) => "Its browser shows here once it’s awake.",
+            Kind::New | Kind::SideChat(_) | Kind::Job => return None,
+        };
+        let computer = self.computer();
+        let wake = cx.listener(|this: &mut SidePanel, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<SidePanel>| this.wake_for_tab(cx));
+        match self.opening.as_ref().filter(|(key, _)| *key == self.key) {
+            Some((_, Opening::Waking(_))) => Some(kuvo_ui::small::LoadingLabel::new(WAKE, format!("Waking {}…", computer.describe())).fill().into_any_element()),
+            _ if !computer.asleep() => None,
+            Some((_, Opening::Failed(why))) => Some(kuvo_ui::CouldntLoad::new(WAKE, why.trim_end_matches('.').to_owned()).on_retry(wake).quiet().into_any_element()),
+            None => Some(kuvo_ui::CouldntLoad::new("panel-asleep", format!("{} is on standby", computer.describe())).then(then).on_retry(wake).retry_label("Open").quiet().into_any_element()),
+        }
     }
 
     fn tab_body(&self, conversation: &Conversation, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1469,6 +1609,28 @@ impl SidePanel {
             _ => new_tab::render(self, computer, conversation.place.as_ref(), window, cx),
         }
     }
+}
+
+/// Where a tab says its computer is being woken.
+const WAKE: &str = "panel-rental-wake";
+
+/// How the conversation's computer stood when it was last said: being woken, and up.
+#[derive(Clone, Copy)]
+struct Stood {
+    waking: bool,
+    up: bool,
+}
+
+impl Stood {
+    fn of(waking: &crate::waking::Waking) -> Self {
+        Self { waking: waking.wake().is_some(), up: waking.is_up() }
+    }
+}
+
+/// A computer being woken for a tab opened on it.
+enum Opening {
+    Waking(gpui::Task<()>),
+    Failed(String),
 }
 
 /// Whether `path` is a local `.html` or `.htm` page that the conversation computer's Browser tab

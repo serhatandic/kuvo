@@ -594,3 +594,193 @@ fn insights_shows_a_sleeping_computers_usage_without_waking_it(cx: &mut TestAppC
     assert_eq!(here.wakes_asked(DEVBOX), 0);
     assert!(owner.seen_at("GET", "kuvo/agents/api/kuvo/insights/summary").is_empty());
 }
+
+// MARK: The side panel
+
+use kuvo::panel::{Arrival, Kind};
+use kuvo::terminal::TerminalState;
+use kuvo_box::follow::ConversationUpdate;
+use kuvo_box::messages::{Away, AwayComputer, RentalWake};
+
+/// What a tab says of itself when it couldn't be read or started.
+const ERRORS: [&str; 8] = ["terminal-failed", "terminal-unavailable", "file-failed", "changes-failed", "branches-failed", "process-failed", "subagents-failed", "browser-failed"];
+
+fn errors(cx: &mut VisualTestContext) -> Vec<&'static str> {
+    ERRORS.into_iter().filter(|error| cx.debug_bounds(error).is_some()).collect()
+}
+
+/// Every kind of tab that works on the conversation's computer.
+fn open_tab(workspace: &Entity<Workspace>, tab: &str, cx: &mut VisualTestContext) {
+    workspace.update(cx, |workspace, cx| match tab {
+        "file" => workspace.show_panel(Kind::File("/home/sam/billing/README.md".into()), cx),
+        "files" => workspace.show_panel(Kind::Files, cx),
+        "changes" => workspace.show_panel(Kind::Changes, cx),
+        "branches" => workspace.show_panel(Kind::Branches, cx),
+        "terminal" => workspace.show_panel(Kind::Terminal(0), cx),
+        "browser" => workspace.show_panel(Kind::Browser(0), cx),
+        "subagents" => workspace.arrive(Arrival::Subagents(None), cx),
+        "output" => {
+            let command = serde_json::from_value(json!({"id":"sh_1", "command":"cargo test", "started": NOW})).unwrap();
+            workspace.arrive(Arrival::Process { session: "ses_invoices".into(), command }, cx);
+        }
+        other => panic!("no such tab: {other}"),
+    });
+    cx.run_until_parked();
+}
+
+const TABS: [&str; 8] = ["terminal", "file", "files", "changes", "branches", "browser", "subagents", "output"];
+
+/// devbox has the file and the folder the tabs show.
+fn has_billing(owner: &StandIn) {
+    owner.put_folder("/home/sam/billing", vec!["src"], vec!["README.md"]);
+    owner.put_file("/home/sam/billing/README.md", b"# Billing".to_vec());
+}
+
+/// Invoices open, on devbox, as its box says it.
+fn open_invoices(cx: &mut TestAppContext, here: StandIn) -> (Entity<Workspace>, &mut VisualTestContext) {
+    let (workspace, cx) = open(cx, here);
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_invoices", window, cx));
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+/// A tab opened while its sandbox wakes only waits, says so once, and opens by itself; it's an
+/// error only once the sandbox couldn't be woken.
+#[gpui::test]
+fn a_tab_opened_while_its_computer_wakes_waits_and_opens_by_itself(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    here.share_setup_lists();
+    let owner = here.peer_box(DEVBOX).unwrap();
+    has_billing(&owner);
+    let live = kuvo::conversation::read_now(&BoxClient::new(owner.clone()), "ses_invoices").expect("the conversation");
+    let (workspace, cx) = open_invoices(cx, here.clone());
+    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().cloned()).expect("the conversation");
+    let says = |cx: &mut VisualTestContext, wake: Option<(&str, &str, Option<&str>)>| {
+        let mut conversation = live.clone();
+        if let Some((state, message, retry)) = wake {
+            conversation.away = Some(Away { computer: AwayComputer { id: DEVBOX.into(), name: "devbox".into() }, last_seen: Some(NOW - 60_000.), updating: false, back_at: None, standby: true, missing: false });
+            conversation.wake = Some(RentalWake { state: state.into(), message: message.into(), retry: retry.map(str::to_owned) });
+        }
+        view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(conversation), cx));
+        cx.run_until_parked();
+    };
+    for tab in TABS {
+        owner.set_down(true);
+        says(cx, Some(("starting", "Waking devbox…", None)));
+        open_tab(&workspace, tab, cx);
+        assert_eq!(errors(cx), [""; 0], "{tab}: only waited for");
+        assert!(shown(cx, "panel-rental-wake") && !shown(cx, "panel-notices"), "{tab}: said once, in its place");
+
+        says(cx, Some(("retry", "Couldn’t wake devbox", Some("Try Again"))));
+        assert_eq!(errors(cx), [""; 0], "{tab}: said once");
+        assert!(shown(cx, "panel-rental-wake-retry"), "{tab}: it couldn't be woken");
+
+        says(cx, Some(("starting", "Waking devbox…", None)));
+        assert!(!shown(cx, "panel-rental-wake-retry"), "{tab}");
+        owner.set_down(false);
+        says(cx, None);
+        assert_eq!(errors(cx), [""; 0], "{tab}: open by itself");
+        assert!(!shown(cx, "panel-rental-wake"), "{tab}: open by itself");
+        // Asleep again: what's shown stays, with the wait over it.
+        owner.set_down(true);
+        says(cx, Some(("starting", "Waking devbox…", None)));
+        if !matches!(tab, "browser") {
+            assert!(shown(cx, "panel-notices"), "{tab}: over what it shows");
+        }
+        assert_eq!(errors(cx), [""; 0], "{tab}");
+        owner.set_down(false);
+        says(cx, None);
+        workspace.update(cx, |workspace, cx| workspace.panel().update(cx, |panel, cx| {
+            let id = panel.active().unwrap().id;
+            panel.close(id, cx);
+        }));
+        cx.run_until_parked();
+    }
+}
+
+/// Opened by the user on a computer that sleeps, a tab wakes it once and opens by itself.
+#[gpui::test]
+fn a_tab_opened_on_a_sleeping_computer_wakes_it_once_and_opens(cx: &mut TestAppContext) {
+    for tab in TABS {
+        let (here, owner) = sleeping();
+        has_billing(&owner);
+        let mut cx = cx.clone();
+        let (workspace, cx) = open_invoices(&mut cx, here.clone());
+        assert_eq!(here.wakes_asked(DEVBOX), 0, "{tab}: opening its conversation from what's kept wakes nothing");
+        open_tab(&workspace, tab, cx);
+        assert_eq!(here.wakes_asked(DEVBOX), 1, "{tab}");
+        assert_eq!(errors(cx), [""; 0], "{tab}");
+        doesnt_wake(cx, &here);
+        assert_eq!(here.wakes_asked(DEVBOX), 1, "{tab}: not again by itself");
+        let again = ["panel-rental-wake-retry", "terminal-failed-retry", "file-failed-retry"].into_iter().find(|again| cx.debug_bounds(again).is_some()).unwrap_or_else(|| panic!("{tab}: no Try Again"));
+        click(cx, again);
+        assert_eq!(here.wakes_asked(DEVBOX), 2, "{tab}: Try Again wakes it again");
+        wakes(cx, &here);
+        assert_eq!(errors(cx), [""; 0], "{tab}");
+        assert!(!shown(cx, "panel-rental-wake") && !shown(cx, "panel-asleep"), "{tab}: open");
+        assert_eq!(here.wakes_asked(DEVBOX), 2, "{tab}");
+    }
+}
+
+/// The app opened with your settings kept at `path`, on Invoices with its panel as it was.
+fn open_kept<'a>(cx: &'a mut TestAppContext, path: &std::path::Path, here: StandIn) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let path = path.to_owned();
+    cx.update(|cx| kuvo::yours::init(Some(path), cx));
+    let (workspace, cx) = open(cx, here);
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.restore("nearest".into(), window, cx);
+        workspace.open_read_at_once("ses_invoices", window, cx);
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+/// The app opened again with a tab showing beside a sleeping computer's conversation: nothing is
+/// read or started there until it's asked for, and then on one wake.
+#[gpui::test]
+fn a_tab_from_last_time_wakes_nothing_until_its_opened(cx: &mut TestAppContext) {
+    for tab in ["terminal", "file", "files", "changes", "branches", "browser"] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("desktop").join(kuvo::yours::FILE);
+        let mut cx = cx.clone();
+        {
+            let awake = StandIn::at(Replies::Never, NOW);
+            awake.share_setup_lists();
+            has_billing(&awake.peer_box(DEVBOX).unwrap());
+            let (workspace, cx) = open_kept(&mut cx, &path, awake);
+            open_tab(&workspace, tab, cx);
+            cx.update(|window, _| window.remove_window());
+        }
+        let (here, owner) = sleeping();
+        has_billing(&owner);
+        let (workspace, cx) = open_kept(&mut cx, &path, here.clone());
+        assert!(shown(cx, "side-panel"), "{tab}: open, as it was");
+        assert_eq!(here.wakes_asked(DEVBOX), 0, "{tab}");
+        assert!(owner.seen_at("POST", "api/pty").is_empty());
+        assert!(shown(cx, "panel-asleep") && errors(cx).is_empty(), "{tab}: said, with the way to wake it");
+        click(cx, "panel-asleep-retry");
+        assert_eq!(here.wakes_asked(DEVBOX), 1, "{tab}");
+        assert!(shown(cx, "panel-rental-wake"), "{tab}");
+        wakes(cx, &here);
+        assert!(!shown(cx, "panel-rental-wake") && !shown(cx, "panel-asleep") && errors(cx).is_empty(), "{tab}: open");
+        if tab == "terminal" {
+            let terminal = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).terminal()).unwrap();
+            assert_eq!(terminal.read_with(cx, |terminal, _| terminal.state()), TerminalState::Running);
+        }
+        assert_eq!(here.wakes_asked(DEVBOX), 1, "{tab}");
+        cx.update(|window, _| window.remove_window());
+    }
+}
+
+/// A rented computer has its cloud wherever a computer is picked or named by its icon.
+#[gpui::test]
+fn a_rented_computer_has_its_cloud_in_runs_on(cx: &mut TestAppContext) {
+    let (here, _owner) = sleeping();
+    let (workspace, cx) = open_invoices(cx, here);
+    let composer = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().clone());
+    composer.read_with(cx, |composer, _| {
+        assert_eq!(composer.computer_icon(Some(DEVBOX)), kuvo_ui::IconName::Cloud);
+        assert_eq!(composer.computer_icon(Some("key_studio")), kuvo_ui::IconName::Computer);
+        assert_eq!(composer.computer_icon(None), kuvo_ui::IconName::Computer);
+    });
+}

@@ -1,9 +1,10 @@
 //! A rented computer being woken, said where the user opened it (#5065): over a conversation's
-//! composer, and over its Files, file and terminal tabs in the panel. One piece for all of them:
+//! composer, and in the panel's tabs that work there: over what one shows, or in its place while it
+//! has nothing to show yet. One piece for all of them:
 //! the box's words ("Waking Sandbox…", "Taking longer than usual…"), a small spinner while it
 //! wakes, and, once the box gives up, its Try Again, asked of this computer's box.
 
-use gpui::{App, AppContext as _, Context, Entity, InteractiveElement as _, ParentElement as _, SharedString, Styled as _, Task, div};
+use gpui::{AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Task, div};
 use kuvo_box::BoxClient;
 use kuvo_box::messages::RentalWake;
 use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconSize, Said, Tone, small::spinner};
@@ -36,6 +37,16 @@ impl Waking {
 
     pub fn wake(&self) -> Option<&RentalWake> {
         self.wake.as_ref()
+    }
+
+    /// Whether it's waking now: what can't be read or started there is only waited for.
+    pub(crate) fn is_coming(&self) -> bool {
+        self.wake.as_ref().is_some_and(|wake| wake.retry.is_none())
+    }
+
+    /// Whether its box says it's up.
+    pub(crate) fn is_up(&self) -> bool {
+        self.computer.is_none()
     }
 
     /// Try Again: this computer's box asks for the wake again; the words follow as it says them.
@@ -86,6 +97,27 @@ pub fn said(waking: &Entity<Waking>, id: &str, cx: &App) -> Option<Said> {
             )
         }
         None => said.leading(spinner(SharedString::from(format!("{id}-spinner")), IconSize::Nav, cx.theme().colors.text_muted)),
+    })
+}
+
+/// The same in the place of what can't show before it's up (a tab of the panel): that it wakes, or
+/// that it couldn't be woken, with Try Again (`{id}-retry`).
+pub(crate) fn page(waking: &Entity<Waking>, id: &'static str, cx: &App) -> Option<AnyElement> {
+    let shown = waking.read(cx);
+    let wake = shown.wake.clone()?;
+    Some(match wake.retry {
+        Some(label) => {
+            let waking = waking.downgrade();
+            kuvo_ui::CouldntLoad::new(id, wake.message)
+                .on_retry(move |_, _, cx| {
+                    waking.update(cx, |waking, cx| waking.again(cx)).ok();
+                })
+                .retry_label(label)
+                .retrying(shown.again.is_some())
+                .quiet()
+                .into_any_element()
+        }
+        None => kuvo_ui::small::LoadingLabel::new(id, wake.message).fill().into_any_element(),
     })
 }
 

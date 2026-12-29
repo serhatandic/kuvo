@@ -7,6 +7,7 @@ impl BotsView {
         let c = cx.theme().colors.clone();
         let there = !self.unreached();
         let lives = format!("bot-lives-{}", bot.lives);
+        let computer = crate::computers::icon_of(&self.client, self.owner().map(|owner| owner.computer_key.as_str()));
         let face = space::S8 + space::S6;
         let selector = if self.owner().is_some() {
             format!("elsewhere-head-{}", bot.id)
@@ -46,7 +47,7 @@ impl BotsView {
                                             .medium()
                                             .child(bot.name.clone()),
                                     )
-                                    .child(Icon::new(IconName::Computer).size(IconSize::Nav).color(c.icon))
+                                    .child(Icon::new(computer).size(IconSize::Nav).color(c.icon))
                                     .child(
                                         div()
                                             .debug_selector(move || lives)

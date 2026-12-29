@@ -934,12 +934,12 @@ fn files_and_terminals_on_a_waking_sandbox_say_it_wakes(cx: &mut TestAppContext)
     workspace.update_in(cx, |workspace, _, cx| workspace.show_panel(Kind::Files, cx));
     view.update(cx, |view, cx| view.take(waking("starting", "Waking Sandbox…", None), cx));
     assert!(said(cx), "Files says it wakes");
-    assert!(shown(cx, "panel-rental-wake-spinner") && !shown(cx, "panel-rental-wake-again"), "a small spinner while it wakes");
+    assert!(shown(cx, "panel-rental-wake-spinner") && !shown(cx, "panel-rental-wake-again"), "a small spinner while it wakes, over the files it shows");
     stand_in.terminals_refused_as(Some((503, serde_json::json!({ "message": "Sandbox is waking." }))));
     workspace.update_in(cx, |workspace, _, cx| workspace.panel().update(cx, |panel, cx| panel.open(Kind::Terminal(1), cx)));
     view.update(cx, |view, cx| view.take(waking("retry", "Couldn’t wake Sandbox", Some("Try Again")), cx));
-    assert!(said(cx), "a terminal says it too");
-    click(cx, "panel-rental-wake-again");
+    assert!(said(cx) && !shown(cx, "terminal-failed") && !shown(cx, "panel-notices"), "a terminal says it too, in its place and once");
+    click(cx, "panel-rental-wake-retry");
     cx.run_until_parked();
     assert_eq!(stand_in.seen_at("POST", "kuvo/computers/key_sb_Sandbox/connect").len(), 1, "Try Again asks this computer's box to wake it");
     cx.run_until_parked();

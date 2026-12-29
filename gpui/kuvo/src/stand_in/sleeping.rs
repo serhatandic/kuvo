@@ -164,6 +164,12 @@ impl StandIn {
         self.home().is_some_and(|(home, key)| home.state().sleeps(&key))
     }
 
+    pub(super) fn rents(&self, key: &str) -> bool {
+        let home = self.home().map_or_else(|| self.clone(), |(home, _)| home);
+        let state = home.state();
+        state.sleeping.asleep.contains(key) || state.areas.cloud.as_ref().is_some_and(|cloud| cloud.sandboxes.iter().any(|sandbox| sandbox.key.as_deref() == Some(key)))
+    }
+
     pub(super) fn is_waking(&self) -> bool {
         self.home().is_some_and(|(home, key)| home.state().sleeping.waking.contains_key(&key))
     }

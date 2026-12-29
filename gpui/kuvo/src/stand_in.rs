@@ -7065,6 +7065,10 @@ impl Transport for StandIn {
         self.is_asleep()
     }
 
+    fn rented(&self, key: &str) -> bool {
+        self.rents(key)
+    }
+
     fn waking(&self) -> bool {
         self.is_waking()
     }

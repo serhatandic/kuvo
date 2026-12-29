@@ -146,13 +146,15 @@ fn a_reason_one_computer_has_stays_under_it(cx: &mut TestAppContext) {
 #[gpui::test]
 fn bot_move_failure_can_retry_with_a_fresh_confirmation(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
-    let (_, cx) = open(cx, &stand_in, Scenario::Failed);
+    let (workspace, cx) = open(cx, &stand_in, Scenario::Failed);
 
     move_menu(cx, "bot-bot_mira");
     click(cx, "menu-item-Studio");
     click(cx, "move-go");
     click(cx, "notifications");
     assert!(cx.debug_bounds("move-failed").is_some());
+    let said = workspace.read_with(cx, |workspace, cx| workspace.failed_moves(cx));
+    assert_eq!(said.iter().map(|(title, _)| title.as_str()).collect::<Vec<_>>(), ["Couldn’t move Mira"]);
     assert!(cx.debug_bounds("bot-bot_mira").is_some());
     click(cx, "move-again");
     assert!(cx.debug_bounds("move-confirm").is_some());
@@ -429,7 +431,8 @@ fn a_bots_sessions_stay_unless_theyre_ticked(cx: &mut TestAppContext) {
     stand_in.set_move_sessions(with_settings(companions("r1", 3, &["Invoices"])));
     let cx = ask_to_move(cx, &stand_in, Scenario::Ready);
     assert!(cx.debug_bounds("move-sessions").is_some());
-    assert!(cx.debug_bounds("move-staying").is_none() && cx.debug_bounds("move-settings").is_none(), "nothing more until it's ticked");
+    assert!(cx.debug_bounds("move-staying").is_some(), "the one its count leaves out, and why, before it's ticked");
+    assert!(cx.debug_bounds("move-settings").is_none(), "nothing to say yes to until it's ticked");
     click(cx, "move-go");
     assert_eq!(sent(&stand_in), [json!({"kind":"bot","id":"bot_mira","to":"key_studio","receipt":true})]);
 }

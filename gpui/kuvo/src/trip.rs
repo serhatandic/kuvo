@@ -12,7 +12,7 @@ use kuvo_box::project_place::Landing;
 use kuvo_ui::menu::Tooltip;
 use kuvo_ui::small::{Checkbox, spinner};
 use kuvo_ui::theme::space;
-use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconName, IconSize, Meter, Notice, Said, StyledType as _, Tone, TypeSize};
+use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, IconSize, Meter, Notice, Said, StyledType as _, Tone, TypeSize};
 
 use crate::moves::{Choice, MovesView, Notice as Ended};
 use crate::project_place::ProjectPlace;
@@ -159,7 +159,7 @@ fn question(moves: &Entity<MovesView>, target: &Target, choice: &Choice, check: 
     let mut notice = Notice::inline("trip-ask", Tone::Info, title).callout().wraps().detail(detail);
     notice = match check {
         Some(_) => notice.leading(spinner("trip-checking", IconSize::Nav, cx.theme().colors.text_muted)),
-        None => notice.icon(IconName::Computer),
+        None => notice.icon(crate::computers::icon_of(moves.read(cx).nearest(), Some(&place.key))),
     };
     if let Some(boxes) = boxes(moves, target, choice, check.is_some(), cx) {
         notice = notice.below(boxes);
@@ -200,9 +200,8 @@ fn boxes(moves: &Entity<MovesView>, target: &Target, choice: &Choice, fixed: boo
     Some(boxes.into_any_element())
 }
 
-/// A bot's sessions, in its own confirm: one box for them all, and only once it's ticked what can't
-/// go and why, and one box for their settings files. None can go: that's said at once, since the box
-/// can't be ticked.
+/// A bot's sessions, in its own confirm: one box for those that can go, counted out of them all,
+/// with what can't go and why under it, and one box for their settings files once it's ticked.
 pub(crate) fn companions(moves: &Entity<MovesView>, choice: &Choice, fixed: bool, cx: &App) -> Option<AnyElement> {
     let muted = cx.theme().colors.text_muted;
     let line = |id: &'static str, words: String| div().debug_selector(move || id.into()).w_full().min_w_0().text_ui(TypeSize::Small).text_color(muted).child(words);
@@ -217,8 +216,8 @@ pub(crate) fn companions(moves: &Entity<MovesView>, choice: &Choice, fixed: bool
         Checkbox::new(id, on).disabled(fixed || !any).on_change(move |on, _, cx| moves.update(cx, |moves, cx| moves.tick(&target, |ticks| change(ticks, on), cx)))
     };
     let under = |id: &'static str| div().debug_selector(move || id.into()).w_full().min_w_0().pl(UNDER_LABEL).flex().flex_col().text_ui(TypeSize::Small).text_color(muted);
-    let sessions = tick("move-sessions", on, |ticks, on| ticks.sessions = on).label(its_sessions(all.count));
-    let stays = ((on || !any) && all.staying_count > 0).then(|| {
+    let sessions = tick("move-sessions", on, |ticks, on| ticks.sessions = on).label(its_sessions(all));
+    let stays = (all.staying_count > 0).then(|| {
         let (shown, rest) = staying(all);
         // (Each why in full where it's cut.)
         let row = |at: usize, words: String| {
@@ -239,11 +238,12 @@ pub(crate) fn companions(moves: &Entity<MovesView>, choice: &Choice, fixed: bool
     Some(boxes.into_any_element())
 }
 
-/// `Also take its session`, `Also take its 3 sessions`
-fn its_sessions(count: usize) -> String {
-    match count {
-        1 => "Also take its session".into(),
-        count => format!("Also take its {count} sessions"),
+/// `Also take its session`, `Also take its 3 sessions`, `Also take 2 of its 3 sessions`
+fn its_sessions(all: &Companions) -> String {
+    match (all.can_go(), all.count) {
+        (_, 1) => "Also take its session".into(),
+        (go, count) if go > 0 && go < count => format!("Also take {go} of its {count} sessions"),
+        (_, count) => format!("Also take its {count} sessions"),
     }
 }
 
@@ -467,7 +467,10 @@ mod tests {
 
     #[test]
     fn a_bots_sessions_are_one_tick_and_those_that_stay_a_line_each() {
-        assert_eq!((its_sessions(1), its_sessions(3)), ("Also take its session".into(), "Also take its 3 sessions".into()));
+        let label = |count: usize, staying_count: usize| its_sessions(&Companions { count, staying_count, ..Default::default() });
+        assert_eq!((label(1, 0), label(3, 0)), ("Also take its session".to_owned(), "Also take its 3 sessions".to_owned()));
+        assert_eq!((label(3, 1), label(9, 8)), ("Also take 2 of its 3 sessions".to_owned(), "Also take 1 of its 9 sessions".to_owned()), "it counts what goes");
+        assert_eq!((label(1, 1), label(3, 3)), ("Also take its session".to_owned(), "Also take its 3 sessions".to_owned()), "none can: the box can't be ticked");
         let stay = |named: usize, count: usize| {
             let staying = (0..named).map(|n| kuvo_box::moves::Staying { id: format!("ses_{n}"), title: format!("Work {n}"), why: "A command is running.".into() }).collect();
             super::staying(&Companions { count, staying_count: count, staying, ..Default::default() })

@@ -69,6 +69,12 @@ impl FileView {
         }
     }
 
+    /// It wakes nothing by itself: its panel does, for what the user opens.
+    pub(crate) fn only_read(mut self) -> Self {
+        self.asked = false;
+        self
+    }
+
     pub fn path(&self) -> &str {
         &self.path
     }

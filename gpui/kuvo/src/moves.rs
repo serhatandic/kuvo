@@ -505,9 +505,10 @@ impl MovesView {
             Some(Heading::RunsOn(_, here)) => here.clone().filter(|_| state.client.here()),
             _ => None,
         };
+        let lives = crate::computers::icon_of(&state.client, source.as_ref().map(|source| source.key.as_str()));
         let heading = move || match &current {
             Some(Heading::Lives(computer)) => vec![MenuItem::Entry(MenuEntry::new(computer.clone()).checked(true))],
-            Some(Heading::RunsOn(computer, _)) => vec![MenuItem::Header("Runs on".into()), MenuItem::Entry(MenuEntry::new(computer.clone()).icon(IconName::Computer).checked(true))],
+            Some(Heading::RunsOn(computer, _)) => vec![MenuItem::Header("Runs on".into()), MenuItem::Entry(MenuEntry::new(computer.clone()).icon(lives).checked(true))],
             None => vec![MenuItem::Header("Move to…".into())],
         };
         let menu = cx.new(|cx| Menu::new(cx).width(px(320.)));
@@ -530,7 +531,7 @@ impl MovesView {
             move |window, cx| {
                 let (Some(state), Some(menu)) = (view.upgrade(), menu_weak.upgrade()) else { return };
                 let state = state.read(cx);
-                let live = state.live;
+                let (live, nearest) = (state.live, state.client.clone());
                 // (As its conversation reaches it: by its key, over the connection there is now.)
                 let client = match &source {
                     Some(source) => state.client.peer_for_owner(&source.key, &source.name),
@@ -576,7 +577,7 @@ impl MovesView {
                                 items.push(failed(shared.clone()));
                             }
                             for place in list.places {
-                                let mut entry = MenuEntry::new(if here.as_ref() == Some(&place.key) { crate::launch::HERE.to_owned() } else { place.name.clone() }).icon(IconName::Computer);
+                                let mut entry = MenuEntry::new(if here.as_ref() == Some(&place.key) { crate::launch::HERE.to_owned() } else { place.name.clone() }).icon(crate::computers::icon_of(&nearest, Some(&place.key)));
                                 if can(&place) {
                                     let (view, return_to) = (view.clone(), return_to.clone());
                                     let choice = Choice {
@@ -1573,6 +1574,11 @@ fn progress(moving: &Moving, cx: &App) -> AnyElement {
 }
 
 impl MovesView {
+    /// This window's own box.
+    pub(crate) fn nearest(&self) -> &BoxClient {
+        &self.client
+    }
+
     /// How many of its notices wait in the title bar's notifications.
     pub fn notice_count(&self) -> usize {
         self.notices.iter().filter(|notice| self.in_bell(notice)).count()
@@ -1594,8 +1600,18 @@ impl MovesView {
         }
     }
 
+    /// The moves that failed, newest first: what couldn't move (`name`: what it's called now), and
+    /// why.
+    pub(crate) fn failures<'a>(&'a self, name: &'a dyn Fn(&Target) -> Option<String>) -> impl Iterator<Item = (String, String)> + 'a {
+        self.notices.iter().rev().filter(|notice| self.in_bell(notice)).filter_map(|notice| match notice {
+            Notice::Failed { choice, title, message, .. } => Some(couldnt_move(&choice.target, name(&choice.target), title.as_deref(), message)),
+            _ => None,
+        })
+    }
+
     /// Its notices as rows of the title bar's notifications, newest first, each with its one action.
-    pub fn listed(this: &Entity<Self>, cx: &App) -> Vec<AnyElement> {
+    /// `name`: what's called what now, for one that failed.
+    pub fn listed(this: &Entity<Self>, name: &dyn Fn(&Target) -> Option<String>, cx: &App) -> Vec<AnyElement> {
         let view = this.read(cx);
         let retrying = view.retrying.is_some();
         view.notices
@@ -1633,8 +1649,9 @@ impl MovesView {
                 }
                 Notice::Failed { choice, title, message, .. } => {
                     let (choice, this) = (choice.clone(), this.clone());
-                    kuvo_ui::Notice::listed("move-failed", kuvo_ui::Tone::Error, title.clone().unwrap_or_else(|| "Couldn’t move".into()))
-                        .detail(message.clone())
+                    let (title, why) = couldnt_move(&choice.target, name(&choice.target), title.as_deref(), message);
+                    kuvo_ui::Notice::listed("move-failed", kuvo_ui::Tone::Error, title)
+                        .detail(why)
                         .wraps()
                         .trailing(Button::new("move-again", "Try Again").ghost().size(ButtonSize::Small).loading(retrying).on_click(move |_, window, cx| {
                             this.update(cx, |view, cx| view.retry(choice.clone(), window, cx));
@@ -1644,6 +1661,19 @@ impl MovesView {
             })
             .collect()
     }
+}
+
+/// `Couldn’t move Mira`, `Couldn’t move “Invoices”`, and why: what its computer said of it first,
+/// where it said something.
+fn couldnt_move(target: &Target, name: Option<String>, said: Option<&str>, message: &str) -> (String, String) {
+    let title = match (target.kind, name) {
+        (Kind::Bot, Some(name)) => format!("Couldn’t move {name}"),
+        (_, Some(name)) => format!("Couldn’t move “{name}”"),
+        (Kind::Bot, None) => "Couldn’t move the bot".into(),
+        (Kind::Group, None) => "Couldn’t move the group chat".into(),
+        (_, None) => "Couldn’t move the session".into(),
+    };
+    (title, said.into_iter().chain([message]).collect::<Vec<_>>().join(" "))
 }
 
 impl Render for MovesView {

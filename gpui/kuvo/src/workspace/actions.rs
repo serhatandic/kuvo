@@ -233,6 +233,20 @@ impl Workspace {
         &self.moves
     }
 
+    /// What a move is of, as it's called now (none: it isn't listed).
+    pub(crate) fn name_of(&self, target: &kuvo_box::moves::Target, cx: &App) -> Option<String> {
+        match target.kind {
+            kuvo_box::moves::Kind::Bot => self.bot_name(&target.id, cx),
+            _ => self.listing().facts(&target.id).map(|facts| facts.shown_title().to_owned()),
+        }
+        .filter(|name| !name.trim().is_empty())
+    }
+
+    /// The moves that failed as the notifications say them: what couldn't move, and why.
+    pub fn failed_moves(&self, cx: &App) -> Vec<(String, String)> {
+        self.moves.read(cx).failures(&|target| self.name_of(target, cx)).collect()
+    }
+
     pub fn move_chat_menu(&mut self, session: &str, anchor: &PopoverAnchor, window: &mut Window, cx: &mut Context<Self>) {
         let handle = match anchor {
             PopoverAnchor::TitleBar => self.session_menu.title_menu.clone(),

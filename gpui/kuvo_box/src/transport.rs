@@ -173,6 +173,11 @@ pub trait Transport: Send + Sync {
         false
     }
 
+    /// Whether the user's computer `key` is a rented one, as the last list of them said.
+    fn rented(&self, _key: &str) -> bool {
+        false
+    }
+
     /// Whether it's being woken for something asked of it here.
     fn waking(&self) -> bool {
         false
