@@ -5992,6 +5992,7 @@ impl StandIn {
                 let defaults = query(path, "for") == Some("defaults");
                 if state.nothing_runs {
                     let mut said = json!({ "models": [], "known": { "engine": true, "agents": true }, "starting": null, "scoped": defaults, "startChoice": { "label": "Choose a Model", "refusal": "Choose a model to send it." } });
+                    state.list_signed_in(&mut said);
                     if query(path, "signIns").is_some() { state.offer_to_sign_in(&mut said, query(path, "signInsRevision")); }
                     return answer(200, said);
                 }
@@ -6072,6 +6073,7 @@ impl StandIn {
                     }
                     said["providers"] = json!(providers);
                 }
+                state.list_signed_in(&mut said);
                 if query(path, "signIns").is_some() { state.offer_to_sign_in(&mut said, query(path, "signInsRevision")); }
                 answer(200, said)
             }

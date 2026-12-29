@@ -8,7 +8,7 @@ use kuvo::area::Area;
 use kuvo::composer::Composer;
 use kuvo::settings::sign_in::POLL;
 use kuvo::stand_in::settings::Ending;
-use kuvo::stand_in::sign_in_waits::{Agent, CLAUDE, CLAUDE_AT_WORK, CODEX, OPENROUTER};
+use kuvo::stand_in::sign_in_waits::{ALIBABA, Agent, CLAUDE, CLAUDE_AT_WORK, CODEX, OPENROUTER};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
@@ -276,6 +276,17 @@ fn a_key_is_asked_for_at_the_bar(cx: &mut TestAppContext) {
     assert!(shown(cx, "composer-card") && !shown(cx, "opening-card"));
 }
 
+/// A maker's plan has no chip here to open from: its key is asked for at the bar at once.
+#[gpui::test]
+fn a_makers_plan_asks_for_its_key_at_the_bar(cx: &mut TestAppContext) {
+    let stand_in = a_box(&["codex-cli"], &[]);
+    stand_in.settings(|settings| settings.more_plans());
+    let (workspace, cx) = chat(cx, &stand_in, ALIBABA);
+    let composer = composer(&workspace, cx);
+    click(cx, "sign-in-bar-go");
+    assert!(shown(cx, "opening-card") && shown(cx, "sign-in-key"), "{:?}", bar(&composer, cx));
+}
+
 /// One that isn't installed there: the same press installs it, then its sign-in opens.
 #[gpui::test]
 fn an_agent_that_isnt_there_is_installed_by_the_same_press(cx: &mut TestAppContext) {
@@ -485,4 +496,327 @@ fn a_side_chat_waits_too(cx: &mut TestAppContext) {
     let side = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).side_chat()).unwrap();
     let composer = side.read_with(cx, |side, cx| side.composer(cx));
     assert_eq!(bar(&composer, cx), Some(format!("Codex isn’t signed in on {HERE} yet. [Another Plan] [Sign In]")));
+}
+
+// MARK: In the model picker
+
+/// New Bot's picker, open.
+fn picker<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn) -> (Entity<Composer>, &'a mut VisualTestContext) {
+    let (workspace, cx) = window(cx, stand_in);
+    let composer = new_bot(&workspace, cx);
+    click(cx, "model-chip");
+    assert!(shown(cx, "model-picker"));
+    (composer, cx)
+}
+
+/// The rail's agents: those signed in, then those to sign in to.
+fn rails(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> String {
+    composer.read_with(cx, |composer, cx| composer.open_picker().expect("the picker").read(cx).rails_shown())
+}
+
+/// What the line over the models says, with its buttons; none where there's none.
+#[track_caller]
+fn line(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> Option<String> {
+    let line = composer.read_with(cx, |composer, cx| composer.open_picker().expect("the picker").read(cx).sign_in_shown());
+    assert_eq!(shown(cx, "sign-in-line"), line.is_some(), "said and drawn");
+    line.map(|line| line.update(cx, |line, cx| line.said(cx)))
+}
+
+/// The models the open picker lists.
+fn listed(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> Vec<String> {
+    composer.read_with(cx, |composer, cx| composer.open_picker_models(cx))
+}
+
+/// Whether the keyboard is in the picker's search.
+fn searches(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> bool {
+    composer.update_in(cx, |composer, window, cx| composer.open_picker().expect("the picker").read(cx).focus_handle(cx).is_focused(window))
+}
+
+/// Agents signed in there come first; the others stand below a line, however the box lists them,
+/// and one has its Sign In over its models. Signed in to, it moves up and its models are there.
+#[gpui::test]
+fn an_agent_is_signed_in_to_from_the_picker(cx: &mut TestAppContext) {
+    let stand_in = a_box(&["claude-code"], &["codex-cli"]);
+    stand_in.agent_to_sign_in(CODEX);
+    stand_in.agent_to_sign_in(OPENROUTER);
+    let (composer, cx) = picker(cx, &stand_in);
+    let before = rails(&composer, cx);
+    assert!(before.contains("claude") && before.ends_with(" | codex openrouter"), "{before}");
+    let (divider, last, codex) = (bounds(cx, "model-signed-out-divider").expect("the line"), bounds(cx, "model-rail-claude").unwrap(), bounds(cx, "model-rail-codex").unwrap());
+    assert!(last.bottom() <= divider.top() && divider.bottom() <= codex.top());
+    assert_eq!(line(&composer, cx), None, "one that's signed in to has none");
+    let place = bounds(cx, "model-picker");
+
+    click(cx, "model-rail-codex");
+    let out = format!("Not signed in on {HERE} yet [Sign In]");
+    assert_eq!(line(&composer, cx), Some(out));
+    assert_eq!(listed(&composer, cx), ["gpt-6.2-sol"]);
+    assert!(bounds(cx, "sign-in-line").unwrap().bottom() <= bounds(cx, "model-row-codex-cli/gpt-6.2-sol").unwrap().top(), "over its models");
+    assert_eq!((bounds(cx, "model-picker"), starts_of_sign_ins(&stand_in)), (place, 0), "nothing moves, nothing starts by itself");
+
+    click(cx, "sign-in-line-go");
+    assert_eq!(line(&composer, cx).as_deref(), Some("… Finish in your browser. It goes on here by itself. [Reopen Page] [Cancel]"));
+    assert_eq!((bounds(cx, "model-picker"), starts_of_sign_ins(&stand_in)), (place, 1));
+    assert!(searches(&composer, cx));
+    stand_in.end_sign_ins(Ending::Complete, None);
+    ask_how_it_goes(cx);
+    assert_eq!(line(&composer, cx), None);
+    assert_eq!(rails(&composer, cx), before.replace(" | codex", " codex |"), "it moved up");
+    assert_eq!(listed(&composer, cx), ["gpt-6.2-sol"], "still the one that's looked at");
+    click(cx, "model-row-codex-cli/gpt-6.2-sol");
+    press(cx, "escape");
+    assert_eq!(composer.read_with(cx, |composer, _| composer.needed()), None);
+    assert_eq!(composer.read_with(cx, |composer, _| composer.model()).map(|model| model.provider_id), Some("codex-cli".into()));
+}
+
+/// It goes on while another list is looked at.
+#[gpui::test]
+fn a_sign_in_that_ends_while_another_list_is_looked_at_moves_its_agent_up(cx: &mut TestAppContext) {
+    let stand_in = a_box(&["claude-code"], &["codex-cli"]);
+    stand_in.agent_to_sign_in(CODEX);
+    stand_in.agent_to_sign_in(OPENROUTER);
+    let (composer, cx) = picker(cx, &stand_in);
+    click(cx, "model-rail-codex");
+    click(cx, "sign-in-line-go");
+    click(cx, "model-rail-openrouter");
+    assert_eq!(line(&composer, cx), Some(format!("Not signed in on {HERE} yet [Sign In]")));
+    stand_in.end_sign_ins(Ending::Complete, None);
+    ask_how_it_goes(cx);
+    assert!(rails(&composer, cx).ends_with(" codex | openrouter"));
+    assert_eq!(listed(&composer, cx), ["deepseek-r2"], "the list looked at stays");
+    assert_eq!(line(&composer, cx), Some(format!("Not signed in on {HERE} yet [Sign In]")));
+}
+
+/// Nothing signed in at all: no line between two groups, and the first one's Sign In is there.
+#[gpui::test]
+fn with_none_signed_in_the_picker_starts_at_a_sign_in(cx: &mut TestAppContext) {
+    let stand_in = a_box(&[], &["claude-code", "codex-cli"]);
+    stand_in.agents_to_sign_in(&[CLAUDE, CODEX]);
+    let (composer, cx) = picker(cx, &stand_in);
+    assert_eq!(rails(&composer, cx), " | claude codex");
+    assert!(!shown(cx, "model-signed-out-divider"));
+    assert_eq!(line(&composer, cx), Some(format!("Not signed in on {HERE} yet [Sign In]")));
+    click(cx, "model-rail-codex");
+    click(cx, "sign-in-line-go");
+    stand_in.end_sign_ins(Ending::Complete, None);
+    ask_how_it_goes(cx);
+    assert_eq!(rails(&composer, cx), "codex | claude");
+    assert_eq!((listed(&composer, cx), line(&composer, cx)), (vec!["gpt-6.2-sol".to_owned()], None));
+}
+
+/// Nobody uses any agent: it says so with the way on, not an empty list.
+#[gpui::test]
+fn with_no_agent_anywhere_the_picker_leads_to_the_list(cx: &mut TestAppContext) {
+    let stand_in = a_box(&[], &[]);
+    stand_in.agents_to_sign_in(&[]);
+    let (workspace, cx) = window(cx, &stand_in);
+    let composer = new_bot(&workspace, cx);
+    click(cx, "model-chip");
+    assert_eq!(line(&composer, cx), Some(format!("No agent is signed in on {HERE} yet [Sign In]")));
+    assert!(!shown(cx, "model-picker-empty"));
+    click(cx, "sign-in-line-go");
+    assert!(!shown(cx, "model-picker") && workspace.read_with(cx, |workspace, _| workspace.opening().is_some()));
+}
+
+/// A code, asked for in the same small card: the keys and presses are the card's while it's open,
+/// Escape puts it away and leaves the picker, and the line is back.
+#[gpui::test]
+fn what_a_sign_in_asks_for_opens_at_the_pickers_line(cx: &mut TestAppContext) {
+    let stand_in = a_box(&["codex-cli"], &["claude-code"]);
+    stand_in.agents_to_sign_in(&[CLAUDE, CODEX]);
+    let (composer, cx) = picker(cx, &stand_in);
+    click(cx, "model-rail-claude");
+    let out = format!("Not signed in on {HERE} yet [Sign In]");
+    assert_eq!(line(&composer, cx).as_ref(), Some(&out));
+    click(cx, "sign-in-line-go");
+    assert!(shown(cx, "opening-card") && shown(cx, "sign-in-code"));
+    assert_eq!(line(&composer, cx).as_deref(), Some("… Waiting for its code. [Cancel]"));
+    click(cx, "sign-in-code");
+    assert!(shown(cx, "opening-card") && shown(cx, "model-picker"), "a press in the card is no press outside");
+    cx.simulate_input("abc");
+    let typed = composer.read_with(cx, |composer, cx| composer.open_picker().unwrap().read(cx).query_typed().to_owned());
+    assert_eq!(typed, "", "what's typed is the code");
+    press(cx, "escape");
+    assert!(!shown(cx, "opening-card") && shown(cx, "model-picker"));
+    assert!(searches(&composer, cx));
+    assert_eq!(line(&composer, cx).as_deref(), Some("Waiting for its code. [Cancel] [Continue]"));
+    click(cx, "sign-in-line-continue");
+    assert!(shown(cx, "sign-in-code"));
+    // A press outside is the card's first, then the picker's.
+    cx.simulate_click(gpui::point(px(640.), px(880.)), Modifiers::default());
+    cx.run_until_parked();
+    assert!(!shown(cx, "opening-card") && shown(cx, "model-picker"));
+    click(cx, "sign-in-line-cancel");
+    assert_eq!(line(&composer, cx).as_ref(), Some(&out));
+    press(cx, "escape");
+    assert!(!shown(cx, "model-picker"));
+}
+
+/// A key typed in it signs in, and leaves the keyboard in the search.
+#[gpui::test]
+fn a_key_is_asked_for_at_the_pickers_line(cx: &mut TestAppContext) {
+    let stand_in = a_box(&["claude-code"], &[]);
+    stand_in.agent_to_sign_in(OPENROUTER);
+    let (composer, cx) = picker(cx, &stand_in);
+    click(cx, "model-rail-openrouter");
+    click(cx, "sign-in-line-go");
+    assert!(shown(cx, "sign-in-key"));
+    cx.simulate_input("sk-or-stand-in");
+    press(cx, "enter");
+    assert!(!shown(cx, "opening-card") && shown(cx, "model-picker"));
+    assert_eq!(line(&composer, cx), None);
+    assert!(rails(&composer, cx).ends_with("openrouter | ") && searches(&composer, cx));
+    press(cx, "secondary-1");
+    assert_eq!(composer.read_with(cx, |composer, _| composer.model()).map(|model| model.provider_id), Some("openrouter".into()));
+}
+
+/// So does a maker's plan, which has no chip here to open from.
+#[gpui::test]
+fn a_makers_plan_asks_for_its_key_at_the_pickers_line(cx: &mut TestAppContext) {
+    let stand_in = a_box(&["claude-code"], &[]);
+    stand_in.settings(|settings| settings.more_plans());
+    stand_in.agent_to_sign_in(ALIBABA);
+    let (composer, cx) = picker(cx, &stand_in);
+    click(cx, "model-rail-alibaba");
+    click(cx, "sign-in-line-go");
+    assert!(shown(cx, "opening-card") && shown(cx, "sign-in-key"), "{:?}", line(&composer, cx));
+}
+
+/// One that failed says why and can be tried again; one that isn't there says that it's installed first.
+#[gpui::test]
+fn the_pickers_line_says_why_it_failed_and_what_it_installs(cx: &mut TestAppContext) {
+    let stand_in = a_box(&["claude-code"], &[]);
+    stand_in.agent_to_sign_in(Agent { first: "install", ..CODEX });
+    stand_in.settings(|settings| settings.hold_installs = true);
+    let (composer, cx) = picker(cx, &stand_in);
+    click(cx, "model-rail-codex");
+    assert!(shown(cx, "sign-in-line-note"));
+    click(cx, "sign-in-line-go");
+    assert_eq!(line(&composer, cx).as_deref(), Some("… Installing Codex… [Cancel]"));
+    assert!(!shown(cx, "sign-in-line-note"));
+    let sign_ins = composer.read_with(cx, |composer, cx| composer.open_picker().unwrap().read(cx).sign_in_shown()).unwrap().read_with(cx, |line, _| line.sign_ins().clone());
+    stand_in.settings(|settings| settings.end_install("codex-cli", None));
+    sign_ins.update(cx, |sign_ins, cx| sign_ins.read(cx));
+    cx.run_until_parked();
+    stand_in.end_sign_ins(Ending::Expired, None);
+    ask_how_it_goes(cx);
+    let says = line(&composer, cx).unwrap();
+    assert!(says.contains("timed out") && says.ends_with(" [Try Again]"), "{says}");
+    assert_eq!(listed(&composer, cx), ["gpt-6.2-sol"], "its models can still be picked");
+}
+
+/// Two accounts of one agent, one of them signed out: under the agent's switch, not twice in the rail.
+#[gpui::test]
+fn a_signed_out_account_is_under_its_agents_switch(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.claude_accounts(&[("sam@example.com", Some("Max"))]);
+    stand_in.settings(|settings| settings.sign_out("claude-code@w0rk1a2b"));
+    stand_in.agent_to_sign_in(CLAUDE_AT_WORK);
+    let (composer, cx) = picker(cx, &stand_in);
+    assert!(rails(&composer, cx).ends_with("claude | "), "{}", rails(&composer, cx));
+    click(cx, "model-rail-claude");
+    assert_eq!(line(&composer, cx), None, "the one signed in to is shown first");
+    click(cx, "model-account-switch");
+    assert!(shown(cx, "model-account-out-claude-code@w0rk1a2b") && !shown(cx, "model-account-out-claude-code"));
+    click(cx, "model-account-claude-code@w0rk1a2b");
+    assert_eq!(line(&composer, cx), Some(format!("Signed out on {HERE} [Sign In]")));
+    assert_eq!(listed(&composer, cx), ["opus", "sonnet"]);
+    click(cx, "sign-in-line-go");
+    let started = stand_in.seen_at("POST", "kuvo/sign-in/start").pop().expect("started");
+    assert!(started.path.contains("w0rk1a2b"), "{}", started.path);
+}
+
+/// A sign-in that ends while the picker is open: its agent moves below the line and says so.
+#[gpui::test]
+fn an_agent_signed_out_while_the_picker_is_open_moves_down(cx: &mut TestAppContext) {
+    let stand_in = a_box(&["claude-code", "codex-cli"], &[]);
+    stand_in.agent_to_sign_in(Agent { ended: true, ..CODEX });
+    let (composer, cx) = picker(cx, &stand_in);
+    click(cx, "model-rail-codex");
+    assert!(rails(&composer, cx).ends_with(" codex | ") && line(&composer, cx).is_none());
+    stand_in.settings(|settings| settings.sign_out("codex-cli"));
+    composer.update(cx, |composer, cx| composer.read_at_once(cx));
+    cx.run_until_parked();
+    assert!(rails(&composer, cx).ends_with(" | codex"), "{}", rails(&composer, cx));
+    assert_eq!(line(&composer, cx), Some(format!("Signed out on {HERE} [Sign In]")));
+}
+
+/// A search is over all of them, and has no line of its own: those that run come first.
+#[gpui::test]
+fn a_search_lists_those_that_run_first(cx: &mut TestAppContext) {
+    let stand_in = a_box(&["claude-code"], &["codex-cli"]);
+    stand_in.agent_to_sign_in(Agent { models: &[("claude-elsewhere", "Claude Elsewhere")], ..CODEX });
+    let (composer, cx) = picker(cx, &stand_in);
+    click(cx, "model-rail-codex");
+    assert!(line(&composer, cx).is_some());
+    cx.simulate_input("claude");
+    cx.run_until_parked();
+    let found = listed(&composer, cx);
+    assert!(found.len() > 2 && found.iter().position(|id| id == "claude-elsewhere").is_some_and(|at| at >= 2), "{found:?}");
+    assert_eq!(line(&composer, cx), None);
+}
+
+/// The rail goes on to them by its keys, and Tab gets to Sign In.
+#[gpui::test]
+fn the_keys_get_to_a_signed_out_agents_sign_in(cx: &mut TestAppContext) {
+    let stand_in = a_box(&["claude-code"], &["codex-cli"]);
+    stand_in.agent_to_sign_in(CODEX);
+    let (composer, cx) = picker(cx, &stand_in);
+    for _ in 0..12 {
+        press(cx, "alt-down");
+    }
+    assert!(line(&composer, cx).is_some());
+    for at in 0..6 {
+        press(cx, "tab");
+        assert!(!searches(&composer, cx), "Tab {at} goes on in the picker");
+        press(cx, "enter");
+        cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+        cx.run_until_parked();
+        if starts_of_sign_ins(&stand_in) > 0 {
+            break;
+        }
+        assert!(shown(cx, "model-picker"), "after Tab {at}");
+    }
+    assert_eq!(starts_of_sign_ins(&stand_in), 1);
+    assert!(searches(&composer, cx), "the button is gone: the keyboard is in the search");
+}
+
+/// The picker in a bot's settings has the same.
+#[gpui::test]
+fn a_bots_settings_sign_in_from_their_picker(cx: &mut TestAppContext) {
+    let stand_in = a_box(&["claude-code"], &["codex-cli"]);
+    stand_in.agent_to_sign_in(CODEX);
+    let (workspace, cx) = window(cx, &stand_in);
+    cx.dispatch_action(kuvo::area::ShowBots);
+    let page = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Bots).and_then(|view| view.read(cx).page().cloned()).expect("Bots"));
+    page.update(cx, |page, cx| page.show(Some("bot:bot_mira"), cx));
+    cx.run_until_parked();
+    click(cx, "bot-tab-settings");
+    click(cx, "bot-model-menu");
+    assert!(shown(cx, "model-signed-out-divider"));
+    click(cx, "model-rail-codex");
+    click(cx, "sign-in-line-go");
+    stand_in.end_sign_ins(Ending::Complete, None);
+    ask_how_it_goes(cx);
+    assert!(!shown(cx, "sign-in-line") && !shown(cx, "model-signed-out-divider"));
+    assert!(shown(cx, "model-rail-codex") && shown(cx, "model-row-codex-cli/gpt-6.2-sol"));
+}
+
+/// On another computer it signs in there.
+#[gpui::test]
+fn another_computers_picker_signs_in_there(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.share_setup_lists();
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    devbox.settings(|settings| settings.agents_stand(&["claude-code"], &["codex-cli"]));
+    devbox.agent_to_sign_in(CODEX);
+    let (workspace, cx) = window(cx, &stand_in);
+    let composer = new_bot(&workspace, cx);
+    click(cx, "runs-on-chip");
+    click(cx, "menu-item-devbox");
+    click(cx, "model-chip");
+    click(cx, "model-rail-codex");
+    assert_eq!(line(&composer, cx).as_deref(), Some("Not signed in on devbox yet [Sign In]"));
+    click(cx, "sign-in-line-go");
+    assert_eq!((starts_of_sign_ins(&devbox), starts_of_sign_ins(&stand_in)), (1, 0));
 }

@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Sign in to an agent right in the model picker. Agents not signed in on that computer stand dimmed below a line, and picking one shows Sign In above its models. The picker stays open, and the agent moves up once you’re signed in. A plan bought from a provider asks for its key at once there, at the message box and in Settings.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
 - Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.

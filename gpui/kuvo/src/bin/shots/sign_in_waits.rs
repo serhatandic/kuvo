@@ -27,7 +27,9 @@ const PICTURES: &[&str] = &[
     // In a conversation: what's missing, and what goes on.
     "chat", "chat-waits", "chat-browser", "chat-code", "chat-put-away", "chat-key", "chat-installing", "chat-failed", "chat-named", "chat-again", "chat-small", "stopped-turn",
     // Where something new is started, and with no agent anywhere.
-    "new-bot", "new-session", "new-elsewhere", "nobody", "picker",
+    "new-bot", "new-session", "new-elsewhere", "nobody",
+    // The model picker, beside agents that run and without.
+    "picker", "picker-pointed", "picker-out", "picker-installs", "picker-browser", "picker-code", "picker-signed-in", "picker-failed", "picker-account", "picker-accounts", "picker-search", "picker-elsewhere", "picker-none", "picker-nobody",
     // A bot on its way to a computer where its agent isn't signed in.
     "move",
     // The list.
@@ -140,12 +142,27 @@ fn prepares(mac: &StandIn, state: &str) {
             mac.add_message(CHAT, json!({ "type": "idle", "id": "waits_i", "time": { "created": NOW - 58_000. }, "outcome": "failed", "line": "Claude Code is signed out.", "tone": "danger",
                 "metadata": { "kuvo": { "stop": { "kind": "signin", "actions": [{ "id": "signInAgain", "account": "claude-code", "side": "agents", "label": "Sign In Again", "name": "Claude Code" }] } } } }));
         }
-        "new-bot" | "new-session" | "picker" => {
+        "picker-none" | "new-bot" | "new-session" => {
             stands(&[], &["claude-code", "codex-cli"]);
             mac.agents_to_sign_in(&[CLAUDE, CODEX]);
         }
         "move" => mac.set_move_scenario(Scenario::SignedOutThere),
-        "nobody" => {
+        "picker-account" | "picker-accounts" => {
+            mac.claude_accounts(&[("sam@example.com", Some("Max"))]);
+            mac.settings(|settings| settings.sign_out("claude-code@w0rk1a2b"));
+            mac.agent_to_sign_in(CLAUDE_AT_WORK);
+        }
+        "picker-elsewhere" => {
+            let devbox = mac.peer_box(DEVBOX).expect("devbox");
+            devbox.settings(|settings| settings.agents_stand(&["claude-code"], &["codex-cli"]));
+            devbox.agent_to_sign_in(CODEX);
+        }
+        state if state.starts_with("picker") && state != "picker-nobody" => {
+            stands(&["claude-code"], &["codex-cli"]);
+            mac.agent_to_sign_in(Agent { first: if state == "picker-installs" { "install" } else { "signIn" }, models: &[("gpt-6.2-sol", "GPT-6.2-Sol"), ("gpt-6.2-astra", "GPT-6.2-Astra"), ("gpt-6-luna", "GPT-6-Luna")], ..CODEX });
+            mac.agent_to_sign_in(OPENROUTER);
+        }
+        "nobody" | "picker-nobody" => {
             stands(&[], &[]);
             mac.agents_to_sign_in(&[]);
         }
@@ -193,10 +210,63 @@ fn plays(play: &mut Play, state: &str) -> anyhow::Result<()> {
             composer.update(play.cx, |composer, cx| composer.pick_computer(Some(DEVBOX.into()), cx));
             play.goes_on(0.4)
         }
-        "picker" => {
+        state if state.starts_with("picker") => {
             let composer = play.new_bot()?;
-            play.window.update(play.cx, |_, window, cx| composer.update(cx, |composer, cx| composer.open_model_picker(window, cx)))?;
-            play.goes_on(0.5)
+            if state == "picker-elsewhere" {
+                composer.update(play.cx, |composer, cx| composer.pick_computer(Some(DEVBOX.into()), cx));
+                play.goes_on(0.4)?;
+            }
+            let picker = play.window.update(play.cx, |_, window, cx| composer.update(cx, |composer, cx| composer.open_model_picker(window, cx)))?.expect("the picker");
+            play.goes_on(0.5)?;
+            let shows = match state {
+                "picker-account" | "picker-accounts" => Some("claude"),
+                "picker" | "picker-pointed" | "picker-search" | "picker-none" | "picker-nobody" => None,
+                "picker-code" => Some("openrouter"),
+                _ => Some("codex"),
+            };
+            if let Some(rail) = shows {
+                picker.update(play.cx, |picker, cx| picker.show_rail(rail, cx));
+                play.goes_on(0.3)?;
+            }
+            let line = picker.read_with(play.cx, |picker, _| picker.sign_in_shown());
+            match state {
+                "picker-browser" | "picker-code" | "picker-signed-in" | "picker-failed" => {
+                    line.expect("its line").update(play.cx, |line, cx| line.sign_in(cx));
+                    play.goes_on(0.8)?;
+                }
+                "picker-accounts" | "picker-account" => {
+                    play.window.update(play.cx, |_, window, cx| picker.update(cx, |picker, cx| picker.open_accounts(window, cx)))?;
+                    play.goes_on(0.3)?;
+                }
+                "picker-pointed" => {
+                    play.cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
+                    play.cx.update_window(play.window.into(), |_, window, _| window.refresh())?;
+                    play.cx.run_until_parked();
+                    let at = play.cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get("model-rail-codex").copied()).expect("its mark").center();
+                    play.cx.update(|cx| drop(cx.remove_global::<kuvo::shot_points::ShotPoints>()));
+                    for x in [0., 1.] {
+                        let position = at + gpui::point(px(x), px(0.));
+                        play.cx.update_window(play.window.into(), |_, window, cx| super::mouse(window, cx, gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, ..Default::default() })))?;
+                        play.goes_on(0.4)?;
+                    }
+                }
+                "picker-search" => {
+                    picker.update(play.cx, |picker, cx| picker.type_search("gpt", cx));
+                    play.goes_on(0.4)?;
+                }
+                _ => {}
+            }
+            match state {
+                "picker-signed-in" => play.mac.end_sign_ins(Ending::Complete, None),
+                "picker-failed" => play.mac.end_sign_ins(Ending::Expired, None),
+                "picker-account" => {
+                    for key in ["down", "enter"] {
+                        play.cx.update_window(play.window.into(), |_, window, cx| window.dispatch_keystroke(gpui::Keystroke::parse(key).expect("a key"), cx))?;
+                    }
+                }
+                _ => return play.goes_on(0.3),
+            }
+            play.goes_on(3.)
         }
         "move" => {
             play.with(|app, window, cx| {
