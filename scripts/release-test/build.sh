@@ -95,5 +95,5 @@ build-desktop-pc.sh)
     fi
     node scripts/app-pack.mjs "$target" "$version" "$app" "$out" "$commit" ;;
 build-dmg.sh)
-    hdiutil create -quiet -fs HFS+ -srcfolder "$(dirname "$APP")" "$DMG" ;;
+    python3 -I scripts/disk-image-in-time.py 120 "$DMG" hdiutil create -quiet -ov -fs HFS+ -srcfolder "$(dirname "$APP")" "$DMG" ;;
 esac
