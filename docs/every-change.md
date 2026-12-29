@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- You can send another message to a Codex subagent that accepts direct messages, even after a restart.
 - After a reconnect, OpenCode restores missing reply text and permission requests from subagents.
 - Stop can interrupt a long OpenCode history check. If Kuvo can’t confirm that a subagent stopped, it tells you within three minutes.
 - OpenCode keeps the last words of a long reply when a child finishes or the connection drops.
