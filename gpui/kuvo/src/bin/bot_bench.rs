@@ -8,6 +8,9 @@
 //!
 //! `cargo run --release -p kuvo --features shots --bin bot_bench`
 //!
+//! With `resting`, what bots with nothing to do cost: one, five and twenty of them, beside one at
+//! work, pinned, and with the window behind another, over three minutes of the test clock.
+//!
 //! With `materials`, the same measure of what bots are made of, flat colour beside each material:
 //! one pinned at work, twelve at work in the list, all at rest, and forty of them.
 
@@ -196,7 +199,122 @@ fn materials() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A window over the app's, which has the keyboard.
+struct Another;
+
+impl gpui::Render for Another {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        gpui::div()
+    }
+}
+
+/// What bots at rest cost: frames a minute, and the processor time of all the window does meanwhile.
+fn resting() -> anyhow::Result<()> {
+    StandIn::drift_said_only();
+    let text_system = gpui_platform::current_platform(true).text_system();
+    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), gpui_platform::current_headless_renderer);
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    const COLORS: [&str; 10] = ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite"];
+    const SHAPES: [&str; 8] = ["round", "squircle", "pebble", "gem", "bloom", "loaf", "capsule", "dome"];
+    const MINUTES: usize = 3;
+    // Bots, pinned, at work (from the first on), what they're made of. (The last of them is the
+    // stand-in's own on another computer, flat and at rest.)
+    let scenarios = [(1, 0, 0, "flat"), (5, 0, 0, "flat"), (20, 0, 0, "flat"), (7, 6, 0, "flat"), (2, 0, 1, "flat"), (21, 0, 1, "flat"),
+        (20, 0, 0, "plush"), (20, 0, 0, "sticker"), (20, 0, 0, "matrix")];
+    println!("| Bots | Window | Frames a minute | Longest still gap | A draw | Processor a minute | One core |\n|---|---|---|---|---|---|---|");
+    for (count, pinned, working, material) in scenarios {
+        for behind in [false, true] {
+            cx.update(|cx| *kuvo::bot_face::faces(cx).borrow_mut() = Default::default());
+            let stand_in = StandIn::at(Replies::Never, NOW);
+            let ids: Vec<String> = (0..count - 1).map(|n| format!("bot_made{n:02}")).collect();
+            for (n, id) in ids.iter().enumerate() {
+                stand_in.add_bot(id, &format!("Bot {n}"), json!({ "color": COLORS[n % 10], "shape": SHAPES[n % 8], "face": "calm", "material": material }));
+                let state = if n < working { "working" } else { "idle" };
+                stand_in.set_bot_now(id, json!({ "working": usize::from(n < working), "asking": 0, "state": state, "since": NOW }));
+            }
+            stand_in.change_bots(|bots| {
+                bots.bots.retain(|bot| ids.iter().any(|id| bot["id"] == **id));
+                bots.pins = Some(ids[..pinned].to_vec());
+            });
+            let client = BoxClient::new(stand_in);
+            let window = cx.open_window(size(px(1280.), px(1500.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?;
+            let any: AnyWindowHandle = window.into();
+            cx.update_window(any, |root, window, cx| {
+                let workspace = root.downcast::<Workspace>().expect("the workspace");
+                workspace.update(cx, |workspace, cx| {
+                    workspace.set_now(NOW, cx);
+                    workspace.read_at_once(cx);
+                    workspace.show_area(Area::Bots, window, cx);
+                });
+                window.activate_window();
+            })?;
+            cx.run_until_parked();
+            let over = if behind {
+                let over: AnyWindowHandle = cx.open_window(size(px(200.), px(200.)), |_, cx| cx.new(|_| Another))?.into();
+                cx.update_window(over, |_, window, _| window.activate_window())?;
+                Some(over)
+            } else {
+                None
+            };
+            cx.run_until_parked();
+            let active = cx.update_window(any, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.is_window_active()
+            })?;
+            assert_eq!(active, !behind);
+            let counted = |cx: &mut HeadlessAppContext| cx.update(|cx| {
+                let faces = kuvo::bot_face::faces(cx);
+                let faces = faces.borrow();
+                faces.frames + faces.wakes
+            });
+            let (mut frames, mut draw, mut gap, mut longest) = (0usize, 0., 0usize, 0usize);
+            // (The first twenty seconds: what's awake as it's first shown comes to rest.)
+            for tick in 0..60 * (20 + 60 * MINUTES) {
+                let before = counted(&mut cx);
+                cx.advance_clock(Duration::from_secs_f64(1. / 60.));
+                cx.run_until_parked();
+                let started = thread_time();
+                cx.update_window(any, |_, window, cx| window.simulate_next_frame(cx))?;
+                cx.run_until_parked();
+                let drawn = counted(&mut cx) != before;
+                if drawn {
+                    cx.update_window(any, |_, window, cx| window.draw(cx).clear(cx))?;
+                }
+                let took = thread_time() - started;
+                if tick < 60 * 20 {
+                    continue;
+                }
+                if drawn {
+                    frames += 1;
+                    draw += took;
+                    longest = longest.max(gap);
+                    gap = 0;
+                } else {
+                    gap += 1;
+                }
+            }
+            longest = longest.max(gap);
+            let what = match (pinned, working) { (0, 0) => format!("{count} at rest"), (0, _) => format!("{} at rest, {working} at work", count - working), _ => format!("{count} at rest, {pinned} of them pinned") };
+            let minutes = MINUTES as f64;
+            println!("| {what}, {material} | {} | {:.0} | {:.1} s | {:.2} ms | {:.0} ms | {:.2}% |", if behind { "behind another" } else { "in front" },
+                frames as f64 / minutes, longest as f64 / 60., draw * 1000. / f64::max(frames as f64, 1.), draw * 1000. / minutes, draw * 100. / minutes / 60.);
+            for window in over.into_iter().chain([any]) {
+                cx.update_window(window, |_, window, _| window.remove_window())?;
+            }
+            cx.run_until_parked();
+        }
+    }
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
+    if std::env::args().any(|arg| arg == "resting") {
+        return resting();
+    }
     if std::env::args().any(|arg| arg == "materials") {
         return materials();
     }

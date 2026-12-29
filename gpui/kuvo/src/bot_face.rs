@@ -326,12 +326,14 @@ impl Living {
         self.gaze.over(self.motion.pose(size))
     }
 
-    /// When a copy at `size` next needs a frame, in seconds (0 now, infinite never).
-    fn wait(&self, size: f32) -> f32 {
+    /// When a copy at `size` next needs a frame, in seconds (0 now, infinite never). `behind`: its
+    /// window is behind another, where one with nothing to do ends what it's at and then stands.
+    fn wait(&self, size: f32, behind: bool) -> f32 {
         if !self.gaze.rests() {
             return 0.;
         }
         let wait = self.motion.next_frame_in(size);
+        let wait = if behind && matches!(self.motion.state, State::Idle | State::Done) && self.motion.rests(size) { f32::INFINITY } else { wait };
         match self.pending {
             Some(_) => wait.min((self.motion.reaction() - self.motion.since()).max(0.)),
             None => wait,
@@ -670,10 +672,17 @@ pub fn bot_face_near(id: &str, look: &Look, size: Pixels, near: f32) -> AnyEleme
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, cx| {
+                    // (Scrolled out of sight it neither moves nor is painted. It's drawn again as it's
+                    // scrolled back, where it would be by then.)
+                    if !window.content_mask().bounds.intersects(&bounds) {
+                        return;
+                    }
                     let now = cx.background_executor().now();
                     let reduced = cx.reduce_motion();
                     let tone = cx.theme().colors.art.bot;
                     let view = window.current_view();
+                    // (The window is drawn whole as it comes to the front, so it moves again then.)
+                    let behind = !window.is_window_active();
                     let (creature, told) = {
                         let faces = faces(cx);
                         let mut faces = faces.borrow_mut();
@@ -689,7 +698,7 @@ pub fn bot_face_near(id: &str, look: &Look, size: Pixels, near: f32) -> AnyEleme
                         let mut pose = living.pose(side);
                         pose.scale *= 1. - near * 0.5;
                         pose.squint *= 1. - near;
-                        (pose, living.clock, living.wait(side))
+                        (pose, living.clock, living.wait(side, behind))
                     };
                     paint_bot(&id, bounds, wears(&look), &pose, Pace { clock, next: wait }, None, &tone, window, cx);
                     if wait == 0. {
