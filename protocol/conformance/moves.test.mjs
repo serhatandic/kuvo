@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, scratch, until, withoutPersonLine, write } from "./adapter.mjs";
 import { announcedBy, loadWire, mailBetween, wireFixture } from "./paired.mjs";
-import { bench as conformanceBench, previousDebugBox } from "./bench.mjs";
+import { bench as conformanceBench, namedBeta, previousDebugBox } from "./bench.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
@@ -275,6 +275,8 @@ test("a newer move announcement leads to the next computer until it expires", { 
 });
 
 const mixed = process.env.KUVO_CONFORMANCE_MOVE_PEER;
+const beta105 = namedBeta("KUVO_CONFORMANCE_BETA105_BOX_BIN", { debug: true });
+const beta106 = namedBeta("KUVO_CONFORMANCE_BETA106_BOX_BIN", { debug: true });
 
 /** A waiting message's file as its agent gets it: its bytes wait in a copy beside the queue. */
 function carried({ inline, mime, ...file }) {
@@ -3402,10 +3404,10 @@ test("a conversation stays home while its background work is running", { timeout
 
 test("a legacy destination refuses a missing sign-in before work is held", {
   timeout: 180000, skip: !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture"
-    || !process.env.KUVO_LEAD_BIN && "Provide the released box",
+    || beta105.skip,
 }, async t => {
   const { computer, relay } = await agentBench(t);
-  const here = await computer("account-source"), there = await computer("account-target", boxBinary(process.env.KUVO_LEAD_BIN));
+  const here = await computer("account-source"), there = await computer("account-target", await beta105.load());
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const codec = await testMail(t), incoming = mailBetween(relay, codec, there, here);
@@ -5432,9 +5434,14 @@ test("a session that moves goes by what its new computer allows, from its first 
   assert.equal(await asked(there, b, full), true, "the session itself still asks");
 });
 
-test("a project session goes with a private copy and keeps home untouched", { timeout: 90000 }, async t => {
+// Beta 106 understands project trips from either side. Beta 105 below must
+// refuse them or keep the old placement intact.
+for (const older of [null, "source", "destination"]) test(
+  "a project session goes with a private copy and keeps home untouched" + (older ? " with beta 106 as the " + older : ""),
+  { timeout: 90000, skip: !!older && beta106.skip }, async t => {
   const { computer, relay } = await agentBench(t);
-  const here = await computer("website-home"), there = await computer("website-away");
+  const here = await computer("website-home", older === "source" ? await beta106.load() : undefined);
+  const there = await computer("website-away", older === "destination" ? await beta106.load() : undefined);
   const { member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const id = "ses_takeAlong", directory = path.join(here.env.HOME, "website");
@@ -5477,20 +5484,20 @@ test("a project session goes with a private copy and keeps home untouched", { ti
   assert.equal(fs.readFileSync(path.join(directory,".env"),"utf8"),"local-only");
 });
 
-test("ordinary chats still move in both directions beside beta 105", {
-  skip: !process.env.KUVO_LEAD_BIN, timeout: 120000
+for (const [version, peer] of [[105, beta105], [106, beta106]]) test("ordinary chats still move in both directions beside beta " + version, {
+  skip: peer.skip, timeout: 120000
 }, async t => {
   const {computer, relay} = await agentBench(t);
-  const here = await computer("new"), there = await computer("old", boxBinary(process.env.KUVO_LEAD_BIN));
+  const here = await computer("new"), there = await computer("old", await peer.load());
   const {main, member} = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
-  here.agents.seed("ses_to105", {directory:path.join(here.home, "chats")});
-  there.agents.seed("ses_from105", {directory:path.join(there.home, "chats")});
+  here.agents.seed("ses_toOlder", {directory:path.join(here.home, "chats")});
+  there.agents.seed("ses_fromOlder", {directory:path.join(there.home, "chats")});
   const newer = here.start(), older = there.start();
   const [current, old] = await Promise.all([newer.ready(), older.ready()]);
   for (const [from, to, listener, peer, id] of [
-    [here, there, current, member, "ses_to105"],
-    [there, here, old, main, "ses_from105"],
+    [here, there, current, member, "ses_toOlder"],
+    [there, here, old, main, "ses_fromOlder"],
   ]) {
     await readyToMove(listener, id, peer);
     const start = await request(listener, "POST", "kuvo/moves", {kind:"chat", id, to:peer.key, receipt:true});
@@ -5504,10 +5511,10 @@ test("ordinary chats still move in both directions beside beta 105", {
 });
 
 test("a project move refuses beta 105 before the copy and 105 leaves the trip data alone", {
-  skip: !process.env.KUVO_LEAD_BIN, timeout:60000
+  skip: beta105.skip, timeout:60000
 },async t=>{
   const {computer,relay}=await agentBench(t);
-  const here=await computer("new"), there=await computer("old",boxBinary(process.env.KUVO_LEAD_BIN));
+  const here=await computer("new"), there=await computer("old",await beta105.load());
   const {member}=seedPeerSetup(here.home,relay.url);
   seedPeerSetup(there.home,relay.url,2);
   const id="ses_takeLater", directory=path.join(here.env.HOME,"project");
@@ -5541,9 +5548,10 @@ test("a project move refuses beta 105 before the copy and 105 leaves the trip da
   assert.ok(hasAgentSession(there,oldId));
 });
 
-for (const oldSource of [false, true]) test(
-  "a project copied " + (oldSource ? "from" : "to") + " beta 105 stays there on upgrade",
-  { skip: !process.env.KUVO_LEAD_BIN, timeout: 90000 }, async t => {
+for (const oldSource of [false, true]) for (const peer of [beta105, beta106]) test(
+  "a project copied " + (oldSource ? "from" : "to") +
+    (peer === beta105 ? " beta 105 stays there on upgrade" : " beta 106 can come home after upgrade"),
+  { skip: peer.skip || (peer === beta106 && !fs.existsSync(wireFixture) && "Provide the stored release peer mail fixture"), timeout: 90000 }, async t => {
     const { computer, relay } = await agentBench(t);
     const here = await computer("original"), there = await computer("copy");
     const { main, member } = seedPeerSetup(here.home, relay.url);
@@ -5554,7 +5562,7 @@ for (const oldSource of [false, true]) test(
       version: 1, projects: [{ directory, name: "website", id: "prj_web" }]
     }));
     there.agents.seed("ses_online", { directory: path.join(there.home, "chats") });
-    const old = boxBinary(process.env.KUVO_LEAD_BIN);
+    const old = await peer.load();
     const source = here.start(oldSource ? old : undefined);
     const target = there.start(oldSource ? undefined : old);
     const [a, b] = await Promise.all([source.ready(), target.ready()]);
@@ -5564,6 +5572,33 @@ for (const oldSource of [false, true]) test(
     }, { "x-kuvo-from": "app" });
     assert.equal(started.status, 200, started.text);
     const id = started.json.session, open = "kuvo/sessions/" + id + "/open?takes=1";
+    if (peer === beta106) {
+      // 106 already negotiated a return trip. Upgrading either end must keep
+      // that same trip and bring back only the edits made away.
+      const home = await openTrip(b, id, "home");
+      assert.equal(home.computer, main.key);
+      assert.ok(home.trip);
+      const page = path.join(atTrip(there, id), "page");
+      assert.equal(fs.readFileSync(page, "utf8"), "original");
+      write(page, "edited on Lab");
+      const [restarting, other, row] = oldSource ? [here, there, main] : [there, here, member];
+      const incoming = mailBetween(relay, await testMail(t), restarting, other);
+      const address = Buffer.from(row.address, "base64url");
+      await (oldSource ? source : target).stop();
+      await until(() => !relay.has(address), "Beta 106 never disconnected");
+      const after = relay.delivered.length;
+      const upgraded = await restarting.start().ready();
+      // A cached destination can still appear available during restart.
+      // Wait for the other computer to hear the new process's announcement.
+      await until(() => toldAgain(other, row, incoming, after),
+        "The other computer never heard from the upgraded one");
+      const resident = oldSource ? b : upgraded;
+      assert.deepEqual(await openTrip(resident, id, "home"), home);
+      assert.equal(fs.readFileSync(path.join(directory, "page"), "utf8"), "original");
+      await tripLeg(there, resident, id, main, true);
+      assert.equal(fs.readFileSync(path.join(directory, "page"), "utf8"), "edited on Lab");
+      return;
+    }
     let row;
     await until(async () => {
       row = (await request(b, "GET", open)).json?.project;
@@ -5822,9 +5857,9 @@ for (const cancel of [false, true]) test("a project session cut off at the step 
 
 // Interrupt an actual return at the receiver's durable decision. A switch
 // that's still waiting for its receipt leaves the visiting copy on the sender.
-for (const mode of ["beta 105", "disk away", "later landing", "lost return input"]) {
+for (const mode of ["beta 105", "beta 106", "disk away", "later landing", "lost return input"]) {
   test("a decided project return survives "+mode, {
-    skip:mode==="beta 105"&&!process.env.KUVO_LEAD_BIN,timeout:150000
+    skip: mode === "beta 105" ? beta105.skip : mode === "beta 106" && beta106.skip, timeout:150000
   },async t=>{
     const {computer,relay}=await agentBench(t);
     const here=await computer("receiver"),there=await computer("visitor");
@@ -5875,7 +5910,7 @@ for (const mode of ["beta 105", "disk away", "later landing", "lost return input
     let preserved=true;
     if(mode==="beta 105"){
       const before=fs.readFileSync(journal);
-      const old=here.start(boxBinary(process.env.KUVO_LEAD_BIN));
+      const old=here.start(await beta105.load());
       const previous=await old.ready();
       const seen=await until(async()=>{
         const report=await request(previous,"GET","kuvo/moves");
@@ -5896,7 +5931,8 @@ for (const mode of ["beta 105", "disk away", "later landing", "lost return input
     const point=()=>readJSON(path.join(visitor,"..","visitor"));
     const prior=point();
     if(disk)fs.renameSync(directory,directory+"-away");
-    from=here.start();
+    // 106 can finish the pending return itself. 105 must leave it for the upgrade.
+    from=here.start(mode === "beta 106" ? await beta106.load() : undefined);
     home=await from.ready();
     await moveRetired(there,move,logs,20000);
     const result=await status();
@@ -6645,7 +6681,12 @@ for (const git of [false,true]) {
     there.agents.seed(id,{directory:copy});
     const [home,away]=await Promise.all([here.start().ready(),there.start().ready()]);
     await readyToMove(away,id,main);
+    // The peer can advertise moves before the local list publishes this
+    // seeded conversation. The very first open must then show the placement.
+    await until(async () => (await request(away, "GET", "kuvo/sessions/" + id + "/location")).json?.place === "agents",
+      "The copy never listed the placed conversation", 15000, 100);
     const earlier=await request(away,"GET","kuvo/sessions/"+id+"/open?takes=1");
+    assert.equal(earlier.status,200,earlier.text);
     assert.equal(earlier.json.project?.placement,"plc_first",earlier.text);
     const places=await request(away,"GET","kuvo/moves/places?kind=chat&id="+id);
     assert.match(earlier.json.project.shown.words,/older version/);

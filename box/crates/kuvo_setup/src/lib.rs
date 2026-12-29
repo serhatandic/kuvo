@@ -158,6 +158,24 @@ pub const DEFAULT_RELAY: &str = "wss://link.kuvo.run";
 /// The saved relay address setups used before the default moved to [`DEFAULT_RELAY`].
 pub const LEGACY_RELAY: &str = "wss://kuvolink.porigam.com.tr";
 
+/// A saved setup or invitation can still point to a public relay. Check at
+/// connection time without changing the address on disk or the lease rules.
+pub fn relay_allowed(relay: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(relay) else { return false };
+    match url.host_str().map(|s| s.trim_end_matches('.')) {
+        Some("link.kuvo.run" | "kuvolink.porigam.com.tr") => kuvo_keeper::live_services::allows(DEFAULT_RELAY),
+        _ => true,
+    }
+}
+
+#[test]
+fn public_relays_stay_offline_in_development() {
+    for relay in [DEFAULT_RELAY, LEGACY_RELAY, "wss://LINK.kuvo.run:443/"] {
+        assert!(!relay_allowed(relay));
+    }
+    assert!(relay_allowed("ws://127.0.0.1:3465"));
+}
+
 /// Move a saved relay that is still [`LEGACY_RELAY`] (a trailing slash allowed) to
 /// [`DEFAULT_RELAY`]. Any other address stays exactly as it is.
 pub fn migrate_relay(relay: &str) -> &str {

@@ -70,12 +70,13 @@ test("the sign-in for one account releases all its conversations in order across
   assert.equal(box.sent("turn/start").length, 3);
 });
 
+const beta105 = namedBeta("KUVO_CONFORMANCE_BETA105_BOX_BIN", { debug: true });
 test("beta 105 reads a held queue, keeps the messages, and a later box can take it back", {
-  timeout: 90000, skip: !process.env.KUVO_LEAD_BIN && "Supply beta 105 as KUVO_LEAD_BIN",
+  timeout: 90000, skip: beta105.skip,
 }, async t => {
   const box = await scriptedCodex({ signedIn: null });
   t.after(() => box.close());
-  const old = boxBinary(process.env.KUVO_LEAD_BIN);
+  const old = await beta105.load();
   const id = "ses_signRollback";
   box.seed(id);
   await box.start(old);
@@ -362,7 +363,7 @@ test("a rejected sign-in stops a turn again after one continuation", { timeout: 
   assert.equal(box.heard().filter(line => line.type === "user").length, 2);
 });
 
-import { bench } from "./bench.mjs";
+import { bench, namedBeta } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { standInCodex } from "./codex.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
@@ -609,13 +610,19 @@ test("three rounds of one waiting wake-up leave one notice and the newest words"
   assert.equal((await notices()).length, 1);
 });
 
-for (const scenario of ["current", "source", "destination", "work", "first", "side", "substitute"]) {
+// 105 must refuse rather than substitute an account. From 106 on, the
+// destination can keep the waiting messages until its own sign-in succeeds.
+const beta106 = namedBeta("KUVO_CONFORMANCE_BETA106_BOX_BIN", { debug: true });
+for (const scenario of ["current", "source", "destination", "work", "first", "side", "substitute", "from106", "to106"]) {
+  const modern = scenario === "from106" || scenario === "to106";
   const first = scenario === "first";
   const work = scenario === "work";
   const side = scenario === "side";
   const substitute = scenario === "substitute";
   const legacy = scenario === "source" || scenario === "destination" || side || substitute;
   const title = {
+    from106: "waiting messages from beta 106 arrive in order after sign-in",
+    to106: "waiting messages sent to beta 106 arrive in order after sign-in",
     current: "a move to an unsigned computer carries the model and waits on arrival",
     work: "a missing account slot never falls back to the signed-in personal account",
     substitute: "beta 105 cannot substitute a different login for the main conversation",
@@ -623,12 +630,13 @@ for (const scenario of ["current", "source", "destination", "work", "first", "si
     first: "a moved conversation with no model takes its first sign-in on arrival",
   };
   test(title[scenario] ?? "beta 105 as " + scenario + " keeps the existing move refusal for a missing sign-in", {
-    timeout: 120000, skip: legacy && !process.env.KUVO_LEAD_BIN ? "Supply beta 105 as KUVO_LEAD_BIN" : false,
+    timeout: 120000, skip: legacy ? beta105.skip : modern && beta106.skip,
   }, async t => {
     const { computer, relay } = await bench(t, {agents:true});
-    const old = legacy && boxBinary(process.env.KUVO_LEAD_BIN);
-    const here = await computer("Studio", scenario === "source" ? old : undefined);
-    const there = await computer("Sandbox", legacy && scenario !== "source" ? old : undefined);
+    const source = scenario === "source" || scenario === "from106";
+    const peer = legacy ? await beta105.load() : modern ? await beta106.load() : undefined;
+    const here = await computer("Studio", source ? peer : undefined);
+    const there = await computer("Sandbox", source ? undefined : peer);
     const {member} = seedPeerSetup(here.home, relay.url);
     seedPeerSetup(there.home, relay.url, 2);
     for (const box of [here, there]) {
@@ -860,7 +868,7 @@ for (const mode of ["cancel", "change", "restart", "unseen", "rollback"]) test({
   restart: "the same refused account can return while the computer is off",
   unseen: "an unseen logout and replacement login give the same account one more try",
   rollback: "a turn begun on beta 105 takes over an interrupted turn on upgrade",
-}[mode], {timeout:90000, skip:mode === "rollback" && !process.env.KUVO_LEAD_BIN}, async t => {
+}[mode], {timeout:90000, skip:mode === "rollback" && beta105.skip}, async t => {
   const box = await scriptedClaude();
   t.after(() => box.close());
   const id = "ses_changePlan";
@@ -888,7 +896,7 @@ for (const mode of ["cancel", "change", "restart", "unseen", "rollback"]) test({
   if (mode === "rollback") {
     await box.stop();
     changeClaudeLogin(box);
-    await box.start(boxBinary(process.env.KUVO_LEAD_BIN));
+    await box.start(await beta105.load());
     await read(box,"sessions/"+id+"/queue/resume",{});
     assert.deepEqual(users(await box.idles(id,2)), ["Begin","Next"]);
     await box.stop();
@@ -928,14 +936,14 @@ for (const mode of ["cancel", "change", "restart", "unseen", "rollback"]) test({
 });
 
 test("Chief inherits the order of a beta 105 queue with an open edit", {
-  timeout:90000, skip:!process.env.KUVO_LEAD_BIN,
+  timeout:90000, skip:beta105.skip,
 }, async t => {
   const {computer} = await bench(t,{agents:true});
   const box = await computer("Studio");
   box.agents.signOut();
   write(path.join(box.home,"bin/bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   fs.unlinkSync(path.join(box.home,"run/link.json"));
-  const old = box.start(boxBinary(process.env.KUVO_LEAD_BIN));
+  const old = box.start(await beta105.load());
   box.listener = await old.ready();
   const id = await until(async () => {
     const list = await read(box,"bots");
@@ -1084,11 +1092,11 @@ for (const mode of ["old", "new", "choosing", "restart", "own", "first"]) test({
   restart: "an unfinished sign-in cannot redirect a move after a crash",
   choosing: "a conversation stays here while the other plan's sign-in page is open",
   first: "a transfer of first-model work cannot reach 105",
-}[mode], {timeout:100000, skip:["first","old"].includes(mode) && !process.env.KUVO_LEAD_BIN}, async t => {
+}[mode], {timeout:100000, skip:["first","old"].includes(mode) && beta105.skip}, async t => {
   const {computer, relay} = await bench(t,{agents:true});
   const source = await computer("Studio");
   const old = mode === "old" || mode === "first";
-  const dest = await computer("Lab", old ? boxBinary(process.env.KUVO_LEAD_BIN) : undefined);
+  const dest = await computer("Lab", old ? await beta105.load() : undefined);
   const {main,member} = seedPeerSetup(source.home,relay.url);
   seedPeerSetup(dest.home,relay.url,2);
   const work = box => path.join(box.home,"agents/codex/accounts/account2");
@@ -1195,10 +1203,10 @@ for (const mode of ["old", "new", "choosing", "restart", "own", "first"]) test({
 for (const legacy of ["source", "destination", null]) {
   test(legacy ? "an idle bot still moves with beta 105 as the " + legacy
     : "an idle bot can move to a computer that needs a sign-in", {
-    timeout: 90000, skip: !!legacy && !process.env.KUVO_LEAD_BIN,
+    timeout: 90000, skip: !!legacy && beta105.skip,
   }, async t => {
     const {computer, relay} = await bench(t, {agents:true});
-    const old = legacy && boxBinary(process.env.KUVO_LEAD_BIN);
+    const old = legacy && await beta105.load();
     const source = await computer("From", legacy === "source" ? old : undefined);
     const dest = await computer("To", legacy === "destination" ? old : undefined);
     const {member} = seedPeerSetup(source.home, relay.url);

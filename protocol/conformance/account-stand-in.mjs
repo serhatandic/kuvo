@@ -12,7 +12,7 @@ export async function accountStandIn(t, rental = undefined) {
   const answered = value => Array.isArray(value) ? value.map(answered)
     : value && typeof value === "object" ? Object.fromEntries([...Object.entries(value).filter(([key]) => !missing.has(key)).map(([key, item]) => [key, answered(item)]), ...(extra ? [["addedLater", { by: "a newer service" }]] : [])])
     : value;
-  const holds = new Map(), subscriptions = [], requests = [];
+  const holds = new Map(), subscriptions = [], requests = [], heard = [];
   let holder = null, token = "fixture-token", sessionId = "session-1";
   let offlineLookup = false, monthly = 4900;
   const end = new Date(Date.now() + 30 * 86400000).toISOString();
@@ -64,6 +64,11 @@ export async function accountStandIn(t, rental = undefined) {
       holds.set(id,hold);
       return reply(201,body.plan ? hold : {requestId:id,checkoutUrl:hold.checkoutUrl});
     }
+    // How a buyer heard about Kuvo, after a first purchase.
+    if (req.method === "POST" && /^\/v1\/holds\/[^/]+\/heard$/.test(req.url)) {
+      if (unavailable) return reply(503,{error:"payments_unavailable"});
+      heard.push({ id: req.url.split("/").at(-2), ...body, bytes: Buffer.concat(chunks).length }); return reply(204);
+    }
     if (req.url.startsWith("/v1/holds/")) {
       const hold = holds.get(req.url.split("/").at(-1));
       if (!hold) return reply(404,{error:"not_found"});
@@ -114,6 +119,7 @@ export async function accountStandIn(t, rental = undefined) {
   t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
   return {
     requests,
+    heard,
     holderUnavailable(value){ offlineLookup = value; },
     retire(){ authenticated = false; },
     offer(price, max){
@@ -128,7 +134,7 @@ export async function accountStandIn(t, rental = undefined) {
     },
     url:"http://127.0.0.1:"+server.address().port,
     pay(id) {
-      const hold = holds.get(id); assert.ok(hold); hold.state="paid";
+      const hold = holds.get(id); assert.ok(hold); hold.state="paid"; if (!subscriptions.length) hold.askHeard = true;
       const sandbox = hold.plan ? {id:rental?.id ?? "sandbox-"+(subscriptions.filter(s=>s.sandbox).length+1),name:"runner",plan:hold.plan,billing:hold.billing,state:"starting",pendingPlan:null,pendingBilling:null,overCapacity:false,region:"test-region"} : null;
       const sandboxes = hold.count ? Array.from({length:hold.count},(_, i)=>({...sandbox,id:"sandbox-"+(i+1),name:"runner-"+(i+1),state:"ready",computerKey:null,endsAt:null})) : undefined;
       subscriptions.push({id:"sub-"+id,kind:sandbox?"sandbox":"licence",status:"active",billing:hold.billing,periodEnd:end,sandbox:sandboxes?.[0]??sandbox,sandboxes,...(sandboxes && {changes:{starter:"room",pro:"room",max:"sold_out"}})});

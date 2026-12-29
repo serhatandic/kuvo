@@ -50,7 +50,27 @@ enum Scan {
     Bounded,
     Odd(Odd),
 }
-fn scan(folder: &Path, limit: u64, most: usize) -> io::Result<Scan> {
+#[derive(Clone, Copy)]
+enum Pass {
+    Preview,
+    Measure(u64),
+}
+
+impl Pass {
+    // Listing destinations doesn't hold the bot. A write or lock can be
+    // renamed between read_dir and inspecting its entry. The actual move
+    // still requires every single entry, as well as the root in both passes.
+    fn child<T>(self, read: io::Result<T>) -> io::Result<Option<T>> {
+        match read {
+            Err(e) if matches!(self, Self::Preview) && e.kind() == io::ErrorKind::NotFound => {
+                Ok(None)
+            }
+            other => other.map(Some),
+        }
+    }
+}
+
+fn scan(folder: &Path, pass: Pass) -> io::Result<Scan> {
     if !fs::symlink_metadata(folder)?.is_dir() {
         return Err(invalid_tree());
     }
@@ -59,18 +79,32 @@ fn scan(folder: &Path, limit: u64, most: usize) -> io::Result<Scan> {
     let mut bytes = 0u64;
     let mut looked = 0usize;
     while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let path = entry?.path();
+        let entries = if directory == folder {
+            fs::read_dir(&directory)?
+        } else if let Some(entries) = pass.child(fs::read_dir(&directory))? {
+            entries
+        } else {
+            continue;
+        };
+        for entry in entries {
+            let Some(entry) = pass.child(entry)? else {
+                continue;
+            };
+            let path = entry.path();
             looked += 1;
-            if looked > most {
+            if matches!(pass, Pass::Preview) && looked > 50_000 {
                 return Ok(Scan::Bounded);
             }
-            let meta = fs::symlink_metadata(&path)?;
+            let Some(meta) = pass.child(fs::symlink_metadata(&path))? else {
+                continue;
+            };
             if meta.is_dir() {
                 pending.push(path);
             } else if meta.is_file() {
                 bytes = bytes.saturating_add(meta.len());
-                if bytes > limit {
+                if let Pass::Measure(limit) = pass
+                    && bytes > limit
+                {
                     return Err(io::Error::new(
                         io::ErrorKind::FileTooLarge,
                         "The move exceeds the bundle size limit.",
@@ -98,13 +132,13 @@ fn scan(folder: &Path, limit: u64, most: usize) -> io::Result<Scan> {
     Ok(Scan::Complete(bytes))
 }
 pub(super) fn first_odd(folder: &Path) -> io::Result<Option<Odd>> {
-    match scan(folder, u64::MAX, 50_000)? {
+    match scan(folder, Pass::Preview)? {
         Scan::Odd(odd) => Ok(Some(odd)),
         Scan::Complete(_) | Scan::Bounded => Ok(None),
     }
 }
 pub(super) fn measure(folder: &Path, limit: u64) -> io::Result<u64> {
-    match scan(folder, limit, usize::MAX)? {
+    match scan(folder, Pass::Measure(limit))? {
         Scan::Complete(bytes) => Ok(bytes),
         Scan::Odd(odd) => Err(io::Error::new(io::ErrorKind::InvalidData, odd)),
         Scan::Bounded => Err(invalid_tree()),
@@ -276,4 +310,36 @@ fn invalid_tree() -> io::Error {
         io::ErrorKind::InvalidData,
         "It brought a wake-up folder with a link or entry that would not work on this computer.",
     )
+}
+
+#[test]
+fn only_a_preview_can_skip_a_child_renamed_during_the_scan() -> io::Result<()> {
+    use io::ErrorKind::{FileTooLarge, NotFound, PermissionDenied};
+
+    let folder = tempfile::tempdir()?;
+    let pending = folder.path().join(".bot.lock.pending");
+    fs::create_dir(&pending)?;
+    let entry = fs::read_dir(folder.path())?.next().unwrap()?;
+    fs::rename(&pending, folder.path().join(".bot.lock"))?;
+
+    let inspect = || fs::symlink_metadata(entry.path());
+    assert!(Pass::Preview.child(inspect())?.is_none());
+    assert!(Pass::Preview.child(fs::read_dir(&pending))?.is_none());
+    assert_eq!(
+        Pass::Measure(100).child(inspect()).unwrap_err().kind(),
+        NotFound
+    );
+    assert_eq!(first_odd(&pending).unwrap_err().kind(), NotFound);
+    assert_eq!(
+        Pass::Preview
+            .child::<()>(Err(PermissionDenied.into()))
+            .unwrap_err()
+            .kind(),
+        PermissionDenied
+    );
+
+    fs::write(folder.path().join("notes.md"), b"kept")?;
+    assert_eq!(measure(folder.path(), 4)?, 4);
+    assert_eq!(measure(folder.path(), 3).unwrap_err().kind(), FileTooLarge);
+    Ok(())
 }

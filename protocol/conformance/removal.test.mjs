@@ -10,7 +10,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { boxBinary, boxCommand, holdWindowsFile, isolatedEnv, launch, localRelay, privateHome, readJSON, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
-import { bench } from "./bench.mjs";
+import { bench, namedBeta } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 import { refuseSaves, savedChanges, savedState } from "./queue-store.mjs";
@@ -1196,13 +1196,14 @@ test("an app whose computer left is refused by every computer, and one from befo
   assert.equal(saved(studio).sequence, 3);
 });
 
+const beta104 = namedBeta("KUVO_CONFORMANCE_BETA104_BOX_BIN");
 // An app asks its own computer once when a computer turns it away, and not again while it's told it's paired
 // (`Boxes::settle`): each turning away has to be one that asking once ends.
 for (const [first, words] of [["Lab", "a member"], ["Studio", "the main computer"]]) {
   test(`apps keep their access through an update that ${words} has first`, {
-    timeout: 200000, skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
+    timeout: 200000, skip: beta104.skip,
   }, async t => {
-    const old = boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN);
+    const old = await beta104.load();
     const { computer, relay } = await bench(t);
     const boxes = { Studio: await computer("Studio", old), Lab: await computer("Lab", old) };
     const [asks, running] = [{}, {}];
@@ -1236,7 +1237,7 @@ for (const [first, words] of [["Lab", "a member"], ["Studio", "the main computer
     }
     await settled();
     // (Beta.104 was the last that doesn't record who let an app in: after a later one, none has to ask again.)
-    if (saved("Studio").value.devices.phones.some(each => "by" in each)) return t.skip("This release records it: supply beta.104 or earlier.");
+    assert.ok(saved("Studio").value.devices.phones.every(each => !("by" in each)), "Expected beta 104 pairing records");
 
     for (const name of [first, ...Object.keys(boxes).filter(each => each !== first)]) {
       const before = apps.map(app => app.again);

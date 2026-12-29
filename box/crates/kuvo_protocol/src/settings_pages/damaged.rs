@@ -84,3 +84,125 @@ pub fn card(damaged: &Damaged) -> Value {
     card["apart"] = json!(true);
     card
 }
+
+/// The Vault's card, by id.
+pub const VAULT: &str = "vault-damaged";
+/// Rebuilds it, once the person said yes.
+pub const REBUILD: &str = "rebuild";
+
+/// The person's other computers, as what comes back from them says it.
+#[derive(Clone, Debug, Default)]
+pub struct Others {
+    pub names: Vec<String>,
+    /// Whether one of them answers now.
+    pub on: bool,
+}
+
+impl Others {
+    /// The one there is by its name, or all of them.
+    fn named(&self) -> &str {
+        match self.names.as_slice() {
+            [one] if !one.is_empty() => one,
+            _ => "your other computers",
+        }
+    }
+}
+
+/// What can be done about a damaged Vault, from where its page is read.
+#[derive(Clone, Debug)]
+pub enum Rebuild {
+    /// Here and now: how many items stay unavailable, and how many come back from the others.
+    Here { gone: usize, back: usize, others: Others },
+    /// On its own computer: this page is read from another one.
+    There,
+    /// Once the others have sent the list it's rebuilt from.
+    Waits(Others),
+    /// Once Kuvo's update there is finished.
+    Updating,
+    /// Not known just now.
+    Unchecked,
+    /// Never: no list of its items is left.
+    Never,
+}
+
+/// The Vault's card, for the computer called `computer` in a sentence ("this Mac").
+pub fn vault(computer: &str, rebuild: &Rebuild) -> Value {
+    let line = match rebuild {
+        Rebuild::Here { .. } => "Agents can’t use it until it’s rebuilt. Nothing was deleted.".to_owned(),
+        Rebuild::There => format!("Nothing was deleted. To rebuild it, open Kuvo on {computer} and go to Settings › Vault."),
+        Rebuild::Waits(others) if others.on => format!("Nothing was deleted. Kuvo can rebuild it once {} sent the list of your items. Try again in a moment.", if others.names.len() == 1 { format!("{} has", others.named()) } else { format!("{} have", others.named()) }),
+        Rebuild::Waits(others) => format!("Nothing was deleted. Turn on {}, so Kuvo can rebuild it.", others.named()),
+        Rebuild::Updating => "Nothing was deleted. Kuvo can rebuild it once its update is finished.".to_owned(),
+        Rebuild::Unchecked => "Nothing was deleted. Kuvo couldn’t check just now whether it can be rebuilt.".to_owned(),
+        Rebuild::Never => "Nothing was deleted, but Kuvo can’t rebuild it: no other computer has a list of your items.".to_owned(),
+    };
+    let actions = match rebuild {
+        Rebuild::Here { gone, back, others } => vec![json!({ "id": REBUILD, "title": "Rebuild…", "style": "primary", "busyWords": "Rebuilding…",
+            "confirm": { "title": format!("Rebuild the Vault on {computer}?"), "body": rebuilds(*gone, *back, others), "button": "Rebuild" } })],
+        Rebuild::Never => Vec::new(),
+        _ => vec![json!({ "id": AGAIN, "title": "Try Again" })],
+    };
+    let mut card = super::untitled(VAULT, vec![json!({ "id": VAULT, "title": format!("The Vault on {computer} is damaged"), "line": line, "kind": "actions", "tone": "warning", "actions": actions })]);
+    card["apart"] = json!(true);
+    card
+}
+
+/// What rebuilding comes to, said before it's done.
+fn rebuilds(gone: usize, back: usize, others: &Others) -> String {
+    let does = "Kuvo will set the damaged file aside and rebuild your Vault";
+    let items = |count: usize| if count == 1 { "1 item".to_owned() } else { format!("{count} items") };
+    if back == 0 {
+        return match gone {
+            0 => format!("{does}. All your items will be available."),
+            _ => format!("{does}, leaving {} unavailable here.", items(gone)),
+        };
+    }
+    let (comes, named) = (if back == 1 { "comes" } else { "come" }, others.named());
+    let comes = if others.on {
+        format!("{} {comes} back from {named}", items(back))
+    } else {
+        let is = if others.names.len() == 1 { "is" } else { "are" };
+        format!("{} {comes} back once {named} {is} on", items(back))
+    };
+    match gone {
+        0 => format!("{does}. {comes}."),
+        1 => format!("{does}. {comes}. 1 item stays unavailable here."),
+        _ => format!("{does}. {comes}. {} stay unavailable here.", items(gone)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(names: &[&str], on: bool, gone: usize, back: usize) -> String {
+        let others = Others { names: names.iter().map(|name| (*name).to_owned()).collect(), on };
+        let card = vault("this Mac", &Rebuild::Here { gone, back, others });
+        card["rows"][0]["actions"][0]["confirm"]["body"].as_str().unwrap().to_owned()
+    }
+
+    #[test]
+    fn a_vault_rebuild_says_what_comes_back_and_what_stays_unavailable() {
+        let does = "Kuvo will set the damaged file aside and rebuild your Vault";
+        assert_eq!(said(&[], false, 0, 0), format!("{does}. All your items will be available."));
+        assert_eq!(said(&[], false, 1, 0), format!("{does}, leaving 1 item unavailable here."));
+        assert_eq!(said(&[], false, 2, 0), format!("{does}, leaving 2 items unavailable here."));
+        assert_eq!(said(&["Studio"], true, 0, 1), format!("{does}. 1 item comes back from Studio."));
+        assert_eq!(said(&["Studio"], false, 0, 3), format!("{does}. 3 items come back once Studio is on."));
+        assert_eq!(said(&["Studio", "Desk"], false, 1, 3), format!("{does}. 3 items come back once your other computers are on. 1 item stays unavailable here."));
+        assert_eq!(said(&["Studio", "Desk"], true, 2, 3), format!("{does}. 3 items come back from your other computers. 2 items stay unavailable here."));
+    }
+
+    /// Only what can be done from where it's read is offered, and the computer is named.
+    #[test]
+    fn a_damaged_vault_offers_only_what_can_be_done_from_here() {
+        let row = |computer, rebuild| vault(computer, &rebuild)["rows"][0].clone();
+        let offers = |row: &Value| row["actions"].as_array().unwrap().iter().map(|action| action["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let there = row("Studio", Rebuild::There);
+        assert_eq!(there["title"], "The Vault on Studio is damaged");
+        assert_eq!(offers(&there), [AGAIN]);
+        assert!(offers(&row("this Mac", Rebuild::Never)).is_empty());
+        let away = Others { names: vec!["Studio".into()], on: false };
+        assert_eq!(row("this Mac", Rebuild::Waits(away))["line"], "Nothing was deleted. Turn on Studio, so Kuvo can rebuild it.");
+    }
+}

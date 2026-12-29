@@ -56,11 +56,12 @@ export function appRoutes() {
     const constants = new Map([...code.matchAll(/\bconst\s+(\w+):\s*&str\s*=\s*"([^"\n]+)"/g)].map(m => [m[1], m[2]]));
     // A file's own `fn route(…) -> String { format!("…") }`.
     const helpers = new Map([...code.matchAll(/\bfn (\w+)\([^)]*\) -> String \{\s*format!\("([^"\n]+)"/g)].map(m => [m[1], m[2]]));
-    // What an expression's text is: a literal, a helper's, a format string that may start with a helper's,
+    // What an expression's text is: a literal, a constant's, a helper's, a format string that may start with a helper's,
     // or what the same function just put in `let path = …`.
     function textOf(expression, body) {
       const literal = expression.match(/^(?:&?format!\(\s*)?"([^"\n]+)"/)?.[1];
       const helper = expression.match(literal ? /^&?format!\(\s*"\{\}[^"\n]*",\s*(\w+)\(/ : /^&?(\w+)\([^()]*\)$/)?.[1];
+      if (constants.has(expression)) return constants.get(expression);
       if (helpers.has(helper)) return literal ? literal.replace("{}", () => helpers.get(helper)) : helpers.get(helper);
       if (literal || !/^&?\w+$/.test(expression)) return literal;
       const set = [...body.matchAll(new RegExp(`\\blet (?:mut )?${expression.replace("&", "")} = `, "g"))].at(-1);

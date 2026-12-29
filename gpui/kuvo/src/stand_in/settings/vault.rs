@@ -11,7 +11,8 @@
 
 use serde_json::{Value, json};
 
-use super::Settings;
+use super::{Settings, pages::stamped};
+use kuvo_protocol::settings_pages::damaged::{self, Others, Rebuild};
 
 /// What the real box answered: the section's line in `kuvo/settings`, its page, the page locked,
 /// its form's checks, and its items' titles by row.
@@ -29,6 +30,10 @@ pub struct Vault {
     pub on: bool,
     /// Its vault is locked, as after its computer restarted.
     pub locked: bool,
+    /// Its Vault is damaged: the computer it's on, and what can be done about it here.
+    pub damaged: Option<(String, Rebuild)>,
+    /// A rebuild fails, in the box's words.
+    pub rebuild_fails: bool,
     page: Value,
     /// What was sent, in order: the row, the action, its values.
     pub sent: Vec<(String, String, Value)>,
@@ -52,7 +57,7 @@ pub struct Vault {
 
 impl Default for Vault {
     fn default() -> Vault {
-        Vault { on: false, locked: false, page: fixture()["page"].clone(), sent: Vec::new(), shown: Vec::new(), checked: Vec::new(), keys_checked: Vec::new(), rehome: None, rehome_sent: Vec::new(), unanswering: None, calls: Vec::new() }
+        Vault { on: false, locked: false, damaged: None, rebuild_fails: false, page: fixture()["page"].clone(), sent: Vec::new(), shown: Vec::new(), checked: Vec::new(), keys_checked: Vec::new(), rehome: None, rehome_sent: Vec::new(), unanswering: None, calls: Vec::new() }
     }
 }
 
@@ -417,7 +422,33 @@ impl Vault {
         self.page["groups"].as_array_mut().unwrap().push(json!({"id":"details","rows":[status]}));
     }
 
+    /// The Vault damaged, as `state` names it: how many of its items a rebuild leaves unavailable,
+    /// and what the person's other computers can do about it.
+    pub fn damage(&mut self, state: &str) {
+        let others = |names: &[&str], on| Others { names: names.iter().map(|name| (*name).to_owned()).collect(), on };
+        let here = |gone, back, others| Rebuild::Here { gone, back, others };
+        self.rebuild_fails = state == "failed";
+        let rebuild = match state {
+            "one" => here(1, 0, others(&[], false)),
+            "several" | "failed" | "narrow" => here(2, 0, others(&[], false)),
+            "back" => here(0, 3, others(&["studio-mini"], true)),
+            "back-asleep" => here(1, 3, others(&["studio-mini"], false)),
+            "back-several" => here(2, 3, others(&["studio-mini", "devbox"], false)),
+            "waits" => Rebuild::Waits(others(&["studio-mini"], true)),
+            "asleep" => Rebuild::Waits(others(&["studio-mini"], false)),
+            "elsewhere" => Rebuild::There,
+            "updating" => Rebuild::Updating,
+            "unchecked" => Rebuild::Unchecked,
+            "never" => Rebuild::Never,
+            _ => here(0, 0, others(&[], false)),
+        };
+        self.damaged = Some((if state == "elsewhere" { "studio-mini" } else { "this Mac" }.to_owned(), rebuild));
+    }
+
     pub fn page(&self) -> Value {
+        if let Some((computer, rebuild)) = &self.damaged {
+            return stamped(kuvo_protocol::settings_pages::page("vault", "Vault", vec![damaged::vault(computer, rebuild)]));
+        }
         if self.locked { fixture()["locked"].clone() } else { self.page.clone() }
     }
 
@@ -679,6 +710,8 @@ impl Settings {
                     self.vault.added(action, &body["values"]);
                 }
                 match *action {
+                    damaged::REBUILD if self.vault.rebuild_fails => return Some(refused(500, "The Vault couldn’t be rebuilt. Try again in a moment.")),
+                    damaged::REBUILD => self.vault.damaged = None,
                     "delete" | "no" | "once" | "always" | "give" | "go-on" => self.vault.take_out(&row),
                     "edit" => {
                         let values = body["values"].clone();

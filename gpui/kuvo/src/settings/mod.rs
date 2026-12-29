@@ -113,6 +113,9 @@ pub struct ShowShortcuts(pub String);
 /// The topic with your accounts on all your computers.
 pub const ACCOUNTS: &str = "yours/accounts";
 
+/// The topic with your Kuvo Account.
+pub(crate) const KUVO_ACCOUNT: &str = "yours/account";
+
 /// The key of one of your own settings' sections.
 pub(crate) fn yours_key(id: &str) -> String {
     format!("yours/{id}")
@@ -1622,6 +1625,11 @@ impl SettingsView {
     /// What the Copy button that says Copied now put on the clipboard (for tests).
     pub fn copied(&self) -> Option<&str> {
         self.copied.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    /// Whether the question asked takes nothing away (its button isn't red).
+    pub fn confirm_is_calm(&self) -> bool {
+        self.confirm.as_ref().is_some_and(|confirm| confirm.calm)
     }
 
     /// The confirm open, as drawn: its question, what it comes to, and its button.
@@ -3172,7 +3180,10 @@ impl SettingsView {
             }
             Act::Do { at, action, confirm, asked } => {
                 if let (false, Some(asks)) = (asked, confirm.clone()) {
+                    // (Red is for what takes something away: what the box offers as the way on isn't.)
+                    let calm = self.action_said(&at.section, &at.row, &action).is_some_and(|said| said.style.as_deref() == Some("primary"));
                     self.ask(asks.title, asks.body, asks.button, Act::Do { at, action, confirm, asked: true });
+                    if let Some(asked) = &mut self.confirm { asked.calm = calm; }
                 } else {
                     // (Check Now looks for this app too, where it updates itself.)
                     if at.section == UPDATES

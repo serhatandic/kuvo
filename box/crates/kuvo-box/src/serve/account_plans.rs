@@ -1,7 +1,6 @@
 //! Account calls belong to one computer in the setup. Only the resident keeps the bearer;
 //! app replies contain no bearer credentials. Account ownership changes over encrypted peer mail.
-//! A release box talks to the live Kuvo Account service; a debug box only to a loopback service in
-//! a scratch home, and to nothing otherwise.
+//! The shared live service policy decides whether this computer can use Kuvo Account.
 use std::{
     collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
@@ -99,15 +98,13 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// The Kuvo Account service a release box talks to.
 const LIVE_ENDPOINT: &str = "https://api.kuvo.run";
 
-/// Where account calls go: the live service in a release build. A debug build reaches only a
-/// loopback service named by `KUVO_TEST_ACCOUNT_URL`, and only from a scratch home, so a test or
-/// a developer's box never reaches the live one.
+/// Only a scratch home can substitute a loopback service for the account service.
 fn endpoint(
-    release: bool,
+    live: bool,
     test_url: Option<String>,
     scratch: impl FnOnce() -> std::io::Result<bool>,
 ) -> std::io::Result<Option<reqwest::Url>> {
-    if release {
+    if live {
         return Ok(Some(reqwest::Url::parse(LIVE_ENDPOINT).map_err(std::io::Error::other)?));
     }
     let Some(url) = test_url else { return Ok(None) };
@@ -345,7 +342,7 @@ impl Account {
         lease_holder: impl Fn() -> Option<ComputerKey> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
         let endpoint = endpoint(
-            !cfg!(debug_assertions),
+            kuvo_keeper::live_services::allows(LIVE_ENDPOINT),
             std::env::var("KUVO_TEST_ACCOUNT_URL").ok(),
             || kuvo_keeper::prepare_command::is_scratch(&kuvo_store::home::Home::new(home.to_owned())?),
         )?;
@@ -2237,6 +2234,20 @@ fn rental_of(sub: &Value, sandbox: &Value) -> Option<Rental> {
     serde_json::from_value(Value::Object(rental)).ok()
 }
 
+/// How long after each try that didn't reach the service the next one waits: then it's let go.
+const HEARD_AGAIN: [Duration; 4] = [Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600), Duration::from_secs(1800)];
+
+/// Sends how a buyer heard about Kuvo, again for a while where the service can't be reached. It
+/// counts one purchase's answer once, so a try whose reply was lost can go again. Kept nowhere: a
+/// box that stops meanwhile drops it.
+async fn say_heard<F: Future<Output = Answer>>(send: impl Fn() -> F) {
+    for wait in HEARD_AGAIN.map(Some).into_iter().chain([None]) {
+        let status = send().await.status;
+        let Some(wait) = wait.filter(|_| status >= 500 || status == 429) else { return };
+        tokio::time::sleep(wait).await;
+    }
+}
+
 fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
     let account = account.clone();
     registry.register::<R, _, _>(Access::Desktop, move |call| {
@@ -2253,6 +2264,13 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
                 // (An app that quits lets its checkout go and doesn't wait: its spot is given back all the same.)
                 let account = account.clone();
                 tokio::spawn(async move { account.call(asked).await }).await.unwrap_or_else(|_| Answer::unavailable())
+            } else if asked.path.ends_with("/heard") {
+                // (Nobody waits for it, or hears that it didn't go.)
+                if !Account::valid(&asked) {
+                    return Ok(RouteReply::forwarded(Answer::error(400, "invalid_request", "That isn't an account request.").reply()));
+                }
+                tokio::spawn(async move { say_heard(|| account.call(asked.clone())).await });
+                return Ok(RouteReply::forwarded(Answer { status: 204, value: Value::Null }.reply()));
             } else {
                 account.call(asked).await
             };
@@ -2289,6 +2307,7 @@ pub fn register(registry: &mut Registry, account: &Account) {
         post_kuvo_account_holds,
         get_kuvo_account_holds_id,
         delete_kuvo_account_holds_id,
+        post_kuvo_account_holds_id_heard,
         get_kuvo_account_subscriptions,
         post_kuvo_account_subscriptions_id_change,
         post_kuvo_account_subscriptions_id_cancel,
@@ -2482,6 +2501,33 @@ mod tests {
         let sent = started.clone();
         assert!(kuvo_protocol::conform_answer("POST", "kuvo/account/holds", 201, &mut started, super::LENIENT).is_ok());
         assert_eq!(started, sent);
+    }
+
+    #[test]
+    fn a_first_purchase_says_that_it_may_be_asked_about() {
+        for paid in [json!({"id":"hld_1","state":"paid","askHeard":true}), json!({"id":"hld_1","state":"paid"})] {
+            assert_eq!(conform("GET", "kuvo/account/holds/hld_1", paid.clone()), Some(paid));
+        }
+    }
+
+    /// Tried again while the service can't be reached, then let go; what it took or refused isn't.
+    #[tokio::test(start_paused = true)]
+    async fn how_they_heard_is_sent_again_for_a_while_and_then_let_go() {
+        let tries = |statuses: Vec<u16>| async move {
+            let sent = std::cell::Cell::new(0);
+            super::say_heard(|| {
+                let status = statuses.get(sent.get()).copied().unwrap_or(503);
+                sent.set(sent.get() + 1);
+                async move { Answer { status, value: json!(null) } }
+            }).await;
+            sent.get()
+        };
+        assert_eq!(tries(vec![204]).await, 1);
+        assert_eq!(tries(vec![503, 429, 204]).await, 3);
+        assert_eq!(tries(vec![400]).await, 1);
+        let began = tokio::time::Instant::now();
+        assert_eq!(tries(Vec::new()).await, 5);
+        assert_eq!(began.elapsed(), Duration::from_secs(30 + 120 + 600 + 1800));
     }
 
     #[test]

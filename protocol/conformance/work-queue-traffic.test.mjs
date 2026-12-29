@@ -368,11 +368,13 @@ for (const [passedOn, what, spare] of [[true, "a note"], [true, "an agent's new 
     deaf.forEach(hears => hears());
     queueSaid.length = 0;
     const claims = leases.disconnect(keys.Lab);  // (Only Spare can take over.)
-    leases.advance(125000);
-    await until(() => savedState(root(Spare), "main")?.ready, () => "Spare never took over.\n" + logs(), 90000, 50);
-    claims();
+    // Lab must have queued the unanswered change before Spare can take over.
     const answer = await asked;
     assert.ok(answer.status < 300 && !answer.json.isError, `${answer.status} ${answer.text}\n${logs()}`);
+    assert.ok(savedChanges(root(Lab), "to-main").length, "Lab didn't keep the unanswered change.");
+    leases.advance(125000, Object.values(boxes));
+    await until(() => savedState(root(Spare), "main")?.ready, () => "Spare never took over.\n" + logs(), 90000, 50);
+    claims();
     if (adds) await Lab.agents.finishTurn(session);
     const settled = copies => until(() => !waits(Lab).length && has("Spare") && copies.every(name => isDeepStrictEqual(kept(boxes[name], "copy"), kept(Spare))),
       () => `The computers don't have the same: ${JSON.stringify([has("Spare"), ...copies.map(name => has(name, "copy")), waits(Lab)])}\n${logs()}`, 90000, 100);
@@ -719,7 +721,7 @@ for (const [spare, name] of [[undefined, ""], [beta104 ?? "none", ", the second 
     await runs.Studio.exited;
     deaf.forEach(hears => hears());
     const claims = leases.disconnect(keys.Lab);
-    leases.advance(125000);
+    leases.advance(125000, Object.values(boxes));
     await until(() => savedState(root(Spare), "main")?.ready, logs, 90000, 50);
     claims();
     const now = () => kept(Spare)[0].json, texts = () => now().notes.map(note => note.text);
@@ -760,7 +762,7 @@ test("a main whose list went missing says so while nobody is online, and gets it
     await delay(12000);
     for (const answer of [await ask.Studio("GET", "kuvo/work-queue?owner=all", undefined, app), await ask.Studio("POST", "kuvo/work-queue/items", { operation: "op-" + n, title: "New" }, app)]) {
       assert.equal(answer.status, 500, answer.text);
-      assert.match(answer.json.message, /The saved Work Queue database .*is missing/);
+      assert.match(answer.json.message, /The saved Work Queue is missing on this computer/);
     }
     const reset = await ask.Studio("POST", "kuvo/work-queue/start-empty", { confirm: true }, app);
     assert.equal(reset.status, 409, "An offline computer still has a copy.");

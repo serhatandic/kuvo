@@ -1673,6 +1673,55 @@ fn a_queue_that_fails_outright_says_so_with_try_again(cx: &mut TestAppContext) {
     assert!(shown(cx, "group-todo") && shown(cx, "queue-chip-open-count-19") && !shown(cx, "queue-failed"));
 }
 
+/// The saved list is gone from the person's only computer: the page says so with one way on, asks
+/// first with what it does, and the empty list opens. Nothing is drawn as an empty list before that.
+#[gpui::test]
+fn a_missing_queue_on_the_only_computer_can_start_empty(cx: &mut TestAppContext) {
+    use kuvo::stand_in::queue::Missing;
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.queue_missing(Some(Missing::Fails));
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    let asked = || bodies(&stand_in, "POST", "kuvo/work-queue/start-empty").iter().map(|body| body["confirm"] == true).collect::<Vec<_>>();
+    assert!(shown(cx, "queue-missing") && shown(cx, "queue-start-empty"));
+    for other in ["queue-failed", "queue-failed-retry", "queue-loading", "queue-empty", "queue-new", "queue-chip-open-count-0"] {
+        assert!(!shown(cx, other), "{other} drawn over a missing list");
+    }
+    assert!(asked().iter().all(|confirmed| !confirmed), "looking changes nothing");
+
+    // Asked first; Cancel and Escape change nothing.
+    click(cx, "queue-start-empty");
+    assert!(shown(cx, "sheet-title") && shown(cx, "sheet-removes"));
+    click(cx, "sheet-cancel");
+    click(cx, "queue-start-empty");
+    keys(cx, "escape");
+    assert!(!shown(cx, "sheet-title") && shown(cx, "queue-missing") && !asked().contains(&true));
+
+    // It fails: said in the sheet, which stays; pressed again once it can, the empty list opens.
+    click(cx, "queue-start-empty");
+    click(cx, "sheet-save");
+    assert!(shown(cx, "sheet-error") && shown(cx, "sheet-title"));
+    stand_in.queue_missing(Some(Missing::Alone));
+    click(cx, "sheet-save");
+    assert!(!shown(cx, "sheet-title") && !shown(cx, "queue-missing") && shown(cx, "queue-new"));
+    assert_eq!(asked().iter().filter(|confirmed| **confirmed).count(), 2);
+}
+
+/// Another computer may have the list, or this one's Kuvo can't start it empty: it isn't offered.
+#[gpui::test]
+fn a_missing_queue_that_may_come_back_never_offers_an_empty_one(cx: &mut TestAppContext) {
+    use kuvo::stand_in::queue::Missing;
+    for missing in [Missing::Elsewhere, Missing::Older] {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.queue_missing(Some(missing));
+        let (_workspace, _page, cx) = queue(cx, &stand_in);
+        assert!(shown(cx, "queue-failed") && shown(cx, "queue-failed-retry") && !shown(cx, "queue-start-empty") && !shown(cx, "queue-empty"));
+        // The other computer is on again: Try Again reads the list.
+        stand_in.queue_missing(None);
+        click(cx, "queue-failed-retry");
+        assert!(shown(cx, "group-todo") && !shown(cx, "queue-failed"));
+    }
+}
+
 /// While the Work Queue is read (first, or its computer starting): one quiet loading line, the
 /// page's, and nothing else in the sidebar beside it (#5881: it was said twice, the second time
 /// asking you to try again while the app already did).
@@ -2383,6 +2432,44 @@ mod live {
         assert!(sent[0]["body"].as_str().unwrap().starts_with("Evidence"));
     }
 
+    /// A picture that can't be taken in: the description isn't saved without it. It stays as
+    /// written, and says so; saved again, it goes without.
+    #[gpui::test]
+    fn a_description_whose_picture_cant_be_added_stays_and_says_so(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        let _folder = pasted_into(cx);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "item-no-body");
+        cx.simulate_input("Evidence");
+        copy_picture(cx, false);
+        keys_at_once(cx, &["secondary-v", "secondary-enter"]);
+        cx.run_until_parked();
+        let sent = || bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
+        assert!(sent().is_empty() && shown(cx, "queue-problem"));
+        assert_eq!(written(&page, cx).1, "Evidence");
+        click(cx, "item-composer");
+        keys(cx, "secondary-enter");
+        assert_eq!(sent().len(), 1);
+        assert!(sent()[0]["body"] == "Evidence" && sent()[0].get("files").is_none());
+    }
+
+    /// What's written in a comment's box while it's on its way isn't lost as it arrives.
+    #[gpui::test]
+    fn words_written_while_a_comment_is_on_its_way_stay(cx: &mut TestAppContext) {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        let (page, cx) = host(cx, &stand_in);
+        show(&page, cx, Some("item:wqi_234"));
+        click(cx, "comment-box");
+        cx.simulate_input("First.");
+        keys_at_once(cx, &["secondary-enter", "x->x"]);
+        cx.run_until_parked();
+        let sent = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["comment"]["text"], "First.");
+        assert_eq!(page.read_with(cx, |page, cx| page.comment_words(cx)), Some(("x".to_owned(), None)));
+    }
+
     #[gpui::test]
     fn item_save_keeps_a_cleared_description_until_saved(cx: &mut TestAppContext) {
         let folder = tempfile::tempdir().unwrap();
@@ -3079,6 +3166,158 @@ fn queue_editor_images_paste_into_new_and_edit_item_descriptions(cx: &mut TestAp
     keys(cx, "secondary-enter");
     let sent = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234");
     assert_eq!(sent.last().unwrap()["files"].as_array().unwrap().len(), 2);
+}
+
+/// A picture on the clipboard (`readable`: one that can be kept), pasted where the keyboard is.
+fn copy_picture(cx: &mut VisualTestContext, readable: bool) {
+    use gpui::{ClipboardItem, Image, ImageFormat};
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(300, 200).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    let image = if readable { Image::from_bytes(ImageFormat::Png, out.into_inner()) } else { Image::from_bytes(ImageFormat::Bmp, b"not a picture".to_vec()) };
+    cx.write_to_clipboard(ClipboardItem::from(image));
+}
+
+/// `keys` pressed one after the other, before anything a paste started has had time to finish.
+/// (Each its own event, as from a keyboard; `keys` waits for everything after each.)
+fn keys_at_once(cx: &mut VisualTestContext, keys: &[&str]) {
+    for key in keys {
+        cx.update(|window, cx| {
+            let key = gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
+            window.dispatch_keystroke(key, cx);
+        });
+    }
+}
+
+fn pasted_into(cx: &mut VisualTestContext) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().unwrap();
+    cx.update(|_, cx| cx.set_global(kuvo::pasted::PastedFolder(folder.path().to_path_buf())));
+    folder
+}
+
+/// Create pressed while a pasted picture is still being taken in: the item goes once it's there,
+/// with it, and once.
+#[gpui::test]
+fn a_new_item_waits_for_the_picture_being_pasted(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    let _folder = pasted_into(cx);
+    let sent = || bodies(&stand_in, "POST", "kuvo/work-queue/items");
+    click(cx, "queue-new");
+    cx.simulate_input("With a picture");
+    keys(cx, "enter");
+    copy_picture(cx, true);
+    keys_at_once(cx, &["secondary-v", "secondary-enter", "secondary-enter"]);
+    assert!(sent().is_empty(), "not without its picture");
+    cx.run_until_parked();
+    assert_eq!(sent().len(), 1, "once");
+    assert_eq!(sent()[0]["files"].as_array().map(Vec::len), Some(1), "{:?}", sent());
+    assert!(sent()[0]["body"].as_str().unwrap().contains("kuvo-attachment:draft/0/"));
+    assert!(!shown(cx, "queue-sheet"));
+}
+
+/// The picture can't be taken in: the item isn't created without it. Its text stays, it says so,
+/// and Create again goes without the picture. Cancel while it waits creates nothing.
+#[gpui::test]
+fn a_new_item_whose_picture_cant_be_added_stays_and_says_so(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let _folder = pasted_into(cx);
+    let sent = || bodies(&stand_in, "POST", "kuvo/work-queue/items");
+    click(cx, "queue-new");
+    cx.simulate_input("With a picture");
+    keys(cx, "enter");
+    cx.simulate_input("Words to keep");
+    copy_picture(cx, false);
+    keys_at_once(cx, &["secondary-v", "secondary-enter"]);
+    cx.run_until_parked();
+    assert!(sent().is_empty() && shown(cx, "queue-sheet"));
+    let (text, note) = page.read_with(cx, |page, cx| (page.item_fields().1.read(cx).text().to_owned(), page.item_composer().read(cx).note().map(|note| note.text.to_string())));
+    assert_eq!(text, "Words to keep");
+    assert!(note.is_some_and(|note| note.contains("wasn’t created")));
+    keys(cx, "secondary-enter");
+    assert_eq!(sent().len(), 1);
+    assert!(sent()[0].get("files").is_none());
+
+    // Let go of while it waits: nothing is created once the picture is there.
+    click(cx, "queue-new");
+    cx.simulate_input("Not this one");
+    keys(cx, "enter");
+    copy_picture(cx, true);
+    keys_at_once(cx, &["secondary-v", "secondary-enter", "escape"]);
+    cx.run_until_parked();
+    assert!(!shown(cx, "queue-sheet") && sent().len() == 1);
+}
+
+/// A comment and a reply sent while a picture is still being taken in go with it, once.
+#[gpui::test]
+fn a_comment_and_a_reply_wait_for_the_picture_being_pasted(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, _page, cx) = queue(cx, &stand_in);
+    let _folder = pasted_into(cx);
+    click(cx, "item-wqi_234");
+    let sent = || bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").into_iter().filter(|body| body.get("comment").is_some()).collect::<Vec<_>>();
+    for (n, opens) in [(1, "comment-box"), (2, "reply-0-open")] {
+        click(cx, opens);
+        cx.simulate_input("See this");
+        copy_picture(cx, true);
+        keys_at_once(cx, &["secondary-v", "secondary-enter", "secondary-enter"]);
+        assert_eq!(sent().len(), n - 1, "{opens}: not without its picture");
+        cx.run_until_parked();
+        assert_eq!(sent().len(), n, "{opens}: once");
+        let last = sent().pop().unwrap();
+        assert_eq!(last["files"].as_array().map(Vec::len), Some(1), "{opens}: {last}");
+        assert!(last["comment"].to_string().contains("See this"));
+    }
+}
+
+/// Its picture can't be taken in: the comment stays as written and isn't sent without it, also
+/// where another item was opened meanwhile. Opened again, it's there.
+#[gpui::test]
+fn a_comment_whose_picture_cant_be_added_stays_and_says_so(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let _folder = pasted_into(cx);
+    let sent = |id: &str| bodies(&stand_in, "PATCH", &format!("kuvo/work-queue/items/{id}")).into_iter().filter(|body| body.get("comment").is_some()).count();
+    for leaves in [false, true] {
+        click(cx, "item-wqi_234");
+        click(cx, "comment-box");
+        cx.simulate_input("Words to keep");
+        copy_picture(cx, false);
+        keys_at_once(cx, &["secondary-v", "secondary-enter"]);
+        if leaves {
+            page.update(cx, |page, cx| page.act(kuvo::queue::Act::Open("wqi_231".into()), cx));
+            cx.run_until_parked();
+            assert_eq!(page.read_with(cx, |page, cx| page.comment_words(cx)), Some((String::new(), None)), "another item's comment is its own");
+            page.update(cx, |page, cx| page.act(kuvo::queue::Act::Open("wqi_234".into()), cx));
+        }
+        cx.run_until_parked();
+        assert_eq!(sent("wqi_234") + sent("wqi_231"), 0);
+        let (text, note) = page.read_with(cx, |page, cx| page.comment_words(cx)).expect("its comment");
+        assert_eq!(text, "Words to keep", "left meanwhile: {leaves}");
+        assert!(note.is_some_and(|note| note.contains("wasn’t sent")), "left meanwhile: {leaves}");
+        page.update(cx, |page, cx| page.act(kuvo::queue::Act::Open("wqi_231".into()), cx));
+        page.update(cx, |page, cx| page.act(kuvo::queue::Act::Back, cx));
+        cx.run_until_parked();
+    }
+}
+
+/// Another item opened while the comment waits: it still goes to the item it was written on.
+#[gpui::test]
+fn a_comment_left_waiting_for_its_picture_still_goes_to_its_item(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_workspace, page, cx) = queue(cx, &stand_in);
+    let _folder = pasted_into(cx);
+    click(cx, "item-wqi_234");
+    click(cx, "comment-box");
+    cx.simulate_input("See this");
+    copy_picture(cx, true);
+    keys_at_once(cx, &["secondary-v", "secondary-enter"]);
+    page.update(cx, |page, cx| page.act(kuvo::queue::Act::Open("wqi_231".into()), cx));
+    cx.run_until_parked();
+    let sent = bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234").into_iter().filter(|body| body.get("comment").is_some()).collect::<Vec<_>>();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["files"].as_array().map(Vec::len), Some(1));
+    assert!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_231").is_empty());
 }
 
 #[gpui::test]

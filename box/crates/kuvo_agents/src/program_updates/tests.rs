@@ -814,6 +814,7 @@ fn keep_codex_version(cache: &Path, entry: &Path, version: &str) {
         at: now_ms(),
         value: Maintenance { installed: Some(version.into()), ..Default::default() },
         retry_probe: false,
+        unsaid: 0,
     };
     files::write_atomic(&check_file(cache, entry), &serde_json::to_vec(&checked).unwrap()).unwrap();
 }
