@@ -200,7 +200,7 @@ for (const via of ["key", "page"]) test("another plan by " + via + " takes over 
 });
 
 import { result, scriptedClaude } from "./claude.mjs";
-import { seedClaudeAuth, standInClaude } from "./stand-ins/claude-stand-in.mjs";
+import { seedClaudeAuth, standInClaude, textOf } from "./stand-ins/claude-stand-in.mjs";
 
 // The adapters read local sign-in metadata. A partial file isn't evidence of a sign-out.
 for (const [agent, start, files] of [
@@ -255,17 +255,21 @@ test("a rejected sign-in keeps the following message until another account is co
   for (const text of ["First", "Next"]) await send(box, id, text);
   await listing(box, id, 2);
   seedClaudeAuth(box.env.HOME);
-  await box.idles(id);
-  const users = () => box.heard().filter(line => line.type === "user").length;
-  await until(async () => users() > 1 || (await queue(box, id)).needs?.why === "ended", () => box.log(), 20000);
-  assert.equal(users(), 1);
+  const first = await box.idles(id);
+  assert.equal(first.find(row => row.type === "idle").error?.type, "signin");
+  const prompts = () => box.heard().filter(line => line.type === "user").map(textOf);
+  const held = async () => {
+    await until(async () => prompts().length > 1 || (await queue(box, id)).needs?.why === "ended", () => box.log(), 20000);
+    assert.deepEqual(prompts(), ["First"]);
+  };
+  await held();
   assert.deepEqual((await listing(box, id, 1)).items.map(row => row.words), ["Next"]);
   await box.stop();
   await box.start();
-  await until(async () => users() > 1 || (await queue(box, id)).needs?.why === "ended", () => box.log(), 20000);
-  assert.equal(users(), 1);
+  await held();
   changeClaudeLogin(box);
   const rows = await box.idles(id, 2);
+  assert.deepEqual(prompts(), ["First", "Next"]);
   assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.text), ["First", "Next"]);
 });
 

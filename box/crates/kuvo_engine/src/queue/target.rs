@@ -132,7 +132,13 @@ impl Target<'_> {
     }
 
     pub(crate) async fn is_running(self, _engine: &Engine, session: &str) -> Result<bool, api::Error> {
-        Ok(self.0.running_changes().is_some_and(|running| running.borrow().contains(session)))
+        // The running list includes subagents, but a turn can leave the line
+        // before it appears there. Confirm idle with the actor that owns the
+        // turn, including its preparation, before advancing the queue.
+        if self.0.running_changes().is_some_and(|running| running.borrow().contains(session)) {
+            return Ok(true);
+        }
+        Ok(self.0.current_turn(session).await.map_err(answered)?.is_some())
     }
 
     /// The conversation's last `limit` rows, newest first.
