@@ -1861,20 +1861,29 @@ pub(crate) async fn pack_move(
             .get(session)
             .await
             .map_err(MoveEngineError::UnreadableQueue)?;
-        let entries = inbox(engine, target, session).await?;
+        let mut entries = inbox(engine, target, session).await?;
         if entries.iter().any(|entry| entry.unconfirmed || entry.preparing || entry.send_now)
             || state.waiting.iter().any(|row| row.send_now)
         {
             return Err(MoveEngineError::WaitingQueue);
         }
         // Check ownership *before* adding any instruction to the snapshot.
-        // The move reservation, a saved continuation or a pause keeps
-        // the agent from taking queued inputs. The agent still owns steers.
-        // A reservation covers the family, but a turn in one session
-        // cannot claim an independently running child's line.
-        let owns_line = state.in_turn() || next.is_some_and(|next| {
+        // The reservation owns the idle line too. Keep the turn check
+        // for older journals. Ordinary steers still belong to the agent.
+        let reserved = next.and_then(|next| next.waiting).and_then(|lines| lines.get(session));
+        let owns_line = reserved.is_some() || state.in_turn() || next.is_some_and(|next| {
             next.turns.is_some_and(|turns| turns[session].is_string())
         });
+        if reserved.is_some() {
+            // The provider uses a steer to wake an idle agent. Once the
+            // move owns it, that result must queue behind the cut and
+            // the approved ranks, even when it arrived during the copy.
+            for entry in &mut entries {
+                if entry.is_routine() && entry.metadata().is_some_and(|m| m["kuvo"]["nativeCompletion"] == true) {
+                    entry.delivery = Delivery::Queue;
+                }
+            }
+        }
         if !state.is_paused() && entries.iter().any(|entry| {
             !owns_line || !entry.is_queued() || !entry.is_message()
                 || entry.handed_over || entry.taken || entry.edit_hold || entry.turn_wait.is_some()
@@ -1890,7 +1899,7 @@ pub(crate) async fn pack_move(
             }
             // Preserve the approved order across a runtime handover. The
             // continuation, if present, always precedes these ranks.
-            if let Some(order) = next.waiting.and_then(|by_session| by_session.get(session)) {
+            if let Some(order) = reserved.filter(|order| !order.is_empty()) {
                 let cut = next.turns.and_then(|turns| turns[session].as_str())
                     .map(|turn| move_message_id(session, turn));
                 state.rank_move(order, cut);

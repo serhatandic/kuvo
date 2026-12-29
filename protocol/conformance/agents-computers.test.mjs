@@ -4,7 +4,9 @@
 // scripted Antigravity each conversation runs on.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
@@ -12,15 +14,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { Tools } from "./agent-tools.mjs";
 import { savedRows, saveItems } from "./queue-store.mjs";
-import { savedLine, savedQueue } from "./line.mjs";
-import { boxBinary, keptRows, readJSON, until, write } from "./adapter.mjs";
+import { saveLine, savedLine, savedQueue } from "./line.mjs";
+import { boxBinary, isolatedEnv, keptRows, readJSON, until, write } from "./adapter.mjs";
 import { saveSettings } from "./settings-store.mjs";
 import { saveRunning } from "./running-work.mjs";
 import { bench, installBotWords, namedBeta } from "./bench.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { provider as codex } from "./codex.mjs";
-import { stopFixtureHolders, transcript } from "./claude.mjs";
+import { claudeEnvironment, result, seedSession, stopFixtureHolders, streams, transcript } from "./claude.mjs";
 
 const beta105 = namedBeta("KUVO_CONFORMANCE_BETA105_BOX_BIN", { debug: true });
 const beta106 = namedBeta("KUVO_CONFORMANCE_BETA106_BOX_BIN", { debug: true });
@@ -30,9 +32,9 @@ const everything = [{ action: "*", resource: "*", effect: "allow" }];
 const kept = (box, id) => fs.existsSync(path.join(box.home, "agents/sessions", id, "session.json"));
 
 /** Studio, whose agents ask, and Lab, joined through a relay; Spare is in the setup and out of reach. */
-async function computers(t, { seed = () => {}, labBinary } = {}) {
+async function computers(t, { seed = () => {}, labBinary, configure } = {}) {
   const { computer, relay } = await bench(t, { agents: true });
-  const studio = await computer("Studio"), lab = await computer("Lab", labBinary);
+  const studio = await computer("Studio", undefined, configure), lab = await computer("Lab", labBinary, configure);
   const { main, member, spare, save } = seedPeerSetup(studio.home, relay.url, 1, 3);
   seedPeerSetup(lab.home, relay.url, 2, 3);
   const heard = Date.now() - 3 * 60 * 60 * 1000;
@@ -80,11 +82,12 @@ async function computers(t, { seed = () => {}, labBinary } = {}) {
     assert.ok(resident.child.kill("SIGKILL"));
     await resident.exited;
   };
-  const restart = async ({ crash, powerLoss } = {}) => {
+  const restart = async ({ crash, powerLoss, beforeStart } = {}) => {
     await stop(a, crash);
     // A box crash alone can leave the provider alive on its holder. A
     // computer losing power also loses that provider and its active call.
     if (powerLoss) await stopFixtureHolders(studio.home);
+    beforeStart?.();
     a = studio.start();
     return a.ready();
   };
@@ -1225,4 +1228,180 @@ test("a returning project carries a late edit after both computers stop at sendi
   await done(lab.connect(source), back);
   await until(() => kept(studio, id) && !kept(lab, id), logs, 20000);
   assert.equal(fs.readFileSync(path.join(original, "page"), "utf8"), "revised");
+});
+
+// The preceding turn has ended. The line can still be gathering a wake,
+// or waiting for the idle event that hands it the next ordinary message.
+for (const kind of ["wake", "message", "completion", "cancel"]) test(
+  "an idle agent line waits for the move decision and goes once on the owner (" + kind + ")",
+  { timeout: 120000 }, async t => {
+    const id = "ses_line", cancel = kind === "cancel";
+    const pair = await computers(t, { seed({ studio }) {
+      movable(studio, id, "project");
+      if (cancel) studio.env.KUVO_TEST_HOLD_TRIP = "copying";
+    } });
+    const { studio, lab, member, ask, logs } = pair;
+    await until(async () => (await ask("GET", "kuvo/moves/places?kind=chat&id=" + id, undefined, app))
+      .json?.places?.some(place => place.key === member.key && place.ok), logs, 30000);
+    const text = "Deliver the last line";
+    const message = { id: "msg_lastline", text, delivery: kind === "completion" ? "steer" : "queue" };
+    if (kind !== "message") message.metadata = { kuvo: { person: false, routineAt: Date.now(), routineApproved: true,
+      ...(kind === "completion" ? { nativeCompletion: true } : { wake: { occurrence: "ready" } }) } };
+    if (!cancel) saveLine(studio.home, id, [message]);
+    const begin = await ask("POST", "kuvo/moves", { kind: "chat", id, project: true, to: member.key, receipt: true }, app);
+    assert.equal(begin.status, 202, begin.text);
+    const move = begin.json.move.id;
+    const row = () => moveAt(studio, item => item.id === move);
+    if (cancel) {
+      await until(() => row()?.phase === "copying" && fs.existsSync(path.join(lab.home, "run/trips", move + ".json")), logs, 30000);
+      // An already admitted writer finished after the reservation snapshot.
+      saveLine(studio.home, id, [message]);
+      const stopped = await ask("POST", "kuvo/moves/" + move + "/cancel", {}, app);
+      assert.equal(stopped.status, 200, stopped.text);
+    }
+    const receipt = await until(async () => {
+      const { json } = await ask("GET", "kuvo/moves/receipt?id=" + move, undefined, app);
+      return ["failed", "done"].includes(json?.state) && json;
+    }, logs, 60000);
+    assert.equal(receipt.state, cancel ? "failed" : "done", JSON.stringify(receipt));
+    const [owner, other] = cancel ? [studio, lab] : [lab, studio];
+    await until(() => owner.agents.inputs().some(input => input.includes(text)),
+      () => JSON.stringify({ line: savedLine(owner.home, id), queue: savedQueue(owner.home, id) }) + logs(), 15000);
+    assert.equal(owner.agents.inputs().length, 1);
+    assert.deepEqual(other.agents.inputs(), []);
+  });
+
+for (const setting of ["ignore", "autocrlf"]) test("a received Git worktree keeps sent bytes despite global " + setting,
+  { timeout: 120000 }, async t => {
+    const id = "ses_localgit";
+    const content = setting === "ignore" ? "still part of this project\n" : "one\r\ntwo\r\n";
+    const name = "notes.txt";
+    let cwd;
+    const pair = await computers(t, { seed({ studio, lab }) {
+      cwd = movable(studio, id, "project");
+      studio.env.KUVO_TEST_HOLD_TRIP = "step";
+      const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
+        { cwd, env: { ...studio.env, GIT_CONFIG_NOSYSTEM: "1" } });
+      git("init", "-q", "-b", "main");
+      git("config", "core.autocrlf", "false");
+      git("add", "page");
+      git("commit", "-qm", "before");
+      const ignores = path.join(lab.env.HOME, "global-ignore");
+      write(ignores, name + "\n");
+      write(lab.env.GIT_CONFIG_GLOBAL, setting === "ignore"
+        ? "[core]\n\texcludesfile = ~/global-ignore\n" : "[core]\n\tautocrlf = true\n");
+    } });
+    const { studio, lab, member, ask, logs } = pair;
+    await until(async () => (await ask("GET", "kuvo/moves/places?kind=chat&id=" + id, undefined, app))
+      .json?.places?.some(place => place.key === member.key && place.ok), logs, 30000);
+    const begin = await ask("POST", "kuvo/moves", { kind: "chat", id, project: true, to: member.key, receipt: true }, app);
+    assert.equal(begin.status, 202, begin.text);
+    // A new path in the final pass has no previous index entry to suppress conversion.
+    await until(() => moveAt(studio, row => row.id === begin.json.move.id && row.phase === "step"), logs, 45000);
+    write(path.join(cwd, name), content);
+    delete studio.env.KUVO_TEST_HOLD_TRIP;
+    const again = studio.connect(await pair.restart({ crash: true }));
+    const result = await until(async () => {
+      const { json } = await again("GET", "kuvo/moves/receipt?id=" + begin.json.move.id, undefined, app);
+      return ["failed", "done"].includes(json?.state) && json;
+    }, logs, 75000);
+    assert.equal(result.state, "done", JSON.stringify(result));
+    const folder = readJSON(path.join(lab.home, "agents/sessions", id, "session.json")).location.directory;
+    assert.equal(fs.readFileSync(path.join(folder, name), "utf8"), content);
+  });
+
+test("a failed answer write cannot keep an expired move reserved", { timeout: 90000 }, async t => {
+  const id = "ses_answer";
+  const pair = await computers(t, { seed({ studio, add }) {
+    const directory = movable(studio, id, "project");
+    add(studio, id, "Traveller", { directory, permissions: everything, metadata: {} });
+    studio.env.KUVO_TEST_HOLD_TRIP = "reserved";
+  } });
+  const { studio, lab, logs } = pair;
+  await transcript(pair.onStudio, "kuvo/agents/api/session/" + id);
+  await pair.asksToMove({ computer: "Lab" }, id);
+  const yes = await pair.answer(id, await pair.card(id), "once");
+  assert.equal(yes.status, 200, yes.text);
+  const move = await until(() => moveAt(studio, row => row.thing === id && row.reservation?.answer), logs, 15000);
+  delete studio.env.KUVO_TEST_HOLD_TRIP;
+  const after = await pair.restart({ crash: true, beforeStart() {
+    const db = new DatabaseSync(path.join(studio.home, "agents/sessions", id, "messages-v1.sqlite"));
+    try {
+      db.exec(`CREATE TRIGGER refuse_answer BEFORE INSERT ON message
+        WHEN json_extract(NEW.body, '$.id') LIKE 'msg_answer%' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+    } finally { db.close(); }
+    // The resident was away past the deadline, and still can't write the answer.
+    move.step = "wake";
+    move.started = 1;
+    write(path.join(studio.home, "run/moves", move.id + ".json"), JSON.stringify(move));
+  } });
+  const ask = studio.connect(after);
+  await until(async () => (await ask("GET", "kuvo/moves/receipt?id=" + move.id, undefined, app)).json?.state === "failed",
+    () => "The failed answer is still holding the conversation. " + logs(), 15000);
+  assert.ok(kept(studio, id) && !kept(lab, id));
+  assert.ok(!moveAt(studio, row => row.id === move.id && !row.failed));
+});
+
+for (const status of ["completed", "failed"]) test("a native background result due during copying reaches the destination once (" + status + ")", {
+  timeout: 140000,
+}, async t => {
+  const id = "ses_native", text = "Check the flight";
+  const configure = folder => claudeEnvironment(boxBinary(), path.join(folder, "box"), isolatedEnv(folder),
+    { turns: true, nativeHistory: true });
+  const pair = await computers(t, { configure, seed({ studio }) {
+    const directory = path.join(studio.env.HOME, "site");
+    write(path.join(directory, "page"), "waiting");
+    seedSession(studio.home, id, { directory, permissions: everything });
+    const task = { type: "system", session_id: "$SESSION", task_id: "flight", tool_use_id: "tool_check" };
+    write(path.join(studio.env.HOME, "claude-script.json"), JSON.stringify({ [text]: [
+      ...streams("$UUID", [{ type: "tool_use", id: task.tool_use_id, name: "Bash",
+        input: { command: "check-flight", run_in_background: true } }]),
+      { ...task, subtype: "task_started", task_type: "local_bash", description: "Check flight", is_backgrounded: true },
+      { type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: task.task_id, task_type: "local_bash" }] },
+      result(["$UUID"]),
+      { afterFile: "arrived", background: [
+        { ...task, subtype: "task_notification", status, summary: "Flight arrived." },
+        { type: "system", subtype: "background_tasks_changed", tasks: [] },
+      ] },
+    ] }));
+  } });
+  const { studio, lab, member, main, relay, logs, ask } = pair;
+  const heard = box => {
+    const file = path.join(box.env.HOME, "claude-heard.jsonl");
+    return fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").slice(0, -1).filter(Boolean)
+      .map(line => JSON.parse(line)).filter(line => line.type === "user") : [];
+  };
+  const details = () => JSON.stringify({ source: heard(studio), destination: heard(lab),
+    waiting: savedLine(studio.home, id), move: moveAt(studio, row => row.thing === id) }) + logs();
+  await until(async () => (await ask("GET", "kuvo/moves/places?kind=chat&id=" + id, undefined, app))
+    .json?.places?.some(place => place.key === member.key && place.ok), details, 30000);
+  const prompt = await ask("POST", "kuvo/agents/api/session/" + id + "/prompt", { id: "msg_flight", text }, app);
+  assert.equal(prompt.status, 200, prompt.text);
+  await until(() => keptRows(studio.home, id).some(row => row.type === "idle"), details, 20000);
+  const held = [];
+  const release = relay.intercept(Buffer.from(member.address, "base64url"), Buffer.from(main.address, "base64url"), packet => {
+    // Block the first copy's acknowledgement, after the short space check.
+    if (!moveAt(studio, row => row.thing === id && row.phase === "copying" &&
+      fs.existsSync(path.join(lab.home, "run/trips", row.id + ".json")))) return false;
+    held.push(packet);
+    return true;
+  });
+  const begun = await ask("POST", "kuvo/moves", { kind: "chat", id, project: true, to: member.key, receipt: true }, app);
+  assert.equal(begun.status, 202, begun.text);
+  await until(() => held.length, details, 20000);
+  write(path.join(studio.env.HOME, "arrived"), "");
+  await until(() => heard(studio).length > 1 || keptRows(studio.home, id).filter(row => row.type === "user").length > 1 ||
+    savedLine(studio.home, id).some(input =>
+    input.metadata?.kuvo?.nativeCompletion && input.metadata.kuvo.routineAt <= Date.now()), details, 25000);
+  release();
+  for (const packet of held) relay.replay(packet);
+  await until(async () => {
+    const receipt = await ask("GET", "kuvo/moves/receipt?id=" + begun.json.move.id, undefined, app);
+    assert.notEqual(receipt.json?.state, "failed", receipt.text + details());
+    return receipt.json?.state === "done";
+  }, details, 65000);
+  assert.equal(heard(studio).length, 1, details());
+  await until(() => heard(lab).length, details, 15000);
+  assert.equal(heard(lab).length, 1);
+  assert.match(JSON.stringify(heard(lab)), /Flight arrived/);
 });

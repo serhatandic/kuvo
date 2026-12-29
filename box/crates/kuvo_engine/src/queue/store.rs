@@ -183,14 +183,16 @@ impl QueueStore {
     /// admitted write can be holding the writer while it waits for the
     /// fence. The copy reads through the writer once admission has closed.
     pub(crate) fn saved_order(
-        home: &Path, sessions: &[String], turns: &BTreeMap<String, String>,
+        home: &Path, sessions: &[String], lines: BTreeSet<String>,
         listed: fn(&str, &str) -> serde_json::Result<serde_json::Value>,
     ) -> io::Result<BTreeMap<String, Vec<String>>> {
-        Ok(kuvo_store::messages::read_in(home, |db| {
-            let mut waiting = BTreeMap::new();
+        // Reserve even an empty line. An admitted writer might still
+        // commit behind this snapshot, or a timer might fire during copy.
+        let mut waiting: BTreeMap<_, _> = lines.into_iter().map(|id| (id, Vec::new())).collect();
+        kuvo_store::messages::read_in(home, |db| {
             for session in sessions {
                 let queue = load(db, session)?;
-                if !queue.in_turn() && !turns.contains_key(session) { continue; }
+                if !queue.in_turn() && !waiting.contains_key(session) { continue; }
                 let entries = rows::messages(db, Of::Line, session)?.into_iter()
                     .filter(|row| row.state == State::Waiting)
                     .map(|row| listed(session, &row.input).and_then(serde_json::from_value))
@@ -200,8 +202,9 @@ impl QueueStore {
                     waiting.insert(session.clone(), order.into_iter().map(str::to_owned).collect());
                 }
             }
-            Ok(waiting)
-        })?.unwrap_or_default())
+            Ok(())
+        })?;
+        Ok(waiting)
     }
 
     pub(crate) async fn release_send_now(&self, session: &str) -> io::Result<()> {

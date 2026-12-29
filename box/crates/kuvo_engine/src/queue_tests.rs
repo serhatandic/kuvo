@@ -2104,3 +2104,27 @@ async fn a_cut_carries_the_queue_it_owns_but_never_a_handoff() {
         assert!(matches!(snapshot().await, Err(crate::MoveEngineError::WaitingQueue)), "{flag}");
     }
 }
+
+#[tokio::test]
+async fn a_native_result_after_approval_cannot_jump_a_cut_or_the_waiting_line() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let source = Ran::default();
+    let turns = json!({(SESSION): "msg_turn"});
+    let waiting = std::collections::BTreeMap::from([(SESSION.to_owned(), vec!["msg_waiting".into()])]);
+    super::continue_move(&engine, SESSION, "msg_turn", Some(&waiting[SESSION])).await.unwrap();
+    source.waiting.lock().unwrap().extend([
+        json!({"id":"msg_result","type":"user","delivery":"steer","payload":{
+            "text":"A result","metadata":{"kuvo":{"nativeCompletion":true,"routineAt":1}}
+        }}),
+        json!({"id":"msg_waiting","type":"user","delivery":"queue","text":"Waiting"}),
+    ]);
+    let next = crate::MoveNext {
+        movement: "mov_test", at: 10, destination: "Lab", waiting: Some(&waiting),
+        turns: Some(&turns), then: None, answers_you: false,
+    };
+    let sent = super::pack_move(&engine, super::Target(&source), &[SESSION.into()], Some(next)).await.unwrap();
+    let ids = sent[SESSION]["waiting"].as_array().unwrap().iter()
+        .map(|row| row["message"]["id"].as_str().unwrap()).collect::<Vec<_>>();
+    assert_eq!(ids, [super::move_message_id(SESSION, "msg_turn").as_str(), "msg_waiting", "msg_result"]);
+}

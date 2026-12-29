@@ -660,6 +660,67 @@ impl Setup {
     }
 }
 
+/// Verify the tree the sender packed. Rebuilding it as a local Git
+/// change would apply this computer's excludes, clean filters and EOL
+/// conversion to files that have already been selected and hashed.
+pub(super) fn received(
+    folder: &Path, cache: &Path, trees: &Trees, previous: Option<&Trees>,
+    old: &Revisions, current: &mut Revisions,
+) -> io::Result<bool> {
+    let started = std::time::SystemTime::now();
+    if !fs::symlink_metadata(folder)?.is_dir() || !fs::symlink_metadata(folder.join(".git"))?.is_dir() {
+        return Ok(false);
+    }
+    let git = Git::scratch(folder, cache)?;
+    if git.optional(&["symbolic-ref", "-q", "HEAD"])? != trees.branch
+        || git.optional(&["rev-parse", "--verify", "--quiet", "HEAD"])? != trees.head
+        || git.index_tree()? != trees.index || !git.protected()?.is_empty()
+    {
+        return Ok(false);
+    }
+    let files = git.tree(&trees.work)?;
+    let prior = previous.filter(|p| !old.is_empty() && p.work != trees.work)
+        .map(|p| git.tree(&p.work)).transpose()?;
+    let mut paths = String::new();
+    let mut expected = Vec::new();
+    for (name, file) in &files {
+        if !valid(name) || super::super::live::behind_link(folder, name) { return Ok(false); }
+        let path = folder.join(name);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        if meta.is_symlink() {
+            if file.mode != "120000" { return Ok(false); }
+            let to = fs::read_link(&path)?;
+            let result = git.pipe(&["hash-object", "--stdin"], to.as_os_str().as_encoded_bytes(), None)?;
+            if utf8(&result.stdout)?.trim() != file.digest { return Ok(false); }
+            continue;
+        }
+        if !meta.is_file() || !cfg!(windows) && (file.mode == "120000"
+            || pack::executable(&path) != (file.mode == "100755"))
+        {
+            return Ok(false);
+        }
+        let stamp = kuvo_os::files::file_stamp(&path)?;
+        pack::check_file_size(name, stamp.size)?;
+        let unchanged = previous.is_some() && old.get(name) == Some(&stamp)
+            && prior.as_ref().unwrap_or(&files).get(name) == Some(file);
+        if stamp.predates_scan(started) { current.insert(name.clone(), stamp); }
+        if unchanged { continue; }
+        // --stdin-paths takes one C-quoted path per line. valid() has
+        // already excluded backslashes.
+        paths.push('"');
+        paths.push_str(&name.replace('"', "\\\"").replace('\r', "\\r").replace('\n', "\\n"));
+        paths.push_str("\"\n");
+        expected.push(file.digest.as_str());
+    }
+    if expected.is_empty() { return Ok(true); }
+    let hashes = git.pipe(&["hash-object", "--no-filters", "--stdin-paths"], paths.as_bytes(), None)?;
+    Ok(utf8(&hashes.stdout)?.lines().eq(expected))
+}
+
 pub(super) fn capture(
     folder: &Path,
     cache: &Path,

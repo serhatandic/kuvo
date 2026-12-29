@@ -431,7 +431,9 @@ The source publishes one journal (v2 for projects, v1 otherwise) in `run/moves/m
 The attempt id stays the same through retries of that operation. A fresh press after a failure
 gets a fresh id. Optional `reservation` holds the explicit settings choice and file names,
 the destination and continuation for a tool move, waiting message ids in dispatch order per
-session, and any self-move answer until it is in the transcript. `sessions` names the family,
+session, and any self-move answer until it is in the transcript. An empty list in `waiting`
+reserves an idle conversation’s line for input that can still arrive during the copy.
+An idle subagent’s line belongs to its parent. `sessions` names the family,
 `trip.sessions` the project roots and `turns` the active input ids. The journal references the
 immutable companion selection and the current file generation. It contains no private file contents.
 

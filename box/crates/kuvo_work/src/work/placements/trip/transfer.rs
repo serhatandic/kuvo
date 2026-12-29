@@ -588,12 +588,17 @@ fn check_received(home: &Path, id: &str, sent: Option<&str>) -> io::Result<()> {
 }
 
 fn verify_work(at: &Path, expected: &Snapshot, previous: &Snapshot, old: &Revisions, revisions: &mut Revisions) -> io::Result<()> {
-    let actual = capture_pass(&at.join("work"), &at.join("base"), &Disk::default(),
-        Some((previous, old)), revisions)?;
-    if actual.git != expected.git || actual.files.len() != expected.files.len()
-        || actual.files.iter().any(|(name, f)| !expected.files.get(name)
-            .is_some_and(|e| e.digest == f.digest && (cfg!(windows) || f.mode == e.mode)))
-    {
+    let work = at.join("work");
+    let cache = at.join("base");
+    let intact = if let Some(trees) = &expected.git {
+        git::received(&work, &cache, trees, previous.git.as_ref(), old, revisions)?
+    } else {
+        let actual = capture_pass(&work, &cache, &Disk::default(), Some((previous, old)), revisions)?;
+        actual.git.is_none() && actual.files.len() == expected.files.len()
+            && actual.files.iter().all(|(name, f)| expected.files.get(name)
+                .is_some_and(|e| e.digest == f.digest && (cfg!(windows) || f.mode == e.mode)))
+    };
+    if !intact {
         return Err(io::Error::other("The project files didn’t arrive intact."));
     }
     Ok(())

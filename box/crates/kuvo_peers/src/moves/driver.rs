@@ -653,6 +653,7 @@ impl Driver {
         if folder.is_none() && !sides.is_empty() {
             row.extra.insert("sides".into(), json!(sides));
         }
+        let mut lines = BTreeSet::new();
         let mut settings = super::SettingsChoice {
             take: request.env == Some(true),
             files: request.env_files.unwrap_or_default(),
@@ -685,8 +686,10 @@ impl Driver {
                 sessions.push(id);
             }
             let agents = self.agents.get().ok_or_else(unavailable)?;
-            let (family, owners) = agents.carrying.families_with_roots(&sessions).await.map_err(|_| gone())?;
-            row.sessions = family;
+            let family = agents.carrying.families_with_roots(&sessions).await.map_err(|_| gone())?;
+            row.sessions = family.sessions;
+            let owners = family.owners;
+            lines = family.lines;
             // Keep the selection local. The destination need only say which check failed.
             if sessions.len() > 1 && row.sessions.len() > sessions.len() {
                 row.extra.insert("sideRoots".into(), json!(&owners[sessions.len()..]));
@@ -758,10 +761,13 @@ impl Driver {
         if lane {
             let agents = self.agents.get().ok_or_else(unavailable)?;
             if trip.is_none() {
-                row.sessions = agents.carrying.family(root_of(&row)).await.map_err(unsaved)?;
+                let family = agents.carrying.families_with_roots(&row.sessions).await.map_err(unsaved)?;
+                row.sessions = family.sessions;
+                lines = family.lines;
             }
             let active = agents.carrying.runs().turns();
-            waiting = agents.sessions.waiting_order(row.sessions.clone(), active.clone(), |id, input| {
+            lines.extend(row.sessions.iter().filter(|id| active.contains_key(*id)).cloned());
+            waiting = agents.sessions.waiting_order(row.sessions.clone(), lines, |id, input| {
                 serde_json::from_str::<kuvo_agents::inbox::Input>(input).map(|input| input.listed(id))
             }).await.map_err(unsaved)?;
             let turns = row.sessions.iter().filter_map(|id| active.get(id).map(|turn| (id, turn)))
@@ -1223,6 +1229,13 @@ impl Driver {
             }
             return Ok(());
         }
+        // Saving a self-move's answer can itself fail on every retry.
+        // Bound preparation even before the first wake or check is sent.
+        let waking = row.step.as_deref() == Some("wake");
+        let answering = row.reservation.as_ref().is_some_and(|r| r.answer.is_some());
+        if (waking || answering) && now > resume_until(row) {
+            return self.fail_source(view, key, row, preparation_timeout(self.run_dir(), row), 409).await;
+        }
         if let Some(reservation) = &row.reservation
             && let Some(trip) = row.extra.get("trip")
             && !row.extra.contains_key("phase")
@@ -1243,10 +1256,7 @@ impl Driver {
             row.reservation.as_mut().expect("reserved").answer = None;
             row.save(self.run_dir())?;
         }
-        if row.step.as_deref() == Some("wake") {
-            if now > resume_until(row) {
-                return self.fail_source(view, key, row, preparation_timeout(self.run_dir(), row), 409).await;
-            }
+        if waking {
             if !self.is_relay_connected(view) { return Ok(()); }
             // No command or activation is blocked on the broker. On restart
             // join the outstanding wake or observe the already awake owner.

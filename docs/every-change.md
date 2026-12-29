@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A move keeps messages and background results that arrive as a turn ends. If the move stops, they continue on the original computer.
+- You can move a Git project even when the other computer ignores some of its files or uses different line endings.
 - A move keeps queued messages in order while the other computer wakes and the files copy. An interrupted job continues before those messages, even after a restart.
 - Kuvo takes along edits saved while a move is sending and checks the received project and bot files before switching computers.
 - If you edit the original copy of a bot’s folder after a move, Kuvo keeps those edits in the trash when the bot moves back.

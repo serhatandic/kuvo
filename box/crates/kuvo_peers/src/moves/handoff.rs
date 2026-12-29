@@ -118,19 +118,23 @@ pub(super) async fn prepare(
 /// The turn was captured on admission. Drain any writer already admitted
 /// when that happened, then start the pause deadline only at the step.
 fn note_turns(reader: &Reader, agents: &AgentMoves, row: &mut Journal, limit: i64) -> io::Result<()> {
-    if row.extra.contains_key("stepUntil") { return Ok(()); }
     let mut turns = intents(row)?;
     let current = agents.carrying.runs().turns();
+    let mut changed = false;
     for id in &row.sessions {
-        if let Some(turn) = current.get(id) {
-            turns.entry(id.clone()).or_insert_with(|| turn.clone());
+        // An already admitted start can overtake the approval snapshot.
+        // Keep a missing turn for crash repair, but pause the live one.
+        if let Some(turn) = current.get(id) && turns.get(id) != Some(turn) {
+            turns.insert(id.clone(), turn.clone());
+            changed = true;
         }
     }
+    if row.extra.contains_key("stepUntil") && !changed { return Ok(()); }
     let limit = if cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_SHORT_MOVE_STEP").is_some() {
         1_000
     } else { limit };
     row.extra.insert("turns".into(), json!(turns));
-    row.extra.insert("stepUntil".into(), (reader.now() + limit).into());
+    row.extra.entry("stepUntil").or_insert_with(|| (reader.now() + limit).into());
     row.save(reader.run.as_ref())
 }
 
