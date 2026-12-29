@@ -93,14 +93,14 @@ impl Account {
 
     pub fn server_stopped(&self, _server: u64) {}
 
-    /// Return the current sign-in when a plan update also belongs to live turns.
+    /// Keep the account's catalog and limit history current independently of live turns.
     pub async fn heard(
         &self,
         shared: &Arc<Shared>,
         server: &Server,
         method: &str,
         params: &Value,
-    ) -> Option<String> {
+    ) {
         match method {
             "account/login/completed" => {
                 let login = params["loginId"]
@@ -125,7 +125,6 @@ impl Account {
                     *lock(&login.status) = status;
                     login.finished.notify_waiters();
                 }
-                None
             }
             "account/updated" => {
                 let identity = shared.program.server_sign_in().await;
@@ -139,13 +138,12 @@ impl Account {
                 if !noted {
                     self.changed();
                 }
-                None
             }
             "account/rateLimits/updated" => {
                 let Some((mark, _)) = shared.program.plan_proof().await else {
-                    return None;
+                    return;
                 };
-                let identity = Some(mark.clone());
+                let identity = Some(mark);
                 let snapshot = &params["rateLimits"];
                 if snapshot.is_object() && *lock(&server.signed_in_as) == identity {
                     let id = snapshot["limitId"].as_str().unwrap_or("codex").to_owned();
@@ -170,11 +168,9 @@ impl Account {
                     if changed && !noted && previous.is_object() {
                         self.changed();
                     }
-                    return Some(mark);
                 }
-                None
             }
-            _ => None,
+            _ => {}
         }
     }
 

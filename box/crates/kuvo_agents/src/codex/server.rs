@@ -260,8 +260,11 @@ pub(super) enum Event {
         method: String,
         params: Value,
         sequence: u64,
-        /// Credential proof captured when the account heard a quota notification.
-        sign_in: Option<String>,
+    },
+    PlanLimit {
+        server: u64,
+        sequence: u64,
+        reading: crate::session::PlanLimitReading,
     },
     Request {
         server: Arc<Server>,
@@ -816,15 +819,8 @@ impl Shared {
         tokio::spawn(async move {
             while let Some((change, _used)) = changes.recv().await {
                 let Some(shared) = account.upgrade() else { return };
-                let Incoming::Notification { method, params, sequence } = change else { continue };
-                if let Some(mark) = shared.account.heard(&shared, &source, &method, &params).await {
-                    for route in shared.routes().values().filter(|r| r.server == Some(source.id)) {
-                        let _ = route.events.send(Event::Notification {
-                            server: source.id, method: method.clone(), params: params.clone(), sequence,
-                            sign_in: Some(mark.clone()),
-                        });
-                    }
-                }
+                let Incoming::Notification { method, params, .. } = change else { continue };
+                shared.account.heard(&shared, &source, &method, &params).await;
             }
         });
         start();
@@ -835,7 +831,12 @@ impl Shared {
                 let Some(shared) = shared.upgrade() else {
                     return;
                 };
-                if matches!(&message, Incoming::Notification { method, .. } if method.starts_with("account/")) {
+                if let Incoming::Notification { method, params, sequence } = &message
+                    && method.starts_with("account/")
+                {
+                    if method == "account/rateLimits/updated" {
+                        shared.plan_reading(&own, *sequence, &params["rateLimits"]);
+                    }
                     let _ = accounts.send((message, shared.using()));
                     continue;
                 }
@@ -852,6 +853,33 @@ impl Shared {
             }
         });
         server
+    }
+
+    // A later turn/completed must not overtake this reading while the account
+    // worker is busy. The usage service checks the server's sign-in against
+    // the current credentials before accepting it, off the RPC reader.
+    fn plan_reading(&self, server: &Server, sequence: u64, snapshot: &Value) {
+        let Some(mark) = lock(&server.signed_in_as).clone() else { return };
+        let windows = super::account::windows(snapshot);
+        if windows.is_empty() { return; }
+        let reading = crate::session::PlanLimitReading { windows, sign_in: Some(mark) };
+        self.broadcast(server.id, || Event::PlanLimit { server: server.id, sequence, reading: reading.clone() });
+    }
+
+    // Hold the same lock as listen() so each conversation gets one copy,
+    // whether it has attached to the surviving process yet or not.
+    fn broadcast(&self, server: u64, event: impl Fn() -> Event) {
+        let routes = self.routes();
+        let waiting = self.mail.broadcast(server, &event);
+        for (session, route) in routes.iter() {
+            if route.server == Some(server) && !waiting.contains(session) {
+                let event = event();
+                if matches!(event, Event::Stopped { .. }) {
+                    route.background.send_replace(None);
+                }
+                let _ = route.events.send(event);
+            }
+        }
     }
 
     pub(super) fn listen(&self, id: u64, session: &str) {
@@ -936,7 +964,7 @@ impl Shared {
                                 | "serverRequest/resolved"
                         );
                 let event = || Event::Notification {
-                    server: server.id, method: method.clone(), params: params.clone(), sequence, sign_in: None,
+                    server: server.id, method: method.clone(), params: params.clone(), sequence,
                 };
                 if everyone {
                     for route in self.routes().values().filter(|r| r.server == Some(server.id)) {
@@ -989,15 +1017,7 @@ impl Shared {
                 let gap = (signal.as_deref() == Some("replay-gap")).then(|| {
                     server.rpc.stderr().lines().last().unwrap_or("Some agent output could not be replayed.").to_owned()
                 });
-                let routes = self.routes();
-                let stopped = || Event::Stopped { server: server.id, gap: gap.clone() };
-                let waiting = self.mail.broadcast(server.id, stopped);
-                for (session, route) in routes.iter() {
-                    if route.server == Some(server.id) && !waiting.contains(session) {
-                        route.background.send_replace(None);
-                        let _ = route.events.send(stopped());
-                    }
-                }
+                self.broadcast(server.id, || Event::Stopped { server: server.id, gap: gap.clone() });
             }
         }
     }

@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- The plan ring keeps Codex’s latest usage reading even when a reply finishes while account details are loading.
 - Standby headings in conversations and side panels now use the same capitals as other headings.
 - Suggested replies take timing into account so you’re less likely to be prompted to ask for a result the agent just promised.
 - You can send another message to a Codex subagent that accepts direct messages, even after a restart.

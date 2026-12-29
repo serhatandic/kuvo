@@ -1738,12 +1738,20 @@ impl Actor {
                 params,
                 sequence,
             } => self.request(server, id, method, params, sequence).await,
+            Event::PlanLimit { server, sequence, reading } => {
+                if self.server.as_ref().is_some_and(|s| s.id == server)
+                    && let Some(active) = &self.active
+                    && active.from.is_none_or(|from| sequence > from)
+                {
+                    active.sink.event(envelope(TurnEvent::PlanLimit(reading))).await?;
+                }
+                Ok(())
+            }
             Event::Notification {
                 server,
                 method,
                 params,
                 sequence,
-                sign_in,
             } => {
                 if self
                     .server
@@ -1753,7 +1761,7 @@ impl Actor {
                 {
                     return Ok(());
                 }
-                self.notification(&method, &params, sequence, sign_in).await
+                self.notification(&method, &params, sequence).await
             }
         }
     }
@@ -2877,7 +2885,6 @@ impl Actor {
         method: &str,
         params: &Value,
         sequence: u64,
-        sign_in: Option<String>,
     ) -> io::Result<()> {
         if method == "thread/started" {
             if let Some(native) = params["thread"]["id"].as_str() {
@@ -3033,17 +3040,6 @@ impl Actor {
                 self.flush().await
             }
             "turn/completed" => self.turn_completed(params).await,
-            "account/rateLimits/updated" => {
-                // Where the plan's limits stand, for the account the turn runs on, under the
-                // sign-in it was heard under.
-                let windows = super::account::windows(&params["rateLimits"]);
-                if windows.is_empty() || sign_in.is_none() {
-                    return Ok(());
-                }
-                let event =
-                    TurnEvent::PlanLimit(crate::session::PlanLimitReading { windows, sign_in });
-                self.emit_all(vec![event]).await
-            }
             _ => {
                 active.lane.notification(method, params);
                 self.flush().await

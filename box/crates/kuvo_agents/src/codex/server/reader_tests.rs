@@ -125,6 +125,10 @@ impl AskSink for Sink {
 
 impl TurnSink for Sink {
     fn event(&self, envelope: EventEnvelope) -> AdapterCall<'_, ()> {
+        if let TurnEvent::PlanLimit(reading) = &envelope.event {
+            assert_eq!(reading.windows[0].used, 0.61);
+            self.0.send(reading.sign_in.clone().expect("the server's sign-in")).unwrap();
+        }
         if let TurnEvent::Finished(result) = &envelope.event {
             if matches!(result.outcome, Outcome::Failed(_)) && !result.took_prompt {
                 self.0.send("refused".into()).unwrap();
@@ -145,6 +149,60 @@ impl TurnSink for Sink {
     fn save_state(&self, _: VendorState) -> AdapterCall<'_, ()> {
         Box::pin(async { Ok(()) })
     }
+}
+
+#[tokio::test]
+async fn a_plan_reading_precedes_the_end_even_while_the_account_is_busy() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = kuvo_store::home::Home::new(scratch.path().join("home")).unwrap();
+    let folder = scratch.path().join("codex");
+    std::fs::create_dir(&folder).unwrap();
+    let auth = json!({"tokens":{"account_id":"fixture","access_token":"e30.e30.fixture"}});
+    std::fs::write(folder.join("auth.json"), auth.to_string()).unwrap();
+    let shared = Shared::new(Program::new(home, "unused".into(), "codex".into(), Some(folder))).unwrap();
+    let (mark, _) = shared.program.plan_proof().await.unwrap();
+    let (wire, mut codex) = Wire::start().await;
+    let controller = wire.holders.adopt(&codex.record(), Replay::Idle).await.unwrap();
+    let note = |native: &str| json!({"session":format!("ses_{native}"),"from":0,"turn":"msg_1","state":{"codexTurn":"t"}});
+    let turns = json!({"live":note("live"),"later":note("later")});
+    let server = shared.serve(controller, shared.program.compaction(), Some(mark.clone()), 100,
+        turns.as_object().unwrap().clone(), Default::default()).await;
+    shared.slot.lock().await.server = Some(server.clone());
+    let agent = Codex { shared, relay: None, feed: None, pending_tools: 0, threads: Mutex::default() };
+    // Hold the account worker in model/list until both turns have ended.
+    agent.shared.account.pending_login(&agent.shared, &server);
+    codex.say(r#"{"method":"account/login/completed","params":{"loginId":"test","success":true}}"#).await;
+    let models = codex.hear().await;
+    assert_eq!(models["method"], "model/list");
+    for native in ["live", "later"] {
+        let thread = agent.open_thread(SessionContext {
+            session_id: format!("ses_{native}"), directory: scratch.path().to_owned(),
+            state: VendorState::from_iter([("codexThread".into(), json!(native))]),
+            background: Default::default(), person_waits: Default::default(),
+            own_turns: Default::default(), completion_inbox: None,
+        }).await.unwrap();
+        let (send, mut heard) = mpsc::unbounded_channel();
+        let _turn = thread.start(TurnInput {
+            id: "msg_1".into(), kind: TurnKind::Recover { note: serde_json::from_value(note(native)).unwrap() },
+            model: ModelRef { provider:"codex".into(), id:"gpt".into(), variant:None },
+            instructions: String::new(), permissions: PermissionMode::AskFirst, plan:false,
+            start_cancel: CancellationToken::new(), bot:false,
+        }, Arc::new(Sink(send))).await.unwrap();
+        if native == "live" {
+            // One account event, without a thread ID. The second reader
+            // won't attach until the first has processed its completion.
+            codex.say(r#"{"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":61,"windowDurationMins":300}}}}"#).await;
+        }
+        codex.say(&json!({"method":"turn/completed","params":{"threadId":native,
+            "turn":{"id":"t","status":"completed"}}}).to_string()).await;
+        let list = codex.hear().await;
+        assert_eq!(list["method"], "thread/backgroundTerminals/list");
+        codex.say(&json!({"id":list["id"],"result":{"data":[]}}).to_string()).await;
+        assert_eq!(next(&mut heard).await.as_ref(), Some(&mark), "{native}");
+        assert_eq!(next(&mut heard).await.as_deref(), Some("finished"));
+    }
+    codex.say(&json!({"id":models["id"],"result":{"data":[]}}).to_string()).await;
+    codex.finish().await;
 }
 
 #[tokio::test]
