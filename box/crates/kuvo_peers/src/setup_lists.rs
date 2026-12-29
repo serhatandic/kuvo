@@ -280,6 +280,14 @@ impl Reader {
         std::mem::replace(&mut self.heartbeat.lock().unwrap().documents, revision)
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_delivery_socket(mut self, connected: bool) -> Self {
+        let mut view = (*self.view()).clone();
+        view.relay_connected = connected;
+        self.views = watch::channel(Arc::new(view)).1;
+        self
+    }
+
     pub fn view(&self) -> Arc<View> {
         self.views.borrow().clone()
     }

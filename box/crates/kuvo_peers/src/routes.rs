@@ -1592,13 +1592,13 @@ mod stale_tests {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 Box::pin(async { false })
             }
-            fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> { unreachable!() }
+            fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request, _: bool) -> CustodyFuture<'a, (CustodyStatus, crate::ownership::HoldWake)> { unreachable!() }
             fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, crate::ownership::Error>> { unreachable!() }
             fn ack<'a>(&'a self, _: ComputerKey, _: &'a str) -> CustodyFuture<'a, ()> { unreachable!() }
         }
         let home = tempfile::tempdir().unwrap();
         let key = [7; 32];
-        let member = Member { id: None, key, address: None, name: "Lab".into(), kind: ComputerKind::Machine };
+        let member = Member { id: None, key, address: Some([8; 16]), name: "Lab".into(), kind: ComputerKind::Machine };
         let roster = Roster { here: Some([1; 32]), name: "Here".into(), main: Some([1; 32]), members: vec![member] };
         let now = 1_796_547_600_000;
         let time = Arc::new(AtomicI64::new(now));
@@ -1607,7 +1607,7 @@ mod stale_tests {
         let devices = Devices::load(home.path(), "Here".into(), ComputerKind::Machine).await.unwrap().devices;
         let relay = Arc::new(Refuse(AtomicUsize::new(0)));
         let reopen = || {
-            let mut reader = peers.reader();
+            let mut reader = peers.reader().with_delivery_socket(true);
             reader.wakes = Default::default();
             Handle::new(reader, None, devices.clone(), || SetupState {
                 id: Some(format!("set_{}", encode(&[1; 16]))), grants_current: true, ..Default::default()
@@ -1647,7 +1647,7 @@ mod stale_tests {
                     n != 0
                 })
             }
-            fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> { unreachable!() }
+            fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request, _: bool) -> CustodyFuture<'a, (CustodyStatus, crate::ownership::HoldWake)> { unreachable!() }
             fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, crate::ownership::Error>> { unreachable!() }
             fn ack<'a>(&'a self, _: ComputerKey, _: &'a str) -> CustodyFuture<'a, ()> { unreachable!() }
         }
@@ -1716,8 +1716,8 @@ mod stale_tests {
         use crate::ownership::{Action, Custody, CustodyFuture, CustodyStatus, Handle, Request, SetupState, Submitter};
         struct Relay;
         impl Custody for Relay {
-            fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request) -> CustodyFuture<'a, CustodyStatus> {
-                Box::pin(async { CustodyStatus::Held(tokio::time::Instant::now() + std::time::Duration::from_secs(300)) })
+            fn hold<'a>(&'a self, _: ComputerKey, _: &'a Request, _: bool) -> CustodyFuture<'a, (CustodyStatus, crate::ownership::HoldWake)> {
+                Box::pin(async { (CustodyStatus::Held(tokio::time::Instant::now() + std::time::Duration::from_secs(300)), crate::ownership::HoldWake::Accepted) })
             }
             fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, crate::ownership::Error>> { unreachable!() }
             fn ack<'a>(&'a self, _: ComputerKey, _: &'a str) -> CustodyFuture<'a, ()> { unreachable!() }

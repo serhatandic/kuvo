@@ -18,13 +18,29 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   const calls = [];
   let wakes = 0, acceptWakes = false;
   const wakeTimes = [], held = new Map();
-  let holds = 0;
+  let holds = 0, starts = 0, wakeRequests = 0;
+  const waking = new Map();
+  function broker({ setup, recipient }) {
+    const key = setup + ":" + recipient;
+    const prior = waking.get(key);
+    if (prior?.until > now()) return prior.wake;
+    wakes++;
+    if (acceptWakes) starts++;
+    wakeTimes.push(Date.now());
+    const wake = acceptWakes ? "accepted" : "refused";
+    waking.set(key, { until: now() + 10000, wake });
+    return wake;
+  }
   const removals = new Map();
   let keepsRemovals = true, losesDone = false;
   return {
     calls, unheard,
     get wakes() { return wakes; },
     wakeTimes,
+    get starts() { return starts; },
+    get wakeRequests() { return wakeRequests; },
+    // Jump past the ten-second broker coalescing window without changing the lease clock.
+    nextWakeWindow() { waking.clear(); },
     get holds() { return holds; },
     set acceptWakes(value) { acceptWakes = value; },
     /** What's left for removed computers, by setup and computer: `{ sign, operation, note, done, completed }`. */
@@ -42,7 +58,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
       return lease;
     },
     advance(ms) { offset += ms; },
-    restart() { graceUntil = now() + 120_000; },
+    restart() { waking.clear(); graceUntil = now() + 120_000; },
     disconnect(computer) {
       offline.add(computer);
       return () => offline.delete(computer);
@@ -54,31 +70,41 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         const { data, json } = JSON.parse(Buffer.concat(chunks));
         const call = JSON.parse(json ?? Buffer.from(data, "base64url"));
         const answer = value => response.writeHead(200).end(JSON.stringify(value));
-        if (call.action === "hold" && acceptWakes) {
+        for (const [key, row] of held) if (row.expires <= now()) held.delete(key);
+        const key = sender => [call.setup, sender, call.id].join(":");
+        if (call.action === "hold") {
           holds++;
-          // The first ciphertext wins. A retry of the operation cannot
-          // extend the rental's cutoff or count as a second start.
-          if (!held.has(call.id)) {
-            held.set(call.id, { ...call, sender: call.computer, expires: now() + 300000 });
-            wakes++;
-            wakeTimes.push(Date.now());
+          const prior = held.get(key(call.computer));
+          if (prior && prior.recipient !== call.recipient) return response.writeHead(409).end();
+          // A refusal still leaves the payload in custody. Duplicate holds never ask again.
+          if (!prior) {
+            const batch = [...held.values()].filter(row => row.setup === call.setup && row.sender === call.computer
+              && row.recipient === call.recipient && row.payload);
+            const expires = Math.min(now() + 300000, ...batch.map(row => row.expires));
+            const wake = call.wake === false ? "unavailable" : broker(call);
+            held.set(key(call.computer), { ...call, sender: call.computer, expires, wake });
           }
-          return answer({ held: true, expires: held.get(call.id).expires });
+          const { expires, wake } = held.get(key(call.computer));
+          return response.writeHead(prior ? 200 : 201).end(JSON.stringify({ held: true, expires, wake }));
         }
-        if (call.action === "take" && acceptWakes) {
-          const messages = [...held.values()].filter(m => m.recipient === call.computer && m.payload && m.expires > now())
+        if (call.action === "take") {
+          const messages = [...held.values()].filter(m => m.setup === call.setup && m.recipient === call.computer && m.payload)
             .map(({ sender, id, payload, expires }) => ({ sender, id, payload, expires }));
+          if ("head" in call) {
+            messages.splice(1);
+            const m = messages[0];
+            if (m && m.sender === call.head?.sender && m.id === call.head.id && m.expires === call.head.expires) delete m.payload;
+          }
           return answer({ messages });
         }
-        if (call.action === "ack" && acceptWakes) {
-          const row = held.get(call.id);
-          if (row?.recipient === call.computer && row.sender === call.sender) delete row.payload;
+        if (call.action === "ack") {
+          const row = held.get(key(call.sender));
+          if (row?.recipient === call.computer) delete row.payload;
           return answer({ acknowledged: true });
         }
         if (call.action === "wake") {
-          wakes++;
-          wakeTimes.push(Date.now());
-          if (acceptWakes) return response.writeHead(200).end(JSON.stringify({ accepted: true }));
+          wakeRequests++;
+          if (broker(call) === "accepted") return response.writeHead(202).end(JSON.stringify({ accepted: true }));
           return response.writeHead(503).end();
         }
         return response.writeHead(404).end();

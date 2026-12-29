@@ -118,7 +118,7 @@ pub(crate) struct Wake {
 enum Demand {
     Join,
     Direct,
-    Queued { newest: i64 },
+    Queued { newest: u64 },
 }
 
 impl Wake {
@@ -230,12 +230,18 @@ pub enum CustodyStatus {
     Refused,
     Unknown,
 }
+/// Upload and wake are separate results. A refused broker request leaves
+/// the encrypted draft in custody until the original cutoff.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HoldWake { Accepted, Refused, Pending, Unavailable, Duplicate }
+
 pub trait Custody: Send + Sync {
     fn hold<'a>(
         &'a self,
         peer: ComputerKey,
         request: &'a Request,
-    ) -> CustodyFuture<'a, CustodyStatus>;
+        wake: bool,
+    ) -> CustodyFuture<'a, (CustodyStatus, HoldWake)>;
     /// The first of what's held for this computer, or that nothing is.
     fn take(&self) -> CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, Error>>;
     fn ack<'a>(&'a self, peer: ComputerKey, operation: &'a str) -> CustodyFuture<'a, ()>;
@@ -440,8 +446,8 @@ impl Handle {
         *self.newest.lock().unwrap() = newest;
     }
 
-    fn newest_send(&self, peer: &ComputerKey) -> i64 {
-        self.newest.lock().unwrap().get(peer).copied().unwrap_or(0) as i64
+    fn newest_send(&self, peer: &ComputerKey) -> u64 {
+        self.newest.lock().unwrap().get(peer).copied().unwrap_or(0)
     }
 
     pub fn delivery_pending(&self, pending: bool) {
@@ -544,16 +550,15 @@ impl Handle {
             return CustodyStatus::Refused;
         }
         if let held::Plan::Wait(status) = self.held.plan(peer, request, false, self.answering(&peer), false) {
-            return status;
+            return self.waiting_on_hold(peer, status);
         }
-        if !self.active_rental(&peer) {
-            return CustodyStatus::Refused;
-        }
-        // Large drafts, files and drafts too late to join this batch can
-        // still start the guest. They must wait behind earlier operations.
+        if !self.active_rental(&peer) { return CustodyStatus::Refused; }
+        let Some(custody) = self.custody.as_ref() else { return CustodyStatus::Refused };
+        let sleeping = !self.answering(&peer);
+        let newest = self.newest_send(&peer);
         if request.needs_direct_delivery() || self.held.batch_ending(peer, request) {
-            let newest = self.newest_send(&peer);
-            if self.sleeping_rental(&peer)
+            // HTTP may still work while the delivery socket is down.
+            if sleeping && self.direct_route(&peer)
                 && let Some(wake) = self.attempt(peer, Demand::Queued { newest })
                 && !wake.refused()
             {
@@ -561,24 +566,52 @@ impl Handle {
             }
             return CustodyStatus::Refused;
         }
-        match self.custody.as_ref() {
-            Some(custody) => {
-                if !self.may_hold(peer, request) {
-                    return CustodyStatus::Refused;
-                }
-                let status = custody.hold(peer, request).await;
-                self.held.remember(peer, request, status);
-                if matches!(status, CustodyStatus::Held(_)) && !self.answering(&peer) {
-                    self.mark_wake(peer);
-                }
-                // (Not known: the relay may have it, and only its answer was lost.)
-                if status != CustodyStatus::Refused && self.answering(&peer) {
-                    self.tell_held(peer);
-                }
-                status
-            }
-            None => CustodyStatus::Refused,
+        let answer = if !sleeping || self.held.recover(peer, request) {
+            None
+        } else {
+            let Some((_, answer)) = self.schedule(peer, Demand::Queued { newest }) else {
+                return CustodyStatus::Refused;
+            };
+            answer
+        };
+        let (status, result) = custody.hold(peer, request, answer.is_some()).await;
+        self.held.remember(peer, request, status);
+        if let Some(answer) = answer {
+            let accepted = match result {
+                // A duplicate after a restart did not start anything. Use
+                // this reservation for one wake without repeating the hold.
+                HoldWake::Duplicate => !self.sleeping_rental(&peer) || custody.wake(peer).await,
+                HoldWake::Accepted | HoldWake::Pending => true,
+                HoldWake::Refused | HoldWake::Unavailable => false,
+            };
+            let _ = answer.send(Some(accepted));
         }
+        if status != CustodyStatus::Refused && self.answering(&peer) {
+            self.tell_held(peer);
+        }
+        self.held_deadline(peer, status)
+    }
+
+    fn direct_route(&self, peer: &ComputerKey) -> bool {
+        let view = self.reader.view();
+        view.relay_connected && view.roster.member(peer).and_then(Member::host).is_some()
+    }
+
+    /// The queue remains the source of demand. Revisit a sleeping owner's
+    /// reservation independently of when the encrypted copy expires.
+    fn held_deadline(&self, peer: ComputerKey, status: CustodyStatus) -> CustodyStatus {
+        if let CustodyStatus::Held(until) = status && self.sleeping_rental(&peer) {
+            let next = tokio::time::Instant::now() + Duration::from_secs(60);
+            return CustodyStatus::Held(until.min(next));
+        }
+        status
+    }
+
+    fn waiting_on_hold(&self, peer: ComputerKey, status: CustodyStatus) -> CustodyStatus {
+        if matches!(status, CustodyStatus::Held(_)) && self.sleeping_rental(&peer) {
+            let _ = self.attempt(peer, Demand::Queued { newest: self.newest_send(&peer) });
+        }
+        self.held_deadline(peer, status)
     }
 
     /// Tells it, once the relay has it: one connected already asks for it now, any other as it
@@ -625,24 +658,9 @@ impl Handle {
                     .is_some_and(|rented| rented(&scope, peer)))
     }
 
-    fn mark_wake(&self, peer: ComputerKey) {
-        // Custody acceptance already requests a start. Join it for subsequent actions.
-        let accepted = tokio::sync::watch::channel(Some(true)).1;
-        let view = self.reader.view();
-        let last_heard = view.confirmed_announcement(&encode(&peer)).and_then(|said| said.received_at);
-        let mut wakes = self.reader.wakes.lock().unwrap();
-        wakes.retain(|key, _| view.roster.member(key).is_some());
-        if wakes.get(&peer).is_some_and(|wake| !wake.answered(last_heard) && !wake.refused()) { return; }
-        wakes.insert(peer, Wake {
-            began: tokio::time::Instant::now(), at: self.reader.now(), last_heard, accepted,
-        });
-    }
-
-    /// Reserve the attempt *before* I/O. Every client of this resident observes the same
-    /// outcome. Closing a dialog cannot cancel another caller's wake. The relay and broker
-    /// coalesce simultaneous demand by setup and recipient from different computers.
-    fn attempt(&self, peer: ComputerKey, demand: Demand) -> Option<Wake> {
-        let custody = self.custody.clone()?;
+    /// Elect one caller before either a custody upload or a direct wake
+    /// can reach the broker. Followers may upload, but with wake disabled.
+    fn schedule(&self, peer: ComputerKey, demand: Demand) -> Option<(Wake, Option<tokio::sync::watch::Sender<Option<bool>>>)> {
         let view = self.reader.view();
         let mut wakes = self.reader.wakes.lock().unwrap();
         wakes.retain(|key, _| view.roster.member(key).is_some());
@@ -650,32 +668,34 @@ impl Handle {
         if let Some(previous) = wakes.get(&peer).filter(|wake| !wake.answered(last_heard))
             && (!previous.refused() || matches!(demand, Demand::Join))
         {
-            return Some(previous.clone());
+            return Some((previous.clone(), None));
         }
-        match demand {
-            Demand::Queued { newest } => {
-                if !self.reader.reserve_wake_locked(peer, Some(newest)) { return None; }
-            }
-            // A person can always retry. Count this start for the queues
-            // too, even when the person did not add another draft.
-            Demand::Direct | Demand::Join => {
-                self.reader.reserve_wake_locked(peer, None);
-            }
-        }
-        let at = self.reader.now();
+        let newest = match demand {
+            Demand::Queued { newest } => Some(newest),
+            Demand::Direct | Demand::Join => None,
+        };
+        if !self.reader.reserve_wake_locked(peer, newest) && newest.is_some() { return None; }
         let (answer, accepted) = tokio::sync::watch::channel(None);
-        let wake = Wake { began: tokio::time::Instant::now(), at, last_heard, accepted };
+        let wake = Wake { began: tokio::time::Instant::now(), at: self.reader.now(), last_heard, accepted };
         wakes.insert(peer, wake.clone());
-        tokio::spawn(async move {
-            let _ = answer.send(Some(custody.wake(peer).await));
-        });
+        Some((wake, Some(answer)))
+    }
+
+    fn attempt(&self, peer: ComputerKey, demand: Demand) -> Option<Wake> {
+        let custody = self.custody.clone()?;
+        let (wake, answer) = self.schedule(peer, demand)?;
+        if let Some(answer) = answer {
+            tokio::spawn(async move {
+                let _ = answer.send(Some(custody.wake(peer).await));
+            });
+        }
         Some(wake)
     }
 
     /// The letter driver must stay free to receive mail while a guest
     /// starts. Normal announcements resume delivery with the original id.
-    pub(crate) fn start_for_letter(&self, peer: ComputerKey, newest: i64) {
-        if self.sleeping_rental(&peer) {
+    pub(crate) fn start_for_letter(&self, peer: ComputerKey, newest: u64) {
+        if self.direct_route(&peer) && self.sleeping_rental(&peer) {
             let _ = self.attempt(peer, Demand::Queued { newest });
         }
     }
@@ -1006,7 +1026,7 @@ impl Handle {
                 held::Plan::Send => None,
                 held::Plan::Wait(status) => {
                     self.address(peer, &request.setup).map_err(Failed::Unsent)?;
-                    return Err(match status {
+                    return Err(match self.waiting_on_hold(peer, status) {
                         CustodyStatus::Held(until) => Failed::Custody(until),
                         _ => Failed::Unanswered(Error::Unreachable),
                     });

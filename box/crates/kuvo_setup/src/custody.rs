@@ -2,7 +2,7 @@
 use ed25519_dalek::{Signer, SigningKey};
 use kuvo_peers::{
     directory::ComputerKey,
-    ownership::{self, CustodyStatus, Request},
+    ownership::{self, CustodyStatus, HoldWake, Request},
 };
 use kuvo_wire::{
     frames::{self, Kind},
@@ -41,9 +41,9 @@ impl ownership::Custody for Current {
         Box::pin(async move { client.wake(peer).await })
     }
 
-    fn hold<'a>(&'a self, peer: ComputerKey, request: &'a Request) -> ownership::CustodyFuture<'a, CustodyStatus> {
+    fn hold<'a>(&'a self, peer: ComputerKey, request: &'a Request, wake: bool) -> ownership::CustodyFuture<'a, (CustodyStatus, HoldWake)> {
         let client = self.0.borrow().clone();
-        Box::pin(async move { client.hold(peer, request).await })
+        Box::pin(async move { client.hold(peer, request, wake).await })
     }
 
     fn take(&self) -> ownership::CustodyFuture<'_, Result<Option<(ComputerKey, Request)>, ownership::Error>> {
@@ -196,36 +196,51 @@ impl ownership::Custody for Client {
         &'a self,
         peer: ComputerKey,
         request: &'a Request,
-    ) -> ownership::CustodyFuture<'a, CustodyStatus> {
+        wake: bool,
+    ) -> ownership::CustodyFuture<'a, (CustodyStatus, HoldWake)> {
         Box::pin(async move {
             if request.setup != self.setup {
-                return CustodyStatus::Refused;
+                return (CustodyStatus::Refused, HoldWake::Unavailable);
             }
             let Some(fields) = json!({"custodyRequest":request}).as_object().cloned() else {
-                return CustodyStatus::Refused;
+                return (CustodyStatus::Refused, HoldWake::Unavailable);
             };
             let Ok(sealed) = Envelope(fields).seal(&self.key, &peer) else {
-                return CustodyStatus::Refused;
+                return (CustodyStatus::Refused, HoldWake::Unavailable);
             };
             if sealed.len() > LIMIT {
-                return CustodyStatus::Refused;
+                return (CustodyStatus::Refused, HoldWake::Unavailable);
             }
             let at = crate::lease::wall();
-            let Some(request) = self.signed(json!({"action":"hold","recipient":encode(&peer),"id":request.operation,"payload":encode(&sealed)}), at) else { return CustodyStatus::Refused };
+            let mut body = json!({"action":"hold","recipient":encode(&peer),"id":request.operation,"payload":encode(&sealed)});
+            if !wake { body["wake"] = json!(false); }
+            let Some(request) = self.signed(body, at) else { return (CustodyStatus::Refused, HoldWake::Unavailable) };
             let Ok(response) = request.send().await else {
-                return CustodyStatus::Unknown;
+                return (CustodyStatus::Unknown, HoldWake::Unavailable);
             };
             if response.status().is_client_error() {
-                return CustodyStatus::Refused;
+                return (CustodyStatus::Refused, HoldWake::Unavailable);
             }
+            let duplicate = response.status() == reqwest::StatusCode::OK;
             if response.status().is_success()
                 && let Some(answer) = Self::read(response).await
                 && answer["held"] == true
                 && let Some(expires) = answer["expires"].as_u64()
             {
-                cutoff(&mut self.cutoffs.lock().unwrap(), at, expires, Instant::now())
+                let result = if duplicate {
+                    HoldWake::Duplicate
+                } else {
+                    match answer["wake"].as_str() {
+                        Some("accepted") => HoldWake::Accepted,
+                        Some("refused") => HoldWake::Refused,
+                        Some("unavailable") => HoldWake::Unavailable,
+                        // Older relays acknowledged custody before asking for a start.
+                        _ => HoldWake::Pending,
+                    }
+                };
+                (cutoff(&mut self.cutoffs.lock().unwrap(), at, expires, Instant::now()), result)
             } else {
-                CustodyStatus::Unknown
+                (CustodyStatus::Unknown, HoldWake::Unavailable)
             }
         })
     }
