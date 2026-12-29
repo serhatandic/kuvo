@@ -974,8 +974,13 @@ agent's `settings_read` and `settings_change` of the page `app`.
 - **A session moved from there** (`computers.by-agents`), for `move_session` on a session that lives on
   another computer. `computers` with `do`: `place` (`session`, `to`) answers `{title, from, place}`, with
   `place` as `kuvo/moves/places` has it; `move` begins it and answers `{move}`, its id; `stands` (`move`)
-  answers as `kuvo/moves/receipt` does. The asker's box sends `move` only after the person's yes on the
-  card there. It's taken only while that computer allows work from your other computers.
+  answers as `kuvo/moves/receipt` does. Both ends must advertise `moves.tools`. The reply to `place`
+  includes the optional `project` from Runs on. Its choices travel on `move` with the same names.
+  The asker's box checks the person's original words, turn and permissions locally or gets their
+  answer on a card. The quote stays there. The source accepts work only while it allows work from
+  other computers. An optional `agent` names the move by a stable `ticket`, says whether this is the
+  asker's `own` conversation and a `direct` request, and can give a next step (`then`, up to 512 bytes).
+  A cut and the next step share a single queue entry under the ordinary activation fence.
 - **Settings there** (`settings.by-agents`), for `settings_read` and `settings_change` with a `computer`.
   `settings` with `do`: `read` (`args`, as the tool takes them) answers `{text}`; `change` (`args`) answers
   `{done: {told, step?}}`, or `{card: {wanted, shown, asked?}}` where it's the person's to decide, with
@@ -1068,18 +1073,38 @@ integrations and browser sign-ins stay on the source.
 
 With `sandbox.work` on the nearest computer, add `from=<source key>` to
 `GET kuvo/moves/places?kind=…&id=…` to list candidates for a sleeping source.
-A bot or standalone chat offers a provisional `confirm`. Only after confirmation,
-wait for the source and check the selected destination against its own answer.
-Ask again if the warning changes. Where there is no provisional question, in
-particular for a session in a project, selecting the destination requires the
-source to inspect the files and offer project options.
+A bot or standalone chat offers a provisional `confirm`. A bot can offer
+`companions` from the nearest computer’s copy of the session list. Only after
+confirmation, wait for the source and check the selected destination against
+its own answer. Ask again if the warning changes or, when taking sessions,
+if `companions.revision` changes, even when the counts match. A live check
+can find settings choices or reasons a session must stay. Where there is no
+provisional question, in particular for a session in a project, selecting the
+destination requires the source to inspect the files and offer project options.
 
 Ask the source for `GET kuvo/moves/places`. For each destination show `places[].confirm`
 when `ok` is true, or `why` and `note` when false. Both computers must be connected for
 the transfer. If the destination is a rented computer on standby, the source wakes it
 and waits for it to answer before starting the move.
 
+For a bot, a place can also have `companions` when the source knows the sessions it started
+there and the destination advertises `moves.tools`. Its `count` includes the `stayingCount`
+that cannot go. Show `staying` rows by `title` and `why` (each has an `id`). A long list is
+bounded, so show the remaining count too. The optional `settings` rows name an `id`, `title`
+and all `files` the person may choose for that project session. Leave these unchecked.
+
+To take the sessions, send `takeSessions` equal to that place’s `companions.revision` on
+`POST kuvo/moves`. Omit it to move the bot alone. Optional `takeSettings` lists only session
+ids whose named settings were explicitly selected. A changed selection gets 409 before any
+move begins. Look again and let the person choose again. The tool accepts `take_sessions`
+as a boolean and obtains the revision itself. Its optional `user_request` quotes the whole
+current message and stays local. With an outstanding settings choice it still asks on a card.
+
 After the request the client can go away. The boxes finish one move at a time by peer mail.
+A batch uses one destination wake and checks the bot first. Each session has its own move
+and receipt. The bot’s `progress` names the session in transit and its position among the
+sessions that passed the initial check. A session that cannot go stays on the source.
+The bot moves last with a summary in its conversation and in the originating receipt’s `note`.
 
 1. `check`: the destination says whether it can run the item. Nothing is held yet.
 2. The source holds the item, lets it settle (a minute at most) and packs it (1 GB at most).

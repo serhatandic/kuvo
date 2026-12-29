@@ -6,6 +6,7 @@ pub use agent_moves::{AgentMoves, BotMove, BotMovePort};
 pub use kuvo_agents::session_store::carry::ModelSelection;
 mod attachment_paths;
 mod background;
+mod batch;
 mod driver;
 mod forward_evidence;
 mod handoff;
@@ -96,6 +97,8 @@ struct Shown {
     size: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     waiting: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<String>,
     #[serde(default, flatten)]
     trip: Option<TripShown>,
 }
@@ -212,6 +215,11 @@ impl Journal {
         self.failed.as_deref().is_none_or(str::is_empty)
     }
 
+    fn needs_release(&self) -> bool {
+        (self.extra.contains_key("trip") || self.extra.contains_key("turns"))
+            && !self.extra.contains_key("released")
+    }
+
     fn listed(&self) -> bool {
         self.live()
             && !(self.role == Role::To && self.dropping
@@ -264,6 +272,10 @@ impl Journal {
             sent: self.sent,
             size: self.size,
             waiting: None,
+            progress: self.extra.get("movingSession")
+                .filter(|_| self.extra.contains_key("child") && !self.extra.contains_key("waitingForChild"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             trip: self.extra.get("trip").and_then(|t| {
                 let phase = match self.stage {
                     Stage::Holding if self.step.as_deref() == Some("check") => "checking",
@@ -688,3 +700,6 @@ pub(crate) const AGENTS_STARTING: &str = "moves.agents.starting";
 pub(crate) const SIDE_CHATS_MOVE: &str = "moves.side-chats";
 /// Project sessions travel with their folder and can return to it.
 pub const PROJECTS: &str = "moves.projects";
+/// Both ends understand the agent's project choices and direct move receipt.
+pub const TOOL_MOVES: &str = "moves.tools";
+pub const NEXT_BYTES: usize = 512;

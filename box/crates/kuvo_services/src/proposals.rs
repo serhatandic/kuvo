@@ -586,16 +586,22 @@ impl Proposals {
 
     /// Kept for the person to answer. The agent goes on.
     pub async fn propose(&self, asker: Asker, draft: Draft) -> Result<Proposed, String> {
-        self.put(asker, draft, None).await
+        self.put(asker, draft, None, false)
     }
 
     /// In place of the open one it was made from, as `open_with` read it: only while that's still
     /// how it is. One the person has answered since, also where carrying it out was cut short, stays.
     pub async fn propose_instead(&self, asker: Asker, draft: Draft, of: &Open) -> Result<Proposed, String> {
-        self.put(asker, draft, Some(of)).await
+        self.put(asker, draft, Some(of), false)
     }
 
-    async fn put(&self, asker: Asker, draft: Draft, of: Option<&Open>) -> Result<Proposed, String> {
+    /// A direct request needs the same durable follow-up as an answered
+    /// proposal. It never has an open card or sends an answer to the agent.
+    pub fn follow(&self, asker: Asker, draft: Draft) -> Result<Proposed, String> {
+        self.put(asker, draft, None, true)
+    }
+
+    fn put(&self, asker: Asker, draft: Draft, of: Option<&Open>, direct: bool) -> Result<Proposed, String> {
         let unsaved = |error: std::io::Error| format!("Couldn't keep the proposal: {error}");
         let made = {
             let _writing = self.0.writing.lock().expect("proposals");
@@ -627,12 +633,15 @@ impl Proposals {
                 name: asker.name,
                 payload: draft.payload,
                 offer: false,
-                answered: None,
+                answered: direct.then(|| Answered {
+                    accepted: true, line: String::new(), told: String::new(), at: now_ms(),
+                    card: Value::Null, delivered: true, left: false, then: Then::Begins,
+                }),
             }).map_err(unsaved)?;
             Proposed { id, replaced }
         };
-        self.changed();
-        self.0.answered.notify_one();
+        if !direct || made.replaced { self.changed(); }
+        if direct { self.0.going.notify_one(); } else { self.0.answered.notify_one(); }
         Ok(made)
     }
 
@@ -1261,12 +1270,12 @@ fn edited(view: &View, given: &Value) -> Result<BTreeMap<String, String>, Refusa
     Ok(edited)
 }
 
-/// The rows the person's yes is for: all they can pick, where their app doesn't say.
+/// A client that omits picks only confirms the rows selected by default.
 fn picked(view: &View, given: &Value) -> Result<Vec<String>, Refusal> {
     let refuse = |words: &str| Err(Refusal::new(StatusCode::BAD_REQUEST, words));
     let theirs: Vec<&str> = view.rows.iter().filter(|row| row.picked.is_some()).map(|row| row.id.as_str()).collect();
     let picked = match given {
-        Value::Null => theirs.iter().map(|id| (*id).to_owned()).collect(),
+        Value::Null => view.rows.iter().filter(|row| row.picked == Some(true)).map(|row| row.id.clone()).collect(),
         Value::Array(ids) if ids.iter().all(|id| id.as_str().is_some_and(|id| theirs.contains(&id))) => {
             theirs.iter().filter(|id| ids.iter().any(|given| given == **id)).map(|id| (*id).to_owned()).collect::<Vec<_>>()
         }

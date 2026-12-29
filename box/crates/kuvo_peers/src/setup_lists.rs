@@ -2172,6 +2172,9 @@ mod announced_tests {
         assert_eq!(names.iter().filter(|&&name| name == crate::moves::PROJECTS).count(), 1);
         // An unchanged announcement reuses its revision instead of repeating the directory.
         assert_eq!(announcement(&view.features()), now);
+        let mut without_tool = names.clone();
+        without_tool.retain(|&name| name != crate::moves::TOOL_MOVES);
+        assert_eq!(now.len(), announcement(&without_tool).len() + 14);
         let before: Vec<_> = names.iter().copied().filter(|&name| name != "sandbox.work").collect();
         assert_eq!(now.len(), announcement(&before).len() + 15);
         let before: Vec<_> = names.iter().copied().filter(|&name| name != read_marks::FEATURE).collect();

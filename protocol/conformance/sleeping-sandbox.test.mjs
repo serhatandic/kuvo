@@ -8,7 +8,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { openLine, readJSON, relayAddress, until } from "./adapter.mjs";
 import { providers } from "./acp.mjs";
-import { bench } from "./bench.mjs";
+import { bench, installBotWords } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
 import { setWakes, wakesOf } from "./wakes.mjs";
 
@@ -84,8 +84,7 @@ async function tool(desk, name, args = {}) {
 function seedBot(box, id) {
   const folder = path.join(box.home, "bots", id), directory = path.join(folder, "workspace");
   const session = "ses_" + id.replaceAll("_", "");
-  const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
-  write(path.join(box.home, "bin/bot-words.json"), words);
+  installBotWords(box);
   write(path.join(folder, "bot.json"), JSON.stringify({
     kuvo: 1, id, name: "Reporter", model: { providerID: providers.agy, id: "acp-test" }, created: "2026-10-22T08:00:00Z",
   }));
@@ -203,9 +202,8 @@ test("an ordinary day with five messages in two bursts starts a sleeping compute
 
 test("a requested bot starts its sleeping owner once and is made there", { timeout: 180000 }, async t => {
   const { desk, guest, sleep, waking, leases } = await pair(t, (desk, guest) => {
-    const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
+    installBotWords(desk, guest);
     for (const box of [desk, guest]) {
-      write(path.join(box.home, "bin/bot-words.json"), words);
       write(path.join(box.home, "box/opencode.json"), "{}");
       write(path.join(box.home, "run/welcomed.json"), '{"formatVersion":1}\n');
     }
@@ -291,8 +289,7 @@ for (const what of ["bot", "chat", "project"]) {
       }
       desk.agents.seed(session, { directory, title: "Traveller", metadata: kind === "bot" ? { kuvo: { bot: id } } : {} });
       if (kind === "bot") {
-        const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
-        for (const box of [desk, guest]) write(path.join(box.home, "bin/bot-words.json"), words);
+        installBotWords(desk, guest);
         desk.agents.seed("ses_lead", { title: "Lead" });
         write(path.join(bot, "bot.json"), JSON.stringify({ kuvo: 1, id, name: "Traveller", model: { providerID: providers.agy, id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
         for (const [name, value] of [["directory", directory], ["session", session], ["via", "bridge"], ["MEMORY.md", "Remember"]]) write(path.join(bot, name), value);
@@ -463,5 +460,127 @@ test("standby read marks survive a restart and never read a later turn", { timeo
   await until(() => JSON.parse(fs.readFileSync(file(guest, ids[0]))).time.viewed === time,
     "the guest never got the read mark", 30000);
   await merged([null, time + 2000, time, null]);
+  assert.equal(leases.wakes, 1);
+});
+
+const bot = "bot_trip1", root = "ses_trip";
+function seedTripBot(box, other) {
+  installBotWords(box, other);
+  const home = path.join(box.home, "bots", bot), directory = path.join(home, "workspace");
+  write(path.join(home, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: "Trip",
+    model: { providerID: providers.agy, id: "acp-test" }, created: "2026-10-22T08:00:00Z" }));
+  for (const [file, value] of [["directory", directory], ["session", root], ["via", "bridge"]]) write(path.join(home, file), value);
+  write(path.join(directory, "note"), "Trip plan");
+  box.agents.seed(root, { directory, title: "Trip", metadata: { kuvo: { bot } } });
+}
+
+test("one sandbox wake covers a failed session, the next session and the bot", { timeout: 240000 }, async t => {
+  const { desk, guest, leases, sleep, waking } = await pair(t, (desk, guest) => {
+    seedTripBot(desk, guest);
+    const seed = (box, id, title, text) => {
+      const directory = path.join(box.home, "chats");
+      fs.mkdirSync(directory, { recursive: true });
+      box.agents.seed(id, { directory, title, metadata: { kuvo: box === desk ? { startedBy: root } : {} },
+        messages: [{ type: "user", text }] });
+    };
+    seed(desk, "ses_a", "First draft", "Original on Desk");
+    seed(guest, "ses_a", "Separate draft", "Original on Guest");
+    seed(desk, "ses_b", "Second draft", "Send this one");
+  });
+  const logs = () => desk.process.log() + guest.process.log();
+  const place = async () => (await desk.ask("GET", "kuvo/moves/places?kind=bot&id=" + bot))
+    .json?.places?.find(p => p.key === guest.key && p.ok);
+  await until(place, logs, 30000);
+  await sleep();
+  const look = await place();
+  assert.equal(look?.companions?.count, 2, JSON.stringify(look));
+  assert.equal(look.companions.stayingCount, 0);
+  assert.equal(leases.wakes, 0);
+  const begun = await waking(() => desk.ask("POST", "kuvo/moves", {
+    kind: "bot", id: bot, to: guest.key, receipt: true, takeSessions: look.companions.revision,
+  }));
+  assert.equal(begun.status, 202, begun.text);
+  const outcome = await until(async () => {
+    const result = await desk.ask("GET", "kuvo/moves/receipt?id=" + begun.json.move.id);
+    assert.notEqual(result.json?.state, "failed", result.text);
+    return result.json?.state === "done" && result.json;
+  }, logs, 120000);
+  assert.match(outcome.note, /One session moved.*First draft.*stayed.*(already|another conversation)/i);
+  const words = async (box, id) => (await box.agents.rows(box.listener, id)).filter(r => r.type === "user").map(r => r.text);
+  assert.deepEqual(await words(desk, "ses_a"), ["Original on Desk"]);
+  assert.deepEqual(await words(guest, "ses_a"), ["Original on Guest"]);
+  assert.deepEqual(await words(guest, "ses_b"), ["Send this one"]);
+  for (const id of [root, "ses_b"]) assert.ok(!fs.existsSync(path.join(desk.home, "agents/sessions", id, "session.json")));
+  const rows = await guest.agents.rows(guest.listener, root);
+  assert.equal(rows.filter(row => row.metadata?.kuvo?.notice && /First draft.*stayed/.test(row.text)).length, 1);
+  assert.equal(leases.wakes, 1);
+  assert.deepEqual(guest.agents.inputs(), []);
+});
+
+test("a sleeping bot offers its sessions on the first look and rechecks the exact selection on wake", { timeout: 300000 }, async t => {
+  const { desk, guest, leases, sleep, waking, connect } = await pair(t, (desk, guest) => {
+    seedTripBot(guest, desk);
+    const chats = path.join(guest.home, "chats");
+    fs.mkdirSync(chats, { recursive: true });
+    const task = (id, title, startedBy, archived = false) => guest.agents.seed(id, {
+      directory: chats, title, metadata: {
+        kuvo: { startedBy, ...(startedBy === root && { by: { bot } }) },
+        ...(archived && { "kuvo.archived": true }),
+      },
+    });
+    task("ses_one", "One", root);
+    task("ses_two", "Two", "ses_one");
+    task("ses_other", "Two", root, true);
+    task("ses_unrelated", "Elsewhere", "ses_unrelatedLead");
+  });
+  const route = "kuvo/moves/places?kind=bot&id=" + bot;
+  const places = async box => {
+    const result = await box.ask("GET", route + (box === desk ? "&from=" + guest.key : ""));
+    return result.json?.places?.find(place => place.key === desk.key && place.ok);
+  };
+  const logs = () => desk.process.log() + guest.process.log();
+  const live = await until(async () => {
+    const place = await places(guest);
+    return place?.companions?.count === 2 && place;
+  }, logs, 45000);
+  await until(async () => {
+    const kept = await places(desk);
+    return kept?.companions?.revision === live.companions.revision && kept.confirm.title === live.confirm.title;
+  }, logs, 45000);
+  await sleep();
+  for (let n = 0; n < 30; n++) {
+    const kept = await places(desk);
+    assert.deepEqual(kept.companions, live.companions);
+    assert.deepEqual(kept.confirm, live.confirm);
+  }
+  assert.equal(leases.wakes, 0);
+  assert.equal((await waking(connect)).status, 202);
+  const awake = await until(async () => {
+    const place = await places(guest);
+    return place?.companions?.revision === live.companions.revision && place;
+  }, logs, 30000);
+  assert.deepEqual(awake.confirm, live.confirm);
+  // The number and titles are identical. A different session now has the second slot.
+  for (const [id, archived] of [["ses_two", true], ["ses_other", false]]) {
+    const result = await guest.ask("POST", "kuvo/sessions/" + id + "/archive", { archived });
+    assert.equal(result.status, 200, result.text);
+  }
+  const changed = await until(async () => {
+    const current = (await places(guest))?.companions;
+    return current?.count === 2 && current.revision !== live.companions.revision && current;
+  }, logs, 30000);
+  const move = takeSessions => guest.ask("POST", "kuvo/moves", { kind: "bot", id: bot, to: desk.key, receipt: true, takeSessions });
+  const refused = await move(live.companions.revision);
+  assert.equal(refused.status, 409, refused.text);
+  assert.equal((await guest.ask("GET", "kuvo/moves")).json.moves.length, 0);
+  const begun = await move(changed.revision);
+  assert.equal(begun.status, 202, begun.text);
+  await until(async () => {
+    const receipt = await guest.ask("GET", "kuvo/moves/receipt?id=" + begun.json.move.id);
+    assert.notEqual(receipt.json?.state, "failed", receipt.text);
+    return receipt.json?.state === "done";
+  }, logs, 90000);
+  for (const id of [root, "ses_one", "ses_other"]) assert.ok(fs.existsSync(path.join(desk.home, "agents/sessions", id, "session.json")));
+  for (const id of ["ses_two", "ses_unrelated"]) assert.ok(fs.existsSync(path.join(guest.home, "agents/sessions", id, "session.json")));
   assert.equal(leases.wakes, 1);
 });

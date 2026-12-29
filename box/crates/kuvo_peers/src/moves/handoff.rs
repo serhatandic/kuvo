@@ -66,26 +66,12 @@ pub(super) async fn prepare(
         for id in &row.sessions {
             runs.ready_to_move(id).await.map_err(|error| row.session_error(id, error))?;
         }
-        if !row.extra.contains_key("turns") {
-            let current = runs.turns();
-            let turns: BTreeMap<_, _> = row.sessions.iter()
-                .filter_map(|id| current.get(id).map(|turn| (id, turn))).collect();
-            let limit = if cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_SHORT_MOVE_STEP").is_some() {
-                1_000
-            } else {
-                120_000
-            };
-            row.extra.insert("turns".into(), json!(turns));
-            row.extra.insert("stepUntil".into(), (reader.now() + limit).into());
-            row.save(run)?;
-        }
+        note_turns(reader, agents, row, 120_000)?;
         wake_folder::hold_trip(run, row)?;
         if testing("step") {
             let _ = cancel.changed().await;
             return Err(stayed());
         }
-        let until = row.extra["stepUntil"].as_i64().ok_or(io::ErrorKind::InvalidData)?;
-        let deadline = Instant::now() + Duration::from_millis((until - reader.now()).clamp(0, 120_000) as u64);
         let now = row.extra["progressAt"].as_i64().ok_or(io::ErrorKind::InvalidData)?;
         let check = || {
             let view = reader.view();
@@ -98,15 +84,7 @@ pub(super) async fn prepare(
             }
             Ok(())
         };
-        let turns = intents(row)?;
-        // Drain even the losing siblings. A first error must never abandon an in-flight cut.
-        let results = futures_util::future::join_all(turns.iter().map(|(id, turn)| {
-            runs.pause_for_move(id, turn, deadline, cancel.clone(), check)
-        })).await;
-        check()?;
-        for (id, result) in turns.keys().zip(results) {
-            result.map_err(|error| row.session_error(id, error))?;
-        }
+        pause(agents, row, reader.now(), &cancel, check).await?;
         if testing("cut") {
             let _ = cancel.changed().await;
             return Err(stayed());
@@ -133,6 +111,65 @@ pub(super) async fn prepare(
     };
     row.extra.insert("left".into(), json!(left));
     row.extra.insert("progressAt".into(), reader.now().into());
+    row.save(run)
+}
+
+/// Remember which turn was running before asking the turn writer to stop.
+/// After a restart the only proof of interruption is that turn's saved end.
+fn note_turns(reader: &Reader, agents: &AgentMoves, row: &mut Journal, limit: i64) -> io::Result<()> {
+    if row.extra.contains_key("turns") { return Ok(()); }
+    let current = agents.carrying.runs().turns();
+    let turns: BTreeMap<_, _> = row.sessions.iter()
+        .filter_map(|id| current.get(id).map(|turn| (id, turn))).collect();
+    let limit = if cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_SHORT_MOVE_STEP").is_some() {
+        1_000
+    } else { limit };
+    row.extra.insert("turns".into(), json!(turns));
+    row.extra.insert("stepUntil".into(), (reader.now() + limit).into());
+    row.save(reader.run.as_ref())
+}
+
+async fn pause(
+    agents: &AgentMoves, row: &Journal, now: Millis, cancel: &watch::Receiver<bool>,
+    check: impl Fn() -> io::Result<()> + Copy,
+) -> io::Result<()> {
+    let runs = agents.carrying.runs();
+    let until = row.extra["stepUntil"].as_i64().ok_or(io::ErrorKind::InvalidData)?;
+    let deadline = Instant::now() + Duration::from_millis((until - now).clamp(0, 120_000) as u64);
+    let turns = intents(row)?;
+    // Drain even the losing siblings. Never abandon an in-flight cut.
+    let results = futures_util::future::join_all(turns.iter().map(|(id, turn)| {
+        runs.pause_for_move(id, turn, deadline, cancel.clone(), check)
+    })).await;
+    check()?;
+    for (id, result) in turns.keys().zip(results) {
+        result.map_err(|error| row.session_error(id, error))?;
+    }
+    Ok(())
+}
+
+/// A chat or bot being moved by another conversation cannot be told to
+/// finish its turn. Use the same interruption and recovery as a project.
+pub(super) async fn pause_conversation(
+    reader: &Reader, agents: &AgentMoves, row: &mut Journal, cancel: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let run = reader.run.as_ref();
+    row.extra.insert("queueSettled".into(), true.into());
+    row.save(run)?;
+    agents.sessions.settle_writes(&row.sessions).await?;
+    for id in &row.sessions {
+        agents.carrying.runs().ready_to_move(id).await?;
+    }
+    note_turns(reader, agents, row, 60_000)?;
+    let check = || {
+        if *cancel.borrow() || reader.view().peer_is_away(&row.peer, reader.now()) {
+            return Err(stayed());
+        }
+        Ok(())
+    };
+    pause(agents, row, reader.now(), &cancel, check).await?;
+    reconcile(agents, row).await?;
+    row.extra.insert("pausedForMove".into(), true.into());
     row.save(run)
 }
 

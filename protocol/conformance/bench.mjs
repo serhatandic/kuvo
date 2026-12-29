@@ -9,6 +9,12 @@ import { agentsOn } from "./acp.mjs";
 import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { standInEngine } from "./engine.mjs";
 
+/** Both computers need the bundled words to bring a bot's memory along. */
+export function installBotWords(...boxes) {
+  const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
+  for (const box of boxes) write(path.join(box.home, "bin/bot-words.json"), words);
+}
+
 // A released Rust box accepts the stand-in WebSocket relay but can still register
 // a code with the public service. Check another build before asking it for a code.
 // There is no version difference between debug and release. Older boxes that
