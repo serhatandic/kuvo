@@ -157,15 +157,18 @@ async fn a_count_from_before_the_week_started_over_is_neither_offered_nor_kept()
     assert_eq!(mac.resets(at - 7 * MINUTE)["count"], 1);
     assert_eq!(mac.resets(at - 7 * MINUTE)["read"], before, "the newest count");
     assert!(mac.offers(at - 7 * MINUTE));
-    assert!(mac.service.peer_count_asks(at - 7 * MINUTE, false).is_empty(), "nothing to ask yet");
+    assert!(mac.service.peer_count_asks(at - 7 * MINUTE, false, |_| true).is_empty(), "nothing to ask yet");
 
     mac.reads(0.0, at);
     assert_eq!(mac.resets(at)["old"], true);
     assert_eq!(mac.resets(at)["usable"], false);
     assert!(!mac.offers(at), "{}", mac.row(at)["card"]);
     // The one whose count is the newest is asked, and only that one.
-    let asks = mac.service.peer_count_asks(at, false);
+    let asks = mac.service.peer_count_asks(at, false, |_| true);
     assert_eq!(asks.keys().collect::<Vec<_>>(), ["linux"]);
+    let fallback = mac.service.peer_count_asks(at, false, |key| key != "linux");
+    assert_eq!(fallback.keys().collect::<Vec<_>>(), ["windows"]);
+    assert!(mac.service.peer_count_asks(at, true, |_| false).is_empty());
     let row = mac.row(at)["id"].as_str().unwrap().to_owned();
     assert_eq!(asks["linux"][&row], EVERY);
     let sign = mac.service.peer_snapshot(None, at).resets_used[&row]["mini"];
@@ -180,7 +183,7 @@ async fn a_count_from_before_the_week_started_over_is_neither_offered_nor_kept()
     assert!(mac.resets(at + 2)["old"].is_null());
     assert!(!mac.offers(at + 2));
     assert_eq!(mac.row(at + 2)["windows"][0]["used"], 0.0);
-    assert!(mac.service.peer_count_asks(at + 3, false).is_empty());
+    assert!(mac.service.peer_count_asks(at + 3, false, |_| true).is_empty());
 }
 
 /// Two resets, one used: the one left is offered again once it was counted anew.
@@ -208,14 +211,14 @@ async fn an_old_count_is_asked_again_and_a_press_asks_at_once() {
     let expires = at + 5 * DAY;
     mac.hears("linux", "hetzner", 0.4, at, resets(1, Some(at), expires), at);
     mac.reads(0.4, at);
-    assert!(mac.service.peer_count_asks(at + MINUTE, false).is_empty());
+    assert!(mac.service.peer_count_asks(at + MINUTE, false, |_| true).is_empty());
     mac.service.ask_counts(at + MINUTE - 5);
-    let asks = mac.service.peer_count_asks(at + MINUTE, true);
+    let asks = mac.service.peer_count_asks(at + MINUTE, true, |_| true);
     assert_eq!(asks["linux"].values().collect::<Vec<_>>(), [&5], "as old as the press at most");
     assert!(mac.offers(at + EVERY - 1));
     let late = at + EVERY + MINUTE;
     mac.hears("linux", "hetzner", 0.4, at, resets(1, Some(at), expires), late);
-    assert_eq!(mac.service.peer_count_asks(late, false).len(), 1);
+    assert_eq!(mac.service.peer_count_asks(late, false, |_| true).len(), 1);
     assert!(mac.offers(late), "still offered while it's read again");
     assert!(!mac.offers(at + HOLDS));
 }
@@ -336,9 +339,9 @@ async fn a_count_is_asked_again_once_its_first_reset_expired() {
     mac.hears("linux", "hetzner", 0.4, at, resets(2, Some(at), at + 5 * MINUTE), at);
     mac.reads(0.4, at);
     assert!(mac.offers(at + 4 * MINUTE));
-    assert!(mac.service.peer_count_asks(at + 4 * MINUTE, false).is_empty());
+    assert!(mac.service.peer_count_asks(at + 4 * MINUTE, false, |_| true).is_empty());
     assert!(!mac.offers(at + 5 * MINUTE));
-    assert_eq!(mac.service.peer_count_asks(at + 5 * MINUTE, false).len(), 1);
+    assert_eq!(mac.service.peer_count_asks(at + 5 * MINUTE, false, |_| true).len(), 1);
 }
 
 /// A computer whose own sign-in fails asks another that can count.
@@ -350,10 +353,10 @@ async fn a_computer_that_fails_to_count_asks_another() {
     let counted = facts(old, vec![resets(1, Some(old), at + 5 * DAY)]);
     mac.service.observe_facts(account(), vec![], Some(counted), old).unwrap();
     mac.hears("linux", "hetzner", 0.4, old, resets(1, Some(old - 1), at + 5 * DAY), at);
-    assert!(mac.service.peer_count_asks(at, false).is_empty(), "it can do so itself");
+    assert!(mac.service.peer_count_asks(at, false, |_| true).is_empty(), "it can do so itself");
     mac.service.count_tried("claude-code", at);
-    assert!(mac.service.peer_count_asks(at + 1000, false).is_empty(), "and is doing so");
-    assert_eq!(mac.service.peer_count_asks(at + MINUTE, false).len(), 1);
+    assert!(mac.service.peer_count_asks(at + 1000, false, |_| true).is_empty(), "and is doing so");
+    assert_eq!(mac.service.peer_count_asks(at + MINUTE, false, |_| true).len(), 1);
 }
 
 /// The computer that can count: asked for what it knows to be behind, at most once each time, and

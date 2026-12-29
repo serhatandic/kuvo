@@ -372,7 +372,12 @@ impl Service {
     /// The counts to ask of other computers, with how old each may be at most: those this one
     /// can't read itself, once they no longer stand or are old, or on a person's refresh (`press`).
     /// Each of one computer that can.
-    pub fn peer_count_asks(&self, now: u64, press: bool) -> BTreeMap<String, BTreeMap<String, u64>> {
+    pub fn peer_count_asks(
+        &self,
+        now: u64,
+        press: bool,
+        available: impl Fn(&str) -> bool,
+    ) -> BTreeMap<String, BTreeMap<String, u64>> {
         let state = self.state.lock().expect("limits lock");
         let book = self.peer_book.lock().expect("peer limits");
         let asked = self.counts.lock().expect("reset counts");
@@ -393,7 +398,7 @@ impl Service {
             .collect::<BTreeSet<_>>();
         let mut holders = BTreeMap::<String, (u64, &str)>::new();
         for (key, peer) in &book.peers {
-            if !book.roster.contains_key(key) || now.saturating_sub(peer.heard) > AWAY {
+            if !book.roster.contains_key(key) || !available(key) || now.saturating_sub(peer.heard) > AWAY {
                 continue;
             }
             for account in peer.accounts.iter().filter(|a| a.identity.is_some()) {
