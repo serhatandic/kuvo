@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If a sandbox wakes while a message is waiting for another try, Kuvo sends it as soon as the sandbox answers.
 - After a disconnect, Kuvo checks whether a sleeping sandbox received a message before asking it to start again. Messages stay in order even if the first one takes a long time to confirm.
 - If an agent’s message may have arrived, Kuvo says it couldn’t confirm delivery. It asks the recipient for the receipt when it reconnects.
 - A computer that stops answering checks for bot edits no longer stalls all scheduled bots or keeps a sandbox running.

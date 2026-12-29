@@ -228,6 +228,21 @@ test("a silent peer cannot strand scheduled bots or keep a rental running", { ti
   await until(() => rental.drains > 0, "The rental never drained", 70000);
 });
 
+test("a missing hold goes directly when the user opens the guest during a pause", { timeout: 90000 }, async t => {
+  const { desk, guest, leases, start, waking, connect } = await sleepingDocs(t);
+  const operation = await sendDraft(desk, guest, "msg_open", "No longer held");
+  await until(() => leases.holds === 1, "Missing first hold", 15000);
+  await desk.process.stop();
+  leases.expireHolds();
+  await start(desk);
+  await until(() => leases.receiptRequests, "The expired hold was never checked", 15000);
+  const opened = await waking(connect);
+  assert.equal(opened.status, 202, opened.text);
+  await until(async () => (await desk.ask("GET", "kuvo/data/messages/" + operation)).json?.status === "committed",
+    "The sender waited for a receipt for a draft the owner had never seen", 9000);
+  assert.equal(leases.holds, 1);
+});
+
 test("a held draft reports the broker refusal and waits for the sender's next start", { timeout: 180000 }, async t => {
   const { desk, guest, leases, waking } = await sleepingDocs(t);
   const operation = await sendDraft(desk, guest, "msg_short", "A refused start");

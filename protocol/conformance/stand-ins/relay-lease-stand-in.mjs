@@ -43,6 +43,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
     // Jump past the ten-second broker coalescing window without changing the lease clock.
     nextWakeWindow() { waking.clear(); },
     get receiptRequests() { return receiptRequests; },
+    expireHolds() { for (const row of held.values()) row.expires = now(); },
     loseFirstAck() { dropAck = true; },
     acks,
     get taken() { return [...held.values()].filter(row => !row.payload).length; },

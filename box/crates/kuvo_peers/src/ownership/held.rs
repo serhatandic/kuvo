@@ -23,7 +23,7 @@ fn key(peer: ComputerKey, request: &Request) -> Key {
 struct Sent {
     session: String,
     until: Instant,
-    confirmed: bool,
+    status: CustodyStatus,
     asked: bool,
     retried: bool,
     recheck: bool,
@@ -49,7 +49,7 @@ impl Book {
         let sent = self.sent.lock().unwrap();
         let row = sent.get(&key(peer, request))?;
         if row.recheck || row.asked || row.until <= Instant::now() { return None; }
-        Some(if row.confirmed { CustodyStatus::Held(row.until) } else { CustodyStatus::Unknown })
+        Some(row.status)
     }
 
     pub(super) fn defer(&self, peer: ComputerKey, request: &Request, delay: Duration) {
@@ -77,21 +77,17 @@ impl Book {
         let Some(row) = sent.get_mut(&key(peer, request)) else {
             return Plan::Send;
         };
-        if row.until <= Instant::now() {
+        if row.status == CustodyStatus::Refused || row.until <= Instant::now() {
             return Plan::Send;
         }
-        let status = if row.confirmed {
-            CustodyStatus::Held(row.until)
-        } else {
-            CustodyStatus::Unknown
-        };
+        let status = row.status;
         if !reachable {
             row.asked = false;
         } else if direct && !ready {
             // Setup mail can arrive before the owner has subscribed to requests.
             // Wait for its current announcement, even if the cached one looked ready.
             row.asked = false;
-            if row.confirmed {
+            if matches!(status, CustodyStatus::Held(_)) {
                 return Plan::Wait(CustodyStatus::Held(row.until.min(Instant::now() + AGAIN)));
             }
         } else if direct && !row.asked {
@@ -115,7 +111,7 @@ impl Book {
                 *owner == peer
                     && *setup == request.setup
                     && row.session == request.session
-                    && row.confirmed
+                    && matches!(row.status, CustodyStatus::Held(_))
                     && row.until > now
                     && row.until <= now + Duration::from_secs(70)
             })
@@ -127,13 +123,15 @@ impl Book {
         // A delivery that lost its reply needs to remember whether it used
         // the quick retry for as long as the longest wake pause.
         sent.retain(|_, row| {
-            row.until > now || (!row.confirmed && row.until + Duration::from_secs(3600) > now)
+            row.until > now || (row.status == CustodyStatus::Unknown && row.until + Duration::from_secs(3600) > now)
         });
         let key = key(peer, request);
         let retried =
-            status == CustodyStatus::Refused || sent.get(&key).is_some_and(|row| !row.confirmed);
+            status == CustodyStatus::Refused || sent.get(&key).is_some_and(|row| row.status == CustodyStatus::Unknown);
         let until = match status {
-            CustodyStatus::Refused => now,
+            // No copy exists to check while the scheduler holds off a
+            // new attempt. A real attempt replaces this entry immediately.
+            CustodyStatus::Refused => now + Duration::from_secs(3600),
             CustodyStatus::Held(until) => until,
             CustodyStatus::Unknown => now + AGAIN,
         };
@@ -142,7 +140,7 @@ impl Book {
             Sent {
                 session: request.session.clone(),
                 until,
-                confirmed: matches!(status, CustodyStatus::Held(_)),
+                status,
                 asked: false,
                 retried,
                 recheck: false,
@@ -156,7 +154,7 @@ impl Book {
     /// a start, even if the lost request never reached the relay.
     pub(super) fn recover(&self, peer: ComputerKey, request: &Request) -> bool {
         self.sent.lock().unwrap().get(&key(peer, request))
-            .is_some_and(|row| !row.confirmed && !row.retried)
+            .is_some_and(|row| row.status == CustodyStatus::Unknown && !row.retried)
     }
 }
 
@@ -231,7 +229,11 @@ impl Handle {
                 }
                 next
             }
-            Some(_) => return Err(Failed::Unanswered(Error::Unreachable)),
+            Some(CustodyStatus::Refused) => {
+                if !self.active_rental(&peer) { return Err(Failed::Unsent(Error::Unreachable)); }
+                return self.request(peer, request, wait).await;
+            }
+            Some(CustodyStatus::Unknown) => return Err(Failed::Unanswered(Error::Unreachable)),
             None => None,
         };
         let receipt = custody.receipt(peer, &request).await;
@@ -264,9 +266,13 @@ impl Handle {
         }
         let result = self.request(peer, request.clone(), wait).await;
         if matches!(result, Err(Failed::Unsent(_))) && !self.answering(&peer) {
-            // An ended plan can still have a last receipt. While its owner
-            // is away, ordinary delivery retries must not poll the relay.
-            self.held.defer(peer, &request, Duration::from_secs(60));
+            // A missing copy followed by no handoff is still missing.
+            // An older relay cannot tell us, so keep that case uncertain.
+            if matches!(receipt, CustodyReceipt::Missing) {
+                self.held.remember(peer, &request, CustodyStatus::Refused);
+            } else {
+                self.held.defer(peer, &request, Duration::from_secs(60));
+            }
         }
         result
     }
@@ -425,6 +431,20 @@ mod tests {
             tokio::time::advance(AGAIN).await;
         }
         assert_eq!(relay.0.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_missing_hold_can_go_direct_while_starts_are_paused() {
+        let home = tempfile::tempdir().unwrap();
+        let (owner, peer, request, relay) = expired_hold(home.path()).await;
+        assert!(matches!(owner.resume_delivery(peer, request.clone(), AGAIN).await, Err(Failed::Unsent(_))));
+        assert!(matches!(owner.held.plan(peer, &request, true, true, true), Plan::Send),
+            "the guest has no draft to check");
+        for _ in 0..3 {
+            tokio::time::advance(Duration::from_secs(61)).await;
+            assert!(owner.resume_delivery(peer, request.clone(), AGAIN).await.is_err());
+        }
+        assert_eq!(relay.0.load(Ordering::SeqCst), 1, "no new copy went to the relay");
     }
 
     struct Holds(Mutex<Vec<String>>);
