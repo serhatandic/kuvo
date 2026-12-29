@@ -1184,6 +1184,13 @@ where `color` is `graphite` and you know the word; otherwise draw `color`. `look
 `graphite` and no `paint` comes from a client that doesn't know the color, and keeps it; `paint: "graphite"`
 says graphite itself was picked, and any other `color` takes the paint away. A change to a bot on a computer
 without `bots.paint` that names one waits until that computer is updated.
+
+With `bots.agent-look`, the owner accepts partial looks through `bot_change` and `bot_propose`.
+Agents name a color in one word. Plans, changes, held edits and Undo use the same color and
+paint form as the picker, including explicit paint for graphite.
+A look alone can wait in a held edit. Its `look.agentBase` names the look the owner checks
+before applying it. Send that edit only to a computer with `bots.agent-look`. A mixed request
+or a new bot with a requested look needs a capable owner before anything changes.
 With `work=short` the page carries only the work it shows, and the older sessions are read a page at
 a time.
 

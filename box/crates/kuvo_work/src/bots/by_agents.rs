@@ -4,7 +4,8 @@
 //! the person's words before direct creation. Other creations and deletions use cards.
 
 use kuvo_engine::folded;
-use kuvo_protocol::bot_words;
+use kuvo_peers::directory::FLAT;
+use kuvo_protocol::{bot_look, bot_words};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -39,6 +40,50 @@ struct State {
     fields: Map<String, Value>,
 }
 
+fn color_word(look: &Value) -> Option<&str> {
+    Some(bot_look::meant(look["color"].as_str()?, look["paint"].as_str()))
+}
+
+/// Normalize both partial tool inputs and complete looks from listings, including
+/// a graphite from an earlier computer with no paint beside it.
+fn told_look(mut look: Value) -> Value {
+    if let Some(word) = color_word(&look) {
+        let (color, paint) = bot_look::told(word);
+        let (color, paint) = (json!(color), paint.map(Value::from));
+        look["color"] = color;
+        if let Some(paint) = paint {
+            look["paint"] = paint;
+        } else {
+            look.as_object_mut().unwrap().remove("paint");
+        }
+    }
+    look
+}
+
+/// Undo must name flat explicitly. An omitted material means "leave it alone".
+pub(super) fn full_look(mut look: Value) -> Value {
+    if look.is_object() && look.get("material").is_none() {
+        look["material"] = json!(FLAT);
+    }
+    told_look(look)
+}
+
+/// A patch already uses the wire form. Color and paint are a single choice.
+fn apply_look(look: &mut Value, given: &Value) {
+    if given.get("color").is_some() {
+        look.as_object_mut().unwrap().remove("paint");
+        if let Some(paint) = given.get("paint") { look["paint"] = paint.clone(); }
+    }
+    for part in ["color", "shape", "face", "material"] {
+        if let Some(value) = given.get(part) { look[part] = value.clone(); }
+    }
+}
+
+fn look_words(look: &Value) -> String {
+    [color_word(look), look["shape"].as_str(), look["face"].as_str(), look["material"].as_str()]
+        .map(|word| word.unwrap_or("unknown")).join(", ")
+}
+
 impl Bots {
     /// What one of the tools does here (`do`), for an agent on any of the person's computers.
     pub(crate) async fn for_agent(&self, args: &Map<String, Value>) -> Told {
@@ -70,6 +115,7 @@ impl Bots {
         let job = super::job::job_of(&here, false);
         let mut fields = Map::new();
         fields.insert("name".into(), json!(here.listed_name()));
+        fields.insert("look".into(), full_look(here.listed_look()));
         fields.insert("job".into(), job_value(id, &job));
         fields.insert("personality".into(), here.described.get("personality").cloned().unwrap_or_default());
         fields.insert("model".into(), here.described.get("model").cloned().unwrap_or_default());
@@ -138,6 +184,50 @@ impl Bots {
         }
     }
 
+    pub(crate) fn look_for_agent(&self, look: &Value) -> String {
+        let choices = self.kit().map(|kit| kit.looks.options()).unwrap_or_else(|| super::kit::NO_KIT.into());
+        format!("look: {}\nChoices for look:\n{choices}\n", look_words(&full_look(look.clone())))
+    }
+
+    /// Validate at the tool boundary, before planning, saving or asking a peer.
+    pub(crate) fn prepare_look(&self, args: &mut Map<String, Value>) -> Result<(), String> {
+        if let Some(look) = args.get_mut("look") {
+            *look = told_look(self.kit().ok_or(super::kit::NO_KIT)?.looks.agent_parts(look)?);
+        }
+        Ok(())
+    }
+
+    fn changed_look(&self, mut look: Value, given: &Value) -> Told {
+        let Some(kit) = self.kit() else { return no(409, super::kit::NO_KIT) };
+        if !kit.looks.fits(Some(&look)) {
+            return no(409, "Kuvo couldn’t read the current look. Check Bot Settings.");
+        }
+        apply_look(&mut look, given);
+        if !kit.looks.fits(Some(&look)) { return no(400, kit.looks.options()); }
+        Ok(look)
+    }
+
+    /// The same single field and Undo as a live edit, based on the last
+    /// advertised look plus any edits already waiting here.
+    pub(crate) async fn wait_for_look(&self, row: &Value, given: &Value, undo: bool) -> Told {
+        let (was, now) = if undo {
+            (given["now"]["look"].clone(), given["was"]["look"].clone())
+        } else {
+            let was = full_look(row["look"].clone());
+            let now = self.changed_look(was.clone(), given)?;
+            (was, now)
+        };
+        if now == was { return no(400, "That’s its look already. Nothing changed."); }
+        let (Some(bot), Some(owner)) = (row["id"].as_str(), row["box"].as_str()) else {
+            return no(409, "Kuvo couldn’t check where the bot lives.");
+        };
+        let (_, held) = self.hold_look(bot, owner, &was, &now, undo).await?;
+        Ok(json!({
+            "warning":held["warning"], "name":row["name"], "waiting":true, "was":{"look":was}, "now":{"look":now},
+            "changes":[self.change_words("look", &was, &now).await]
+        }))
+    }
+
     async fn read_for_agent(&self, id: &str) -> Told {
         let State { here, fields } = self.state_of(id)?;
         let listing = self.inner.wakes.listing(id, Detail::Line).ok_or((503, UNREAD.to_owned()))?;
@@ -151,6 +241,7 @@ impl Bots {
         let wanted = fields["personality"].as_str().unwrap_or_default();
         let personality = self.personality_names().into_iter().find(|(id, _)| id == wanted).map_or_else(|| "none".to_owned(), |(_, name)| name);
         let mut told = format!("name: {}\npersonality: {personality}\nmodel: {model}\n", here.listed_name());
+        told.push_str(&self.look_for_agent(&fields["look"]));
         if listing.paused {
             told.push_str("paused: its wake-ups wait\n");
         }
@@ -190,10 +281,17 @@ impl Bots {
         if let Some(id) = text(args, "id").filter(|id| bot_id(id)) {
             plan["id"] = json!(id);
         }
-        plan["look"] = match args.get("look").filter(|look| kit.looks.fits(Some(look))) {
-            Some(look) => look.clone(),
-            None => json!({ "color": pick(&kit.looks.given_colors()), "shape": pick(&kit.looks.shapes), "face": pick(&kit.looks.faces) }),
-        };
+        let mut look = args.get("previousLook").cloned().unwrap_or_else(|| json!({
+            "color": pick(&kit.looks.given_colors()), "shape": pick(&kit.looks.shapes), "face": pick(&kit.looks.faces)
+        }));
+        if !look.is_object() { return no(400, "Kuvo couldn’t read the earlier look."); }
+        if let Some(given) = args.get("look") {
+            apply_look(&mut look, given);
+        }
+        if !kit.looks.fits(Some(&look)) {
+            return no(400, format!("Choose a look.\n{}", kit.looks.options()));
+        }
+        plan["look"] = told_look(look);
         if let Some(wanted) = text(args, "personality") {
             let (id, name) = self.personality_named(wanted)?;
             plan["personality"] = json!(id);
@@ -373,6 +471,12 @@ impl Bots {
             let id = if folded(wanted) == "none" { Value::Null } else { json!(self.personality_named(wanted)?.0) };
             patch.insert("personality".into(), id);
         }
+        if let Some(given) = args.get("look") {
+            let look = self.changed_look(before.fields["look"].clone(), given)?;
+            if look != before.fields["look"] {
+                patch.insert("look".into(), look);
+            }
+        }
         let effort = text(args, "effort");
         if let Some(wanted) = text(args, "model") {
             patch.insert("model".into(), self.model_given(wanted, effort).await?);
@@ -382,7 +486,8 @@ impl Bots {
         let paused = args.get("paused").and_then(Value::as_bool);
         let asks = asked.map(|job| json!({ "was": job_value(id, &was), "now": job_value(id, job) }));
         if patch.is_empty() && paused.is_none() && asks.is_none() {
-            return no(400, "Say what changes: name, job (add a line, or a passage of it), personality, model, effort or paused.");
+            if args.contains_key("look") { return no(400, "That’s its look already. Nothing changed."); }
+            return no(400, "Say what changes: name, look, job (add a line, or a passage of it), personality, model, effort or paused.");
         }
         let mine: Vec<String> = patch.keys().map(|field| if field == "effort" { "model" } else { field.as_str() })
             .chain(paused.map(|_| "paused")).map(str::to_owned).collect();
@@ -397,15 +502,7 @@ impl Bots {
             }
             was.insert(field.clone(), then.clone());
             now.insert(field.clone(), value.clone());
-            let (title, style) = match field.as_str() {
-                "name" => ("Name", "line"),
-                "job" => ("Job", "markdown"),
-                "personality" => ("Personality", "line"),
-                "model" => ("Model", "line"),
-                _ => ("Schedule", "line"),
-            };
-            changes.push(json!({ "key": field, "title": title, "style": style,
-                "was": self.said_value(field, then).await, "now": self.said_value(field, value).await }));
+            changes.push(self.change_words(field, then, value).await);
         }
         let name = after.here.listed_name();
         if let Some(stopped) = stopped.clone().filter(|_| changes.is_empty()) {
@@ -417,8 +514,22 @@ impl Bots {
         Ok(json!({ "name": name, "changes": changes, "was": was, "now": now, "stopped": stopped.map(|(_, why)| why), "asks": asks }))
     }
 
+    async fn change_words(&self, field: &str, then: &Value, value: &Value) -> Value {
+        let (title, style) = match field {
+            "name" => ("Name", "line"),
+            "look" => ("Look", "line"),
+            "job" => ("Job", "markdown"),
+            "personality" => ("Personality", "line"),
+            "model" => ("Model", "line"),
+            _ => ("Schedule", "line"),
+        };
+        json!({ "key": field, "title": title, "style": style,
+            "was": self.said_value(field, then).await, "now": self.said_value(field, value).await })
+    }
+
     async fn said_value(&self, field: &str, value: &Value) -> String {
         match field {
+            "look" => look_words(value),
             "job" => {
                 let details = value["details"].as_str().unwrap_or_default();
                 if details.is_empty() { value["line"].as_str().unwrap_or_default() } else { details }.to_owned()
@@ -578,6 +689,19 @@ fn job_from(details: &str) -> Result<Job, (u16, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn looks_from_older_computers_compare_like_explicit_colors() {
+        for color in bot_look::COLORS {
+            let (base, paint) = bot_look::told(color);
+            let mut listed = json!({"color":base,"face":"wink","shape":"gem"});
+            if base != *color { listed["paint"] = json!(color); }
+            let mut explicit = json!({"color":base,"face":"wink","shape":"gem","material":"flat"});
+            if let Some(paint) = paint { explicit["paint"] = json!(paint); }
+            assert_eq!(full_look(listed), explicit);
+            assert_eq!(look_words(&explicit), format!("{color}, gem, wink, flat"));
+        }
+    }
 
     /// The app's Job page saves only the text of a job.
     #[test]

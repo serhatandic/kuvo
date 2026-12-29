@@ -62,6 +62,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When a session’s turn fails, a long reason wraps inside the chat instead of running past both edges, and you can select and copy it.
 - Plan usage keeps updating on every computer when the provider moves a reset time slightly earlier or later.
 
+- Ask any bot or session to change a bot’s color, shape, face or material. You can undo the whole look in the chat.
+
 - New bots learn their job from what you want them to keep doing. You can give a bot a single task without making it its job, and undo a job change right in the chat.
 - Bots can be black or white: pick either beside graphite, in flat colour or any material. A computer that hasn’t been updated yet shows the bot in graphite and keeps its colour.
 

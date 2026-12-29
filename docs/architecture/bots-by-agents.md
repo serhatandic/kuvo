@@ -149,6 +149,13 @@ one turn (`one_at_a_time`), and only the fields the agent named are kept, so nob
 taken for the agent's. Undo checks and writes in that same turn: a field something else has changed
 since is never undone. A change whose Undo can't be kept is taken back.
 
+A look is one field for Undo. The owner merges the named parts under its edit lock.
+The picker’s words supply the tool schema and the choices in `bot_read`. A look alone
+waits like an edit in Bot Settings when its owner is away or lacks `bots.agent-look`.
+The held edit carries the original look so the owner can check for intervening changes,
+and the owner checks its permission to take work. Reading the saved look or changing it
+doesn’t ask to wake a sandbox. The composed first task can’t authorize an edit.
+
 A job is changed by a line to `add`, by a `passage` of it and its `replacement`, or whole: the passage has to be there
 exactly once, else nothing changes and the agent is told why. `changed` is what changed in a few of
 the agent's words, for the line in the chat. The step's record carries the whole job with what came and went

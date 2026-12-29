@@ -1062,6 +1062,14 @@ ID, the proposed revision and no grants. Its durable intent retires only after t
 typed value is safe. A restart recognizes that revision. The setup list, its
 permissions, peer replies and older readers are unchanged.
 
+### A look changed in chat
+
+A sealed held edit can carry `change.look.agentBase`, the original look and at most one unacknowledged replacement, inside the
+existing change map. It waits for `bots.agent-look`. The owner checks it under the edit lock
+and saves the usual look, material and paint. The original and replacement looks use the same
+color and paint as Undo. Explicit `flat` and `paint: "graphite"` let Undo clear a material
+or restore graphite. No new file is kept.
+
 ### Held bot edits during a change of computer identity
 
 A record in `run/bots-held/`, including `refused.json`, may carry `nextSeal`
