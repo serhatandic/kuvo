@@ -9,6 +9,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - Your computers check for changes to sandbox plans without asking each other for the whole list every few seconds.
 - Paid sandboxes stay listed through a temporary outage after restarting. Opening Plans checks current prices and which upgrades are available.
+- Signing in on another computer keeps your sandboxes listed even if the old computer replies late. An interrupted plan check retries on the next request.
 - A message you send just after a turn fails can start the next turn without waiting for you to resume the queue.
 - Kuvo passes a prompt and its turn number to the agent process together, so a crash between them can’t leave a turn marked as working.
 - Kuvo checks whether the agent read a message sent as a turn ended. An unconfirmed answer to a question offers only the option to send it again.

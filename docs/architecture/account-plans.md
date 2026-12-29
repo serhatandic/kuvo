@@ -109,7 +109,9 @@ revision excludes room to upgrade. Computers refreshes prices on demand after te
 minutes. A pending checkout or a rental getting ready uses the five-second check.
 At rest, including the wait for deletion after export, the check runs every five
 minutes and on reconnection or wake. Before answering a member from memory the
-holder revalidates a session last checked more than a minute ago.
+holder revalidates a session last checked more than a minute ago. The check
+counts only when the account and revision match the saved answer or the new
+list arrives. A failed read leaves the rows visible and the check due.
 
 The installer keeps retrying invitations for starting rentals, including a replacement
 waiting for an old invitation to expire. Ready and sleeping rentals need no individual

@@ -174,15 +174,35 @@ struct Session {
     recovered: bool,
 }
 
+// A check belongs to this list and this account. A page read alone cannot
+// certify a session, and a session alone cannot certify a different list.
+struct ServicePlans {
+    revision: String,
+    value: Value,
+    account: Option<String>,
+    checked_at: Option<Instant>,
+}
+
+enum Lookup<'a> {
+    // No list means the checked account and revision matched the cached list.
+    Service { account: Option<&'a str>, revision: String, list: Option<&'a Value> },
+    Peer {
+        holder: ComputerKey,
+        route: PlanRoute,
+        revision: u64,
+        call: &'a Call,
+        answer: &'a Answer,
+        rows: bool,
+    },
+}
+
 #[derive(Default)]
 struct RentalCache {
     scope: Option<String>,
     loaded: bool,
     known: KnownAccount,
     // One complete answer, only in memory at the credential holder.
-    answer: Option<(String, Value)>,
-    session_checked: Option<Instant>,
-    identity: Option<String>,
+    answer: Option<ServicePlans>,
     checkout: Option<Instant>,
     // Ended and no longer exportable. Only the provider can confirm removal.
     removing: BTreeSet<String>,
@@ -191,7 +211,8 @@ struct RentalCache {
     // Reuse the routing hint between account calls, never across setup changes.
     holder: Option<(Instant, Option<ComputerKey>)>,
     fetching: bool,
-    checked: Option<Instant>,
+    // Throttle attempts against older peers. Never vouches for the result.
+    legacy_attempt: Option<Instant>,
     revision: u64,
 }
 
@@ -242,15 +263,13 @@ impl KnownAccount {
         Some(encode(&Sha256::digest(state)[..12]))
     }
 
-    // A subscription survives a restart or an unanswered refresh. A reading of
-    // the rental's current sleep state doesn't, and older caches are strict.
-    fn forget_sleep(&mut self) -> bool {
+    // Sleep readings are transient. Strip them only from the disk copies.
+    fn forget_sleep(&mut self) {
         let mut changed = false;
         for rental in self.rows.iter_mut().flatten() {
             changed |= rental.sleeping.take().is_some();
         }
         if changed { self.digest = None; }
-        changed
     }
 }
 
@@ -497,7 +516,7 @@ impl Account {
 
     fn remember(&self, cache: &mut RentalCache, mut known: KnownAccount) {
         known.epoch = (self.epoch)();
-        if let Some(id) = &cache.identity {
+        if let Some(id) = cache.answer.as_ref().and_then(|a| a.account.as_deref()) {
             known.digest = known.digest(id);
         }
         if known == cache.known {
@@ -520,11 +539,11 @@ impl Account {
     /// The change response is the authority for this known rental, even if
     /// the next subscription-list read fails. Do not manufacture a partial list.
     fn remember_plan_change(&self, cache: &mut RentalCache, value: &Value) {
-        cache.checked = None;
+        cache.legacy_attempt = None;
         let Some(first) = rental_from_subscription(value) else { return };
         let Some(listed) = rentals_of_subscription(value) else { return };
-        if let Some((_, list)) = &mut cache.answer
-            && let Some(row) = list["subscriptions"].as_array_mut()
+        if let Some(plans) = &mut cache.answer
+            && let Some(row) = plans.value["subscriptions"].as_array_mut()
                 .and_then(|subs| subs.iter_mut().find(|row| row["id"] == value["id"]))
         {
             *row = value.clone();
@@ -549,24 +568,107 @@ impl Account {
         self.remember(cache, known);
     }
 
-    fn signed_out(&self, scope: &Option<String>) {
-        let mut cache = self.cache(scope);
+    fn signed_out(&self, cache: &mut RentalCache, holder: Option<ComputerKey>) {
         cache.holder = None;
-        cache.identity = None;
-        cache.session_checked = None;
         cache.answer = None;
         cache.checkout = None;
         cache.removing.clear();
         self.remember(
-            &mut cache,
+            cache,
             KnownAccount {
-                owner: self.owner().map(|key| encode(&key)),
+                owner: holder.map(|key| encode(&key)),
                 epoch: None,
                 digest: Some(OUT.into()),
                 signed_in: Some(false),
                 rows: Some(vec![]),
             },
         );
+    }
+
+    // Authority and the complete result are checked under the same lock
+    // that installs the rows. No caller applies the session separately.
+    fn apply_lookup(&self, scope: &Option<String>, lookup: Lookup<'_>) -> Option<()> {
+        if (self.setup)() != *scope { return None; }
+        let mut cache = self.cache(scope);
+        let view = self.peers.view();
+        match lookup {
+            Lookup::Service { account, revision, list } => {
+                if self.owner() != view.roster.here { return None; }
+                let mut rows = None;
+                if let Some(value) = list {
+                    rows = Some(rentals_from(value)?);
+                    let previous = cache.answer.take();
+                    if previous.is_none() {
+                        // On restart even an identical list can now serve requests.
+                        self.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+                    } else if previous.as_ref().is_some_and(|was| was.revision != revision) {
+                        cache.checkout = None;
+                    }
+                    cache.answer = Some(ServicePlans {
+                        revision, value: value.clone(),
+                        checked_at: previous.as_ref().and_then(|was| was.checked_at),
+                        account: previous.and_then(|was| was.account),
+                    });
+                } else {
+                    let plans = cache.answer.as_ref()?;
+                    if plans.account.as_deref() != account || plans.revision != revision { return None; }
+                }
+                let plans = cache.answer.as_mut()?;
+                if let Some(id) = account {
+                    plans.account = Some(id.to_owned());
+                    plans.checked_at = Some(Instant::now());
+                }
+                if let Some(rows) = rows {
+                    self.remember(&mut cache, KnownAccount {
+                        owner: view.roster.here.map(|key| encode(&key)), epoch: None,
+                        signed_in: Some(true), digest: None, rows: Some(rows),
+                    });
+                }
+            }
+            Lookup::Peer { holder, route, revision, call, answer, rows } => {
+                // A reply from the previous holder can be a perfectly valid
+                // sign-out for its old credential. It says nothing about ours.
+                let now = self.plan_route(scope, &view);
+                if self.session_path(scope).exists() || view.roster.member(&holder).is_none()
+                    || cache.holder.and_then(|(_, key)| key).or(now.owner) != Some(holder)
+                    || route.owner != now.owner || call.method == "GET" && route != now
+                {
+                    return None;
+                }
+                let value = &answer.value;
+                let signed_out = call.path == "kuvo/account/me" && answer.status == 200
+                    && value.get("account") == Some(&Value::Null);
+                if signed_out || call.path == LIST && answer.status == 401 && value["reason"] == "signed_out" {
+                    self.signed_out(&mut cache, Some(holder));
+                } else if matches!(call.path.as_str(), "kuvo/account/me" | "kuvo/account/signin/verify")
+                    && answer.status == 200 && cache.known.signed_in != Some(true)
+                {
+                    // An old holder sends no hint after sign-in. Let the next
+                    // read fetch its rows without waiting out the signed-out interval.
+                    cache.legacy_attempt = None;
+                } else if rows || call.path == LIST && answer.status == 200 && cache.legacy && cache.revision == revision {
+                    if answer.status != 200 { return None; }
+                    let (digest, rows) = if rows {
+                        let digest = value["digest"].as_str()?;
+                        (Some(digest.to_owned()), serde_json::from_value(value["rows"].clone()).ok()?)
+                    } else {
+                        (None, rentals_from(value)?)
+                    };
+                    self.remember(&mut cache, KnownAccount {
+                        owner: Some(encode(&holder)), epoch: None,
+                        signed_in: Some(digest.as_deref() != Some(OUT)), digest, rows: Some(rows),
+                    });
+                } else if answer.status == 200 && changes_subscription(&call.method, &call.path) {
+                    if cache.revision == revision {
+                        self.remember_plan_change(&mut cache, value);
+                    } else {
+                        // The complete answer may have beaten this change home.
+                        cache.legacy_attempt = None;
+                    }
+                }
+            }
+        }
+        Some(())
     }
 
     fn valid(call: &Call) -> bool {
@@ -727,7 +829,8 @@ impl Account {
 
     async fn forward(&self, call: &Call, scope: Option<String>, owner: ComputerKey, rows: bool) -> Answer {
         let view = self.peers.view();
-        let route = (call.path == LIST).then(|| self.plan_route(&scope, &view));
+        let route = self.plan_route(&scope, &view);
+        let revision = self.cache(&scope).revision;
         if !view.relay_connected || view.away(&owner) || !view.advertises(&owner, FEATURE) {
             return Answer::unavailable();
         }
@@ -774,17 +877,9 @@ impl Account {
                             && let Ok(answer) =
                                 serde_json::from_value::<Answer>(answer["answer"].clone())
                         {
-                            let now = self.peers.view();
-                            if (self.setup)() != scope || now.roster.member(&owner).is_none() {
-                                return Answer::unavailable();
-                            }
-                            if let Some(route) = &route
-                                && (self.session_path(&scope).exists() || *route != self.plan_route(&scope, &now)
-                                    || self.cache(&scope).holder.and_then(|(_, key)| key).or(route.owner) != Some(owner))
-                            {
-                                return Answer::unavailable();
-                            }
-                            return if rows { answer } else { forwarded(call, answer) };
+                            let answer = if rows { answer } else { forwarded(call, answer) };
+                            let lookup = Lookup::Peer { holder: owner, route, revision, call, answer: &answer, rows };
+                            return if self.apply_lookup(&scope, lookup).is_some() { answer } else { Answer::unavailable() };
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => (),
@@ -965,7 +1060,10 @@ impl Account {
                         let scoped = Some(scope.clone());
                         let stale = {
                             let cache = account.cache(&scoped);
-                            cache.answer.is_some() && cache.session_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
+                            match &cache.answer {
+                                Some(plans) => plans.checked_at.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)),
+                                None => account.session_path(&scoped).exists(),
+                            }
                         };
                         let verified = !stale || account.check_saved(&scoped).await == Some(true);
                         let cache = account.cache(&scoped);
@@ -974,8 +1072,8 @@ impl Account {
                         } else if rows && cache.known.digest.is_some()
                             && (cache.answer.is_some() || cache.known.signed_in == Some(false)) {
                             Answer { status: 200, value: json!({"rows":cache.known.rows,"digest":cache.known.digest}) }
-                        } else if let Some((_, value)) = &cache.answer {
-                            Answer { status: 200, value: value.clone() }
+                        } else if let Some(plans) = &cache.answer {
+                            Answer { status: 200, value: plans.value.clone() }
                         } else if cache.known.signed_in == Some(false) {
                             Answer::signed_out()
                         } else { Answer::unavailable() }
@@ -1005,6 +1103,8 @@ impl Account {
     async fn check_saved(&self, scope: &Option<String>) -> Option<bool> {
         let file = self.session_path(scope);
         if is_rental(&self.home) || (self.setup)() != *scope { return None; }
+        // An interrupted check is still due, even inside the previous minute.
+        if let Some(plans) = &mut self.cache(scope).answer { plans.checked_at = None; }
         let session: Session = serde_json::from_slice(&std::fs::read(&file).ok()?).ok()?;
         let url = self.endpoint.as_ref()?.join("/v1/me").ok()?;
         let mut request = self.http.as_ref()?.get(url).bearer_auth(&session.token);
@@ -1018,33 +1118,33 @@ impl Account {
             if (self.setup)() != *scope || self.owner() != self.peers.view().roster.here { return Some(true); }
             let revision = response.headers().get(REVISION).and_then(|h| h.to_str().ok()).map(str::to_owned);
             let me = response.json::<Value>().await.ok()?;
-            let id = me["account"]["id"].as_str()?;
-            if (self.setup)() != *scope { return None; }
+            let account = Some(me["account"]["id"].as_str()?);
+            if let Some(revision) = revision
+                && self.apply_lookup(scope, Lookup::Service { account, revision, list: None }).is_some()
             {
-                let mut cache = self.cache(scope);
-                cache.session_checked = Some(Instant::now());
-                if cache.identity.as_deref() != Some(id) || cache.known.signed_in != Some(true) {
-                    cache.answer = None;
-                    cache.identity = Some(id.to_owned());
-                }
-                if let Some((was, _)) = &cache.answer && revision.as_ref() == Some(was) {
-                    return Some(true);
-                }
+                return Some(true);
             }
             let call = Call { method: "GET".into(), path: LIST.into(), body: None };
-            let answer = self.request(call, scope.clone(), false).await;
+            let answer = self.request(call, scope.clone(), false, account).await;
             return (answer.status == 200).then_some(true);
         }
         if response.status() == StatusCode::UNAUTHORIZED
             && response.json::<Value>().await.ok()?["error"] == "signed_out"
             && (self.setup)() == *scope
         {
-            std::fs::remove_file(file).ok()?;
-            self.cache(scope).answer = None;
-            self.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+            self.retire(scope)?;
             return Some(false);
         }
         None
+    }
+
+    // A refused credential might have been replaced elsewhere. Stop serving it
+    // and let holder discovery distinguish recovery from an actual sign-out.
+    fn retire(&self, scope: &Option<String>) -> Option<()> {
+        std::fs::remove_file(self.session_path(scope)).ok()?;
+        self.cache(scope).answer = None;
+        self.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
+        Some(())
     }
 
     // Move a saved session when an accepted change makes another computer its owner (including
@@ -1240,10 +1340,10 @@ impl Account {
         // A person opening Plans needs current room to change plans, which
         // isn't covered by the revision used by background checks.
         let _lock = self.gate.lock().await;
-        self.request(call, scope, recovering).await
+        self.request(call, scope, recovering, None).await
     }
 
-    async fn request(&self, call: Call, scope: Option<String>, recovering: bool) -> Answer {
+    async fn request(&self, call: Call, scope: Option<String>, recovering: bool, account: Option<&str>) -> Answer {
         if is_rental(&self.home) || (self.setup)() != scope {
             return Answer::unavailable();
         }
@@ -1284,7 +1384,7 @@ impl Account {
             {
                 return Answer::unavailable();
             }
-            self.signed_out(&scope);
+            self.signed_out(&mut self.cache(&scope), self.owner());
             if !public {
                 return if path == "me" {
                     Answer::me_signed_out()
@@ -1402,8 +1502,7 @@ impl Account {
                 let _ = std::fs::remove_file(&file);
             }
             if reason == "signed_out" && !public {
-                let _ = std::fs::remove_file(&file);
-                self.signed_out(&scope);
+                if self.retire(&scope).is_none() { return Answer::unavailable(); }
                 if path == "me" {
                     return Answer::me_signed_out();
                 }
@@ -1434,8 +1533,6 @@ impl Account {
             let mut cache = self.cache(&scope);
             cache.holder = None;
             cache.answer = None;
-            cache.identity = None;
-            cache.session_checked = None;
             cache.refresh = true;
             self.remember(
                 &mut cache,
@@ -1462,7 +1559,7 @@ impl Account {
                 .is_some_and(|s| path.strip_prefix("sessions/") == Some(&s.session_id))
         {
             let _ = std::fs::remove_file(&file);
-            self.signed_out(&scope);
+            self.signed_out(&mut self.cache(&scope), self.peers.view().roster.here);
         }
         // The service may add fields: drop those the route doesn't list, keep checking the rest.
         if !payment_link(&call.path, status, &mut value)
@@ -1472,35 +1569,10 @@ impl Account {
         if status == 200 && (path == "subscriptions" || changes_subscription(&call.method, &call.path)) {
             self.say_enrolled(&scope, path == "subscriptions", &mut value);
         }
-        if status == 200 && path == "me"
-            && let Some(id) = value["account"]["id"].as_str()
+        if status == 200 && path == "subscriptions"
+            && self.apply_lookup(&scope, Lookup::Service { account, revision, list: Some(&value) }).is_none()
         {
-            let mut cache = self.cache(&scope);
-            cache.session_checked = Some(Instant::now());
-            if cache.identity.as_deref() != Some(id) {
-                cache.identity = Some(id.to_owned());
-                cache.answer = None;
-                cache.refresh = true;
-            }
-        }
-        if status == 200 && path == "subscriptions" {
-            let Some(rows) = rentals_from(&value) else { return Answer::unavailable() };
-            let mut cache = self.cache(&scope);
-            if cache.answer.is_none() {
-                // On restart even an identical answer can now serve requests.
-                self.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
-            } else if cache.answer.as_ref().is_some_and(|(was, _)| *was != revision) {
-                // Opening Plans during payment isn't a completed checkout.
-                cache.checkout = None;
-            }
-            cache.answer = Some((revision, value.clone()));
-            // The saved rows can lack a digest because sleep readings are
-            // transient. Only a complete list can replace them after restart.
-            let mut known = cache.known.clone();
-            known.owner = self.peers.view().roster.here.map(|key| encode(&key));
-            known.signed_in = Some(true);
-            known.rows = Some(rows);
-            self.remember(&mut cache, known);
+            return Answer::unavailable();
         }
         if path == "holds" || path == "licence/checkout" || path.starts_with("holds/") || changes_subscription(&call.method, &call.path) {
             let mut cache = self.cache(&scope);
@@ -1691,7 +1763,7 @@ impl Account {
                 }
                 let pending = {
                     let cache = account.cache(&scoped);
-                    let Some((revision, _)) = &cache.answer else { continue };
+                    let Some(ServicePlans { revision, .. }) = &cache.answer else { continue };
                     // Acceptance may change only the revision. Keep the ordinary
                     // retry for an unanswered read, limited to pending removals.
                     let check = !cache.removing.is_empty() && inspected.as_ref().is_none_or(|(was, at): &(String, Instant)|
@@ -1901,7 +1973,6 @@ impl Account {
                     {
                         let mut cache = account.cache(&scope);
                         cache.legacy = false;
-                        cache.identity = None;
                         cache.answer = None;
                     }
                     let source = if let [(candidate, false)] = route.candidates.as_slice() && Some(*candidate) == owner {
@@ -1913,7 +1984,7 @@ impl Account {
                         match account.lookup_holder(&scope, id).await {
                             Some(holder) if (account.setup)() == scope && !account.session_path(&scope).exists() => {
                                 if holder.is_none() && (owner == here || owner.is_none() || route.away) {
-                                    account.signed_out(&scope);
+                                    account.signed_out(&mut account.cache(&scope), owner);
                                 }
                                 holder.or(owner)
                             }
@@ -1941,20 +2012,7 @@ impl Account {
                 if !legacy && let Some(key) = needed.filter(|key| Some(*key) != here && !view.away(key)) {
                     let call = Call { method: "GET".into(), path: LIST.into(), body: None };
                     let answer = account.forward(&call, scope.clone(), key, true).await;
-                    if (account.setup)() != scope || account.session_path(&scope).exists() { continue; }
-                    if answer.status == 200 && let Some(digest) = answer.value["digest"].as_str()
-                        && let Ok(rows) = serde_json::from_value::<Vec<Rental>>(answer.value["rows"].clone())
-                    {
-                        let mut cache = account.cache(&scope);
-                        if cache.holder.and_then(|(_, key)| key).or(owner) != Some(key) {
-                            following = None;
-                            continue;
-                        }
-                        account.remember(&mut cache, KnownAccount {
-                            owner: Some(encode(&key)), epoch: None, digest: Some(digest.into()),
-                            signed_in: Some(digest != OUT), rows: Some(rows),
-                        });
-                    } else {
+                    if answer.status != 200 {
                         following = None;
                         retry = true;
                     }
@@ -1978,55 +2036,20 @@ impl Account {
             || !cache.legacy
             || cache.fetching
             || cache
-                .checked
+                .legacy_attempt
                 .is_some_and(|at| at.elapsed() < refresh_after(cache.known.signed_in))
         {
             return rows;
         }
         cache.fetching = true;
-        let revision = cache.revision;
+        cache.legacy_attempt = Some(Instant::now());
         let account = self.clone();
         tokio::spawn(async move {
-            let answer = account
-                .call(Call {
-                    method: "GET".into(),
-                    path: "kuvo/account/subscriptions".into(),
-                    body: None,
-                })
-                .await;
-            if (account.setup)() != scope {
-                let mut cache = account.cache.lock().expect("account cache");
-                if cache.scope == scope && cache.revision == revision {
-                    cache.fetching = false;
-                }
-                return;
+            account.call(Call { method: "GET".into(), path: LIST.into(), body: None }).await;
+            let mut cache = account.cache.lock().expect("account cache");
+            if cache.scope == scope {
+                cache.fetching = false;
             }
-            let mut cache = account.cache(&scope);
-            cache.fetching = false;
-            cache.checked = Some(Instant::now());
-            if cache.revision != revision {
-                return;
-            }
-            let rows = match answer.status {
-                200 => rentals_from(&answer.value),
-                401 if answer.value["reason"] == "signed_out" => Some(vec![]),
-                _ => None,
-            };
-            let Some(rows) = rows else {
-                if cache.known.forget_sleep() {
-                    account.changed.send_modify(|stamp| *stamp = stamp.wrapping_add(1));
-                }
-                return;
-            };
-            account.remember(
-                &mut cache,
-                KnownAccount {
-                    owner: account.owner().map(|key| encode(&key)),
-                    epoch: None,
-                    signed_in: Some(answer.status == 200), digest: None,
-                    rows: Some(rows),
-                },
-            );
         });
         rows
     }
@@ -2225,10 +2248,6 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
                 None
             };
             let scope = (account.setup)();
-            let owner = account.owner();
-            let remote_change = changes_subscription(R::ROUTE.method, &call.request.path)
-                && owner != account.peers.view().roster.here;
-            let revision = remote_change.then(|| account.cache(&scope).revision);
             let asked = Call { method: R::ROUTE.method.into(), path: call.request.path.clone(), body };
             let answer = if asked.method == "DELETE" && asked.path.starts_with("kuvo/account/holds/") {
                 // (An app that quits lets its checkout go and doesn't wait: its spot is given back all the same.)
@@ -2237,43 +2256,6 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
             } else {
                 account.call(asked).await
             };
-            if (account.setup)() == scope
-                && answer.status < 400
-                && matches!(
-                    call.request.path.as_str(),
-                    "kuvo/account/me" | "kuvo/account/signin/verify"
-                )
-            {
-                if answer.value["account"].is_null() {
-                    account.signed_out(&scope);
-                } else {
-                    let mut cache = account.cache(&scope);
-                    let mut known = cache.known.clone();
-                    known.signed_in = Some(true);
-                    let owner = cache.holder.and_then(|(_, key)| key).or_else(|| account.owner());
-                    known.owner = owner.map(|key| encode(&key));
-                    if let Some(id) = answer.value["account"]["id"].as_str()
-                        && known.digest.is_some() && known.digest != known.digest(id)
-                    {
-                        known.rows = None;
-                        known.digest = None;
-                        cache.answer = None;
-                        cache.refresh = true;
-                    }
-                    account.remember(&mut cache, known);
-                }
-            }
-            if answer.status == 200 && (account.setup)() == scope && account.owner() == owner
-                && let Some(revision) = revision
-            {
-                let mut cache = account.cache(&scope);
-                if cache.revision == revision {
-                    account.remember_plan_change(&mut cache, &answer.value);
-                } else {
-                    // Another result won; read the full authoritative snapshot again.
-                    cache.checked = None;
-                }
-            }
             if answer.status == 200 && call.request.path == "kuvo/account/availability" && (account.setup)() == scope {
                 account.remember_availability(answer.value.clone());
             }

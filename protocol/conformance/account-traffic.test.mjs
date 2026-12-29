@@ -444,6 +444,48 @@ test("retired holders cannot answer from old sessions or deliver late plans", {t
   assert.equal((await late).status, 503);
 });
 
+test("a late signed-out answer cannot erase the replacement holder's rows", async t => {
+  const { main, member, third, service, buy, relay, mark, sent } = await setup(t, {speed:1});
+  await buy();
+  const { challengeId } = await member.call("POST", "signin/start", {email:"test@example.invalid"}, 202);
+  // Desk asks the original holder. Deliver that request only after recovery
+  // has retired its credential and Desk has received the new holder's rows.
+  const address = box => relayAddress(Buffer.from(readJSON(path.join(box.box.home, "run/link.json")).secret, "base64url"));
+  const held = [];
+  mark();
+  const release = relay.intercept(address(third), address(main), packet => held.push(packet) > 0);
+  const late = third.ask("GET", "kuvo/account/me", undefined, desktop);
+  await until(() => sent("accountCall") && held.length, "Desk asked the old holder");
+  service.renewalFailed();
+  assert.equal((await member.call("POST", "signin/verify", {challengeId, code:"ABCD1234"})).sessionId, "session-2");
+  await until(async () => (await third.sandbox())?.status === "past_due", "Desk received the replacement's plans");
+  mark();
+  release();
+  for (const packet of held) relay.replay(packet);
+  const response = await late;
+  assert.ok(service.requests.some(r => r.route === "GET /v1/me"), "the old credential was refused");
+  assert.equal((await third.sandbox())?.status, "past_due");
+  assert.equal(response.status, 503);
+});
+
+test("a failed list after a changed revision leaves the next request due", {timeout:60000}, async t => {
+  const { main, member, service, buy, mark, sent } = await setup(t, {speed:15});
+  await buy();
+  await member.run.stop();
+  mark();
+  service.renewalFailed();
+  service.unavailable(true);
+  const lists = () => service.requests.filter(r => r.route === "GET /v1/subscriptions").length;
+  await until(() => lists() === 1, "the resting check found a changed revision but could not read the list", 26000);
+  assert.equal((await main.sandbox()).state, "ready");
+  service.unavailable(false);
+  mark();
+  await member.restart();
+  await until(() => sent("accountAnswer"), "the returning member received an answer");
+  assert.equal(lists(), 1, "verify the changed list again before serving the saved rows");
+  await until(async () => (await member.sandbox())?.status === "past_due", "the first answer contained the new plans");
+});
+
 test("opening Plans sees fresh room and prices once even at the same revision", {timeout:40000}, async t => {
   const { member, third, service, buy, mark } = await setup(t, {speed:120});
   await buy();
