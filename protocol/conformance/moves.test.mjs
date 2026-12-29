@@ -5865,7 +5865,9 @@ for (const mode of ["beta 105", "disk away", "later landing", "lost return input
     assert.ok(hasAgentSession(here,side));
     assert.ok(!fs.existsSync(decided));
     if(second){
-      await until(()=>fs.readFileSync(page,"utf8")==="night",logs,15000);
+      const landing=path.join(here.home,"run/trips",move,"landing/state.json");
+      await until(()=>fs.existsSync(landing)&&readJSON(landing).phase==="Done",logs,15000);
+      assert.equal(fs.readFileSync(page,"utf8"),"night");
       write(path.join(visitor,"day"),"newer");
       await tripLeg(there,away,next,main,true);
       assert.equal(fs.readFileSync(path.join(directory,"day"),"utf8"),"newer");
@@ -6002,7 +6004,9 @@ test("a project pause ignores first words and cuts only after the tool finishes"
   const start = await request(source,"POST","kuvo/moves",{kind:"chat",id,to:member.key,project:true,receipt:true});
   assert.equal(start.status,202,start.text);
   const journal = path.join(here.home, "run/moves", start.json.move.id+".json");
-  await until(() => readJSON(journal).turns?.[id], log, 15000);
+  // The move reserves the turn before copying. Only the pause starts its deadline.
+  await until(() => readJSON(journal).stepUntil, log, 15000);
+  assert.equal(readJSON(journal).turns[id], "msg_observe");
   here.agents.go("first-words");
   assert.equal((await prompt).status,200);
   await until(async () => (await here.agents.rows(source,id)).some(row =>
