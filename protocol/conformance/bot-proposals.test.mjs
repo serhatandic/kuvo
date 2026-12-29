@@ -1572,6 +1572,7 @@ for (const variable of ["KUVO_CONFORMANCE_BETA105_BOX_BIN", "KUVO_CONFORMANCE_BE
     assert.deepEqual([unchanged.name, unchanged.look], [made.json.bot.name, made.json.bot.look]);
     await resident.stop();
     const current = lab.start();
+    assert.deepEqual(readJSON(path.join(lab.home, "bin", "bot-words.json")).looks.colors, JSON.parse(fs.readFileSync(kit)).looks.colors);
     const back = lab.connect(await current.ready());
     const there = async () => (await back("GET", "kuvo/bots", undefined, app)).json.bots.find(row => row.id === id);
     await until(async () => (await there())?.look?.material === "plush", "The look never arrived after updating.", 60000);
@@ -1584,6 +1585,9 @@ test("New Bot on an earlier computer keeps free text in the chat once, with no j
 }, async t => {
   const d = await desk(t);
   const { ask, lab, resident } = await add(d, "Lab", boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
+  // Check every possible draw, even when this run happens to pick an older color.
+  const colors = readJSON(path.join(lab.home, "bin", "bot-words.json")).looks.colors;
+  assert.deepEqual(colors, ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite"]);
   const made = await ask("POST", "kuvo/bots", { firstWords: "Check this", request: "make-scout-on-lab" }, app, 30000);
   assert.equal(made.status, 201, made.text);
   const { id, session } = made.json.bot;
