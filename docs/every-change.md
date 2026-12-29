@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Development builds stay disconnected from Kuvo’s public services unless you name the services to use.
 - Opening the list of computers a bot can move to no longer says this computer is offline when the bot finishes saving a file.
 - When the main computer updates first, the others hear about changes to app access as soon as it starts up again.
 - When you open a project through a folder link, Kuvo finds Claude Code’s conversation titles, transcripts and project memory in the same place as Claude Code.

@@ -4,49 +4,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { relayLeaseStandIn } from "./stand-ins/relay-lease-stand-in.mjs";
-import { boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, boxCommand, serviceSupport, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { agentsOn } from "./acp.mjs";
 import { settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { standInEngine } from "./engine.mjs";
 
-// A released Rust box accepts the stand-in WebSocket relay but can still register
-// a code with the public service. Check every program, the one under test too,
-// before asking it for a code.
-// There is no version difference between debug and release. Older boxes that
-// predate short codes have no such endpoint. Read each program at most once.
-const checkedPrograms = new Map();
-async function setupCodeSupport(file) {
-  if (checkedPrograms.has(file)) return checkedPrograms.get(file);
-  const service = "https://link.kuvo.run/setup-code";
-  let tail = "", usesService = false;
-  for await (const chunk of fs.createReadStream(file, { encoding: "latin1", highWaterMark: 1024 * 1024 })) {
-    const text = tail + chunk;
-    if (text.includes("KUVO_TEST_SETUP_PORT")) {
-      checkedPrograms.set(file, "debug");
-      return "debug";
-    }
-    usesService ||= text.includes(service);
-    // Keep enough for either string to span two reads.
-    tail = text.slice(1 - service.length);
-  }
-  const support = usesService ? "public" : "before codes";
-  checkedPrograms.set(file, support);
-  return support;
-}
-
 async function requireLocalCodes({ file, typescript }) {
   if (typescript) return;
-  assert.notEqual(await setupCodeSupport(file), "public",
+  assert.notEqual(serviceSupport(file).codes, "public",
     "Use a debug build for KUVO_BOX_BIN and KUVO_LEAD_BIN. This program can only use the public setup code service.");
 }
 
-// The local setup port is compiled only into debug builds, even after stripping.
+// Only debug builds also accept the direct test invitation.
 // Check before the scenario starts any computer with a stand-in agent.
 export async function previousDebugBox(file, variable = "KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN") {
   assert.ok(file, `Supply a debug build in ${variable}.`);
   const previous = boxBinary(file);
   assert.notEqual(previous.file, boxBinary().file, "The previous debug build must be different from the box under test.");
-  assert.equal(await setupCodeSupport(previous.file), "debug",
+  assert.equal(serviceSupport(previous.file).codes, "debug",
     `Set ${variable} to a debug build of that release for this system.`);
   return previous;
 }

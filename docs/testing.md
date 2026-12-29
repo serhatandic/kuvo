@@ -32,6 +32,23 @@ Use a temporary home and clear inherited Kuvo and agent paths. An agent shell ca
 `KUVO_WAKES` at live data after you change HOME. `scripts/cargo-box.sh test` clears those
 variables. `scripts/heavy.sh` alone doesn’t.
 
+A developer or test program stays disconnected from Kuvo’s public services by default.
+The native programs check the version and commit stamped into the finished release.
+Building with optimizations or writing a version into the home does not enable those services.
+The first check logs the development default once per process.
+
+Use a scratch home and loopback fixtures for tests. Supply `KUVO_TEST_ACCOUNT_URL`,
+`KUVO_TEST_ANALYTICS_URL`, `KUVO_TEST_MARKETPLACE_CATALOG`, `KUVO_TEST_RELAY` or
+`KUVO_TEST_SETUP_PORT` only for the fixtures the test needs. The release feed fixtures
+keep their own signing keys and addresses.
+
+Outside tests, a developer can name individual live addresses in `KUVO_LIVE_SERVICES`,
+separated by commas. The account address `https://api.kuvo.run` grants only account calls.
+Usage requires its own full address ending in `/analytics/v1/batch` and still respects the
+sharing preference, `CI` and `DO_NOT_TRACK`. The signed Marketplace list, setup codes,
+relay and each release download root likewise require their own exact addresses.
+The Cargo test wrapper and scenario launches clear this setting.
+
 Use a controlled clock (`workspace.set_now(NOW, cx)` or an explicit `now`) and wait for events
 or bounded conditions (`cx.run_until_parked()` or `until` with a failure message). Fix a flaky
 test at its cause. Sleeps and reruns hide the failure.
@@ -119,7 +136,7 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/b
   scripts/heavy.sh box node --test protocol/conformance/two-boxes.test.mjs
 ```
 
-For a current installer joining an older main, set `KUVO_LEAD_BIN` to a **debug build of that version** in a scratch folder. Run `joining-approved.test.mjs` to exercise approval through the local setup code service and `work-elsewhere.test.mjs` to exercise remote work. A release such as beta.105 ignores both `KUVO_TEST_SETUP_PORT` and `KUVO_TEST_INVITATIONS` even when the WebSocket relay is local. A pre-paired computer can usually use the signed program.
+For a current installer joining an older main, set `KUVO_LEAD_BIN` to a **debug build of that version** in a scratch folder. Run `joining-approved.test.mjs` to exercise approval through the local setup code service and `work-elsewhere.test.mjs` to exercise remote work. A release such as beta.105 ignores both `KUVO_TEST_SETUP_PORT` and `KUVO_TEST_INVITATIONS` even when the WebSocket relay is local. The scenario adapter rejects a program under test that would contact public account or usage services. Use the same release’s debug build for older peers too. On macOS, historical pre-paired releases can run under the adapter’s loopback-only sandbox, which also covers older residents a keeper starts. Elsewhere these live programs fail the check before launch.
 
 For a scenario that reopens a moved project with a stand-in agent on the previous release, set
 `KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN` to a scratch copy of that release’s debug build for

@@ -29,9 +29,9 @@ Queued plan changes and cancellations check the requesting session immediately b
 each payment service call. A purchase is never replayed. A rented computer can neither recover nor accept a session.
 Deploy the account service migration and routes before enabling recovery on desktops.
 
-A release resident talks to the live service at `https://api.kuvo.run`. A debug resident talks to
-nothing, except a loopback service (`http://127.0.0.1` only) named by `KUVO_TEST_ACCOUNT_URL` from a
-scratch home. Sandboxes and the work licence are sold apart. While sandbox sales are paused (`sales: paused` in
+A stamped release talks to `https://api.kuvo.run`. Other builds stay disconnected by default.
+A scratch home can use a loopback service (`http://127.0.0.1` only) named by
+`KUVO_TEST_ACCOUNT_URL`. See [live service controls](../testing.md#isolate-each-run). Sandboxes and the work licence are sold apart. While sandbox sales are paused (`sales: paused` in
 availability), clients show their prices as not on sale yet and keep the waitlist. Whether the licence
 can be bought depends on `licence.onSale` alone. With older services, require open sandbox
 sales and treat an absent `licence.available` as true (`Availability::licence_available`).

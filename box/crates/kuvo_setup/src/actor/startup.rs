@@ -159,7 +159,7 @@ impl PreparedSetup {
         self.identity
             .as_ref()
             .zip(self.link.relay.as_ref())
-            .filter(|_| self.link.setup().is_ok())
+            .filter(|(_, url)| self.link.setup().is_ok() && crate::relay_allowed(url))
             .map(|(own, url)| relay_config(&self.link, own, url, self.kind))
             .transpose()
     }
@@ -723,6 +723,7 @@ pub(super) fn relay_config(
     url: &str,
     kind: ComputerKind,
 ) -> Result<relay::Config, Error> {
+    if !crate::relay_allowed(url) { return Err(Error::SetupUnavailable); }
     let roster = link.member_list()?;
     let listed = roster.boxes.iter().any(|peer| peer.key == identity.public);
     let grants = if link.devices_disabled {

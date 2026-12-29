@@ -250,6 +250,7 @@ fn client() -> Result<reqwest::Client, Error> {
 }
 
 fn address(relay: &str) -> Result<reqwest::Url, Error> {
+    if !crate::relay_allowed(relay) { return Err(Error::SetupUnavailable); }
     let url = reqwest::Url::parse(relay).map_err(|_| Error::Invalid("setup relay URL"))?;
     // Rebuild from the relay authority because the url crate does not allow replacing every scheme.
     let mut url = match url.scheme() {

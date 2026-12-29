@@ -134,6 +134,18 @@ async fn on_by_default_with_every_common_property() {
     assert_eq!(analytics.store().sent(now_ms()).len(), 2);
 }
 
+#[test]
+fn live_usage_needs_the_residents_decision_and_respects_opt_outs() {
+    let local = |key: &str| (key == "KUVO_TEST_ANALYTICS_URL").then(|| "http://127.0.0.1:4567/capture".into());
+    let config = |live| Config::for_resident("0.8.1", live, local);
+    assert_eq!(config(false).endpoint.as_deref(), Ok("http://127.0.0.1:4567/capture"));
+    assert_eq!(config(true).endpoint.as_deref(), Ok(kuvo_telemetry::send::ENDPOINT));
+    for (name, reason) in [("CI", Why::Ci), ("DO_NOT_TRACK", Why::DoNotTrack)] {
+        let opted_out = Config::for_resident("0.8.1", true, |key| (key == name).then(|| "1".into()));
+        assert_eq!(opted_out.endpoint, Err(reason));
+    }
+}
+
 #[tokio::test]
 async fn an_unreadable_switch_and_the_opt_outs_send_nothing() {
     let (capture, url) = Capture::start(&[]).await;

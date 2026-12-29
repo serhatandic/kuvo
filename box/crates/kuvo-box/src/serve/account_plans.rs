@@ -1,7 +1,6 @@
 //! Account calls belong to one computer in the setup. Only the resident keeps the bearer;
 //! app replies contain no bearer credentials. Account ownership changes over encrypted peer mail.
-//! A release box talks to the live Kuvo Account service; a debug box only to a loopback service in
-//! a scratch home, and to nothing otherwise.
+//! The shared live service policy decides whether this computer can use Kuvo Account.
 use std::{
     collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
@@ -87,15 +86,13 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 /// The Kuvo Account service a release box talks to.
 const LIVE_ENDPOINT: &str = "https://api.kuvo.run";
 
-/// Where account calls go: the live service in a release build. A debug build reaches only a
-/// loopback service named by `KUVO_TEST_ACCOUNT_URL`, and only from a scratch home, so a test or
-/// a developer's box never reaches the live one.
+/// Only a scratch home can substitute a loopback service for the account service.
 fn endpoint(
-    release: bool,
+    live: bool,
     test_url: Option<String>,
     scratch: impl FnOnce() -> std::io::Result<bool>,
 ) -> std::io::Result<Option<reqwest::Url>> {
-    if release {
+    if live {
         return Ok(Some(reqwest::Url::parse(LIVE_ENDPOINT).map_err(std::io::Error::other)?));
     }
     let Some(url) = test_url else { return Ok(None) };
@@ -271,7 +268,7 @@ impl Account {
         lease_holder: impl Fn() -> Option<ComputerKey> + Send + Sync + 'static,
     ) -> std::io::Result<Self> {
         let endpoint = endpoint(
-            !cfg!(debug_assertions),
+            kuvo_keeper::live_services::allows(LIVE_ENDPOINT),
             std::env::var("KUVO_TEST_ACCOUNT_URL").ok(),
             || kuvo_keeper::prepare_command::is_scratch(&kuvo_store::home::Home::new(home.to_owned())?),
         )?;
