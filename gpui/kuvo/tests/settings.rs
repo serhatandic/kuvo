@@ -1808,12 +1808,50 @@ fn a_computers_plans_wait_until_they_are_known(cx: &mut TestAppContext) {
     click(cx, "computer-plans-more");
     assert!(workspace.read_with(cx, |workspace, cx| workspace.opening().is_some_and(|opening| opening.read(cx).title() == "Sign in on This Mac.")));
     workspace.update(cx, |workspace, cx| workspace.drop_opening(cx));
-    // Nobody uses any elsewhere: every plan there is.
-    stand_in.used_elsewhere(Some(&[]));
-    let sign_ins = view.read_with(cx, |view, cx| view.plans().map(|plans| plans.read(cx).list().read(cx).sign_ins().clone())).unwrap();
-    sign_ins.update(cx, |sign_ins, cx| sign_ins.read(cx));
-    cx.run_until_parked();
-    assert!(rows(cx).is_some_and(|rows| rows > 3) && !shown(cx, "computer-plans-waits-0"));
+    // Nobody uses any elsewhere: every plan there is, as soon as the computer has heard so.
+    told_late(cx, &stand_in, &[], |cx| rows(cx).is_some_and(|rows| rows > 3));
+    assert!(!shown(cx, "computer-plans-waits-0"));
+}
+
+/// Another computer's page: its plans come once that computer has heard of your others' accounts,
+/// even where this one knew them all along.
+#[gpui::test]
+fn a_new_computers_plans_come_when_it_hears_of_your_others(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+    devbox.set_computer(|computer| computer.idle = Some(kuvo_protocol::settings_pages::computer::NoAgent::SignedOut));
+    devbox.settings(|settings| settings.accounts_are(&[], &["claude-code", "codex-cli"]));
+    devbox.used_elsewhere(None);
+    stand_in.share_setup_lists();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    section(&workspace, cx, "Computer");
+    pick(&workspace, cx, "devbox");
+    let view = settings(&workspace, cx);
+    let keys = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.plans().map(|plans| plans.read(cx).rows(cx).into_iter().map(|row| row.key.to_string()).collect::<Vec<_>>()));
+    assert_eq!(keys(cx), Some(Vec::new()));
+    told_late(cx, &devbox, &[("codex-cli", true)], |cx| keys(cx).is_some_and(|keys| !keys.is_empty()));
+    assert_eq!(keys(cx), Some(vec!["agent-codex-cli".to_owned()]));
+    assert!(shown(cx, "opening-plan-agent-codex-cli") && !shown(cx, "computer-plans-waits-0"));
+}
+
+/// The accounts of your other computers reach `computer` late, through what it tells whoever follows
+/// Accounts there. Its page follows that only until it knows.
+fn told_late(cx: &mut VisualTestContext, computer: &StandIn, used: &[(&str, bool)], mut there: impl FnMut(&mut VisualTestContext) -> bool) {
+    heard(cx, "Accounts followed", |_| computer.accounts_followed());
+    computer.used_elsewhere(Some(used));
+    heard(cx, "its plans", |cx| there(cx));
+    heard(cx, "Accounts let go of", |_| !computer.accounts_followed());
+}
+
+/// Waits for what comes over the computer's own line, on a thread of its own.
+fn heard(cx: &mut VisualTestContext, what: &str, mut so: impl FnMut(&mut VisualTestContext) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        cx.run_until_parked();
+        if so(cx) { return; }
+        assert!(std::time::Instant::now() < deadline, "waited too long for {what}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 /// On another Mac's page, Allow… is asked of that Mac, which opens the pane on its own screen:

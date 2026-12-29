@@ -2,11 +2,14 @@
 //! computers, and a way to every other. They stay where they are once one is signed in to, and say
 //! what can be done there now.
 
-use gpui::{AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window, div, px};
+use gpui::{AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div, px};
 use kuvo_ui::{ActiveTheme as _, Button, ButtonSize, ListHeader, PlanChip, PlanTile, StyledType as _, TypeSize, plan_tile, theme::{scaled, space}};
+
+use kuvo_box::follow::Followed;
 
 use super::PlanList;
 use super::sign_ins::{Now, Row, SignIns};
+use crate::settings::layout::EVERY_ACCOUNT;
 
 /// What it asks of whoever holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,6 +30,8 @@ pub struct ComputerPlans {
     /// The plans shown, by their keys, once that's known. Those there keep their places.
     shown: Vec<String>,
     signed_in: Vec<String>,
+    /// Your accounts on all your computers, followed from this one until it knows which to show.
+    late: Option<Task<()>>,
     _watch: [Subscription; 2],
 }
 
@@ -42,7 +47,7 @@ impl ComputerPlans {
             }),
             cx.observe(&list, |_, _, cx| cx.notify()),
         ];
-        let mut plans = Self { list, sign_ins, name, shown: Vec::new(), signed_in: Vec::new(), _watch: watch };
+        let mut plans = Self { list, sign_ins, name, shown: Vec::new(), signed_in: Vec::new(), late: None, _watch: watch };
         plans.signed_in = plans.sign_ins.read(cx).signed_in();
         plans.follow(cx);
         plans
@@ -69,6 +74,31 @@ impl ComputerPlans {
             self.signed_in = signed_in;
             cx.emit(Asks::ReadAgain);
         }
+        self.await_elsewhere(cx);
+    }
+
+    /// The computer doesn't know yet what you use on your others (it has just joined, or one of
+    /// them is late): it tells Accounts as theirs arrive, and what it offers is read again then.
+    fn await_elsewhere(&mut self, cx: &mut Context<Self>) {
+        let Some(client) = self.sign_ins.read(cx).awaits_elsewhere().cloned() else {
+            self.late = None;
+            return;
+        };
+        if self.late.is_some() {
+            return;
+        }
+        self.late = Some(cx.spawn(async move |this, cx| {
+            let follow = client.follow_settings_page(EVERY_ACCOUNT);
+            while let Ok(told) = follow.updates().recv().await {
+                // (Not reached, or refused: the follow asks again by itself.)
+                if matches!(told, Followed::Failed(_)) {
+                    continue;
+                }
+                if this.update(cx, |this, cx| this.sign_ins.update(cx, |sign_ins, cx| sign_ins.read(cx))).is_err() {
+                    break;
+                }
+            }
+        }));
     }
 
     /// The plans shown, as they stand (none: not known yet).
