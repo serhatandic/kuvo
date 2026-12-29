@@ -1289,6 +1289,17 @@ impl Owner {
     /// signed values a peer understands, or before the relay reports the
     /// main away. Revisit the comparison when either fact changes.
     pub(super) async fn peers_changed(&mut self) -> Result<(), Error> {
+        // The main may have changed app access on its first lease, before
+        // it could tell which signed settings each member understands.
+        // Resume that publication once, through the usual inventory checks.
+        if !self.awaiting_directory.is_empty() && let Some(peers) = self.handle.heard.get() {
+            let view = peers.view();
+            for (key, sequence) in std::mem::take(&mut self.awaiting_directory) {
+                if !view.away(&key) && let Some(peer) = self.host(&encode(&key)) {
+                    self.publish_to(peer, false, sequence).await?;
+                }
+            }
+        }
         if !self.link.setup().is_ok_and(|setup| setup.role == Role::Member) {
             return Ok(());
         }
@@ -1410,6 +1421,8 @@ impl Owner {
             // different (legacy) replica, even on a completely idle setup.
             // PeersHeard schedules publication as soon as the view is ready.
             if self.directory_expected && self.handle.heard.get().is_none() {
+                let pending = self.awaiting_directory.entry(peer.key).or_default();
+                *pending = marketplace_sequence.or(*pending);
                 return Ok(());
             }
             // (Its Vault list is to be signed above one the others have: until then they'd take the list

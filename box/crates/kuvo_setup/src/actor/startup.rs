@@ -283,6 +283,7 @@ impl PreparedSetup {
             edits_told: Default::default(),
             next_digest: Instant::now(),
             directory_expected: false,
+            awaiting_directory: HashMap::new(),
             member_documents: HashMap::new(),
             inventories: HashMap::new(),
             activity: activity.clone(),
