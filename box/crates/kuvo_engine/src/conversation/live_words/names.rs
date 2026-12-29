@@ -32,11 +32,11 @@ pub(super) fn file(path: &str) -> Option<String> {
     (plain(name) && !matches!(name, "." | "..") && !name.starts_with('-')).then(|| name.to_owned())
 }
 
-static SCRIPT: LazyLock<Regex> = LazyLock::new(|| pattern(r"\w\.(sh|zsh|bash|command|[cm]?[jt]s|tsx|py|rb|pl|ps1)$"));
+static SCRIPT: LazyLock<Regex> = LazyLock::new(|| pattern(r"\w\.(sh|zsh|bash|command|[cm]?[jt]s|tsx|py|rb|pl|ps1|php|lua|swift)$"));
 
-/// The name of a script, where its path ends as one's does.
-pub(super) fn script_file(path: &str) -> Option<String> {
-    file(path).filter(|name| SCRIPT.is_match(name))
+/// Whether a path ends as a script's does.
+pub(super) fn is_script(path: &str) -> bool {
+    SCRIPT.is_match(path)
 }
 
 static PACKAGE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(@[a-z][\w.-]*/)?[a-z][\w.-]*(@[\w.^~-]+)?$"));
@@ -61,11 +61,22 @@ pub(super) fn only_words(text: &str) -> bool {
     !text.trim().is_empty() && text.split_whitespace().all(words)
 }
 
+static NAMED: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(#[0-9]{1,6}|[A-Za-z][\w-]*(\.[\w-]+)*\.[a-z][a-z0-9]{0,4})$"));
+
+/// Words, and among them the names of files ("pace.rs") and numbers of issues ("#12").
+pub(super) fn words_and_names(text: &str) -> bool {
+    let named = |each: &str| {
+        let name = each.trim_end_matches([',', ':']);
+        NAMED.is_match(name) && (name.starts_with('#') || plain(name))
+    };
+    !text.trim().is_empty() && text.split_whitespace().all(|each| only_words(each) || named(each))
+}
+
 /// Where a text begins that a command is given (`<<EOF`), with the word it ends at.
 pub(super) static HERE: LazyLock<Regex> = LazyLock::new(|| pattern(r#"<<-?\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|\\?([A-Za-z_]\w*))"#));
 
-/// What only prints lines of a file, in sed's words.
-pub(super) static PRINTS: LazyLock<Regex> = LazyLock::new(|| pattern(r"^((\d+|\$)(,(\d+|\$|\+\d+))?p;?\s*)+$|^/[^/;]*/(,(/[^/;]*/|\d+|\$))?p$"));
+/// What also writes a file, in sed's words (`s/a/b/w out`).
+pub(super) static WRITES: LazyLock<Regex> = LazyLock::new(|| pattern(r"(^|[;/}])\s*w\s+\S|^\d+w\s"));
 
 /// "a.rs", "a.rs and b.rs", "a.rs and 3 more", "4 files": the names known of `whole` files.
 pub(super) fn list(names: impl IntoIterator<Item = String>, whole: usize) -> String {

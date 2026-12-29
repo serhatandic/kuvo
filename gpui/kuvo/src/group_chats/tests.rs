@@ -424,7 +424,7 @@ fn every_frame_of_a_group_chats_steps(cx: &mut TestAppContext) {
         for (verb, running, done) in [("Running", true, n), ("Ran", false, n + 1)] {
             host.state.lock().unwrap().detail["line"] = json!({
                 "phase":"running", "mark":"make", "title":format!("{verb} several commands"), "order":n + done + 1,
-                "line":{"step":format!("c{n}"), "verb":verb, "object":"several commands", "running":running, "look":"work", "nods":done}
+                "line":{"step":format!("c{n}"), "verb":verb, "object":"several commands", "running":running, "look":"work"}
             });
             read(cx);
             for frame in 0..=16 {
@@ -457,7 +457,7 @@ fn every_frame_of_a_group_chats_steps(cx: &mut TestAppContext) {
             assert_eq!(top(cx), here);
         }
         if frame >= 15 {
-            assert_eq!(here - start, px(44.), "frame {frame}");
+            assert_eq!(here - start, px(4.), "frame {frame}");
         }
         last = here;
     }
@@ -467,7 +467,7 @@ fn every_frame_of_a_group_chats_steps(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_the_member_at_work_asks_you_is_answered_in_the_chat(cx: &mut TestAppContext) {
     let host = Host::new();
-    let line = |look: &str, words: &str| json!({"phase":"did","mark":"other","title":words,"order":1,"line":{"step":"group","object":words,"running":false,"look":look,"nods":0}});
+    let line = |look: &str, words: &str| json!({"phase":"did","mark":"other","title":words,"order":1,"line":{"step":"group","object":words,"running":false,"look":look}});
     {
         let mut state = host.state.lock().unwrap();
         let d = &mut state.detail;
@@ -827,7 +827,7 @@ fn a_session_speaks_with_its_provider_badge(cx: &mut TestAppContext) {
     assert!(message.contains(&badge.center()));
     let status = cx.debug_bounds("working-row").unwrap();
     assert_eq!(status.left(), message.left());
-    assert!(cx.debug_bounds("working-after").is_some(), "its own line: what it did, and how long it has been thinking");
+    assert!(cx.debug_bounds("working-word").is_some(), "its own line: what it does");
     assert!(status.top() >= cx.debug_bounds("group-chat-message-3").unwrap().bottom());
 }
 
@@ -928,28 +928,6 @@ fn the_large_place_goes_to_whoever_leads(cx: &mut TestAppContext) {
         assert_eq!((size_of(cx, leader), size_of(cx, "bot_mira")), (large, small), "{leader} leads");
     }
     assert!(cx.debug_bounds("group-stack-ses_neon-codex").is_some());
-}
-
-/// Its time counts from when its line came, however often the group chat is drawn since.
-#[gpui::test]
-fn a_speakers_long_step_goes_on_counting(cx: &mut TestAppContext) {
-    let host = StandIn::at(Replies::Never, NOW);
-    host.live_group_chat();
-    let (workspace, cx) = open(cx, host, Appearance::Light);
-    click(cx, "group-group_chat_search");
-    let chat = workspace.read_with(cx, |w, cx| {
-        let area = w.area_view(Area::Bots).unwrap().read(cx);
-        area.group_chats().unwrap().read(cx).active.clone().unwrap()
-    });
-    let since = |cx: &mut VisualTestContext| {
-        chat.read_with(cx, |chat, cx| {
-            let data = chat.data.read(cx);
-            data.said(data.detail.as_ref().unwrap()).unwrap().0.timed.unwrap().since
-        })
-    };
-    let first = since(cx);
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    assert_eq!(since(cx), first);
 }
 
 #[gpui::test]
@@ -1210,6 +1188,56 @@ fn neon() -> Value {
 }
 fn mira() -> Value {
     json!({"bot":"bot_mira"})
+}
+/// Those with nothing to do look towards whoever writes, and a second longer than that; one that joins
+/// peeks in, and one whose result it is smiles. What was there as the chat was opened isn't acted.
+#[gpui::test]
+fn the_faces_of_a_group_chat_follow_who_writes(cx: &mut TestAppContext) {
+    use kuvo_ui::bot::{Attention, Moment};
+    let host = Host::new();
+    host.state.lock().unwrap().detail["members"][0]["person"]["look"] = json!({ "color": "violet", "shape": "round", "face": "a" });
+    let mut said = vec![("speech", mira(), "Titles first.")];
+    let (chat, cx) = talk(cx, &host, &said);
+    let does = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, cx| chat.face_does("bot_mira", cx));
+    let pass = |ms: u64, cx: &mut VisualTestContext| {
+        for _ in 0..ms / 50 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    };
+    let read = |cx: &mut VisualTestContext| {
+        chat.read_with(cx, |chat, _| chat.data.clone()).update(cx, |data, cx| data.read(cx));
+        cx.run_until_parked();
+    };
+    let nothing = (None, None);
+    assert_eq!(does(cx), nothing);
+    let aside = (None, Some(Attention::Aside));
+    host.state.lock().unwrap().detail["speaker"] = neon();
+    host.state.lock().unwrap().detail["line"] = json!({ "phase": "writing", "mark": "make", "title": "Writing", "order": 1, "line": { "step": "t", "verb": "Writing", "running": true, "look": "work" } });
+    read(cx);
+    assert_eq!(does(cx), aside, "while another writes");
+    host.state.lock().unwrap().detail.as_object_mut().unwrap().remove("line");
+    said.push(("speech", neon(), "Titles only."));
+    host.state.lock().unwrap().detail["page"] = page(&said);
+    read(cx);
+    pass(800, cx);
+    assert_eq!(does(cx), aside, "a second longer");
+    pass(400, cx);
+    assert_eq!(does(cx), nothing);
+
+    said.push(("result", mira(), "Both agree."));
+    host.state.lock().unwrap().detail["page"] = page(&said);
+    read(cx);
+    pass(100, cx);
+    assert_eq!(does(cx).0, Some(Moment::Done), "its own result: it smiles, once it's there");
+    pass(3_000, cx);
+    assert_eq!(does(cx), nothing);
+    said.push(("added", mira(), "Mira joined the group chat."));
+    host.state.lock().unwrap().detail["page"] = page(&said);
+    read(cx);
+    pass(100, cx);
+    assert_eq!(does(cx).0, Some(Moment::Arrives));
 }
 /// From `from`'s start to `to`'s end, each a message and the path of the text in it.
 fn select(chat: &Entity<super::Chat>, cx: &mut VisualTestContext, from: (&str, &[u32]), to: (&str, &[u32], usize)) {

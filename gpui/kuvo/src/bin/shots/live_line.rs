@@ -1,5 +1,5 @@
 //! The line under a conversation while its agent works, in each of its states, in a session and in a
-//! bot's chat (`line-<who>-<state>`, `-narrow`); and one nod, frame by frame (`line-nod-<who>-<ms>`).
+//! bot's chat (`line-<who>-<state>`, `-narrow`); and its changes, frame by frame.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -19,34 +19,40 @@ const WHO: [(&str, &str, Option<&str>); 2] = [("session", "ses_dark", None), ("b
 
 /// Each state, as a box says it.
 fn states() -> Vec<(&'static str, Option<Value>)> {
-    let line = |step: &str, verb: &str, object: &str, running: bool, look: &str, nods: u32| json!({ "step": step, "verb": verb, "object": object, "running": running, "look": look, "nods": nods });
-    let timed = |mut line: Value, words: &str, seconds: u64| {
-        for (key, value) in [("timed", json!(words)), ("from", json!(10_000)), ("elapsed", json!(seconds * 1_000))] {
-            line[key] = value;
+    let line = |look: &str, kind: Option<&str>, verb: &str, object: &str| {
+        let mut line = json!({ "step": format!("{verb} {object}"), "verb": verb, "object": object, "running": look == "work", "look": look });
+        if let Some(kind) = kind {
+            line["kind"] = json!(kind);
         }
-        line
-    };
-    let noted = |mut line: Value, note: &str| {
-        line["note"] = json!(note);
-        line
+        Some(line)
     };
     vec![
-        ("first", Some(line("thinking", "Thinking", "", false, "start", 0))),
-        ("thinking", Some(timed(line("thinking", "Thinking", "", false, "think", 0), "{}", 14))),
-        ("running", Some(line("t5", "Running", "the settings tests", true, "work", 4))),
-        ("long", Some(timed(line("t5", "Running", "the settings tests", true, "work", 4), "{}", 84))),
-        ("hour", Some(timed(line("t5", "Running", "the settings tests", true, "work", 4), "{}", 3_912))),
-        ("quick", Some(line("t5", "Read", "4 files", false, "work", 5))),
-        ("done", Some(line("t5", "Ran", "the settings tests", false, "work", 5))),
-        ("after", Some(timed(line("t5", "Ran", "the settings tests", false, "think", 5), "thinking {}", 24))),
-        ("subagent", Some(timed(line("t6", "Waiting for a subagent:", "Look for what still reads the old settings", true, "work", 5), "{}", 190))),
-        ("you", Some(line("ask", "", "Needs your answer", false, "you", 5))),
-        ("failed", Some(noted(line("t5", "Running", "the settings tests", false, "work", 4), "failed"))),
-        ("quiet", Some(noted(line("t5", "Ran", "the settings tests", false, "shut", 5), "no word for 2 min"))),
-        ("writing", Some(line("text", "Writing", "", true, "work", 5))),
+        ("first", line("start", None, "Thinking", "")),
+        ("thinking", line("think", None, "Thinking", "")),
+        ("reading", line("work", Some("reading"), "Reading", "Theme.tsx")),
+        ("searching", line("work", Some("searching"), "Searching", "the code")),
+        ("web", line("work", Some("web"), "Searching", "the web")),
+        ("running", line("work", None, "Running", "the tests")),
+        ("long", line("work", None, "Check that the settings follow the dark mode", "")),
+        ("writing", line("work", None, "Writing", "")),
+        ("waiting", line("work", Some("waiting"), "Waiting", "for a subagent")),
+        ("again", line("work", Some("again"), "Trying", "again")),
+        ("summarising", line("work", None, "Summarising", "")),
+        ("you", line("you", None, "Needs", "your answer")),
+        ("ok", line("you", Some("ok"), "Needs", "your OK")),
+        ("quiet", line("shut", None, "No word", "for 2 min")),
         ("finished", None),
     ]
 }
+
+/// The state of that name.
+fn state(name: &str) -> Option<Value> {
+    states().into_iter().find(|(state, _)| *state == name).and_then(|(_, line)| line)
+}
+
+/// What the line goes from and to, picture by picture (`line-to-<which>-<who>-<ms>`); to none: the
+/// reply comes where it stood.
+const CHANGES: [(&str, &str, Option<&str>); 3] = [("step", "reading", Some("running")), ("thinking", "running", Some("thinking")), ("reply", "writing", None)];
 
 /// A turn of a few paragraphs with steps between them: at work, its box saying `line`, or finished.
 fn turn(session: &str, line: Option<&Value>) -> Conversation {
@@ -61,7 +67,7 @@ fn turn(session: &str, line: Option<&Value>) -> Conversation {
         shell("t3", "npx tsc --noEmit"), shell("t4", "npm run lint"),
         shell("t5", "npm test -- settings"),
     ] });
-    if line.is_some_and(|line| line["step"] == "text") {
+    if line.is_some_and(|line| line["verb"] == "Writing") {
         answer["content"].as_array_mut().unwrap().push(words("The settings page follows the theme in light and dark now, and its"));
     }
     let mut newest_first = vec![json!({ "type": "user", "id": "line_u", "time": { "created": NOW - 95_000. }, "text": "Move the settings page onto the dark mode tokens." })];
@@ -108,7 +114,7 @@ fn switched(session: &str, line: &Value) -> Conversation {
 fn say(conversation: &mut Conversation, session: &str, line: &Value, order: u64) {
     let title = format!("{} {}", line["verb"].as_str().unwrap_or_default(), line["object"].as_str().unwrap_or_default());
     conversation.apply(&json!({ "type": "session.activity.updated", "data": { "sessionID": session, "assistantMessageID": "line_a",
-        "activity": { "phase": "running", "mark": "make", "title": title.trim(), "steps": line["nods"], "order": order, "line": line } } }));
+        "activity": { "phase": "running", "mark": "make", "title": title.trim(), "steps": 5, "order": order, "line": line } } }));
 }
 
 fn show(conversation: Conversation, window: AnyWindowHandle, cx: &mut HeadlessAppContext) -> anyhow::Result<()> {
@@ -137,11 +143,11 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
     let wanted = |slug: &str| only.is_empty() || only.iter().any(|one| one == slug || one == "line");
     for (who, session, bot) in WHO {
         let mut cases: Vec<(String, f32, Option<Value>)> = states().into_iter().map(|(state, line)| (format!("line-{who}-{state}"), 1080., line)).collect();
-        cases.extend(states().into_iter().filter(|(state, _)| matches!(*state, "hour" | "after" | "subagent" | "you" | "quiet")).map(|(state, line)| (format!("line-{who}-{state}-narrow"), 420., line)));
-        cases.push((format!("line-nod-{who}"), 1080., None));
-        cases.push((format!("line-{who}-reduced"), 1080., None));
+        cases.extend(states().into_iter().filter(|(state, _)| matches!(*state, "long" | "you" | "quiet")).map(|(state, line)| (format!("line-{who}-{state}-narrow"), 420., line)));
+        cases.extend(CHANGES.map(|(which, from, _)| (format!("line-to-{which}-{who}"), 1080., state(from))));
+        cases.push((format!("line-{who}-reduced"), 1080., state("running")));
         // (720 is the narrowest the window goes.)
-        cases.push((format!("line-{who}-switched"), 720., states().into_iter().find(|(state, _)| *state == "running").and_then(|(_, line)| line)));
+        cases.push((format!("line-{who}-switched"), 720., state("running")));
         for (slug, width, line) in cases.into_iter().filter(|(slug, ..)| wanted(slug)) {
             for appearance in [Appearance::Light, Appearance::Dark] {
                 cx.update(|cx| {
@@ -174,33 +180,35 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                     println!("{name}: {}x{}", image.width(), image.height());
                     Ok(())
                 };
-                let (nods, reduced) = (slug.starts_with("line-nod-"), slug.ends_with("-reduced"));
-                let first = if nods || reduced { states().into_iter().find(|(state, _)| *state == "running").and_then(|(_, line)| line) } else { line.clone() };
+                let change = CHANGES.iter().find(|(which, ..)| slug == format!("line-to-{which}-{who}"));
                 // (What the box says began some time ago, by this computer's own clock, which has gone on.)
                 let ahead = Instant::now().saturating_duration_since(cx.background_executor().now());
                 cx.advance_clock(ahead);
-                let mut conversation = match first.as_ref().filter(|_| slug.ends_with("-switched")) {
+                let mut conversation = match line.as_ref().filter(|_| slug.ends_with("-switched")) {
                     Some(line) => switched(session, line),
-                    None => turn(session, first.as_ref()),
+                    None => turn(session, line.as_ref()),
                 };
                 show(conversation.clone(), window, cx)?;
-                cx.update(|cx| cx.set_reduce_motion(reduced));
-                for _ in 0..90 {
+                cx.update(|cx| cx.set_reduce_motion(slug.ends_with("-reduced")));
+                // (The light is on the words again by then.)
+                for _ in 0..160 {
                     pass(Duration::from_micros(16_667), window, cx)?;
                 }
-                if nods || reduced {
-                    let done = states().into_iter().find(|(state, _)| *state == "done").and_then(|(_, line)| line).expect("a step done");
-                    say(&mut conversation, session, &done, 2);
-                    show(conversation, window, cx)?;
-                    if nods {
-                        for frame in 0..=26u64 {
-                            save(format!("{slug}-{:03}", frame * 1_000 / 60), cx)?;
+                match change {
+                    None => save(slug.clone(), cx)?,
+                    Some((_, _, to)) => {
+                        match to.and_then(state) {
+                            Some(to) => say(&mut conversation, session, &to, 2),
+                            None => conversation = turn(session, None),
+                        }
+                        show(conversation, window, cx)?;
+                        for frame in 0..=36u64 {
+                            if frame % 3 == 0 {
+                                save(format!("{slug}-{:03}", frame * 1_000 / 60), cx)?;
+                            }
                             pass(Duration::from_micros(16_667), window, cx)?;
                         }
                     }
-                }
-                if !nods {
-                    save(slug.clone(), cx)?;
                 }
                 cx.update(|cx| cx.set_reduce_motion(false));
                 cx.update_window(window, |_, window, _| window.remove_window())?;

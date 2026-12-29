@@ -72,9 +72,9 @@ fn stands(state: &str) -> StandIn {
                 {"sequence":7,"at":127,"timeWords":"10:16","kind":"notice","text":"Neon has Booking.pdf now."}
             ]});
         }
-        "group-foot-working" => doing(detail, json!({ "step": "t5", "verb": "Running", "object": "the search tests", "running": true, "look": "work", "nods": 4, "timed": "{}", "from": 10_000, "elapsed": 84_000 })),
+        "group-foot-working" => doing(detail, json!({ "step": "t5", "verb": "Running", "object": "the tests", "running": true, "look": "work" })),
         "group-foot-asks" => {
-            doing(detail, json!({ "step": "ask", "verb": "", "object": "Needs your answer", "running": false, "look": "you", "nods": 5 }));
+            doing(detail, json!({ "step": "ask", "verb": "Needs", "object": "your answer", "running": false, "look": "you" }));
             detail["members"][1]["person"]["conversation"] = "ses_neon".into();
             detail["summary"]["waitsForYou"] = 1.into();
         }
@@ -93,7 +93,7 @@ fn stands(state: &str) -> StandIn {
         mac.set_asks("ses_neon", vec![ask]);
     }
     if state == "group-menu-delete-working" {
-        mac.change_group_chat(|detail| doing(detail, json!({ "step": "t5", "verb": "Running", "object": "the search tests", "running": true, "look": "work", "nods": 4, "timed": "{}", "from": 10_000, "elapsed": 84_000 })));
+        mac.change_group_chat(|detail| doing(detail, json!({ "step": "t5", "verb": "Running", "object": "the tests", "running": true, "look": "work" })));
     } else if state.starts_with("group-menu") {
         mac.change_group_chat(|detail| {
             for field in ["speaker", "line", "waiting"] { detail.as_object_mut().unwrap().remove(field); }

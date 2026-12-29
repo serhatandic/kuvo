@@ -11,7 +11,8 @@
   "needsYou, thinking and working (its own turn), blocked (with nothing at work), done, asleep (paused, or its next wake-up more than 12 hours away) and",
   "idle, and since when (`at` for a state new since `before`, `before`'s for the same, and for done when the turn ended). `expect.turns`:",
   "when its state changes with nothing else changing (its next wake-up comes within 12 hours, ms), else null. A client adds `offline`",
-  "itself; it works none of this out."
+  "itself; it works none of this out. `asksOk`: all it waits on is your OK. `failing`: its own steps fail one after",
+  "the other, or its model doesn't answer (`retrying`)."
  ],
  "cases": [
   {
@@ -943,6 +944,7 @@
     "now": {
      "working": 1,
      "asking": 0,
+     "failing": true,
      "state": "working",
      "since": 1800000000000
     },
@@ -1042,6 +1044,117 @@
      "blockedBy": "error",
      "state": "blocked",
      "since": 1800000000000
+    },
+    "turns": null
+   }
+  },
+  {
+   "name": "the bot's turn is waiting on your OK",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_ada": {
+     "kind": "bot",
+     "bot": "bot_ada",
+     "running": true,
+     "atWork": true,
+     "asked": 900,
+     "asksOk": true
+    }
+   },
+   "seen": {},
+   "rest": {},
+   "at": 1000,
+   "expect": {
+    "now": {
+     "working": 0,
+     "asking": 1,
+     "asksOk": true,
+     "state": "needsYou",
+     "since": 1000
+    },
+    "turns": null
+   }
+  },
+  {
+   "name": "one waits on your OK and one on an answer: an answer",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_ada": {
+     "kind": "bot",
+     "bot": "bot_ada",
+     "running": true,
+     "atWork": true,
+     "asked": 900,
+     "asksOk": true
+    },
+    "ses_work": {
+     "kind": "project",
+     "bot": "bot_ada",
+     "running": true,
+     "atWork": true,
+     "asked": 950
+    }
+   },
+   "seen": {},
+   "rest": {},
+   "at": 1000,
+   "expect": {
+    "now": {
+     "working": 0,
+     "asking": 2,
+     "state": "needsYou",
+     "since": 1000
+    },
+    "turns": null
+   }
+  },
+  {
+   "name": "its own steps fail one after the other",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_ada": {
+     "kind": "bot",
+     "bot": "bot_ada",
+     "running": true,
+     "atWork": true,
+     "failing": true
+    }
+   },
+   "seen": {},
+   "rest": {},
+   "at": 1000,
+   "expect": {
+    "now": {
+     "working": 1,
+     "asking": 0,
+     "failing": true,
+     "state": "working",
+     "since": 1000
+    },
+    "turns": null
+   }
+  },
+  {
+   "name": "a session it started retries: that's not the bot's",
+   "bot": "bot_ada",
+   "sessions": {
+    "ses_work": {
+     "kind": "project",
+     "bot": "bot_ada",
+     "running": true,
+     "atWork": true,
+     "retrying": true
+    }
+   },
+   "seen": {},
+   "rest": {},
+   "at": 1000,
+   "expect": {
+    "now": {
+     "working": 1,
+     "asking": 0,
+     "state": "idle",
+     "since": 1000
     },
     "turns": null
    }

@@ -60,8 +60,9 @@ pub(super) fn add(
 /// What a running turn is doing: its line, as its parts and (`title`, `mark`) as one sentence for
 /// apps from before them, how long it has been at it (ms) and the steps it has taken
 /// (`session.activity.updated` says the same); `unasked`: a bot is at it by itself, and
-/// `why` it is (only here and as the turn starts); the higher `order` is the newer.
-const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","unasked?":"bool","why?":"string","order":"number","line?":{"object":{"step":"string","verb?":"string","object?":"string","running":"bool","look":"string","nods":"number","note?":"string","timed?":"string","from?":"number","elapsed?":"number"}}}}"#;
+/// `why` it is (only here and as the turn starts); the higher `order` is the newer. In its line, `kind`
+/// is the kind of work where `look` doesn't tell, and `note` comes only from an older computer.
+const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","unasked?":"bool","why?":"string","order":"number","line?":{"object":{"step":"string","verb?":"string","object?":"string","running":"bool","look":"string","kind?":"string","nods":"number","failing?":"bool","note?":"string","timed?":"string","from?":"number","elapsed?":"number"}}}}"#;
 
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
 pub(super) const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","group?":{"oneOf":[{"literal":"failed"},{"literal":"new"},{"literal":"earlier"}]},"state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
@@ -261,6 +262,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["projects", "*"], "folders", r#"{"list":"string"}"#)?;
                 // At work by the box's one rule (#5606, #5751), said on every row.
                 add(answer, &["sessions", "*"], "atWork", r#""bool""#)?;
+                // A bot's: its steps fail one after the other, and what it asks for is your OK.
+                add(answer, &["sessions", "*"], "failing", r#"{"literal":true}"#)?;
+                add(answer, &["sessions", "*"], "asksOk", r#"{"literal":true}"#)?;
                 // The words to show for each row, beside the title and name someone gave it.
                 add(answer, &["projects", "*"], "displayName", r#""string""#)?;
                 add(answer, &["sessions", "*"], "displayTitle", r#""string""#)?;
@@ -283,6 +287,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 add(answer, &["projects", "*", "facts"], "id", r#""string""#)?;
                 add(answer, &["projects", "*", "facts"], "folders", r#"{"list":"string"}"#)?;
                 add(answer, &["sessions", "*", "facts"], "atWork", r#""bool""#)?;
+                add(answer, &["sessions", "*", "facts"], "failing", r#"{"literal":true}"#)?;
+                add(answer, &["sessions", "*", "facts"], "asksOk", r#"{"literal":true}"#)?;
                 add(answer, &["projects", "*", "facts"], "displayName", r#""string""#)?;
                 add(answer, &["projects", "*", "facts"], "byBots", BY_BOTS)?;
                 add(answer, &["sessions", "*", "facts"], "displayTitle", r#""string""#)?;

@@ -177,6 +177,7 @@ pub enum ComposerEvent {
     RunsOn(Option<String>),
     /// The user sent a new message here, before any delivery updates.
     Submitted,
+    /// Stop was pressed. (A group chat's is its view's to do.)
     StopRequested,
     /// Its conversation's queue goes on, from the bar of a sign-in that was refused again.
     Resume,
@@ -2436,6 +2437,7 @@ impl Composer {
             return;
         }
         let Target::Session { id, .. } = self.target.clone() else { return };
+        cx.emit(ComposerEvent::StopRequested);
         let client = self.client.clone();
         // (What's still on its way goes with it: its box holds it as it comes.)
         let on_its_way: Vec<String> = self.on_its_way.iter().cloned().collect();

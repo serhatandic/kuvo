@@ -1,9 +1,10 @@
 //! Measures what a working chat costs in the app: the real window with a conversation of 500
 //! messages whose turn runs, on the stand-in box, drawn offscreen. A minute of the test clock at
 //! 60 Hz, a frame delivered each tick, while its agent thinks, runs a command every few seconds and
-//! streams a few words. Prints a table: frames drawn, and the CPU time of the ticks that drew.
+//! streams a few words. Prints a table: frames drawn, and the CPU time of the ticks that drew. How
+//! many minutes can follow, and then only a bot's chat is measured: at rest, at work and at work with Reduce Motion.
 //!
-//! `cargo run --release -p kuvo --features shots --bin chat_bench`
+//! `cargo run --release -p kuvo --features shots --bin chat_bench [minutes]`
 
 use std::{sync::Arc, time::Duration, time::Instant};
 
@@ -17,6 +18,7 @@ use serde_json::{Value, json};
 
 const NOW: f64 = 1_794_650_000_000.0;
 const SESSION: &str = "ses_dark";
+const BOT: &str = "ses_mira";
 const HZ: u32 = 60;
 
 const REPLY: &str = "I found it. The form clears every field when the server says the email is taken.\n\n- Moved the reset into the success path only.\n- The error now shows **under the email field**.\n\nBoth test suites pass.";
@@ -35,7 +37,7 @@ impl Render for Counted {
 }
 
 /// A conversation of 500 messages, its last turn begun.
-fn conversation(running: bool) -> Conversation {
+fn conversation(session: &str, running: bool) -> Conversation {
     let mut messages: Vec<Value> = (0..500)
         .map(|n| {
             let time = 1_000.0 + n as f64 * 1_000.0;
@@ -50,25 +52,25 @@ fn conversation(running: bool) -> Conversation {
     messages.push(json!({ "type": "assistant", "id": "a", "time": { "created": 601_000.0 }, "content": [{ "type": "text", "text": "I'll look at the settings first." }] }));
     let mut newest_first: Vec<Message> = serde_json::from_value(json!(messages)).expect("messages");
     newest_first.reverse();
-    let mut conversation = Conversation::new(SESSION, Where::Agents);
+    let mut conversation = Conversation::new(session, Where::Agents);
     conversation.working_title = Some("Working…".into());
     conversation.catch_up(newest_first, None, &[], Some(running));
     conversation
 }
 
 /// What its box says at `tick` of the minute: every four seconds a command starts and ends two
-/// seconds later, with what the turn is doing each time. (Code from before the line reads no
+/// seconds later, and the agent thinks, with what the turn is doing each time. (Code from before the line reads no
 /// activity: the same events cost it nothing.)
-fn events(tick: u32) -> Vec<Value> {
+fn events(session: &str, tick: u32) -> Vec<Value> {
     let (round, at) = (tick / (4 * HZ), tick % (4 * HZ));
     let said = |kind: &str, more: Value| {
-        let mut data = json!({ "sessionID": SESSION, "assistantMessageID": "a", "id": format!("c{round}") });
+        let mut data = json!({ "sessionID": session, "assistantMessageID": "a", "id": format!("c{round}") });
         data.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
         json!({ "type": kind, "data": data })
     };
     let doing = |phase: &str, mark: &str, title: &str| {
         let (verb, object) = title.split_once(' ').unwrap_or((title, ""));
-        let line = json!({ "step": format!("c{round}"), "verb": verb, "object": object, "running": phase == "running", "look": "work", "nods": round, "timed": "{}", "from": 10_000, "elapsed": 0 });
+        let line = json!({ "step": format!("c{round}"), "verb": verb, "object": object, "running": phase == "running", "look": if phase == "running" { "work" } else { "think" } });
         said("session.activity.updated", json!({ "activity": { "phase": phase, "mark": mark, "title": title, "elapsed": 0, "steps": round, "order": tick + 1, "line": line } }))
     };
     match at {
@@ -79,7 +81,7 @@ fn events(tick: u32) -> Vec<Value> {
         90 => vec![doing("running", "make", "Running the tests")],
         180 => vec![
             said("session.tool.success", json!({ "content": [{ "type": "text", "text": "ok" }] })),
-            doing("did", "think", "Ran the tests"),
+            doing("thinking", "think", "Thinking"),
         ],
         _ => Vec::new(),
     }
@@ -93,23 +95,37 @@ fn main() -> anyhow::Result<()> {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
     });
-    println!("| Scenario | Frames drawn in 60 s | Ticks that drew (CPU) avg / p95 / max | CPU a minute |\n|---|---|---|---|");
+    let only: Option<u32> = std::env::args().nth(1).and_then(|minutes| minutes.parse().ok());
+    let minutes = only.unwrap_or(1);
+    println!("| Scenario | Frames drawn in {minutes} min | Ticks that drew (CPU) avg / p95 / max | CPU a minute |\n|---|---|---|---|");
     // (`others`: the other sessions at work, each with its spinner in the sidebar.)
     const SIX: &[&str] = &["ses_signup", "ses_cms", "ses_limits", "ses_webhook", "ses_push", "ses_recipes"];
-    for (label, running, commands, reduced, others) in [
-        ("Nothing running", false, false, false, &[][..]),
-        ("Nothing here, one other session at work", false, false, false, &SIX[..1]),
-        ("Nothing here, six other sessions at work", false, false, false, SIX),
-        ("A long think", true, false, false, &[]),
-        ("Commands come and go", true, true, false, &[]),
-        ("Commands come and go, Reduce Motion", true, true, true, &[]),
-        ("Commands come and go, one other session at work", true, true, false, &SIX[..1]),
-        ("Commands come and go, six other sessions at work", true, true, false, SIX),
+    for (label, session, running, commands, reduced, others) in [
+        ("Nothing running", SESSION, false, false, false, &[][..]),
+        ("Nothing here, one other session at work", SESSION, false, false, false, &SIX[..1]),
+        ("Nothing here, six other sessions at work", SESSION, false, false, false, SIX),
+        ("A long think", SESSION, true, false, false, &[]),
+        ("Commands come and go", SESSION, true, true, false, &[]),
+        ("Commands come and go, Reduce Motion", SESSION, true, true, true, &[]),
+        ("Commands come and go, one other session at work", SESSION, true, true, false, &SIX[..1]),
+        ("Commands come and go, six other sessions at work", SESSION, true, true, false, SIX),
+        ("A bot's chat, nothing running", BOT, false, false, false, &[]),
+        ("A bot at work", BOT, true, true, false, &[]),
+        ("A bot at work, Reduce Motion", BOT, true, true, true, &[]),
     ] {
+        if only.is_some() && session != BOT {
+            continue;
+        }
         cx.update(|cx| cx.set_reduce_motion(reduced));
         let stand_in = StandIn::at(Replies::Never, NOW);
         for session in SIX {
             stand_in.set_running(session, others.contains(session));
+        }
+        // (Only the chat's own line moves: the faces in the sidebar rest.)
+        if session == BOT {
+            for bot in ["bot_mira", "bot_inbox", "bot_release", "bot_docs"] {
+                stand_in.set_bot_now(bot, json!({ "state": "idle" }));
+            }
         }
         let client = BoxClient::new(stand_in);
         let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
@@ -117,14 +133,19 @@ fn main() -> anyhow::Result<()> {
             cx.new(|_| Counted { workspace, frames: 0 })
         })?;
         let any: AnyWindowHandle = window.into();
-        let mut conversation = conversation(running);
+        let mut conversation = conversation(session, running);
         let (root, view) = cx.update_window(any, |root, window, cx| {
             let root = root.downcast::<Counted>().expect("the root");
             let workspace = root.read(cx).workspace.clone();
             let view = workspace.update(cx, |workspace, cx| {
                 workspace.set_now(NOW, cx);
                 workspace.read_at_once(cx);
-                workspace.open_read_at_once(SESSION, window, cx);
+                if session == BOT {
+                    workspace.show_area(kuvo::area::Area::Bots, window, cx);
+                    workspace.open_bot_chat("bot_mira", session, None, window, cx);
+                    return workspace.bot_chat().expect("the bot's chat").1.clone();
+                }
+                workspace.open_read_at_once(session, window, cx);
                 workspace.conversation().expect("the conversation").clone()
             });
             (root, view)
@@ -138,14 +159,14 @@ fn main() -> anyhow::Result<()> {
         let mut times = Vec::new();
         let tick = Duration::from_secs_f64(1. / HZ as f64);
         // (Two seconds to settle in.)
-        for n in 0..62 * HZ {
+        for n in 0..(60 * minutes + 2) * HZ {
             if n == 2 * HZ {
                 times.clear();
             }
             let before = cx.update(|cx| root.read(cx).frames);
             let started = Instant::now();
             if commands && n >= 2 * HZ {
-                let said = events(n - 2 * HZ);
+                let said = events(session, n - 2 * HZ);
                 if !said.is_empty() {
                     said.iter().for_each(|event| {
                         conversation.apply(event);
@@ -167,7 +188,7 @@ fn main() -> anyhow::Result<()> {
         each.sort_by(f64::total_cmp);
         let avg = if each.is_empty() { 0. } else { each.iter().sum::<f64>() / each.len() as f64 };
         let p95 = each.get(each.len().saturating_sub(1) * 95 / 100).copied().unwrap_or(0.);
-        println!("| {label} | {frames} ({:.1}/s) | {avg:.2} / {p95:.2} / {:.2} ms | {:.0} ms |", frames as f64 / 60., each.last().copied().unwrap_or(0.), each.iter().sum::<f64>());
+        println!("| {label} | {frames} ({:.1}/s) | {avg:.2} / {p95:.2} / {:.2} ms | {:.0} ms |", frames as f64 / f64::from(60 * minutes), each.last().copied().unwrap_or(0.), each.iter().sum::<f64>() / f64::from(minutes));
         cx.update_window(any, |_, window, _| window.remove_window())?;
         cx.run_until_parked();
     }

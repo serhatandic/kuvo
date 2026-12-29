@@ -245,6 +245,12 @@ pub struct BotNow {
     /// Done, after work that took a while, where its box says so.
     #[serde(default, rename = "longWork")]
     pub long_work: bool,
+    /// All that needs you is your OK, not an answer.
+    #[serde(default, rename = "asksOk")]
+    pub asks_ok: bool,
+    /// Its own steps fail one after the other, or its model doesn't answer.
+    #[serde(default)]
+    pub failing: bool,
 }
 
 /// The one state a box says a bot is in (`bots.now.state`): which it is, by its precedence, is the

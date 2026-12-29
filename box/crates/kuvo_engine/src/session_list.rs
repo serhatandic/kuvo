@@ -1637,7 +1637,8 @@ impl Facts {
         }
     }
 
-    /// What its events say of it now (`Moments`): whether it's thinking, a bot's turn a wake-up
+    /// What its events say of it now (`Moments`): whether it's thinking, whether a bot's steps fail one
+    /// after the other (`failing`), a bot's turn a wake-up
     /// began (`wakeTurn`), and what blocks it (`blocked`): a retry while it goes on a while
     /// (`retrying`), or a failed turn that is still unread and, for a limit, still waiting to reset.
     /// Whether any of them changed.
@@ -1652,6 +1653,7 @@ impl Facts {
         MomentFields {
             flags: [
                 ("thinking", running && moments.thinking.contains(id)),
+                ("failing", running && self.kind == Kind::Bot && moments.failing.contains(id)),
                 ("wakeTurn", running && self.kind == Kind::Bot && moments.waking.contains(id)),
                 ("retrying", retry.is_some()),
             ],
@@ -1665,7 +1667,7 @@ impl Facts {
 
     /// Whether it says any moment of its own: thinking, a wake-up's turn, retrying, blocked.
     fn carries_moments(&self) -> bool {
-        ["thinking", "wakeTurn", "retrying", "blocked"].iter().any(|field| self.extra.contains_key(*field))
+        ["thinking", "failing", "wakeTurn", "retrying", "blocked"].iter().any(|field| self.extra.contains_key(*field))
     }
 
     /// What it was stopped by as kept: blocked by an error or a limit, not a retry, its turn unread.
@@ -1694,7 +1696,7 @@ impl Facts {
 }
 
 struct MomentFields {
-    flags: [(&'static str, bool); 3],
+    flags: [(&'static str, bool); 4],
     blocked: Option<&'static str>,
 }
 
@@ -1738,6 +1740,7 @@ impl Snapshot {
             .marked
             .keys()
             .chain(&moments.thinking)
+            .chain(&moments.failing)
             .chain(&moments.waking)
             .chain(moments.retrying.keys())
             .chain(moments.stopped.keys())

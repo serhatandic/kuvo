@@ -1832,42 +1832,43 @@ mark, title, elapsed?}`: on `kuvo/sessions/:session/open`, `kuvo/peer-session/..
 each of `kuvo/agents/api/session/active`, and as `session.activity.updated` (`data.activity`, null
 when it isn't known any more) in `kuvo/agents/api/event`, told only as it changes.
 
-- `line` is what a client draws: `{step, verb?, object?, running, look, nods, note?, timed?, from?,
-  elapsed?}`. `verb` and `object` are its words ("Running", "the tests"), said with a space between
-  them. The box makes them from the tool and its input, for every agent. What a command does is said
-  only where its program, its form and the place of the name in it are known, an agent's own
-  description only where it reads as plain words, and of several commands only what holds for all.
-  A conversation can name a file or show a description. Wherever the shared notice mask detects
-  a credential or a label looks like a key, the line falls back to the kind of work.
-- The past ("Built") comes only from a step that ended well. One that failed keeps the words it had
-  ("Building the project" and `note` "failed"; of several commands in one, "Running a command"), one that goes on in the background was "Started", and
-  where another command's end hides how it went, the past says only that it ran, with no nod.
-- `step` tells which step they're about. While it's the same, only the verb turns ("Ran"), once the
-  step ends. What was done stays until the next step, also while the agent thinks. `running` says
-  whether it still goes on. A step whose end the agent never told is left, with no word of how it
-  went, once the agent goes on with another answer; its end is said if it still comes.
-- `nods` goes up by one for what ended well since the line was last told, however many steps that is. A
-  client that draws a face or a logo nods it once each time. A step that failed gives none, and is
-  always said, also where a newer one has ended since.
-- `look` is where a bot's eyes are: `start`, `work` (at the words), `think` (up), `you`, `shut` (no
-  word from the agent); one a client doesn't know is drawn as `work`.
-- After the words comes `note` ("failed", "not allowed", "no word for 2 min"), at once. `timed`
-  ("{}", "thinking {}", "{} ago") takes its place once `from` ms have passed: the client puts the time
-  in the braces, by tens of seconds and from a minute on by the minute. `elapsed` is how long it has
-  been already (ms), not a time of day: computers' clocks differ.
-- It comes only from what the agent did: a tool called, words or thinking streamed, a question
-  open. After two minutes with no word from the agent it says that, and nothing about work.
-- The pacing is the box's, so every client shows the same line: its words stay 1.2 seconds or
-  longer, and a tool shorter than 0.25 seconds is said only once it's done, several of a kind as one
-  ("Read 4 files"). Waiting on you and an end are said at once. A client draws each as it comes and
-  adds no wait of its own.
+- `line` is what a client draws: `{step, verb?, object?, running, look, kind?, failing?, nods, timed?,
+  from?, elapsed?}`. `verb` and `object` are its words ("Running", "the tests"), said with a space between
+  them, always as what goes on now: nothing here says what came of a step, also not that it failed.
+  The box makes them from the tool and its input, for every agent. An agent's own description is
+  said where it reads as plain words and isn't over 48 characters; it's never cut. A command is often
+  several, also in loops and conditions: the most telling one known is said (tests, a build, a
+  script, a wait before a read), and a name only where its place in the command is known. Of a tool
+  nobody knows the line says "Working". A conversation can name a file or show a description. Wherever the shared notice
+  mask detects a credential or a label looks like a key, the line falls back to the kind of work.
+- `look` is what the bot does: `start` (nothing is known of the turn yet), `work`, `think`, `you`
+  (it waits for you: "Needs your answer", or "Needs your OK" for a permission) and `shut` (no word
+  from the agent for 2 minutes: "No word for 2 min", and nothing about work). `kind` says which work
+  where that isn't plain work: `reading`, `searching`, `web`, `waiting` or `again` (the model didn't
+  answer: "Trying again"); with `you`, `ok` says it's a permission. A client draws a `look` or `kind` it doesn't know as `work`.
+- `failing` is there (true) once 3 steps in a row didn't work, until one does. One that failed is
+  ordinary work and is never said; this isn't either, but a bot's face shows it.
+- `step` tells which step the words are about, and `running` whether they name one at all.
+- `elapsed` is how long what it says has gone on (ms), not a time of day: computers' clocks differ.
+  A client says it only where the person asks, as by pointing at the line.
+- The pacing is the box's, so every client shows the same line: words stay 2 seconds or longer, a
+  kind of work 3, and a step is named once it has lasted 2. Quicker ones aren't, but several of a kind
+  in a row are said by their kind ("Reading files"). Between steps the last words stay for 3 seconds,
+  and then the agent is "Thinking". Of several steps at once the longest is named, one the agent only
+  waits for after those it does itself. Waiting on you, silence and an end are said at once. A client
+  draws each as it comes and adds no wait of its own.
+- It comes only from what the agent did: a tool called, words or thinking streamed, a question open.
+- For apps from before `kind`: `nods` goes up by one for what ended well since the line was last told,
+  and `timed` ("{}") and `from` say from when they put `elapsed` after the words. A box from before
+  it also sends `note` ("failed", "no word for 2 min"), and the past ("Ran", `running` false) after
+  a step: a newer client says "Thinking" for the second and leaves `note` out but for silence.
 - `steps` are those the turn has finished; none where the box didn't hear its start. A bot's chat
   shows none.
 - `unasked` is there (true) while a bot is at work by itself: something other than the person
   started its turn, and they haven't written or answered a card in it. Nothing in the chat is on its
-  way to them then, so a client draws the line as a quiet one: small and grey, the bot's face still, and first why it
-  works (`why`: "Working for Mira", "Woken by “Morning numbers”"; "Working on its own" without one),
-  then the words of `line`. It comes once the turn has lasted 2 seconds, stays for 1 at least, and gives
+  way to them then. The line says the same as any other; why it works (`why`: "Working for Mira",
+  "Woken by “Morning numbers”"; "Working on its own" without one) is said where it's pointed at, with
+  how long it has been. It comes once the turn has lasted 2 seconds, stays for 1 at least, and gives
   its place to the usual line as soon as something of the person's is on its way. `why` is the box's,
   from what it wrote into the conversation, so it's the same for every agent; it's said once, on
   `session.execution.started`, and where a conversation is read, never with a change of the line.
@@ -1883,8 +1884,8 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
 Group chats show only the kind of work on their own prompt. The serving computer reads the prompt
 ID and activity together and compares that ID with the current grant. A different prompt can only
 say the speaker is busy. Missing IDs give no activity. A group gets fixed words such as “Reading
-files”, “Searching” or “Running a command”, the same timing and nods, and no tool input, reasoning,
-call ID, description or step count.
+files”, “Searching the files” or “Running a command”, the same timing and kinds, and no tool input,
+reasoning, call ID, description, file name or step count.
 
 Peers ignore activity from older senders without the `by_kind` marker. On `kuvo/group_chats/:id` the host supplies
 the grant’s `speakerPrompt` to the serving computer, which removes it before replying and supplies
@@ -1928,7 +1929,10 @@ to (`work.finished.pages`: `kuvo/work/background/<session>/finished`, `kuvo/work
   `asleep`; `idle`. So `working` may be above 0 with any of the last three: whether anything of a
   bot is at work is `working`, never `state`. A box from before this said its sessions' work as
   the bot's `state`. Vectors: `box/test/fixtures/bot-states.json`. `longWork` beside `done`: the
-  bot's own work it ended took ten minutes or more, as this box saw it.
+  bot's own work it ended took five minutes or more, as this box saw it (ten before beta 107).
+  `asksOk` beside `needsYou`: all it waits on is your OK, not an answer (its sessions' rows say it with the
+  same name). `failing`: its own conversation is at work and three steps in a row failed with none that worked
+  since (`failing` on its row), or its model doesn't answer (`retrying`). All three are left out when they don't hold.
 - The words under a bot's name are `lastReply`, what it said last, and `line` where that's left out:
   while something needs you, or its computer isn't heard. While the bot is at a turn by itself,
   `lastReply` is why it works instead (`why`, "What a turn is doing"), unless its message is one you

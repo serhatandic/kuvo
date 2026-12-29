@@ -880,6 +880,9 @@ pub struct Conversation {
     unasked: Option<bool>,
     /// Why it is at it, in its computer's words: said once, as the turn starts or is read.
     why: Option<String>,
+    /// Whether the last turn ended well, as its computer said when it did: none while one is under way,
+    /// and where that wasn't heard.
+    succeeded: Option<bool>,
     /// The way back to messages before these, while there may be some.
     pub earlier: Option<String>,
     /// The way on to messages after these, where they aren't the newest (a stretch further back).
@@ -992,6 +995,7 @@ impl Conversation {
             activity: None,
             unasked: None,
             why: None,
+            succeeded: None,
             earlier: None,
             later: None,
             away: None,
@@ -1112,6 +1116,7 @@ impl Conversation {
                 self.activity = None;
                 self.unasked = data["unasked"].as_bool();
                 self.why = data["why"].as_str().map(str::to_owned);
+                self.succeeded = None;
                 Applied::Changed
             }
             "session.idle" if self.running => {
@@ -1121,6 +1126,7 @@ impl Conversation {
                 Applied::ChangedAndReadAgain
             }
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
+                self.succeeded = Some(kind == "session.execution.succeeded");
                 self.running = false;
                 self.turn = None;
                 self.activity = None;
@@ -1455,6 +1461,9 @@ impl Conversation {
                 self.why = None;
             }
             self.running = running;
+            if running {
+                self.succeeded = None;
+            }
             self.turn = turn;
             if running && activity.is_some() {
                 self.take_activity(activity);
@@ -1517,6 +1526,13 @@ impl Conversation {
     /// Whether a bot is at work by itself, so no answer is on its way to you.
     pub fn unasked(&self) -> bool {
         self.running && self.unasked == Some(true)
+    }
+
+    /// Whether its last turn ended by itself, with nothing gone wrong: not where that isn't known.
+    pub fn ended_well(&self) -> bool {
+        !self.running && self.succeeded.unwrap_or_else(|| {
+            matches!(self.messages.last(), Some(Message::Idle { outcome, .. }) if outcome == "succeeded")
+        })
     }
 
     /// Why it is, while it's at work by itself: none where its computer doesn't say.
@@ -1731,7 +1747,7 @@ mod tests {
     }
 
     fn line(order: u64, phase: &str, elapsed: u64) -> serde_json::Value {
-        let line = serde_json::json!({ "step": phase, "verb": "Editing", "object": "a.rs", "running": true, "look": "work", "nods": 1, "timed": "{}", "from": 10_000, "elapsed": elapsed });
+        let line = serde_json::json!({ "step": phase, "verb": "Editing", "object": "a.rs", "running": true, "look": "work", "kind": "reading" });
         serde_json::json!({ "phase": phase, "mark": "make", "title": "Editing", "elapsed": elapsed, "steps": 2, "order": order, "line": line })
     }
 
@@ -1754,12 +1770,10 @@ mod tests {
         assert_eq!((shown.title.as_str(), shown.mark.as_str(), shown.steps), ("Editing", "make", Some(2)));
         assert!(shown.since.unwrap().elapsed().as_secs() >= 90);
         let said = shown.line.clone().unwrap();
-        assert_eq!((said.verb.as_str(), said.object.as_str(), said.look.as_str(), said.running, said.nods), ("Editing", "a.rs", "work", true, 1));
-        assert_eq!((said.timed.as_deref(), said.from, said.since.map(|since| since.elapsed().as_secs() >= 90)), (Some("{}"), 10_000, Some(true)));
+        assert_eq!((said.verb.as_str(), said.object.as_str(), said.look.as_str(), said.running, said.kind.as_deref()), ("Editing", "a.rs", "work", true, Some("reading")));
         // Said again a moment later: it began when it did.
         conversation.apply(&told(line(3, "editing", 89_000)));
         assert_eq!(conversation.activity.as_ref().unwrap().since, shown.since);
-        assert_eq!(conversation.activity.as_ref().unwrap().line.as_ref().unwrap().since, said.since);
         // Not known any more, then the end of the turn.
         assert_eq!(conversation.apply(&told(Value::Null)), Applied::Changed);
         assert_eq!(conversation.activity, None);

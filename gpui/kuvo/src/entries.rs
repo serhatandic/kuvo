@@ -29,7 +29,7 @@ use crate::dots::Dot;
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineWords, LoadingLabel, MessageActions, MessageFace, Notice, PlaceLine, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Timed, Worker, WorkingLine,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineStage, LineWords, LoadingLabel, MessageActions, MessageFace, Notice, PlaceLine, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Worker, WorkingLine,
     bot::Look, bot_message_inset,
     chat_list::{Opened, Reached},
     markdown::{self, Markdown, Selectable},
@@ -264,16 +264,19 @@ fn latest(did: &[Did]) -> usize {
 pub struct Live {
     pub words: LineWords,
     pub look: Look,
-    /// How often its turn has nodded: once more for each step that finished.
-    pub nods: u32,
+    /// When its turn began (epoch milliseconds), where that's known.
+    pub began: Option<f64>,
     /// Its turn and how many steps it has finished, once it has any.
     pub turn: Option<String>,
     pub steps: Option<usize>,
     /// Whether its computer says what it's doing (an older one doesn't).
     pub told: bool,
-    /// Why a bot works by itself, nobody here waiting for its answer: its line is a quiet one.
+    /// Why a bot works by itself, nobody here waiting for its answer: said while its line is
+    /// pointed at.
     pub why: Option<gpui::SharedString>,
     pub did: TurnSteps,
+    /// Several of its steps in a row didn't work, and none has since.
+    pub failing: bool,
 }
 
 impl Entry {
@@ -423,7 +426,7 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
         rows.push(Entry::Earlier);
         revisions.push(0);
     }
-    let mut summarizing: Option<String> = None;
+    let mut summarizing = false;
     // The group the agent's steps go on in: until anything else shows.
     let mut group: Option<usize> = None;
     let mut turn = Turn { start: rows.len(), whole: conversation.earlier.is_none(), over: false, counts: !bot };
@@ -431,6 +434,8 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
     let mut limit_words: Option<String> = None;
     // Where the turn whose rows are being made starts, whatever was said in it.
     let mut began = rows.len();
+    // When that turn was begun, by what was written to it or by its first step.
+    let mut since: Option<f64> = None;
     // Whether what's read is in a group chat's turn, until it ends or you write here yourself.
     let mut in_group = false;
     // One opened again has a later answer: only the last is its record.
@@ -476,9 +481,10 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
             }
             turn.close(says_why(&message), &mut rows, &mut revisions);
             began = rows.len();
+            since = None;
             // (That it failed is said here too, and that it was stopped, there.)
             if std::mem::take(&mut in_group) && matches!(&message, Message::Idle { end, .. } if end.as_ref().is_none_or(|end| end.limit.is_none() && end.tone.as_deref() != Some("danger"))) {
-                summarizing = None;
+                summarizing = false;
                 continue;
             }
         }
@@ -489,6 +495,7 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
                 }
             }
             turn.over = ends(&step);
+            since.get_or_insert(step.time.created);
             let (id, asked, at) = (step.id.clone(), step.asked(), step.time.created);
             if shows(&step) {
                 agent_rows(step, revision, bot, &mut group, &mut rows, &mut revisions);
@@ -516,6 +523,7 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
             && (turn.over || message.proposal().is_none() && (!user.is_box_note() || user.is_letter() || user.your_answer().is_some()))
         {
             group = None;
+            since = Some(user.time.created);
             let went_on = !turn.over;
             turn.close(went_on, &mut rows, &mut revisions);
         }
@@ -549,22 +557,22 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
                 // A live summary uses the working row alone. It still ends the preceding step group.
                 if conversation.running && raw["status"] == "running" {
                     group = None;
-                    summarizing = raw["workingTitle"].as_str().or_else(|| raw["title"].as_str()).map(str::to_owned);
+                    summarizing = raw["workingTitle"].is_string() || raw["title"].is_string();
                     continue;
                 }
-                summarizing = None;
+                summarizing = false;
                 Some(Entry::Message(Box::new(message)))
             }
             // Its usage limit, in its box's words (a try that ended there again says nothing more).
             Message::Idle { id, end: Some(end), .. } if end.limit.as_ref().is_some_and(|limit| limit.again || limit.said.is_some()) => {
-                summarizing = None;
+                summarizing = false;
                 let words = limit_words.take();
                 end.limit.as_ref().and_then(|limit| limit.said.as_ref()).filter(|_| !end.limit.as_ref().is_some_and(|limit| limit.again)).map(|said| Entry::Limit {
                     id: id.clone(), title: said.title.clone(), account: said.account.clone(), detail: said.past.clone(), past: said.past.clone(), live: said.live, words, at,
                 })
             }
             Message::Idle { id, end, .. } => {
-                summarizing = None;
+                summarizing = false;
                 end.as_ref().and_then(|end| end.line.clone().map(|line| {
                     let danger = end.tone.as_deref() == Some("danger");
                     Entry::TurnEnd { id: id.clone(), line, detail: end.detail.clone(), actions: end.actions.clone(), danger, at, said: danger && end.actions.is_empty() && said_why(&rows) }
@@ -604,17 +612,20 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
     let revision = steps_revision(&rows[turn.start..], &revisions[turn.start..]);
     let live = match conversation.activity {
         Some(activity) => {
-            // (A step counts once the line has had its turn to say it, as it nods.)
+            // (A step counts once the line has had its turn to say it.)
             let steps = match (steps, activity.steps) {
                 (Some(done), Some(said)) if activity.line.is_some() => Some(done.min(said)),
                 (steps, said) => steps.or(said),
             };
-            let (words, look, nods) = said_line(activity, steps);
-            Live { words, look, nods, turn: id, steps, told: true, why: None, did }
+            let failing = activity.line.as_ref().is_some_and(|line| line.failing);
+            let (words, look) = said_line(activity);
+            Live { words, look, began: since, turn: id, steps, told: true, why: None, did, failing }
         }
         None => {
-            let title = summarizing.or(conversation.working_title).unwrap_or_else(|| "Working…".into());
-            Live { words: LineWords::plain(title), look: Look::Start, nods: nods_of(steps), turn: id, steps, told: false, why: None, did }
+            // COMPAT(2027-06-23): A computer from before `activity` says only that it works.
+            // Goes when all supported peers and rollback releases send it.
+            let words = if summarizing { "Summarising" } else { "Working" };
+            Live { words: LineWords::new(words), look: Look::Work, began: since, turn: id, steps, told: false, why: None, did, failing: false }
         }
     };
     rows.push(Entry::Working(live));
@@ -622,42 +633,39 @@ fn rows_of(mut conversation: Conversation, bot: bool) -> (Vec<Entry>, Vec<u64>) 
     (rows, revisions)
 }
 
-/// The line as its computer says it: its words, where its worker looks, and how often it has nodded.
-pub(crate) fn said_line(activity: Activity, steps: Option<usize>) -> (LineWords, Look, u32) {
-    let timed = |words: String, since: Option<Instant>, from| since.map(|since| Timed { words: words.into(), since, from: Duration::from_millis(from) });
-    if let Some(line) = activity.line {
-        let words = LineWords {
-            step: line.step.into(),
-            verb: line.verb.into(),
-            object: line.object.into(),
-            running: line.running,
-            strong: false,
-            note: line.note.map(Into::into),
-            timed: line.timed.and_then(|words| timed(words, line.since, line.from)),
+/// The line as its computer says it: its words, and what its worker is at.
+pub(crate) fn said_line(activity: Activity) -> (LineWords, Look) {
+    let thinks = || (LineWords::new("Thinking"), Look::Think);
+    let Some(line) = activity.line else {
+        // COMPAT(2027-06-23): A computer from before the line's parts says one sentence and a mark.
+        // Goes when all supported peers, clients and rollback releases use the replacement.
+        let look = match (activity.mark.as_str(), activity.phase.as_str()) {
+            ("you", _) => Look::You,
+            ("none", _) => Look::Shut,
+            ("think", "reasoning") => Look::Think,
+            ("look" | "make" | "other", _) => Look::Work,
+            _ => return thinks(),
         };
-        return (words, Look::of(&line.look), line.nods);
+        return (LineWords::new(activity.title), look);
+    };
+    let look = match Look::of(&line.look, line.kind.as_deref()) {
+        Look::Think if line.failing => Look::Unsure,
+        look => look,
+    };
+    // COMPAT(2027-06-23): A computer from before the kinds of work also says what a step did
+    // ("Ran the tests"), and its silence after that. The line says only what goes on.
+    // Goes when all supported peers and rollback releases send `kind`.
+    if line.kind.is_none() && !line.running && matches!(look, Look::Work | Look::Think) {
+        return thinks();
     }
-    // COMPAT(2027-06-23): A computer from before the line's parts says one sentence and a mark.
-    // Goes when all supported peers, clients and rollback releases use the replacement.
-    let look = match (activity.mark.as_str(), activity.phase.as_str()) {
-        ("you", _) => Look::You,
-        ("none", _) => Look::Shut,
-        ("think", "reasoning") => Look::Think,
-        ("look" | "make" | "other", _) => Look::Work,
-        _ => Look::Start,
-    };
-    let words = LineWords {
-        step: activity.phase.into(),
-        running: look == Look::Work,
-        timed: timed("{}".into(), activity.since.filter(|_| look != Look::You), 10_000),
-        ..LineWords::plain(activity.title)
-    };
-    (words, look, nods_of(steps))
-}
-
-/// Where nobody says when to nod, a step more is one that finished.
-fn nods_of(steps: Option<usize>) -> u32 {
-    steps.and_then(|steps| steps.try_into().ok()).unwrap_or(0)
+    if look == Look::Shut && let Some(rest) = line.note.as_deref().and_then(|note| note.strip_prefix("no word ")) {
+        return (LineWords::new(format!("No word {rest}")), look);
+    }
+    // (Nothing known yet: its face says so.)
+    if look == Look::Start {
+        return (LineWords::default(), look);
+    }
+    (LineWords::new([line.verb.as_str(), &line.object].into_iter().filter(|words| !words.is_empty()).collect::<Vec<_>>().join(" ")), look)
 }
 
 /// The revision of what a turn's line opens: its steps'.
@@ -1039,6 +1047,12 @@ pub struct Around {
     pub now: f64,
     /// Where the row stands, in a bot's own chat (none: a session's, or a group's).
     pub bot: Option<BotRow>,
+    /// What's under it.
+    pub next: Next,
+    /// Where its line is drawn, over the chat, and how much of the chat's end is covered there.
+    pub stage: Option<(LineStage, gpui::Pixels)>,
+    /// It's the row with the chat's last face, which acts what happens to its bot.
+    pub last: bool,
 }
 
 /// Where the start of a turn is whose first steps aren't loaded.
@@ -1054,7 +1068,7 @@ pub enum Start {
 impl Around {
     /// Rows drawn on their own (a group chat's): nothing to open, and nothing waits.
     pub fn none() -> Around {
-        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, group_chat: Rc::new(|_, _| None), open_group_chat: Rc::new(|_, _, _| {}), start: Start::Loading, now: time::now_ms(), bot: None }
+        Around { sign_ins: None, open_session: Rc::new(|_, _, _| {}), open_group: Rc::new(|_, _, _| {}), parties: false, waiting: false, asks: Rc::default(), worker: Worker::Agent("".into()), instead: None, records: None, group_chat: Rc::new(|_, _| None), open_group_chat: Rc::new(|_, _, _| {}), start: Start::Loading, now: time::now_ms(), bot: None, next: Next::Other, stage: None, last: false }
     }
 }
 
@@ -1168,11 +1182,12 @@ pub fn render(
         Entry::Working(live) => {
             let sel = |base: &[u32]| Selectable::new(selection.clone(), SharedString::from(entry.key().to_owned()), base);
             let did = entry.opened(open).map(|(turn, did)| opened_steps(turn, &did.did(), did.whole, open, toggle.clone(), around, &sel, looks, cx));
-            over_line(live.turn.as_deref().unwrap_or_default(), did, working(live, open, toggle, around), looks)
+            over_line(live.turn.as_deref().unwrap_or_default(), did, working(live, open, toggle, around, cx), looks)
         }
     };
     let gap = match entry {
         Entry::TurnEnd { said: true, .. } => px(0.),
+        Entry::Working(_) | Entry::Count(_) if around.next == Next::End => px(0.),
         _ if bot.is_some() && wordless(entry) => px(0.),
         Entry::Group { .. } if bot.is_some_and(|row| row.listed) => px(0.),
         _ if bot.is_some_and(|row| row.next == Next::Message) => space::S6,
@@ -1180,7 +1195,9 @@ pub fn render(
         Entry::Words { joined: true, .. } | Entry::Steps { joined: true, .. } if bot.is_none() => PARAGRAPHS,
         // While a session is at work its last words have no buttons yet. Finishing the
         // reply must not move those words or the step count that replaces the working line.
-        Entry::Words { .. } if bot.is_none() && actions.is_none() && looks.list.is_some() && copies(entry) => MessageActions::height(),
+        Entry::Words { .. } if bot.is_none() && actions.is_none() && looks.list.is_some() && copies(entry) => {
+            MessageActions::height() - if around.next == Next::Line { MessageActions::less_over_line() } else { px(0.) }
+        }
         Entry::Changed { joined: true, .. } => space::S2,
         _ => space::S5,
     };
@@ -1188,13 +1205,16 @@ pub fn render(
     let (body, inset) = if let Some(row) = bot.filter(|row| row.inset) {
         let inset = bot_message_inset();
         let body = div().relative().w_full().min_w_0().pl(inset)
-            .when(row.first, |d| d.child(MessageFace::new(around.worker.clone()).beside(key)))
+            .when(row.first, |d| {
+                let stage = around.stage.as_ref().filter(|_| around.last).map(|(stage, under)| (stage.faces().clone(), *under));
+                d.child(MessageFace::new(around.worker.clone()).on(stage).beside(key))
+            })
             .child(body);
         (body.into_any_element(), inset)
     } else {
         (body, px(0.))
     };
-    let footer = actions.map(|actions| actions_row(key, matches!(entry, Entry::Message(_)), bot.is_some_and(|row| row.next == Next::Line), inset, actions, looks.reach.clone(), cx));
+    let footer = actions.map(|actions| actions_row(key, matches!(entry, Entry::Message(_)), around.next == Next::Line, inset, actions, looks.reach.clone(), cx));
     framed(ix, key, body, gap, footer)
 }
 
@@ -1349,10 +1369,37 @@ pub enum Next {
     Message,
     /// The words its pictures go with.
     Its,
-    /// Its line while it works, right under its words.
+    /// The line of what it's doing, or the answer that comes in that line's place.
     Line,
-    /// Nothing under its words: where that line comes.
+    /// Nothing: where that line comes.
     End,
+    /// It isn't shown itself.
+    Hidden,
+}
+
+/// Whether `entry` is a message, with what can be done with it under it.
+fn is_message(entry: &Entry) -> bool {
+    matches!(entry, Entry::Message(_) | Entry::Outgoing { .. })
+}
+
+/// What's under a message where `under` comes next: the line, and later the answer, start at the same
+/// place.
+fn under_message(under: Option<&Entry>) -> Next {
+    match under {
+        None => Next::End,
+        Some(under) if is_message(under) || matches!(under, Entry::Later) => Next::Other,
+        Some(_) => Next::Line,
+    }
+}
+
+/// What's under each of a session's `rows`.
+pub fn session_rows(rows: &[Entry]) -> Vec<Next> {
+    rows.iter().enumerate().map(|(ix, row)| match row {
+        Entry::Steps { .. } => Next::Hidden,
+        Entry::Working(_) | Entry::Count(_) if ix + 1 == rows.len() => Next::End,
+        row if is_message(row) => under_message(rows.get(ix + 1)),
+        _ => Next::Other,
+    }).collect()
 }
 
 /// Words this soon after pictures are what they're shown with.
@@ -1460,8 +1507,16 @@ pub fn bot_rows(rows: &[Entry], there: impl Fn(usize) -> bool, unread: impl Fn(&
     }
     close(&mut stands, &mut turn, false);
     let mut under: Option<usize> = None;
-    for ix in (0..rows.len()).rev().filter(|&ix| shows(ix)) {
-        if stands[ix].inset && under.is_some_and(|under| stands[under].first) {
+    for ix in (0..rows.len()).rev() {
+        if !shows(ix) {
+            stands[ix].next = Next::Hidden;
+            continue;
+        }
+        if matches!(rows[ix], Entry::Working(_)) {
+            stands[ix].next = if under.is_none() { Next::End } else { Next::Other };
+        } else if is_message(&rows[ix]) {
+            stands[ix].next = under_message(under.map(|under| &rows[under]));
+        } else if stands[ix].inset && under.is_some_and(|under| stands[under].first) {
             stands[ix].next = Next::Message;
         } else if stands[ix].footer.is_some() && matches!(rows[ix], Entry::Words { .. }) {
             stands[ix].next = match under {
@@ -3614,8 +3669,8 @@ fn quiet_line(words: String, cx: &App) -> AnyElement {
 #[derive(Default)]
 pub(crate) struct WorkingRoom {
     slide: Slide,
-    /// The line comes, or stands, right under a bot's words: there's a little less between them.
-    under_words: bool,
+    /// The line comes, or stands, right under a message: there's less between them.
+    under_message: bool,
 }
 
 #[derive(Default)]
@@ -3631,14 +3686,26 @@ enum Slide {
 impl WorkingRoom {
     pub(crate) const SETTLE: Duration = Duration::from_millis(240);
 
-    /// How `rows` stand, as they're drawn next.
-    pub(crate) fn stands(&mut self, rows: &[BotRow]) {
-        self.under_words = rows.iter().any(|row| matches!(row.next, Next::Line | Next::End));
+    /// How much is under the line, or the count in its place, to what floats over the chat's end;
+    /// and under a message, whose buttons stay clear of a suggestion that grows by a line.
+    pub(crate) const UNDER: gpui::Pixels = space::S6;
+    pub(crate) const BUTTONS: gpui::Pixels = px(26.);
+
+    /// How the rows stand, as they're drawn next, the line last if it's there.
+    pub(crate) fn stands(&mut self, nexts: impl DoubleEndedIterator<Item = Next>) {
+        let mut nexts = nexts.rev().filter(|next| *next != Next::Hidden).peekable();
+        // (The line's own.)
+        let last = nexts.next();
+        self.under_message = match last {
+            Some(Next::End) if nexts.peek().is_some_and(|next| *next == Next::Line) => true,
+            Some(Next::End) => self.under_message && nexts.peek().is_none(),
+            _ => false,
+        };
     }
 
     /// How much longer a chat is with the line in it.
     fn whole(&self) -> gpui::Pixels {
-        working_line_height() + space::S5 - if self.under_words { MessageActions::less_over_line() } else { px(0.) }
+        working_line_height() + Self::UNDER - Self::BUTTONS - if self.under_message { MessageActions::less_over_line() } else { px(0.) }
     }
 
     /// A line comes once this has opened.
@@ -3695,21 +3762,22 @@ impl WorkingRoom {
     }
 }
 
-/// The one line of a run under way: what it's doing and for how long; and in a session its steps so
-/// far, opening them above it. (A bot's chat isn't about its steps.)
-fn working(live: &Live, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + 'static, around: &Around) -> AnyElement {
+/// The one line of a run under way: what it's doing; and in a session its steps so far, opening them
+/// above it. (A bot's chat isn't about its steps.)
+fn working(live: &Live, open: &HashSet<Fold>, toggle: impl Fn(Fold, &mut App) + 'static, around: &Around, cx: &App) -> AnyElement {
     let steps = live.turn.clone().filter(|_| live.steps != Some(0)).map(|turn| {
         let fold = Fold::Turn(turn);
         StepCount::new("steps-now", live.steps, open.contains(&fold)).on_click(move |_, _, cx| toggle(fold.clone(), cx))
     });
-    let (look, words, why) = match (&around.instead, &live.why) {
-        // (What it asks is said after why it works; that its computer isn't heard, instead.)
-        (Some((look, title)), why) if why.is_none() || *look == Look::You => (*look, LineWords::plain(title.clone()), why.clone()),
-        (Some((look, title)), _) => (*look, LineWords::default(), Some(title.clone())),
-        (None, Some(why)) if !live.told => (live.look, LineWords::default(), Some(why.clone())),
-        (None, why) => (live.look, live.words.clone(), why.clone()),
+    let (look, words) = match &around.instead {
+        Some((look, title)) => (*look, LineWords::new(title.clone())),
+        None => (live.look, live.words.clone()),
     };
-    WorkingLine::new("working-row", around.worker.clone(), look, words).quiet(why).nods(live.nods).steps(steps).into_any_element()
+    let been = live.began.map(|began| Duration::from_millis((around.now - began).max(0.) as u64));
+    let since = been.and_then(|been| cx.background_executor().now().checked_sub(been));
+    let (stage, under) = around.stage.clone().unzip();
+    WorkingLine::new("working-row", around.worker.clone(), look, words)
+        .why(live.why.clone()).since(since).steps(steps).on(stage, under.unwrap_or_default()).into_any_element()
 }
 
 #[cfg(test)]
@@ -3736,7 +3804,7 @@ mod tests {
     }
 
     fn says(rows: &[Entry]) -> &str {
-        &live(rows).words.object
+        &live(rows).words.words
     }
 
     /// Each turn's count: its row, and how many steps it says.
@@ -3897,21 +3965,21 @@ mod tests {
             { "type": "compaction", "id": "c1", "time": { "created": 300 }, "status": "running", "workingTitle": "Summarizing the conversation…", "reason": "manual" }
         ]), true, None));
         assert_eq!(keys(&rows), ["u1", "a", "working"]);
-        assert_eq!(says(&rows), "Summarizing the conversation…");
+        assert_eq!(says(&rows), "Summarising");
 
         // Once compaction finishes or idle arrives, Working returns to normal.
         let (rows, _) = entries(conversation(json!([
             { "type": "compaction", "id": "c1", "time": { "created": 300 }, "status": "completed", "reason": "manual" }
         ]), true, None));
         assert_eq!(keys(&rows), ["c1", "working"]);
-        assert_eq!(says(&rows), "Working…");
+        assert_eq!(says(&rows), "Working");
 
         let (rows, _) = entries(conversation(json!([
             { "type": "compaction", "id": "c1", "time": { "created": 300 }, "status": "running", "workingTitle": "Summarizing the conversation…", "reason": "auto" },
             { "type": "idle", "id": "i1", "time": { "created": 400 }, "outcome": "interrupted" },
             { "type": "user", "id": "u2", "time": { "created": 500 }, "text": "Next" }
         ]), true, None));
-        assert_eq!(says(&rows), "Working…");
+        assert_eq!(says(&rows), "Working");
 
     }
 
@@ -4066,7 +4134,7 @@ mod tests {
         ]);
         let mut running = conversation(json!([{ "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Go" }]), true, None);
         running.working_title = Some("Busy".into());
-        assert_eq!(says(&entries(running).0), "Busy");
+        assert_eq!(says(&entries(running).0), "Working", "one short word, whatever an older computer calls it");
     }
 
     /// However its box groups them, a turn's steps between two of its words are one row, and its

@@ -6,6 +6,14 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- The line under a chat has a new look: a few calm words with a soft light over them, closer to the last message. Point at it to see why the agent works and for how long.
+- In a group chat the line says who works: “Ren is reading files”, or “Ren and Wren are working” with their faces.
+- A bot's face in its chat acts what happens: it nods as your message lands, tilts its head when it needs you, shakes it when several steps in a row fail, smiles when it's done and listens as you write. Point at it and it looks back. With Reduce Motion it stays still.
+- In the sidebar a bot's face acts each of these once: a tilt when it needs you, a smile when it's done, a hop with a full turn after more than five minutes, a worried look after an error until you've seen it.
+- In a group chat the others look at whoever writes, and a new member peeks in.
+- The line under a chat always says what the agent does now, never what it did. It changes calmly: words stay 2 seconds or longer, and quick steps no longer flash by.
+- Commands with several parts, loops or conditions say what they do (“Running the tests”) instead of “Running a command” or “Running several commands”. A name that’s better not shown is left out (“Reading a file”), and nothing of a command with a key or password in it is ever shown.
+- A permission says “Needs your OK” in the line under a chat, a question still “Needs your answer”. Steps that fail no longer show there.
 - Standby headings in conversations and side panels now use the same capitals as other headings.
 - Suggested replies take timing into account so you’re less likely to be prompted to ask for a result the agent just promised.
 - You can send another message to a Codex subagent that accepts direct messages, even after a restart.

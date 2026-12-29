@@ -4,7 +4,7 @@ use crate::{
         dock::{self, Transcript},
         tiles::sent_row,
     },
-    entries,
+    entries::{self, Next, WorkingRoom},
     pictures::Looks,
     queue::chat_references::{self, Items},
     quote_reply::OnBar,
@@ -23,8 +23,8 @@ const EARLIER: &str = "group-chat-earlier";
 
 #[derive(PartialEq)]
 pub(super) struct Row {
-    key: String,
-    message: Option<Message>,
+    pub(super) key: String,
+    pub(super) message: Option<Message>,
     /// What was written, as an ordinary conversation has it: your message, or an agent's words.
     /// None for a line about the chat.
     pub(super) drawn: Option<Drawn>,
@@ -128,6 +128,8 @@ impl Chat {
         // Keep one stable final row outside the selectable message history.
         let status = data.says_status(d);
         self.working_room.update(self.says_status(), status);
+        let last = rows.iter().rposition(|row| row.message.is_some());
+        self.working_room.stands(last.map(|_| Next::Line).into_iter().chain([Next::End]));
         if status {
             rows.push(Row { key: STATUS.into(), message: None, drawn: None });
         }
@@ -155,6 +157,15 @@ impl Chat {
         let starts = |what| {
             let selector = format!("starts-{}", row.key);
             lead(what).debug_selector(move || selector)
+        };
+        // (Each member's last row acts what happens to them; the others stand still.)
+        let face_of = |p: &Person| match p.member {
+            Member::Bot(_) if p.look.is_some() => {
+                let stage = (self.moments.last(chat::member_id(p)) == Some(row.key.as_str())).then(|| self.stage.faces().clone());
+                let key = if stage.is_some() { moments::key(chat::member_id(p)) } else { row.key.clone() };
+                StagedFace::new(key, worker(Some(p)), FACE, stage).under(self.list.bottom_inset()).plays_along().into_any_element()
+            }
+            _ => face(p, FACE, cx),
         };
         let words_of = |words: Div| {
             let selector = format!("words-{}", row.key);
@@ -201,7 +212,7 @@ impl Chat {
                         .child(
                             line()
                                 .flex_wrap()
-                                .child(starts(author.map(|p| opens(face(p, FACE, cx), "face", &row.key, p, view))))
+                                .child(starts(author.map(|p| opens(face_of(p), "face", &row.key, p, view))))
                                 .children(author.map(|p| opens(label(p.name.clone()).into_any_element(), "name", &row.key, p, view))),
                         )
                         .child(div().pl(WORDS).child(words_of(div()).child(drawn)))
@@ -216,7 +227,7 @@ impl Chat {
                 };
                 let mark = mark.map(|mark| icon(mark, cx).into_any_element());
                 line()
-                    .child(starts(mark.or_else(|| author.filter(|_| m.kind == MessageKind::Added).map(|p| opens(face(p, FACE, cx), "face", &row.key, p, view)))))
+                    .child(starts(mark.or_else(|| author.filter(|_| m.kind == MessageKind::Added).map(|p| opens(face_of(p), "face", &row.key, p, view)))))
                     .child(words_of(row.text(&m.text, &self.selection)).text_ui(T::Caption).text_color(cx.theme().colors.text_muted))
                     .child(note(m.time_words.clone(), cx))
                     .into_any_element()
@@ -227,7 +238,8 @@ impl Chat {
         let selector = row.key.clone();
         let body = div().debug_selector(move || selector).child(body).into_any_element();
         let Some(m) = row.message.as_ref().filter(|_| row.drawn.is_some()) else {
-            return entries::frame(i, &row.key, body, row.key == STATUS);
+            // (What's under its last row is the list's.)
+            return entries::framed(i, &row.key, body, if row.key == STATUS { px(0.) } else { S5 }, None);
         };
         let yours = m.kind == MessageKind::User;
         let has_words = !m.text.trim().is_empty();
@@ -252,7 +264,9 @@ impl Chat {
             edit: None,
         };
         let reach = Rc::new(move |bounds, _: &mut App| list.show(bounds));
-        let footer = entries::actions_row(&row.key, yours, false, if yours { px(0.) } else { WORDS }, actions, Some(reach), cx);
+        // (What it's doing starts where the answer will.)
+        let near = self.rows.get(i + 1).is_some_and(|next| next.key == STATUS || yours && next.message.as_ref().is_some_and(|m| m.kind != MessageKind::User));
+        let footer = entries::actions_row(&row.key, yours, near, if yours { px(0.) } else { WORDS }, actions, Some(reach), cx);
         entries::framed(i, &row.key, body, S5, Some(footer))
     }
 
@@ -275,7 +289,7 @@ impl Chat {
         let data = self.data.read(cx);
         let way = self.way_on(d, view).filter(|_| data.fresh());
         let quiet = data.waits(d).is_none() && d.summary.attention.is_none();
-        let said = data.status(d, cx);
+        let said = data.status(d, &self.stage, self.list.bottom_inset(), cx);
         // Where a member stopped at a sign-in, its words lead to that member's chat, which asks for it.
         let said = match d.summary.open.as_ref().filter(|_| data.fresh() && d.summary.attention.is_some()) {
             Some(open) => {
@@ -345,8 +359,7 @@ impl Chat {
             }
             view.read(cx).row(i, &view, cx)
         }).track_text(&self.selection);
-        // The status row has S8 below it. Without it, S3 stays below the messages.
-        let list = if self.says_status() { list } else { list.bottom_space(S3 + self.working_room.left(window, cx)) };
+        let list = if self.says_status() { list.bottom_space(WorkingRoom::UNDER) } else { list.bottom_space(WorkingRoom::BUTTONS + self.working_room.left(window, cx)) };
         let scroll = self.list.clone();
         dock::transcript(
             "group-chat-transcript",

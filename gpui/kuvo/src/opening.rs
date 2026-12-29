@@ -678,7 +678,7 @@ impl Opening {
             Step::Plans => self.lit_tile(cx).map_or(Sight::Free, |tile| Sight::At([him.x, him.y], tile.middle())),
             Step::Screen => self.screen_sight([him.x, him.y], cx),
         };
-        bot_face::tell(CHIEF, state, Duration::ZERO, false, cx);
+        bot_face::tell(CHIEF, state, Duration::ZERO, cx);
         bot_face::look(CHIEF, &look().face, sight, cx);
     }
 
@@ -704,7 +704,7 @@ impl Opening {
             && now > before
             && self.step == Step::Plans
         {
-            bot_face::tell(CHIEF, State::Done, Duration::ZERO, false, cx);
+            bot_face::tell(CHIEF, State::Done, Duration::ZERO, cx);
         }
         self.ready = ready.or(self.ready);
         self.first_ready = self.first_ready.or(ready);

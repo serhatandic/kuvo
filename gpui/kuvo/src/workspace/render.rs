@@ -212,12 +212,12 @@ impl Render for Workspace {
             page.clone().into_any_element()
         } else { match (&self.open, self.area_view(self.area)) {
             (_, Some(view)) if !sessions => match (self.bot_chat(), view.read(cx).settings(), view.read(cx).main()) {
-                (Some((_, chat)), _, _) => self.bot_chat_view(chat),
+                (Some((_, chat)), _, _) => self.bot_chat_view(chat, cx),
                 (None, Some(settings), _) => settings.clone().into_any_element(),
                 (None, None, Some(main)) => main.into_any_element(),
                 (None, None, None) => areas::placeholder(self.area, view.read(cx).title(cx)),
             },
-            (Open::Conversation { view, .. }, _) => kept_view(view),
+            (Open::Conversation { view, .. }, _) => kept_view(view, cx),
             (Open::List(page), _) => {
                 let page = page.clone();
                 self.draw_sessions_page(&page, window, cx)
@@ -413,7 +413,9 @@ impl Render for Workspace {
 }
 
 /// A conversation as it was last drawn while nothing in it changed: a bot's face moving in the column
-/// beside it, or a line typed in the search over it, doesn't lay it out again.
-pub(super) fn kept_view(view: &Entity<ConversationView>) -> AnyElement {
-    gpui::AnyView::from(view.clone()).cached(gpui::StyleRefinement::default().size_full()).into_any_element()
+/// beside it, or a line typed in the search over it, doesn't lay it out again. Nor does the line of
+/// what its agent does, which moves over it.
+pub(super) fn kept_view(view: &Entity<ConversationView>, cx: &App) -> AnyElement {
+    let kept = gpui::AnyView::from(view.clone()).cached(gpui::StyleRefinement::default().size_full());
+    view.read(cx).line_stage().over(kept).into_any_element()
 }

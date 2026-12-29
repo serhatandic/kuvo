@@ -93,7 +93,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
         chat.working_title = Some("Working…".into());
         chat.apply(&json!({ "type": "session.activity.updated", "data": { "sessionID": LEAD.1, "assistantMessageID": "msg_r_a2", "activity": {
             "phase": "running", "mark": "make", "title": "Running the shipping tests", "steps": 1, "order": 1,
-            "line": { "step": "call_r1", "verb": "Running", "object": "the shipping tests", "running": true, "look": "work", "nods": 1, "timed": "{}", "from": 10_000, "elapsed": 53_000 },
+            "line": { "step": "call_r1", "verb": "Running", "object": "the shipping tests", "running": true, "look": "work" },
         } } }));
         cx.update_window(window, |root, _, cx| {
             root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| {

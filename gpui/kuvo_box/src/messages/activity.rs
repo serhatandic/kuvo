@@ -31,10 +31,10 @@ pub struct Activity {
     pub(super) order: u64,
 }
 
-/// What a turn's last step does or did, and what follows it.
+/// What a turn is at, in a few words.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Line {
-    /// Which step it's about: the same one's words only turn from doing to done.
+    /// Which step it's about.
     #[serde(default)]
     pub step: String,
     #[serde(default)]
@@ -46,23 +46,17 @@ pub struct Line {
     /// Where its worker looks: `start`, `work`, `think`, `you` or `shut`.
     #[serde(default)]
     pub look: String,
-    /// How often the turn has nodded: once more for each step that finished.
+    /// What kind of work it is, or what it needs you for: `reading`, `searching`, `web`, `waiting`,
+    /// `again` or `ok` (none: some other, or its computer is from before the kinds).
     #[serde(default)]
-    pub nods: u32,
-    /// Said after its words at once ("failed").
+    pub kind: Option<String>,
+    /// Several steps in a row didn't work, and none has since.
+    #[serde(default)]
+    pub failing: bool,
+    // COMPAT(2027-06-23): Said after its words ("no word for 2 min") by a computer from before the
+    // kinds. Goes when all supported peers and rollback releases send `kind`.
     #[serde(default)]
     pub note: Option<String>,
-    /// Said in the note's place from `from` milliseconds on, its time where the braces are.
-    #[serde(default)]
-    pub timed: Option<String>,
-    #[serde(default)]
-    pub from: u64,
-    #[serde(default, rename = "elapsed", deserialize_with = "since")]
-    pub since: Option<Instant>,
-}
-
-fn since<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Instant>, D::Error> {
-    Ok(ago(Option::deserialize(from)?))
 }
 
 fn ago(elapsed: Option<u64>) -> Option<Instant> {
@@ -101,11 +95,6 @@ impl Activity {
     pub(super) fn after(mut self, before: &Activity) -> Activity {
         if self.phase == before.phase {
             self.since = first(self.since, before.since);
-        }
-        if let (Some(now), Some(was)) = (&mut self.line, &before.line)
-            && (&now.step, &now.timed) == (&was.step, &was.timed)
-        {
-            now.since = first(now.since, was.since);
         }
         self
     }

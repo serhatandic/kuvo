@@ -2,12 +2,12 @@
 //! that show what a bot has a part in elsewhere.
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, canvas, prelude::FluentBuilder as _, div, px, relative,
+    AnyElement, App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, prelude::FluentBuilder as _, div, px, relative,
 };
 
 use crate::{
     ButtonSize, IconSize, OpensMark,
-    bot::{Face, Look},
+    bot::{FaceStage, StagedFace},
     button::line_focus,
     chat_list::{OnReach, Reached},
     theme::{ActiveTheme, StyledType as _, TextRole, TypeSize, radius, scaled, space},
@@ -27,11 +27,22 @@ pub fn bot_message_inset() -> Pixels {
 pub struct MessageFace {
     worker: Worker,
     size: f32,
+    stage: Option<(FaceStage, Pixels)>,
 }
 
 impl MessageFace {
+    /// The key of the one that acts what happens, on a chat's stage.
+    pub const LAST: &str = "last";
+
     pub fn new(worker: Worker) -> Self {
-        Self { worker, size: FACE }
+        Self { worker, size: FACE, stage: None }
+    }
+
+    /// It's the chat's last: it acts what happens to its bot, on `stage`, but not under what covers
+    /// this much of the chat's end.
+    pub fn on(mut self, stage: Option<(FaceStage, Pixels)>) -> Self {
+        self.stage = stage;
+        self
     }
 
     /// Beside the first line, without adding a line of its own.
@@ -50,13 +61,8 @@ impl MessageFace {
 
 impl RenderOnce for MessageFace {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let worker = self.worker;
-        let paints = move |bounds, _, window: &mut Window, cx: &mut App| {
-            if let Some(wears) = worker.body() {
-                Face::new(Look::Rest).paint(bounds, wears, window, cx);
-            }
-        };
-        canvas(|_, _, _| (), paints).size(scaled(px(self.size))).flex_none()
+        let (stage, under) = self.stage.unzip();
+        StagedFace::new(Self::LAST, self.worker, scaled(px(self.size)), stage).under(under.unwrap_or_default()).plays_along()
     }
 }
 
@@ -82,14 +88,14 @@ impl MessageActions {
         ButtonSize::Small.height().max(TypeSize::Caption.line_height()) + space::S1 * 2.
     }
 
-    /// How much less room it leaves under it between a bot's words and the [`crate::WorkingLine`]:
-    /// the face there is then as far below them as it is below a bubble, whose edge has no such
-    /// clear space in it as a line of words has.
+    /// How much less room it leaves between a message and the [`crate::WorkingLine`] under it, or the
+    /// answer that comes in that line's place. The buttons' marks just fit in there, their edges reach
+    /// a little over it.
     pub fn less_over_line() -> Pixels {
-        scaled(px(2.5))
+        Self::height() - space::S4
     }
 
-    /// The working line stands right under it: [`Self::less_over_line`], and the buttons where they are.
+    /// The working line stands right under it, or the answer: [`Self::less_over_line`].
     pub fn over_line(mut self, over: bool) -> Self {
         self.less = if over { Self::less_over_line() } else { px(0.) };
         self
@@ -112,8 +118,7 @@ impl RenderOnce for MessageActions {
             // Always measure the full hit area, with clear space on both sides.
             .w_full()
             .h(Self::height() - self.less)
-            .pt(space::S1)
-            .pb(space::S1 - self.less)
+            .when(self.less == px(0.), |d| d.py(space::S1))
             .flex()
             .items_center()
             .when(!shown, |d| d.opacity(0.).group_hover(self.group, |s| s.opacity(1.)))

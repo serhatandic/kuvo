@@ -322,12 +322,12 @@ fn conversation(state: &str, session: &str) -> Conversation {
     if running {
         conversation.working_title = Some("Working…".into());
         let line = match state {
-            "own-turn" | "own-turn-narrow" | "own-turn-wide" => json!({ "step": "t2", "verb": "Looking up", "object": "keyword prices", "running": true, "look": "work", "nods": 2 }),
-            "own-turn-long" | "own-turn-long-narrow" => json!({ "step": "t2", "verb": "Reading", "object": "what the last three campaigns said about the settings page and its new theme", "running": true, "look": "work", "nods": 2 }),
-            "own-turn-only" => json!({ "step": "text", "verb": "", "object": "", "running": false, "look": "rest", "nods": 2 }),
-            "working-quiet" => json!({ "step": "t2", "verb": "Running", "object": "the tests", "running": true, "look": "work", "nods": 2 }),
-            "card" | "own-turn-card" => json!({ "step": "ask", "verb": "", "object": "Needs your answer", "running": false, "look": "you", "nods": 1 }),
-            _ => json!({ "step": "t2", "verb": "Reading", "object": "the marketplace page", "running": true, "look": "work", "nods": 2 }),
+            "own-turn" | "own-turn-narrow" | "own-turn-wide" => json!({ "step": "t2", "verb": "Looking up", "object": "keyword prices", "running": true, "look": "work", "kind": "web" }),
+            "own-turn-long" | "own-turn-long-narrow" => json!({ "step": "t2", "verb": "Reading", "object": "what the last three campaigns said about the settings page and its new theme", "running": true, "look": "work", "kind": "reading" }),
+            "own-turn-only" => json!({ "step": "text", "verb": "", "object": "", "running": false, "look": "rest" }),
+            "working-quiet" => json!({ "step": "t2", "verb": "Running", "object": "the tests", "running": true, "look": "work" }),
+            "card" | "own-turn-card" => json!({ "step": "ask", "verb": "Needs", "object": "your answer", "running": false, "look": "you" }),
+            _ => json!({ "step": "t2", "verb": "Reading", "object": "the marketplace page", "running": true, "look": "work", "kind": "reading" }),
         };
         conversation.apply(&json!({ "type": "session.activity.updated", "data": { "sessionID": session, "assistantMessageID": "bc_a",
             "activity": { "phase": "running", "mark": "make", "title": "Working", "steps": 2, "order": 1, "unasked": why(state).is_some(), "why": why(state), "line": line } } }));

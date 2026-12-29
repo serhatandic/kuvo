@@ -10,7 +10,7 @@ use serde_json::Value;
 /// How far off a bot's next wake-up is for it to be asleep (ms).
 pub const ASLEEP_AFTER: i64 = 12 * 3_600_000;
 /// How long a bot worked for its finish to be told as long work's (ms).
-pub const LONG_WORK: i64 = 10 * 60_000;
+pub const LONG_WORK: i64 = 5 * 60_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +53,12 @@ pub struct Counts {
     pub blocked: Option<u64>,
     #[serde(rename = "blockedBy", skip_serializing_if = "Option::is_none")]
     pub blocked_by: Option<BlockedBy>,
+    /// All that needs you is an OK, not an answer.
+    #[serde(rename = "asksOk", skip_serializing_if = "Option::is_none")]
+    pub asks_ok: Option<bool>,
+    /// Its own conversation's steps fail one after the other, or its model doesn't answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failing: Option<bool>,
     #[serde(skip)]
     pub unseen: Option<i64>,
     /// Its own conversation's turn, while it runs.
@@ -175,6 +181,12 @@ pub fn counts<'a, F: Facts>(
             Some(false) => now.working += 1,
             None if updated != 0 => now.finished = Some(now.finished.unwrap_or(0).max(updated)),
             None => {}
+        }
+        if asking {
+            now.asks_ok = (flag("asksOk") && (now.asking == 1 || now.asks_ok == Some(true))).then_some(true);
+        }
+        if running && is_own(bot) && (flag("failing") || flag("retrying")) {
+            now.failing = Some(true);
         }
         if running && !flag("childOnly") && is_own(bot) {
             now.own = Some(if flag("thinking") { Own::Thinking } else { Own::Working });
@@ -374,6 +386,8 @@ mod tests {
                             "limit" => BlockedBy::Limit,
                             _ => BlockedBy::Error,
                         }),
+                        asks_ok: given["asksOk"].as_bool(),
+                        failing: given["failing"].as_bool(),
                         unseen: given["unseen"].as_i64(),
                         own: given["own"].as_str().map(|own| match own {
                             "thinking" => Own::Thinking,
@@ -439,9 +453,9 @@ mod tests {
         // (What it asks you midway is part of it.)
         assert_eq!(now(working(), 1_000), None);
         assert_eq!(now(asking(), 200_000), None);
-        assert_eq!(now(working(), 300_000), None);
-        assert_eq!(now(done(601_000), 601_000), Some(true));
-        assert_eq!(now(done(601_000), 9_000_000), Some(true), "for as long as it's news");
+        assert_eq!(now(working(), 250_000), None);
+        assert_eq!(now(done(301_000), 301_000), Some(true));
+        assert_eq!(now(done(301_000), 9_000_000), Some(true), "for as long as it's news");
         assert_eq!(now(Counts::default(), 9_100_000), None);
         assert_eq!(now(Counts { unseen: Some(9_150_000), ..Counts::default() }, 9_150_000), None, "a session's finish isn't that work's");
         // A short one after it is short.
