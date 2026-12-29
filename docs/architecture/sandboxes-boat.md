@@ -16,8 +16,11 @@ the account session. Follow the [ownership and handover rules](account-plans.md)
 that whole time without a running turn, queued
 ready work, agent-started command or background job (including detached processes),
 open terminal, active user view or wake/check due within two minutes. Passive lists,
-including Work Queue copies and list subscriptions, leave the clock alone. An internal
-read can delay a stop until it finishes. Building a project pack and sending each
+including Work Queue copies and list subscriptions, leave the clock alone. The sandbox’s
+Settings tabs take a quiet permit for each reading, releasing it before waiting for changes.
+Storage keeps one until each disk or Git check ends. A process census overlapping such
+a check waits for a clean sample before deciding whether the sandbox can sleep.
+An internal read can delay a stop until it finishes. Building a project pack and sending each
 chunk count as work, so the idle window starts again after each transfer.
 Live conversation views hold a renewable
 lease. The box tracks jobs until exit,

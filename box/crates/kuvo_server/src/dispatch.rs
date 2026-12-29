@@ -739,6 +739,11 @@ impl hyper::body::Body for RentalBody {
     fn size_hint(&self) -> hyper::body::SizeHint { self.body.size_hint() }
 }
 
+/// A read the Settings handler makes with the original caller's authority.
+/// Only the server can attach this, never a header sent by a client.
+#[derive(Clone)]
+pub struct SettingsRead;
+
 // The line dispatches each topic separately and keeps its response open. A list
 // topic that takes a permit here keeps it as long as the client stays connected.
 // Unknown operations, editing, live conversation/file reads and terminals take a permit.
@@ -747,6 +752,17 @@ fn rental_passive(registry: &Registry, request: &DispatchRequest) -> bool {
     let (path, query) = canonical.split_once('?').unwrap_or((&canonical, ""));
     if request.method == Method::POST && path == "kuvo/line/watch" { return true; }
     if !matches!(request.method, Method::GET | Method::HEAD) { return false; }
+    // Settings search asks the accounts catalog for known rows. Its own request
+    // to the agents starts no checks, unlike a full listing or refresh.
+    if path == "kuvo/agents/api/integration" && query == "passive=1" { return true; }
+    // A computer's own pages take a quiet permit for each reading, never for the
+    // whole subscription. Other pages, e.g. Accounts, can start a provider.
+    if path == "kuvo/settings" || matches!(path.strip_suffix("/events").unwrap_or(path),
+        "kuvo/settings/tabs/overview" | "kuvo/settings/tabs/projects" |
+        "kuvo/settings/tabs/storage" | "kuvo/settings/tabs/advanced" |
+        "kuvo/settings/computer" | "kuvo/settings/worktrees" |
+        "kuvo/settings/storage" | "kuvo/settings/advanced")
+    { return true; }
     if path.starts_with("kuvo/setup/") { return true; }
     if matches!(path, "kuvo/work-queue" | "kuvo/work-queue/events") {
         // Only a glance uses the saved copy. A full view can run the GitHub CLI.
@@ -768,7 +784,7 @@ fn rental_passive(registry: &Registry, request: &DispatchRequest) -> bool {
         "kuvo/notices/events" | "kuvo/events" | "kuvo/account/me" | "kuvo/account/subscriptions")
 }
 
-fn rental_refusal(reason: kuvo_os::rental::Blocked) -> Refusal {
+pub fn rental_refusal(reason: kuvo_os::rental::Blocked) -> Refusal {
     match reason {
         kuvo_os::rental::Blocked::Sleeping => Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "It’s going on standby. Try again in a moment: it wakes by itself."),
         kuvo_os::rental::Blocked::Unpaid => Refusal::new(StatusCode::PAYMENT_REQUIRED, "The rented computer's paid plan has ended or cannot be verified."),
@@ -851,8 +867,9 @@ impl Dispatcher {
             // Resident-to-resident archive/list reads must not reset the user idle clock.
             // They still cross the same barrier, so a non-passive internal handler cannot
             // start after the drain has completed.
-            let quiet = matches!(request.method, Method::GET | Method::HEAD) && matches!(request.caller.transport(),
-                Transport::Http { internal: true, .. } | Transport::Ssh { internal: true });
+            let quiet = extensions.get::<SettingsRead>().is_some() ||
+                matches!(request.method, Method::GET | Method::HEAD) && matches!(request.caller.transport(),
+                    Transport::Http { internal: true, .. } | Transport::Ssh { internal: true });
             let admission = if request.method == Method::POST
                 && self.0.canonical(&request.path).is_some_and(|path| path.split('?').next() == Some("kuvo/sessions"))
             {

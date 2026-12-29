@@ -1098,25 +1098,47 @@ test('a sandbox sleeps with the Mac connected and following Work Queue copies af
   } finally { line?.close(); await pair.cleanup(); }
 });
 
-test('a sandbox drains after a minute idle while another computer follows its sessions', {timeout:180000}, async () => {
+test('a sandbox drains after a minute idle following a Settings change with its tabs and sessions still open', {timeout:180000}, async () => {
   const beats={seconds:60}, broker=await brokerSaying(beats);
   let pair, sidebar, glance;
   try {
-    const session='ses_idleGuest', started=Date.now();
+    const session='ses_idleGuest';
     pair=await grantedPair('following-sessions',{KUVO_RENTAL_BROKER:broker.url,KUVO_TEST_RENTAL_IDLE_MS:'broker'},
       undefined,guest=>guest.agents.seed(session,{directory:guest.home,title:'On the sandbox'}));
     const {main,guest,machine}=pair;
     sidebar=await thinClient(main.running().record).follow({sessions:'kuvo/setup/sessions/list/events'});
-    glance=await thinClient(guest.running().record).follow({queue:'kuvo/work-queue/events?owner=all&glance=1'});
-    await until(()=>sidebar.state.sessions?.sessions?.[session] && glance.state.queue?.items,
-      'the main received the rented session over the relay and the guest opened its queue',30000);
+    glance=await thinClient(guest.running().record).follow({
+      queue:'kuvo/work-queue/events?owner=all&glance=1',
+      overview:'kuvo/settings/tabs/overview/events?lines=1', storage:'kuvo/settings/tabs/storage/events',
+      advanced:'kuvo/settings/tabs/advanced/events', projects:'kuvo/settings/worktrees/events',
+    });
+    const folder=()=>glance.state.projects?.groups.flatMap(group=>group.rows).find(row=>row.id==='projects-folder');
+    await until(()=>sidebar.state.sessions?.sessions?.[session] && glance.state.queue?.items &&
+      glance.state.overview && glance.state.storage && glance.state.advanced && folder(),
+      'the main received the rented session and the guest opened its queue and Settings',30000);
+    // Change a setting partway through the idle interval. The full minute starts again here.
+    const opened=Date.now();
+    await until(()=>beats.accepted?.at>=opened+5000,'five seconds idle with the pages open',20000);
+    const started=Date.now(), value=path.dirname(guest.home);
+    const changed=await guest.ask('PATCH','kuvo/settings/worktrees',{row:folder().id,was:folder().revision,value});
+    assert.equal(changed.status,200,changed.text);
+    await until(()=>folder()?.value===value,'the open page showed the change',10000);
     assert.equal(beats.accepted.drained,false);
+    await until(()=>beats.accepted?.at>=started+20000,'partway through the new idle minute',30000);
+    const readAt=Date.now();
+    for (const route of ['kuvo/settings','kuvo/settings?q=folder','kuvo/settings/tabs/projects','kuvo/settings/computer']) {
+      const read=await guest.ask('GET',route);
+      assert.equal(read.status,200,read.text);
+    }
     await until(()=>{
       clock.at=Date.now();
       return beats.accepted?.drained;
-    },'the broker accepted the idle guest’s drain request',90000,250);
+    },'the broker accepted the idle guest’s drain request with Settings open',90000,250);
     assert.ok(beats.accepted.at>=started+60000);
+    assert.ok(beats.accepted.at<readAt+60000,'reading the pages did not restart the minute');
     assert.equal(beats.accepted.deadline,null);
+    assert.equal((await guest.ask('GET','kuvo/settings/tabs/storage')).status,503);
+    assert.equal((await guest.ask('PATCH','kuvo/settings/worktrees',{row:folder().id,was:folder().revision,value:''})).status,503);
     await until(async()=>{clock.at=Date.now();await minuteJob();return machine.state==='archived';},
       'the provider stopped the guest with both subscriptions open',15000,250);
   } finally {

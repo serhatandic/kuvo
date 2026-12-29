@@ -15,7 +15,7 @@ pub mod supervised;
 
 pub use dispatch::{
     Access, Body, Caller, DispatchRequest, Dispatcher, JsonLine, LocalOrigin, Pairing, Refusal,
-    Registry, Reply, RouteCall, RouteReply, Transport, WeakDispatcher,
+    Registry, Reply, RouteCall, RouteReply, SettingsRead, Transport, WeakDispatcher, rental_refusal,
 };
 pub use line::LineTiming;
 pub use resident::{Resident, ServeRecord};

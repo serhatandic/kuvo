@@ -19,6 +19,8 @@ struct State {
     /// How long it stays idle before it drains, as its broker last said; none: it never drains.
     idle: Option<Duration>,
     active: usize,
+    inspections: usize,
+    inspection_generation: u64,
     last: Instant,
     last_reason: &'static str,
     until: Instant,
@@ -38,12 +40,14 @@ fn stamp(generation: u64) -> WakeStamp {
 #[derive(Clone)]
 pub struct Gate(Arc<Mutex<State>>, Arc<tokio::sync::Notify>);
 
-pub struct Permit(Gate, bool);
+enum Work { Activity, Internal, Inspection }
+pub struct Permit(Gate, Work);
 impl Drop for Permit {
     fn drop(&mut self) {
         let mut state = self.0.0.lock().unwrap();
         state.active -= 1;
-        if self.1 {
+        if matches!(self.1, Work::Inspection) { state.inspections -= 1; }
+        if matches!(self.1, Work::Activity) {
             state.last = Instant::now();
             state.last_reason = "recent work or live view";
         }
@@ -53,7 +57,7 @@ impl Drop for Permit {
 impl Gate {
     pub fn new() -> Self {
         let now = Instant::now();
-        Self(Arc::new(Mutex::new(State { idle: Some(IDLE), active: 0, last: now, last_reason: "startup", until: now, drained: false, start_requested: false, demand: 0, wake: stamp(0) })), Arc::new(tokio::sync::Notify::new()))
+        Self(Arc::new(Mutex::new(State { idle: Some(IDLE), active: 0, inspections: 0, inspection_generation: 0, last: now, last_reason: "startup", until: now, drained: false, start_requested: false, demand: 0, wake: stamp(0) })), Arc::new(tokio::sync::Notify::new()))
     }
 
     /// Only a paid broker answer grants a bounded lease; a new broker demand reopens a drain.
@@ -104,11 +108,11 @@ impl Gate {
         else { None }
     }
 
-    fn enter(&self, activity: bool) -> Result<Permit, Blocked> {
-        self.admit(activity, false)
+    fn enter(&self, work: Work) -> Result<Permit, Blocked> {
+        self.admit(work, false)
     }
 
-    fn admit(&self, activity: bool, start: bool) -> Result<Permit, Blocked> {
+    fn admit(&self, work: Work, start: bool) -> Result<Permit, Blocked> {
         let mut state = self.0.lock().unwrap();
         let now = Instant::now();
         if state.until <= now { return Err(Blocked::Unpaid); }
@@ -117,8 +121,27 @@ impl Gate {
             return Err(Blocked::Sleeping);
         }
         state.active += 1;
-        if activity { state.last = now; }
-        Ok(Permit(self.clone(), activity))
+        match work {
+            Work::Activity => state.last = now,
+            Work::Internal => {}
+            Work::Inspection => {
+                state.inspections += 1;
+                state.inspection_generation = state.inspection_generation.wrapping_add(1);
+            }
+        }
+        Ok(Permit(self.clone(), work))
+    }
+
+    /// A census overlapping a check may see Kuvo's own child. Defer the decision until
+    /// a clean sample, without restarting the idle window or assuming the guest is idle.
+    pub fn process_sample<T>(&self, sample: impl FnOnce() -> T) -> Option<T> {
+        let generation = {
+            let state = self.0.lock().unwrap();
+            if state.inspections != 0 { return None; }
+            state.inspection_generation
+        };
+        let result = sample();
+        (self.0.lock().unwrap().inspection_generation == generation).then_some(result)
     }
 
     /// A busy sample resets the whole continuous idle window, not just the current heartbeat.
@@ -152,13 +175,15 @@ impl Gate {
 static RENTAL: OnceLock<Gate> = OnceLock::new();
 pub fn activate(gate: Gate) -> bool { RENTAL.set(gate).is_ok() }
 pub fn enter() -> Result<Option<Permit>, Blocked> {
-    RENTAL.get().map(|gate| gate.enter(true)).transpose()
+    RENTAL.get().map(|gate| gate.enter(Work::Activity)).transpose()
 }
-pub fn enter_quiet() -> Result<Option<Permit>, Blocked> { RENTAL.get().map(|gate| gate.enter(false)).transpose() }
+pub fn enter_quiet() -> Result<Option<Permit>, Blocked> { RENTAL.get().map(|gate| gate.enter(Work::Internal)).transpose() }
+/// A quiet read that can run a child process, e.g. du or Git for Storage.
+pub fn inspect() -> Result<Option<Permit>, Blocked> { RENTAL.get().map(|gate| gate.enter(Work::Inspection)).transpose() }
 
 /// Mail can retry with the same call ID without blocking the relay owner.
 pub fn try_start() -> Result<Option<Permit>, Blocked> {
-    RENTAL.get().map(|gate| gate.admit(true, true)).transpose()
+    RENTAL.get().map(|gate| gate.admit(Work::Activity, true)).transpose()
 }
 
 /// Hold the original request before dispatch. No handler runs until admission.
@@ -277,12 +302,29 @@ mod tests {
         assert_eq!(others_than_kuvo(20, &[11, 99], None, parent), None, "a parent not read is not evidence of idle");
     }
     #[test]
+    fn storage_checks_defer_a_process_sample_without_becoming_user_work() {
+        let gate = Gate::new();
+        gate.authorize(MAX_LEASE, 1);
+        let now = Instant::now();
+        let inspect = || gate.enter(Work::Inspection);
+        let check = inspect().unwrap();
+        assert_eq!(gate.process_sample(|| true), None);
+        assert!(gate.drain_at(None, now + IDLE, gate.idle(), |_| true).is_err());
+        drop(check);
+        // A child can also start and finish while the census is reading /proc.
+        assert_eq!(gate.process_sample(|| { drop(inspect().unwrap()); true }), None);
+        assert_eq!(gate.process_sample(|| false), Some(false));
+        gate.drain_at(None, now + IDLE, gate.idle(), |_| true).unwrap();
+        assert!(matches!(inspect(), Err(Blocked::Sleeping)));
+    }
+
+    #[test]
     fn internal_reads_defer_standby_without_restarting_the_idle_hour() {
         let gate = Gate::new();
         gate.authorize(MAX_LEASE, 0);
         let now = Instant::now();
         for minute in 1..=60 {
-            let read = gate.enter(false).unwrap();
+            let read = gate.enter(Work::Internal).unwrap();
             let at = now + Duration::from_secs(minute * 60);
             assert!(gate.drain_at(None, at, gate.idle(), |_| true).is_err());
             drop(read);
@@ -295,7 +337,7 @@ mod tests {
         let gate = Gate::new();
         assert_eq!(gate.blocked(), Some(Blocked::Unpaid));
         gate.authorize(MAX_LEASE, 1);
-        let lease = gate.enter(true).unwrap();
+        let lease = gate.enter(Work::Activity).unwrap();
         let now = Instant::now();
         // (An idle time well inside the lease: the fence, not the lease, is what's tested.)
         let idle = Duration::from_secs(15 * 60);
@@ -309,7 +351,7 @@ mod tests {
         gate.authorize(MAX_LEASE, 1);
         assert_eq!(gate.blocked(), Some(Blocked::Sleeping));
         gate.authorize(MAX_LEASE, 2);
-        assert!(gate.enter(true).is_ok());
+        assert!(gate.enter(Work::Activity).is_ok());
         gate.revoke();
         assert_eq!(gate.blocked(), Some(Blocked::Unpaid));
     }

@@ -348,11 +348,13 @@ impl Owner {
             Some(Assessment::default())
         };
         let pending = self.show(&trees, previous.clone());
+        let Ok(permit) = kuvo_os::rental::enter_quiet() else { return Ok(pending) };
         let (send, result) = tokio::sync::watch::channel(Reading { finished: None, answer: previous });
         *current = Some(Check { trees: trees.clone(), catalog: catalog.clone(), job, result });
         let owner = self.clone();
         let merged = merged(catalog);
         tokio::spawn(async move {
+            let _permit = permit;
             tokio::select! {
                 () = send.closed() => {}
                 checked = tokio::time::timeout(Duration::from_secs(30), owner.assess(trees, &merged)) => {
@@ -487,10 +489,12 @@ impl Merges {
             }
         }
         // (Asked about others, the scan before is dropped with its receiver, and stops.)
+        let Ok(permit) = kuvo_os::rental::inspect() else { return last };
         let (send, result) = tokio::sync::watch::channel(None);
         *current = Some(Scan { trees: trees.clone(), last: last.clone(), result });
         let changed = self.changed.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let look = async {
                 let mut merged = Vec::with_capacity(trees.len());
                 for tree in &trees {
