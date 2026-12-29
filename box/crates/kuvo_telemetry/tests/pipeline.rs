@@ -766,7 +766,9 @@ async fn daily_summary_sends_setup_weeks_from_setup_date_and_omits_when_unknown(
     let days_ago = |days: u64| store::utc_day_from_ms(now - days * store::DAY_MS);
     let make_due = |folder: &std::path::Path| {
         std::fs::create_dir_all(folder).unwrap();
-        let due = serde_json::json!({ "last": now.saturating_sub(store::DAY_MS + 1_000) });
+        // Move the clock without losing the switch revision recorded with the day.
+        let mut due = store::Store::new(folder.to_path_buf()).daily();
+        due.last = now.saturating_sub(store::DAY_MS + 1_000);
         std::fs::write(folder.join("daily.json"), serde_json::to_vec(&due).unwrap()).unwrap();
     };
     async fn wait_daily(analytics: &Analytics, capture: &Capture) -> Vec<Value> {
@@ -968,14 +970,17 @@ async fn start_waits_for_the_setups_switch_before_clearing_or_sending() {
     let setup_id = "00112233445566778899aabbccddeeff".to_owned();
     let kept = |enabled: bool| SetupSwitch::Kept { enabled, noted: true, setup_id: setup_id.clone(), setup_since: None, revision: 4, taken: None, epoch: 1 };
 
-    // Stale off here, on in the setup.
+    // Stale off here, on in the setup. The crash belongs to a run that saw this same on.
     let (capture, url) = Capture::start(&[]).await;
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("analytics");
     let store = store::Store::new(folder.clone());
     store.identity().unwrap();
     store.set_local(Some(false), true, None).unwrap();
-    store.began("0.8.0", 40).unwrap();
+    let (previous, ended) = Analytics::start(folder.clone(), config(&url, 0));
+    previous.setup_switch(kept(true)).await;
+    drop(previous);
+    ended.wait().await;
     store.keep_crash(&store::CrashMark { commit: None, phase: Some("turn".into()), uptime_s: Some(9) }).unwrap();
     let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
     analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
@@ -1137,9 +1142,13 @@ async fn sharing_off_and_on_while_away_drops_a_beta_queue_without_a_revision() {
     let crash = Outgoing { name: "agent_crashed".into(), at: now_ms(), properties: Default::default() };
     std::fs::write(folder.join("queue.jsonl"), format!("{}\n", serde_json::to_string(&crash).unwrap())).unwrap();
     let (analytics, _) = Analytics::start(folder, config(&url, 0));
+    analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
     analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true,
         setup_id: "00112233445566778899aabbccddeeff".into(), setup_since: None,
         revision: 6, taken: None, epoch: 1 }).await;
     analytics.flush().await;
-    assert!(!names(&capture.events()).iter().any(|name| name == "agent_crashed"));
+    assert_eq!(capture.requests(), 0, "the beta batch and early events may predate an off");
+    analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
+    analytics.flush().await;
+    assert_eq!(names(&capture.events()), ["feature_used"]);
 }
