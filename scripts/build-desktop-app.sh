@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the desktop app (gpui/) as a Mac app bundle, <OUT>/Kuvo.app, for trying on a Mac: the
-# app's program, Kuvo's icon, and what it sets this Mac up from as it opens
+# app's program (scripts/build-mac-program.sh), Kuvo's icon, and what it sets this Mac up from as it opens
 # (gpui/kuvo_box/src/install.rs; protocol/PROTOCOL.md, "Installing this computer's box"):
 #   Contents/MacOS/kuvo                    the app (cargo build --release -p kuvo)
 #   Contents/MacOS/kuvo-keys               the one-time hand-over of Kuvo Code 0.7's Keychain items,
@@ -35,6 +35,10 @@
 #               kuvo-starter.exe and libunwind.dll), for all six targets. The signed boxes.json
 #               names every pack at BOX_URL's folder. The app carries the Apple silicon pack
 #               and its installer. A private build also leaves all packs in OUT/feed-packs.
+#   APP_PROGRAM  the app's program, compiled already for this version (scripts/build-mac-program.sh).
+#               Without it, it's compiled here.
+#   MADE_PACKS  a folder of packs made already from these programs for this version, <target>/box-….tar.gz
+#               (scripts/box-release.sh). The others are made here.
 #   TYPESCRIPT_BRIDGE  with RUST_PROGRAMS: a folder with the signed TypeScript bridge release
 #               (its boxes.json and its pack), named in boxes.json. The pack stays in
 #               OUT/feed-packs for older computers to download.
@@ -163,6 +167,7 @@ if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
     TYPESCRIPT_BRIDGE=$(cd "$TYPESCRIPT_BRIDGE" && pwd -P)
     test -f "$TYPESCRIPT_BRIDGE/boxes.json" || { echo "TYPESCRIPT_BRIDGE has no boxes.json." >&2; exit 2; }
 fi
+[ -z "${MADE_PACKS:-}" ] || MADE_PACKS=$(cd "$MADE_PACKS" && pwd -P)
 MIN_SYSTEM="${MIN_SYSTEM:-26.0}"
 NODE="${NODE:-node}"
 OUT_GIVEN="${OUT:-build}"
@@ -170,12 +175,6 @@ mkdir -p "$OUT_GIVEN"
 OUT=$(cd "$OUT_GIVEN" && pwd -P)
 BOX_URL="${BOX_URL:-https://github.com/serhatandic/kuvo/releases/download/v$VERSION/box-$VERSION.tar.gz}"
 
-# Rust where gpui/README.md keeps it, when it isn't on the PATH already.
-if ! command -v cargo >/dev/null 2>&1; then
-    export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.kuvo-code/tools/rustup}" CARGO_HOME="${CARGO_HOME:-$HOME/.kuvo-code/tools/cargo}"
-    PATH="$CARGO_HOME/bin:$PATH"
-    command -v cargo >/dev/null 2>&1 || { echo "scripts/build-desktop-app.sh needs Rust: gpui/README.md, Setting up." >&2; exit 1; }
-fi
 command -v "$NODE" >/dev/null 2>&1 || { echo "scripts/build-desktop-app.sh needs Node: install it, or name one with NODE=." >&2; exit 1; }
 
 temporary=${TMPDIR:-/tmp}
@@ -183,22 +182,14 @@ work=$(mktemp -d "${temporary%/}/kuvo-desktop-app.XXXXXXXX")
 work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 
-# Snapshot the versioned executable while still holding the Rust slot, before another build
-# can replace it. Ask Cargo where it built, including when the caller sets a target directory.
-(
-    cd gpui
-    # shellcheck disable=SC2016 # Expand arguments inside the locked shell.
-    KUVO_APP_VERSION="$VERSION" ../scripts/heavy.sh rust sh -ec '
-        ../scripts/sccache-server.sh
-        cargo build --release --locked -p kuvo --bin kuvo
-        target=$(cargo metadata --format-version 1 --no-deps --locked | "$1" -e "$3")
-        test -x "$target/release/kuvo" || { echo "No kuvo at $target/release/kuvo" >&2; exit 1; }
-        cp "$target/release/kuvo" "$2"
-    ' sh "$NODE" "$work/kuvo" 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory)'
-)
+if [ -n "${APP_PROGRAM:-}" ]; then
+    cp "$APP_PROGRAM" "$work/kuvo"
+else
+    VERSION="$VERSION" NODE="$NODE" ./scripts/build-mac-program.sh "$work/kuvo"
+fi
 
 # Release the writer before queueing for the entire bundle, including its
 # download, signing and checks. Pass the key on a pipe, never in argv or env.
 export APP_ID BOX_URL BUILD CURRENT_FEED_URL FEED_URL IDENTITY MIN_SYSTEM NODE OUT
-export RUST_PROGRAMS RUST_TARGETS UPDATE_PUBLIC_KEY VERSION
+export MADE_PACKS="${MADE_PACKS:-}" RUST_PROGRAMS RUST_TARGETS UPDATE_PUBLIC_KEY VERSION
 printf '%s' "$BOX_SIGNING_KEY" | ./scripts/heavy.sh mac-build /bin/sh scripts/assemble-desktop-app.sh "$work" 3<&0 </dev/null
