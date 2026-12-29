@@ -27,6 +27,8 @@ pub enum Came {
     Ask(Draft),
     /// It's done, and can be taken back. `told`: what the agent reads.
     Done(AtOnce, String),
+    /// Text is saved only after the old version is durable.
+    Kept(Value, String),
     /// Nothing to do or to ask yet, in words for the agent.
     Said(String),
 }
@@ -76,10 +78,18 @@ pub(super) enum Act {
         files: Vec<Shown>,
     },
     /// `used`: when agents use it.
-    TurnOn { skill: String, used: Option<String> },
+    TurnOn {
+        skill: String, used: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
     Restore { skill: String, used: Option<String> },
     /// Done already: these are what Undo takes back.
-    TurnOff { skill: String },
+    TurnOff {
+        skill: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
     Delete { skill: String },
 }
 
@@ -244,12 +254,28 @@ impl MarketplaceService {
         })
     }
 
-    /// `skill_change`: what gives agents more is asked on a card, and the rest is done at once.
-    pub async fn change_skill(&self, args: &serde_json::Map<String, Value>, access: crate::tool_access::ToolAccess) -> Result<Came, String> {
-        crate::skills::look::SOURCE.scope(access, self.change_skill_from_source(args)).await
+    /// Follow the installed skill through edits and updates. A different
+    /// source or a newly restored installation under that name is distinct.
+    fn switch_revision(&self, name: &str, state: &Installations, folders: &[FolderSkill], builtins: &[BuiltinOffer]) -> Option<String> {
+        if !self.files_on_this_box(name) && let Some(skill) = state.skills.iter().find(|s| s.name == name) {
+            let source = skill.source.as_ref().map(|s| (&s.repository, &s.path));
+            let restored = state.removed_skills.iter().flatten().rev()
+                .find(|r| r.name == name && r.restored == Some(true)).map(|r| &r.key);
+            let identity = json!(["managed", name, skill.origin, source, restored]);
+            return Some(sha256_hex(kuvo_wire::json::canonical(&identity).as_bytes()));
+        }
+        if let Some(folder) = folders.iter().find(|s| s.id == name) {
+            return Some(folder_rev(&folder.folder, name));
+        }
+        builtins.iter().any(|s| s.skill.id == name).then(|| builtin_rev(name))
     }
 
-    async fn change_skill_from_source(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
+    /// `skill_change`: an existing skill can be turned back on with a verified request.
+    pub async fn change_skill(&self, args: &serde_json::Map<String, Value>, access: crate::tool_access::ToolAccess, requested: bool) -> Result<Came, String> {
+        crate::skills::look::SOURCE.scope(access, self.change_skill_from_source(args, requested)).await
+    }
+
+    async fn change_skill_from_source(&self, args: &serde_json::Map<String, Value>, requested: bool) -> Result<Came, String> {
         let named = word(args, "skill").ok_or("Give skill: its name, as skill_read lists it.")?;
         self.refresh_installations().await.map_err(message)?;
         let act = word(args, "do").unwrap_or_default();
@@ -270,15 +296,20 @@ impl MarketplaceService {
                 if self.skill_is_on(&skill)? == on {
                     return Ok(Came::Said(format!("{skill} is {} on {} already.", if on { "on" } else { "off" }, self.computer_name)));
                 }
+                let revision = self.switch_revision(&skill, &state, &folders, &builtins);
                 if on {
+                    if requested && revision.is_some() {
+                        done(self.skill_enabled(&skill, true).await)?;
+                        return Ok(self.at_once(Act::TurnOn { skill, used: None, revision }));
+                    }
                     let used = state.skills.iter().find(|had| had.name == skill).and_then(|had| skill_about(&skill_text(had)).description)
                         .or_else(|| folders.iter().find(|folder| folder.id == skill).map(|folder| folder.summary.clone()))
                         .or_else(|| builtins.iter().find(|builtin| builtin.skill.id == skill).map(|builtin| builtin.skill.summary.clone()))
                         .filter(|used| !used.is_empty());
-                    return Ok(Came::Ask(give_draft(&skill, "stays off", "Stays off", Act::TurnOn { skill: skill.clone(), used }, why)));
+                    return Ok(Came::Ask(give_draft(&skill, "stays off", "Stays off", Act::TurnOn { skill: skill.clone(), used, revision: None }, why)));
                 }
                 done(self.skill_enabled(&skill, false).await)?;
-                Ok(self.at_once(Act::TurnOff { skill }))
+                Ok(self.at_once(Act::TurnOff { skill, revision }))
             }
             "delete" => {
                 self.delete_now(&skill).await.map_err(message)?;
@@ -332,7 +363,8 @@ impl MarketplaceService {
     fn at_once(&self, act: Act) -> Came {
         let here = &self.computer_name;
         let (skill, words, told) = match &act {
-            Act::TurnOff { skill } => (skill, format!("Turned off on {here}"), format!("Turned off {skill} on {here}: no agent there uses it from its next message.")),
+            Act::TurnOn { skill, .. } => (skill, format!("On again on {here}"), format!("Turned on {skill} on {here}.")),
+            Act::TurnOff { skill, .. } => (skill, format!("Turned off on {here}"), format!("Turned off {skill} on {here}: no agent there uses it from its next message.")),
             Act::Delete { skill } => (skill, "Deleted. You can restore it for 30 days.".into(), format!("Deleted {skill}. The user can restore it for 30 days.")),
             _ => return Came::Said("That's asked on a card.".into()),
         };
@@ -345,6 +377,9 @@ impl MarketplaceService {
 
     /// Takes back what `change_skill` did at once.
     pub async fn undo_skill_change(&self, payload: &Value) -> Result<(), String> {
+        if payload.get("written").is_some() {
+            return self.rewind_skill(payload, true, None).await.map(|_| ()).map_err(message);
+        }
         self.undo_act(&Act::of(payload).unwrap_or_else(|| Err("There's nothing to undo.".into()))?).await.map(|_| ()).map_err(message)
     }
 
@@ -353,11 +388,22 @@ impl MarketplaceService {
     pub(super) async fn act_with_message(&self, act: &Act, back: bool, left: Option<&Value>) -> Result<Option<Value>, (u16, Value)> {
         let unread = |why: String| no(409, &why);
         match act {
-            Act::TurnOff { skill } if self.skill_is_on(skill).map_err(unread)? == back => Ok(None),
-            Act::TurnOff { skill } => match self.skill_enabled(skill, back).await {
-                (200, _) => Ok(Some(Value::Null)),
-                failed => Err(failed),
-            },
+            Act::TurnOn { skill, revision, .. } | Act::TurnOff { skill, revision } => {
+                if let Some(expected) = revision {
+                    self.refresh_installations().await?;
+                    let state = self.read_state()?;
+                    let (builtins, folders) = self.discover_skills().await;
+                    if self.switch_revision(skill, &state, &folders, &builtins).as_ref() != Some(expected) {
+                        return Err(no(409, "This skill changed since, so it stays as it is."));
+                    }
+                }
+                let want = matches!(act, Act::TurnOn { .. }) != back;
+                if self.skill_is_on(skill).map_err(unread)? == want { return Ok(None); }
+                match self.skill_enabled(skill, want).await {
+                    (200, _) => Ok(Some(Value::Null)),
+                    failed => Err(failed),
+                }
+            }
             Act::Delete { skill } if self.skill_is_there(skill).map_err(unread)? == back => Ok(None),
             Act::Delete { skill } if back => {
                 self.bring_back(skill).await?;
@@ -377,9 +423,12 @@ impl MarketplaceService {
     pub(super) async fn undo_act(&self, act: &Act) -> Result<Done, (u16, Value)> {
         let here = &self.computer_name;
         let (skill, words, did) = match act {
-            Act::TurnOff { skill } => {
-                let (status, answer) = self.skill_enabled(skill, true).await;
-                if status != 200 { return Err((status, answer)); }
+            Act::TurnOn { skill, .. } => {
+                self.act_with_message(act, true, None).await?;
+                (skill, format!("Turned off again on {here}"), format!("turned {skill} off again on {here}"))
+            }
+            Act::TurnOff { skill, .. } => {
+                self.act_with_message(act, true, None).await?;
                 (skill, format!("Turned on again on {here}"), format!("turned {skill} on again on {here}"))
             }
             Act::Delete { skill } => {
@@ -397,7 +446,8 @@ impl MarketplaceService {
     /// Why what was done at once can't be taken back now.
     pub(super) fn act_past(&self, act: &Act) -> Option<String> {
         match act {
-            Act::TurnOff { skill } => self.skill_is_on(skill).ok()?.then(|| "Turned on since".to_owned()),
+            Act::TurnOn { skill, .. } => (!self.skill_is_on(skill).ok()?).then(|| "Turned off since".to_owned()),
+            Act::TurnOff { skill, .. } => self.skill_is_on(skill).ok()?.then(|| "Turned on since".to_owned()),
             Act::Delete { skill } => self.skill_is_there(skill).ok()?.then(|| "There again since".to_owned()),
             _ => None,
         }
@@ -493,7 +543,7 @@ impl MarketplaceService {
                     base: now.unwrap_or_else(|| "gone".into()), ..View::default()
                 })
             }
-            Act::TurnOn { skill, used } => {
+            Act::TurnOn { skill, used, .. } => {
                 let (there, on) = (self.skill_is_there(skill)?, self.skill_is_on(skill)?);
                 Ok(View {
                     line: Some("It’s off now".into()), notice: Some(format!("Turn on the skill {}?", plain_title(skill))),

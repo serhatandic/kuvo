@@ -1,4 +1,4 @@
-// The page Creem sends the buyer's browser to once a sandbox is paid: the service's own, on its
+// The page Creem sends the buyer's browser to after paying, whatever they bought: the service's own, on its
 // public address, with nothing to sign in for and nothing read from the request.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -8,7 +8,7 @@ import { call, testEnv, useService } from "./http.ts";
 
 useService();
 
-const WORDS = "Your sandbox is getting ready in Kuvo, where it shows under Computers as “Getting ready…”. You can close this tab.";
+const WORDS = "What you bought is on its way to Kuvo and shows up there by itself. You can close this tab.";
 
 describe("the after-payment page", () => {
   it("answers anyone with a plain page saying the payment is in, kept out of search engines", async () => {

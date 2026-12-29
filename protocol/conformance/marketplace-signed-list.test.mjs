@@ -7,7 +7,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, request, until, write } from "./adapter.mjs";
+import { request, until, write } from "./adapter.mjs";
 import { app as fromApp, desk } from "./agent-desk.mjs";
 import { bench } from "./bench.mjs";
 import { fixtureAgent, fixtureCatalog, fixtureRevision, keptCatalog, signedCatalog } from "./marketplace-fixture.mjs";
@@ -28,7 +28,7 @@ async function service(t, served) {
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   return `http://127.0.0.1:${server.address().port}`;
 }
-const SIGNED = "/v1/marketplace/signed", PLAIN = "/v1/marketplace";
+const SIGNED = "/v1/marketplace/signed";
 const garden = { ...fixtureCatalog().apps[0], id: "garden", title: "Garden", auth: "token", url: "https://garden.invalid/mcp" };
 /** The made-up list at a revision, with an integration of its own, and what `change` does to it. */
 function list(revision, change = () => {}) {
@@ -283,24 +283,18 @@ test("an agent's card for a service in Kuvo's list ends when that entry changes"
   assert.ok(page.areas.find(area => area.id === "apps").items.every(row => !["shed", "garden"].includes(row.id) || !row.installed));
 });
 
-test("the release before this one still reads the list, and this version then takes only the signed one", {
-  skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.", timeout: 120000,
-}, async t => {
+test("an update replaces an unsigned Marketplace list even when the signed one contains the same bytes", { timeout: 120000 }, async t => {
   const { computer } = await bench(t);
-  // As the server has them: the older address has the very bytes the signed file holds.
   const good = signedCatalog(list(fixtureRevision));
-  const served = { [SIGNED]: good, [PLAIN]: Buffer.from(JSON.parse(good).list, "base64").toString() };
-  const at = await service(t, served);
-  const lab = await computer("Lab", undefined, () => ({ KUVO_TEST_MARKETPLACE_CATALOG: at + PLAIN }));
-  const shows = async ready => (await request(ready, "GET", "kuvo/marketplace", undefined, { "x-kuvo-from": "app" })).json.areas?.find(area => area.id === "apps")?.items.some(row => row.id === "garden");
-  const previous = lab.start(boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
-  const before = await previous.ready();
-  await until(() => fs.existsSync(old(lab.home)), "The older release didn't take the list.");
-  assert.equal(await shows(before), true);
-  await previous.stop();
-
-  const now = await lab.start(undefined, { KUVO_TEST_MARKETPLACE_CATALOG: at + SIGNED }).ready();
+  const at = await service(t, { [SIGNED]: good });
+  const lab = await computer("Lab", undefined, () => ({ KUVO_TEST_MARKETPLACE_CATALOG: at + SIGNED }));
+  // The beta.49 bridge and releases through beta.104 kept the list itself.
+  write(old(lab.home), Buffer.from(JSON.parse(good).list, "base64"));
+  const now = await lab.start().ready();
   await until(() => fs.existsSync(keptCatalog(lab.home)), "The signed list wasn't taken.");
-  assert.equal(await shows(now), true);
+  assert.equal(fs.readFileSync(keptCatalog(lab.home), "utf8"), good);
+  const page = await request(now, "GET", "kuvo/marketplace", undefined, { "x-kuvo-from": "app" });
+  assert.equal(page.status, 200, page.text);
+  assert.ok(page.json.areas.find(area => area.id === "apps").items.some(row => row.id === "garden"));
   assert.ok(!fs.existsSync(old(lab.home)));
 });

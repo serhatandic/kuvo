@@ -41,7 +41,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Letters, receipts and calls | `run/outbox/`, `run/{letters-seen,refusals,told,served,sent,rows}.json`, `run/work-queue/{acted.json,forward/}` | Folder. A request to another computer that isn't about the Work Queue (Marketplace, Library, a conversation's archive or waiting messages) keeps its note in `run/work-queue/forward/<id>.json` on the computer that asks, and its receipt in `run/work-queue/acted.json` on the one that answers (both v1), beside `queue.db` so they work while that is opening or can't be read. A receipt goes once its `until` has passed, never sooner. They stay on their computer. Letter IDs and timestamps give deduplication and replay protection; the exchange is peer-mail v1, a long letter in `letterPart`s only to a box announcing `letters.parts`. What tells a message that's sent again is in [the messages' database](#the-messages-database) (`done`). Beta only, and gone before 0.8.0 is out: `run/{draft,prompt}-receipts/<hash of conversation and message>.json` (v1), whole while an update is on trial, taken in after it. |
 | Pending work and work status | `run/work/work.db`, `run/work/background/<place>.<session>.json`, `run/{asks,answers,awaited,decided,homes,oversight,reviews,started-elsewhere,stopped,unanswering}.json`, session notes; `run/vault-asks.json`; `run/notices/{told,failures}.json`, `box/vault/copy-intents-v1/`, `run/work/{asks,stalls}.json` | Folder. Shell and helper readers also read some of these. `run/work/asks.json` keeps what tools ask before they act (a project, a limit reset) with `late: true`, since the tool has returned; a version before that leaves out resets and still tells a project’s answer. The optional `why` is the asker’s explanation for the card, ignored by older readers. `run/work/stalls.json` maps each stalled session to its stall (`reason`, `since`, `at`, `words`, `warning`, optional `command` and `commandId`) for the session list; the box writes it afresh as it starts, readers ignore unknown fields and a missing `warning` is false. `run/work/work.db` holds lists that grow with the work, each a table of rows (`part`, `key`, `place`, `json`) that reads as one document and saves only the rows that changed (`kuvo_store::work`): `told`, and `worktree` (Projects and worktrees). 0.7.2 and the betas kept each in a file of its own (`run/work/told.json`, `box/worktrees.json`), taken in once, and again only where that version ran and changed it since (then only what it changed counts), and removed once the update can't go back. `run/work/background/` has a file for each session with something running, with only the session that changed written, true only while the box is up: it starts empty. `told` keeps, for each session while it's here, what its starter was told. Its optional `through` (the turn's end everything up to was dealt with) says what's news, and its optional `open` is a request told of with something still running, or as failed, and still to finish. An older version drops both and may tell that request once more. Its optional `askHandedOn` (ask IDs, the latest 40) are the asks its starter is done with unanswered, the person’s from then on: an older version drops them and goes by its own minute. For the same 20 asks as `askNews`, `askReminder` holds the second message ID and `askLetters` the current peer, letter and turn status for a starter elsewhere. A batch starting with an ask waits in `told.askBatches` by starter until sent or dropped. A waiting ask line with `reminder` is its second delivery. On the starter’s computer, `askTurns` keeps the peer, session, starter and prompt by letter until the turn ends or can’t run and its receipt is queued. Older readers ignore these fields. Older versions also kept only the latest 400 sessions: `allKept` says since when none was let go of (`from`), and holds only while its `since` is the file's own, which an older version moves on without it. `run/work/wakes.json` keeps each line until its message is known to be there, with the message's id in `tried`; its optional `reports` say what's to be noted in `told` of each report, finished as the box starts, and its optional `ended` when each line's session ended, so one that's a week old is dropped (without it, when `told` last told of that session, else `since`). `tried` has the time it was first sent (`at`; 0 where an older version sent it). Older versions ignore them. A letter in `run/outbox/sending` that's made of such news has it in `news` (`text`, optional `ended`), which stays on this computer; an older version sends its `text` as it is. Empty markers in `run/agents/plan-refusals/` record a refused plan by the SHA-256 of its provider ID on this computer. Older versions ignore them. Older boxes ignore failures.json, which stores only digests of reported failures. Vault requests carry version 1 while all are bots’, version 2 while one is a conversation’s own (no `bot`), and version 3 while one is to save something (`kind: "save"`); a version before that reports them as unread. `words`, a keyed mark of what the agent wrote, is optional. A reader refuses a field it doesn’t know, so any further one needs a new version. A damaged or newer journal is reported as unread and left untouched. Writers hold `run/vault-asks.lock` and refuse to replace a journal whose bytes differ from the last successful load or save. Restored requests confer no consent and delivered messages contain no secret values. An interrupted Vault request save uses the existing informational answer. The optional `inlineKey` flag travels only to a main with `vault.request-key`. Its sealed intent sets `before` to the new revision so even older readers can only settle a published copy. |
 | macOS permission requests | `run/mac-asks/*.json` | v1, one `mac_<id>` per waiting conversation and permission, one decision by permission. Unknown versions are skipped. Kuvo retries delivery to unavailable conversations for up to a day after the decision. Not Now quiets that permission for a day or until Kuvo sees it allowed. |
-| Proposals waiting on the person | `run/proposals/{prp,und}_*.json`, `run/undone/<session>.json` | v1, one file each: what an agent proposes (a skill, a setting, a bot, a move, a report) with its kind's own `payload`, until the person answers or three days have passed. A declined or unanswered one (`answered.left`) is kept a month, to open again. With `answered.then` it's kept until what was said yes to is over: `goes_on` is followed to its end, and `begins` is only begun once its conversation has the answer (a move that takes the conversation away); with `next_turn` nobody is woken and its agent reads it with its next message. All of a conversation's go when it's deleted, a bot's when the bot is. An `und_` file is the same record for a change an agent made to a bot at once: how to undo it, for a month. `run/undone/<session>.json` (v1) holds what an Undo or Edit of messages takes back with them: those records, a bot's memory files and its wake-ups, as they were on both sides. It's written before anything changes and removed once Redo, the next message or the edit has settled it, also at the next start; one of an unknown version, or damaged, is put aside as `<session>.unread`, and what it names stays as it is. A version it doesn't know, or a damaged file, is left untouched and not shown. |
+| Proposals waiting on the person | `run/proposals/{prp,und,wait}_*.json`, `run/undone/<session>.json` | v1, one file each: what an agent proposes (a skill, a setting, a bot, a move, a report) with its kind's own `payload`, until the person answers or three days have passed. A declined or unanswered one (`answered.left`) is kept a month, to open again. With `answered.then` it's kept until what was said yes to is over: `goes_on` is followed to its end, and `begins` is only begun once its conversation has the answer (a move that takes the conversation away); with `next_turn` nobody is woken and its agent reads it with its next message. All of a conversation's go when it's deleted, a bot's when the bot is. A `wait_` file holds the request ids of a change awaiting its owner, for up to a month on the same cleanup schedule as Undo. Confirmation renames it to `und_`. An `und_` file is the same record for a change an agent made to a bot at once: how to undo it, for a month. `run/undone/<session>.json` (v1) holds what an Undo or Edit of messages takes back with them: those records, a bot's memory files and its wake-ups, as they were on both sides. It's written before anything changes and removed once Redo, the next message or the edit has settled it, also at the next start; one of an unknown version, or damaged, is put aside as `<session>.unread`, and what it names stays as it is. A version it doesn't know, or a damaged file, is left untouched and not shown. |
 | Bot metadata and edits | `bots/<id>/{bot,settings,kit,job,import-link}.json`, `run/{bots-held-taken,bots-left,deleted-there,edited}.json`, `run/bots-made/<id>` | An empty `run/bots-made/<id>` says a bot an agent proposed was made here, so a repeated Create doesn't make it again; an older box ignores it. `bot.json` and the kit carry `kuvo:1`. An old `takesWorkFrom` in bot.json is kept and read by nothing: a computer from before 0.8.0-beta.104 still goes by it. Optional `primaryNamed` says a former Chief kept after joining a setup was already considered for its computer's name, so it's asked once, and that it's no setup's Chief any more. Optional `jobEditedBy` (`name`, `at`) names the bot that last changed the job, and counts only while `at` is the time `edited` has for it. Optional `jobAgreed` (`details`, `left`) is the job the person last had a say in while agents change it, and counts only while `left` is the digest of the job as it is. Chief's job is kept behind the role an older Kuvo reads there (`KEPT_ROLE` in `bots/primary.rs`), whose text never changes. Optional `provisionalName` is what one made without a name is called until it names itself, and counts only while `name` is still that. Optional `firstWork` marks one an agent proposed, with the start of its first answer once there is one (`result`): its card shows it. Optional `freeModel` (`id`, `name`, `learns`) in Chief's is the model he was given for want of an agent, and counts only while `model` is still that one. Optional `material` is what the bot is made of (`plush`, `sticker`, `matrix`, or a word of a newer version; none is flat colour). It's beside `look` and not in it, as versions up to 0.8.0-beta.105 write `look` anew with its other three parts. Older computers ignore and keep them. The edit and spool state is unmarked and merges by field timestamps. The import link is folder-versioned. Its optional `wake_stamps` holds digests of the source identity, routine and saved wake-up per imported wake ID. Older releases ignore this map and can drop it on re-import. |
 | Bot text and ownership markers | `bots/<id>/{MEMORY.md,memory/,memory-brought,memory-sort,memory-tidied,memory-copies/,notes.md,session,directory,via}`, workspace, skills; `trash/notes/<id>/{<note>.md,removed.json}` | Folder. User Markdown and workspace files are external: the user and their tools own those bytes. A note removed on its bot's page is moved to the trash as it is; `removed.json` beside it carries `kuvo:1` (the bot, the note, when, its items of `MEMORY.md`). One of another version is neither put back nor swept; the rest are swept 30 days after. `memory-tidied` carries `kuvo:1`; while it is another version, the bot isn't asked to tidy its memory. `memory-copies/<ms>/` holds the memory's files as they were. An older box ignores both. |
 | Wake-ups and watches | `wakes/wakes.db{,-wal,-shm}`, `wakes/{timezone,zoneinfo}`, `trash/**/wakes.json` | SQLite, `user_version` 1. A newer version closes only the wake-ups, and leaves the file as it is. The running Kuvo is its only writer; setup reads it as it was last saved. `wakes.json` is `formatVersion` 1, additive: all that a deleted bot or an ended conversation had, in the trash. One made or moved takes them along so too. A folder that brings those or the older files is taken in. One that waits for the person has no due time, and gets its time once they're back. See [the wake-ups' database](#the-wake-ups-database). |
@@ -837,3 +837,113 @@ Existing `rate_counters` rows with rule `feedback_received` have an empty subjec
 a UTC minute and a count, retained for 30 days. Browser challenges use `web_`
 IDs. Browser session hashes use the `web:` prefix, expire after 12 hours and
 cannot authenticate as app tokens. Existing challenges and sessions keep their format.
+
+### Vault permissions waiting for an answer
+
+The grant intent and its existing grant message carry `itemRevision`, the revision of the
+accepted item when the person answered. A replacement ends that intent even if its grants
+look the same. Beta 105 and 106 skip the field. Without a revision a new allow needs
+an unmodified item. A waiting change without a revision can still withdraw a
+grant or narrow the same permission, also after a rename. An unchanged grant
+can go from Own to Ask, or from a broad scope to a covered recipient with
+no more access. Grant and scope stamps protect later decisions. A new allow
+without a revision is never replayed by an updated computer.
+
+### Usage waiting for the main computer
+
+`run/analytics/daily.json` can also hold `sharing`, a pair of the setup ID and the
+last switch revision seen while sharing was on. Beta 105 and 106 omit it. A cached
+switch supplies the starting point for an older file. A beta day's totals and waiting events without a reliable starting
+point are discarded when the switch may have been off. The main advances the signed
+revision on both changes. An on that skips a revision in that setup clears the
+waiting events, failures, crashes and daily totals before sending resumes. This
+can discard an extra batch if several people chose on. No clock comparison or
+new setup value is involved.
+
+### Settings imported during an update trial
+
+In `box/settings.db`, the `opencode-trial` area of `setting` records the layout and
+SHA-256 digests by setting from the merged 0.7.2 files. It exists only for a first
+import during a trial. The import and receipt commit together. While Kuvo writes
+a projection it also remembers the proposed digests so a stop on either side of
+the rename is safe. Another trial takes only changed or removed settings. An
+ordinary start retires the receipt. A settled beta home has no receipt and its
+older files stay retired.
+
+### Work Queue history
+
+Optional fields `wordsByUser`, `assigneeByUser`, `statusByUser` and `deletedByUser`
+remember the logical time in milliseconds of the latest relevant retired event.
+A positive time means the person, a negative one an agent. The greater absolute
+time wins against another retired or visible event, with ties going to the
+person. The ordinary field stamp still travels with the edit for older peers.
+An absent field leaves only the known history, as on beta 105 and 106.
+Events already lost before upgrading cannot be reconstructed.
+
+### Starting a missing Work Queue empty
+
+The local app can check eligibility at `POST kuvo/work-queue/start-empty` with
+`confirm: false` before offering Start Empty. Only `confirm: true` starts it.
+Only the sole computer in the setup can accept it. It rechecks for a missing
+database and an empty inventory under the writer lock, then clears the existing
+missing flag in the database. The receipt stays in place. No format change.
+
+### Rebuilding the Vault's local records
+
+`POST kuvo/vault/rebuild` is local to the app and requires an unlocked Vault
+and a complete current signed list. Both the preview with `confirm: false` and the
+confirmed rebuild return `unavailable`, a count of distinct items that cannot
+be opened locally at that point. It includes unmatched local value IDs and
+missing copies due here, including those that can still arrive from a peer.
+The local Mac helper lists IDs only via the proof-protected `/vault/ids` call.
+
+Only `confirm: true` publishes a replacement. Its signed heads are checked and
+flushed in `box/vault/rebuilding.db` first. The database and SQLite side files
+move together via `box/vault/setting-aside/` to `box/vault/damaged/` (numbered
+on later rebuilds). A new pair of signed heads uses the existing redo protocol
+above the remembered generations. Local pauses still apply. A sole computer,
+or the named keeper of a local-only item, can match its value by authenticated
+ID, exact fields and SSH public key. When the signed revision is still waiting
+in a sealed change, only settling that change can install the password. A
+different authenticated local revision stays without the list’s permissions
+so a restored main can still receive it. Shared copies with no local proof
+of revision return through ordinary requests.
+Only the signed list can supply permissions for matched items. Unlisted local
+items with intact metadata return without permissions. Rebuilding leaves all
+values in place, including those it cannot match.
+
+A later start keeps the newest archive and retires older ones only if SQLite
+can verify the current schema version, integrity and an empty pending table.
+Unreadable copies, nonempty journals and unknown files stay with the Vault.
+The sealed pending change can be the last place a password exists.
+
+### A waiting integration key that conflicts with a command grant
+
+A rejected replacement uses the existing unlisted local item format with a new
+ID, the proposed revision and no grants. Its durable intent retires only after the
+typed value is safe. A restart recognizes that revision. The setup list, its
+permissions, peer replies and older readers are unchanged.
+
+### Held bot edits during a change of computer identity
+
+A record in `run/bots-held/`, including `refused.json`, may carry `nextSeal`
+beside `seal` during renewal. The existing seal still covers the original edit.
+After verification the new identity signs that edit with a stop reason, so
+changing the link stops it even if Kuvo closes before recording the reason. Finishing or writing again leaves
+the original single-seal shape that beta 105 and 106 read. Unreadable records
+and those whose seals cannot be verified move intact to `run/bots-held/set-aside/`,
+numbered on collision. Nothing goes to a peer.
+
+### Subagent state of a native thread
+
+In `messages-v1.sqlite` the additive `subagent` table has one row per owner and
+child ID. Its integer `position` preserves insertion order without renumbering
+survivors on eviction. When inline entries from a rollback coexist with rows,
+the inline entries are newer and the latest 100 survive. Missing rows are
+logged and the conversation continues with what remains. The thread slot in `agent.json` has a small `subagentRows` reference
+for each map. Rows commit before the reference appears. Fresh threads get new
+owners, and rewinding drops the reference. Retired rows can be reclaimed after
+the new state is saved and all rows go with the conversation. The existing
+`claudeSubagents` and `codexSubagents` objects are still read, kept inline on
+older transcripts during a trial, and always packed inline when moving to
+another computer, including beta 105 and 106.

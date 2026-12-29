@@ -21,7 +21,7 @@ use kuvo_protocol::{
     routes::{
         get_kuvo_setup_find, get_kuvo_work_queue, get_kuvo_work_queue_events as events, get_kuvo_work_queue_items_item,
         get_kuvo_work_queue_items_item_files_name, get_kuvo_work_queue_refs,
-        post_kuvo_work_queue_refs, post_kuvo_work_queue_seen,
+        post_kuvo_work_queue_refs, post_kuvo_work_queue_seen, post_kuvo_work_queue_start_empty,
     },
 };
 use kuvo_server::{
@@ -75,6 +75,7 @@ pub async fn register(
         // These read their own small records, not the queue's items. In particular
         // a held agent must still discover the Work Queue's tools during startup.
         let apart = route.path == "kuvo/work-queue/preferences"
+            || route.path == "kuvo/work-queue/start-empty"
             || route.path == "kuvo/work-queue/seen"
             || route.path.starts_with("api/integration/github-work-queue")
             || (route.method == "GET" && route.path == "kuvo/work-queue/tools");
@@ -153,6 +154,27 @@ fn register_routes(
         sessions: sessions.clone(),
         setup: setup.clone(),
     };
+    let recovery = (store.clone(), setup.rosters());
+    registry.register::<post_kuvo_work_queue_start_empty::Spec, _, _>(Access::LocalApp, move |call| {
+        let (store, roster) = recovery.clone();
+        async move {
+            let confirm = call.body.confirm;
+            let eligible = blocking(move || {
+                let _turn = items::lock_queue(&store)?;
+                let alone = roster.borrow().as_ref().is_some_and(|roster| {
+                    roster.here.is_some() && roster.main == roster.here && roster.members.is_empty()
+                });
+                if !alone || !store.saved.missing() {
+                    return Ok(false);
+                }
+                store.saved.start_empty(confirm)
+            }).await?;
+            if !eligible {
+                return Err(Refusal::new(StatusCode::CONFLICT, "You can start empty only if the Work Queue is missing on your only computer."));
+            }
+            typed(json!({"started": confirm}))
+        }
+    });
     let reader = lists.clone();
     registry.register::<get_kuvo_work_queue::Spec, _, _>(Access::Any, move |call| {
         let reader = reader.clone();

@@ -19,10 +19,10 @@ const LONG: &str = "Yes, and there are two ways to do it. I'd take the first.\n\
 const CODE: &str = "The page is refused because `lastReply` isn't in its list of allowed fields. This is the whole fix:\n\n```rust\nconst PAGE_FIELDS: &[&str] = &[\n    \"id\", \"name\", \"sessions\", \"commands\", \"queue\",\n    \"lastReply\", // beta.102 and newer send it with every bot page they answer\n];\n```\n\n| Computer | Version | Page loads | After the fix |\n| --- | --- | --- | --- |\n| Studio | beta.102 | No | Yes |\n| devbox | beta.102 | No | Yes |\n| Office PC | beta.101 | Yes | Yes |";
 
 /// Each state, and how wide its window is.
-const STATES: [(&str, f32); 45] = [
+const STATES: [(&str, f32); 47] = [
     ("job", 1080.), ("job-panel", 1440.), ("job-undone", 1440.), ("job-since", 1440.), ("job-several", 1080.), ("job-narrow", 440.),
     ("empty", 1080.), ("working", 1080.), ("working-said", 1080.), ("working-quiet", 1080.), ("own-turn", 1080.), ("own-turn-narrow", 720.), ("own-turn-asked", 1080.), ("own-turn-card", 1080.),
-    ("own-turn-wide", 1280.), ("own-turn-wide-asked", 1280.), ("own-turn-wake", 1080.), ("own-turn-long", 1080.), ("own-turn-long-narrow", 440.), ("own-turn-only", 1080.), ("short", 1080.), ("pointed", 1080.), ("keyboard", 1080.), ("long", 1080.), ("code", 1080.),
+    ("own-turn-wide", 1280.), ("own-turn-wide-asked", 1280.), ("own-turn-wake", 1080.), ("own-turn-long", 1080.), ("own-turn-long-narrow", 440.), ("own-turn-only", 1080.), ("own-turn-group", 1080.), ("own-turn-empty", 1080.), ("short", 1080.), ("pointed", 1080.), ("keyboard", 1080.), ("long", 1080.), ("code", 1080.),
     ("morning", 1080.), ("morning-narrow", 440.), ("asks", 1080.), ("late", 1080.), ("nothing-new", 1080.), ("unread", 1080.),
     ("turns", 1080.), ("error", 1080.), ("failed", 1080.), ("failed-step", 1080.), ("stopped", 1080.), ("card", 1080.), ("answered", 1080.),
     ("group-working", 1080.), ("groups", 1080.), ("groups-narrow", 440.), ("group-result", 1080.),
@@ -216,7 +216,13 @@ fn groups(state: &str) -> Vec<Value> {
 fn finished(state: &str) -> Vec<Value> {
     let ask = |text: &str, reply: &str| vec![you("bc_u", 12., text), bot("bc_a", 11., vec![read("t1", "src/skills/list.rs"), ran("t2", "git log --oneline -5"), words(reply)]), over("bc_i", 10.)];
     match state {
-        "empty" => Vec::new(),
+        "empty" | "own-turn-empty" => Vec::new(),
+        // (The last thing in it is a group chat's line, which has no buttons under it.)
+        "own-turn-group" => {
+            let mut all: Vec<Value> = morning().into_iter().take(3).collect();
+            all.extend(in_group(2, 20.));
+            all
+        }
         "group-working" | "groups" | "groups-narrow" | "group-result" => groups(state),
         "morning" | "morning-narrow" => morning(),
         // (Everything since was the bot's own.)
@@ -361,7 +367,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 stand_in.set_bot_reply("bot_docs", "The new guide is ready for you to read.");
                 stand_in.set_bot_reply("bot_mira", "The beta is ready for you to sign.");
             }
-            if state.starts_with("group") {
+            if state.starts_with("group") || state == "own-turn-group" {
                 let chats = group_chats();
                 stand_in.list_group_chats(&chats.iter().map(|(id, name, said)| (id.as_str(), *name, said.clone())).collect::<Vec<_>>());
             }

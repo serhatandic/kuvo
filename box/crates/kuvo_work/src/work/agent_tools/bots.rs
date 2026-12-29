@@ -1,12 +1,14 @@
 //! The person's bots, for any agent (the family of `skill_read` and `skill_propose`): read them
 //! (`bot_read`), propose a new one (`bot_propose`) or a deletion (`bot_delete`), and change or pause
-//! one (`bot_change`). A change happens at once and its step carries an Undo. Making and deleting
-//! only write a proposal: `BotProposals::apply` does them, and only the person's answer on the
-//! card reaches it, in every approval mode.
+//! one (`bot_change`). Requested creations and job replacements can use the
+//! same Undo as edits. Deletion still takes the person's answer on a card.
+
+mod created;
+mod remote;
 
 use http::StatusCode;
 use kuvo_engine::{ProposalPress, folded};
-use kuvo_peers::{calls::{BOTS_FEATURE, DELETE_NAMED, JOB_ASKS}, directory::Member, reach::Standing};
+use kuvo_peers::{calls::{BOTS_FEATURE, DELETE_NAMED, JOB_ASKS, REQUESTED_BOTS}, directory::Member, reach::Standing};
 use kuvo_server::Refusal;
 use kuvo_services::proposals::{Answer, Asker, AtOnce, Change, Done, Draft, Later, Named, Offered, ProposalKind, Row, Style, Then, View, refused_text};
 use kuvo_setup::bot_suggestions::{self, Suggestions};
@@ -417,7 +419,7 @@ impl Work {
         said(if rows.is_empty() { "The user has no bots yet.".to_owned() } else { rows.join("\n") })
     }
 
-    pub(super) async fn bot_propose_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
+    pub(super) async fn bot_propose_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>, request: Option<&str>) -> Said {
         let Some((proposals, _)) = &self.proposing else { return refused(NOT_HERE) };
         let Some(caller) = own(caller) else { return refused("Only a conversation on this computer can propose a bot here.") };
         let suggest = match text(args, "suggest") {
@@ -468,8 +470,22 @@ impl Work {
         }
         // (One of a team, proposed again alone: the others stay as they are.)
         let others = (args.get("bots").is_none_or(Value::is_null) && kept.len() > 1).then(|| kept.clone());
+        // One plan for the whole team. If any owner needs cards, let
+        // every owner plan it for the same card, as on older computers.
+        let directly = request.is_some() && before.is_none() && suggest.is_none() && renamed.is_empty()
+            && given.iter().all(|one| self.computer_of(one.get("computer")).is_ok_and(|peer| {
+                peer.is_none_or(|peer| self.takes_requests(&peer))
+            }));
         let mut made = Vec::new();
         for one in &given {
+            if directly && let Ok(Some(peer)) = self.computer_of(one.get("computer")) {
+                let name = crate::bots::here::plain_name_of(one.get("name"));
+                if name.is_empty() || text(one, "job").is_none() {
+                    return refused("Give the bot a name and a job.");
+                }
+                made.push((None, remote::member(&peer, &name, one)));
+                continue;
+            }
             let was = kept.iter().find(|member| previous(one) == Some(name_in(member)));
             let mut now = match self.planned(caller, one, was).await {
                 Ok(now) => now,
@@ -521,6 +537,16 @@ impl Work {
             payload,
         };
         if let Some(why) = suggest { return self.suggest(caller, proposals, why, draft).await; }
+        if let Some(request) = request
+            && directly
+        {
+            if serde_json::to_vec_pretty(&draft.payload).is_ok_and(|bytes| bytes.len() <= 768 * 1024) {
+                return self.create_requested(caller, proposals, request, draft).await;
+            }
+            if members(&draft.payload).iter().any(|one| one["request"].is_string()) {
+                return refused("That team is too large. Ask for fewer bots together.");
+            }
+        }
         // (Making the plan took a while: the person may have answered the one before meanwhile.)
         let made = match &before {
             Some(before) => proposals.propose_instead(asker(caller), draft, before).await,
@@ -633,7 +659,7 @@ impl Work {
                 asked.insert(field.into(), kept);
             }
         }
-        for not_there in ["computer", "replaces", "why", "bots"] {
+        for not_there in ["computer", "replaces", "why", "bots", "user_request"] {
             asked.remove(not_there);
         }
         // (Computers ask each other with the name it had first.)
@@ -659,33 +685,29 @@ impl Work {
             Ok(found) => found,
             Err(why) => return refused(why),
         };
-        let Named { title, declined, declined_words } = not_deleted(&found.name);
-        let draft = Draft {
-            kind: KIND,
-            key: format!("delete:{}", found.id),
-            title,
-            declined,
-            declined_words,
-            quiet: false,
-            reason: text(args, "why").map(str::to_owned),
-            payload: json!({ "do": "delete", "bot": found.id }),
-        };
+        let draft = created::deletion(&found.id, &found.name, text(args, "why").map(str::to_owned));
         match proposals.propose(asker(caller), draft).await {
             Ok(_) => said("Asked the user, on a card in this conversation. It isn't deleted until they say so there. You get their answer as a message, so go on or end your turn. If they see no card, their Kuvo is older: they can delete it from its menu under Bots."),
             Err(why) => refused(why),
         }
     }
 
-    pub(super) async fn bot_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
+    pub(super) async fn bot_change_tool(&self, caller: Option<&Caller>, args: &Map<String, Value>, request: Option<&str>) -> Said {
+        let requested = request.is_some();
         let Some((proposals, _)) = &self.proposing else { return refused(NOT_HERE) };
         let Some(caller) = own(caller) else { return refused("Only a conversation on this computer can change a bot here.") };
-        if !self.list.engine().can_change_job(&caller.session).await {
-            return refused("Only the user can change a bot: ask them, and change it when they answer.");
-        }
+        let may_change = self.list.engine().can_change_job(&caller.session).await;
         let found = match self.bot_named(text(args, "bot"), Some(caller)) {
             Ok(found) => found,
             Err(why) => return refused(why),
         };
+        if let (Some(peer), Some(message), Some(job)) = (&found.there, request, args.get("job"))
+            && may_change && self.takes_requests(peer)
+            && !["passage", "add", "name", "personality", "model", "effort", "paused"].iter().any(|field| args.contains_key(*field))
+            && !proposals.open_with(&caller.session, KIND).iter().any(|old| old.key == format!("job:{}", found.id))
+        {
+            return self.request_job(caller, &found, peer, message, job).await;
+        }
         // (An older one puts any job in place without asking.)
         if let Some(peer) = &found.there
             && ["job", "passage", "add"].iter().any(|field| args.contains_key(*field))
@@ -697,6 +719,7 @@ impl Work {
         given.remove("session");
         // Only the card here needs the reason, even when the bot lives elsewhere.
         given.remove("why");
+        given.remove("user_request");
         given.insert("bot".into(), json!(found.id));
         given.insert("asks".into(), json!(true));
         // (Who changed it, for a person who's editing the same. An older computer ignores it.)
@@ -704,12 +727,33 @@ impl Work {
         if caller.bot.is_some() {
             given.insert("by".into(), json!(caller.name));
         }
-        let done = match self.bots_do(found.there.as_ref(), Some(caller), "change", given).await {
+        let change = if found.there.is_none() {
+            self.list.change_by_agent(&found.id, &given, may_change).await.map_err(|(_, why)| Failed::sure(why))
+        } else if may_change {
+            self.bots_do(found.there.as_ref(), Some(caller), "change", given).await
+        } else {
+            return refused("Only the user can change a bot: ask them, and change it when they answer.");
+        };
+        let done = match change {
             Ok(done) => done,
-            Err(Failed { why, .. }) => return refused(match &found.there {
-                Some(_) => format!("{why} The user can also change it on its page."),
-                None => why,
-            }),
+            Err(Failed { why, .. }) => {
+                if requested && found.there.is_none()
+                    && let Some((mut step, saved)) = proposals.saved_change(&caller.session, KIND, &json!(kuvo_wire::json::digest(&Value::Object(args.clone()))))
+                    && saved["bot"] == found.id
+                    && self.list.still_for_agent(&found.id, "job", &saved["now"]["job"]) == Some(true)
+                    && !proposals.already_shown(&caller.session, &step["id"]).await
+                {
+                    step["words"] = json!("Job changed");
+                    step["open"] = json!(format!("bot:{}", found.id));
+                    let mut reply = said("The new job is already in place. The user can undo that here.");
+                    reply.wake.changed = Some(json!([step]));
+                    return reply;
+                }
+                return refused(match &found.there {
+                    Some(_) => format!("{why} The user can also change it on its page."),
+                    None => why,
+                });
+            }
         };
         // (A new name: its line says whose it was.)
         let name = done["name"].as_str().unwrap_or(&found.name).to_owned();
@@ -768,11 +812,23 @@ impl Work {
             if steps.is_empty() { return refused(said); }
             stopped.push_str(&format!(" {said}"));
         }
+        let replace = done["asks"].is_object() && requested && may_change && found.there.is_none()
+            && !proposals.open_with(&caller.session, KIND).iter().any(|old| old.key == format!("job:{}", found.id));
+        if replace {
+            match self.replace_requested(caller, &found, &done["asks"], args).await {
+                Ok(step) => {
+                    steps.push(step);
+                    told.push("its job".to_owned());
+                }
+                Err(why) if steps.is_empty() => return refused(why),
+                Err(why) => stopped.push_str(&format!(" {why}")),
+            }
+        }
         let mut answer = said(if steps.is_empty() { String::new() } else {
             format!("Changed {name}: {}. The user sees that here and can undo it.{stopped} ", told.join("; "))
         });
         answer.wake.changed = (!steps.is_empty()).then(|| json!(steps));
-        if done["asks"].is_object() {
+        if done["asks"].is_object() && !replace {
             match self.ask_job(caller, proposals, &found.id, &name, &done["asks"], text(args, "why")).await {
                 Ok(words) => answer.text.push_str(&words),
                 Err(why) if steps.is_empty() => return refused(why),
@@ -781,6 +837,37 @@ impl Work {
         }
         answer.text.truncate(answer.text.trim_end().len());
         answer
+    }
+
+    /// Keep the old job before replacing it. The same compare-and-set
+    /// as a card's yes protects a concurrent edit on the bot's page.
+    async fn replace_requested(&self, caller: &Caller, bot: &Found, asks: &Value, args: &Map<String, Value>) -> Result<Value, String> {
+        let (proposals, _) = self.proposing.as_ref().ok_or(NOT_HERE)?;
+        let (was, now) = (&asks["was"], &asks["now"]);
+        let change = Change {
+            key: "job".into(), title: "Job".into(), style: Style::Markdown,
+            was: Some(job_text(was).to_owned()), now: Some(job_text(now).to_owned()), ..Change::default()
+        };
+        let line = few_words(args);
+        let own = caller.bot.as_ref().is_some_and(|own| own.id == bot.id);
+        let undo = AtOnce {
+            kind: KIND, title: bot.name.clone(), undo: "Undo", show: None, look: bot.row.get("look").cloned(),
+            words: if own { "Job changed".into() } else { format!("{}’s job changed", bot.name) },
+            open: Some(format!("bot:{}", bot.id)), line: line.clone(), changes: vec![marked_job(change)],
+            payload: json!({ "bot": bot.id, "name": bot.name, "session": caller.session, "words": line,
+                "retry": kuvo_wire::json::digest(&Value::Object(args.clone())),
+                "was": { "job": was }, "now": { "job": now }, "wasWords": job_text(was) }),
+        };
+        let step = proposals.done_at_once(asker(caller), undo)?;
+        let given = Map::from_iter([("bot".into(), json!(bot.id)), ("was".into(), was.clone()), ("now".into(), now.clone())]);
+        match self.bots_do(None, Some(caller), "replace", given).await {
+            Ok(done) if done["already"] != true => Ok(step),
+            Err(_) if self.list.still_for_agent(&bot.id, "job", now) == Some(true) => Ok(step),
+            other => {
+                if let Some(id) = step["id"].as_str() { proposals.forget_done(id); }
+                Err(other.err().map_or_else(|| "That job is already in place.".to_owned(), |failed| failed.why))
+            }
+        }
     }
 
     /// Another job in place of the one a bot has: asked on a card, and nothing waits for it.
@@ -1399,12 +1486,25 @@ impl ProposalKind for BotProposals {
         })
     }
 
+    fn confirm_undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Vec<Draft>, Refusal>> {
+        Box::pin(self.0.check_created(payload))
+    }
+
     fn undo<'a>(&'a self, payload: &'a Value) -> Later<'a, Result<Done, Refusal>> {
+        if payload["do"] == "created" { return Box::pin(self.0.undo_created(payload)); }
+        if payload["do"] == "owner-job" { return Box::pin(self.0.undo_owner_job(payload)); }
         Box::pin(self.0.undo_change(payload))
     }
 
     fn with_message<'a>(&'a self, payload: &'a Value, back: bool, _left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
         Box::pin(async move {
+            if payload["do"] == "created" {
+                return Err(Refusal::new(StatusCode::CONFLICT, "Use Undo on the creation line to remove a bot and its chat."));
+            }
+            if payload["do"] == "owner-job" {
+                let done = self.0.owner_back(payload, back).await?;
+                return Ok((done["already"] != true).then_some(Value::Null));
+            }
             let mut wanted = payload.clone();
             if !back {
                 wanted["was"] = payload["now"].clone();
@@ -1420,6 +1520,7 @@ impl ProposalKind for BotProposals {
 
     fn thing(&self, payload: &Value) -> Option<String> {
         let name = payload["name"].as_str()?;
+        if payload["do"] == "owner-job" { return Some(format!("{name}’s job")); }
         let (field, _) = payload["was"].as_object()?.iter().next()?;
         Some(match field.as_str() {
             "paused" => format!("whether {name} is paused"),
@@ -1436,6 +1537,15 @@ impl ProposalKind for BotProposals {
     }
 
     fn past(&self, payload: &Value) -> Option<String> {
+        // A remote bot's announcement can be late or absent.
+        if payload["do"] == "owner-job" { return None; }
+        if payload["do"] == "created" {
+            let all = self.0.all_bots();
+            return payload["members"].as_array().filter(|members| members.iter().all(|one|
+                one["computer"].is_null() && !all.iter().any(|row| row["id"] == one["plan"]["id"])
+                && one["plan"]["id"].as_str().is_some_and(|id| matches!(self.0.bots.join(id).try_exists(), Ok(false)))
+            )).map(|_| GONE.to_owned());
+        }
         self.0.change_past(payload)
     }
 }

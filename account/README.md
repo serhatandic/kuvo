@@ -106,9 +106,9 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `POST /waitlist/answers` | a join's `answerToken` | `{answerToken, system?, sandboxes?}`: the two optional questions the website asks after a launch-list join, `system` one of `mac`, `windows`, `linux` (or `null` to take it back) and `sandboxes` true or false. Only the token of a join that added the address saves, for a day; any other gets the same `{saved: true}` |
 | `GET /unsubscribe?token=` | the link in the release email | Takes that address off the release lists and redirects to `WEBSITE_URL/unsubscribed/` |
 | `POST /unsubscribe?token=` | the mail app | The same, as RFC 8058's one-click unsubscribe (`List-Unsubscribe-Post`) |
-| `GET /sandbox/paid` | anyone | The page Creem sends the buyer's browser to after paying (`CHECKOUT_SUCCESS_URL`'s default): says the sandbox is getting ready in Kuvo. Plain HTML, no scripts, `noindex`; it reads nothing from the request |
+| `GET /sandbox/paid` | anyone | The page Creem sends the buyer's browser to after paying (`CHECKOUT_SUCCESS_URL`'s default): says that what they bought, a sandbox or a work licence, shows up in Kuvo by itself. Plain HTML, no scripts, `noindex`; it reads nothing from the request |
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
-| `GET /me` | signed in | The account. An optional `Kuvo-Account-Holder: <setupId> <holder>` registers an older session or refreshes its hint after handover. |
+| `GET /me` | signed in | The account. An optional `Kuvo-Account-Holder: <setupId> <holder>` registers an older session or refreshes its hint after handover. On this route and `GET /subscriptions`, ask with `Kuvo-Plan-Revision: 1` to get an opaque revision in that response header. It covers the account's subscriptions including rental state, excluding room to switch plans (`changes`). |
 | `GET /sessions`, `DELETE /sessions/:id` | signed in | The account's sessions; ending one (the current one signs out) |
 | `POST /holds` | signed in | `{plan, billing, setupId?, resubscribe?, count?}`: opens the plan's Creem checkout (`checkoutUrl`) and reserves its units for 5 minutes, until `expiresAt` (`reservation`, as below; after two that ran out unpaid it reserves none and `expiresAt` is now). A new one gives up the reservation the account had open. Over 10 in 15 minutes: `too_many_holds`. `count` (1–10, default 1) buys that many of the plan in one checkout: the hold takes count × the plan's units (refused with `sandbox_limit` past ten live, `sold_out` past capacity), Creem bills one subscription with `units: count`, and paying it makes that many sandboxes; a grant with that many left covers them whole. With a grant for the plan: the sandbox is made at once, `state: "paid"`, and `checkoutUrl` is `CHECKOUT_SUCCESS_URL`. `resubscribe` names the account's ended sandbox: once paid (or on its own grant, if that still stands) that same sandbox comes back, with its machine, data and computer, instead of a new one. Refused with `not_resumable` once its machine is gone (past the export window, erased or charged back), while it's live, or while its old subscription isn't cancelled (an unpaid or paused one can still be collected and bring it back itself), and with `plan_change_unsupported` for another plan where the provider can't resize |
 | `GET /holds/:id` | signed in | `{id, state, reservation?}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` (unpaid for an hour). One that was charged always reads `paid`. A pending sandbox checkout's `reservation` is `{state, secondsLeft?, room}`: `held` with the seconds left by this server's clock, `ended`, or `none` (it never had one), and whether what it's for still fits. Without a reservation it stays `pending` and can be paid |
@@ -181,9 +181,14 @@ Installed boxes read these answers and drop fields they don't know, so add field
   another billing period always goes through. A change is written down (`subscription_changes`) before Creem
   is asked: after a lost answer or a restart the subscription is read back, and what Creem has decides
   whether it's done, whether the plan waiting before it is put back, and whether its units are let go.
-  One sandbox of several is cancelled by lowering Creem's `units` with nothing charged or refunded
-  (`sandboxes.ends_at`: what was paid for when it was asked, also where that's only found out after a
-  renewal); if Creem bills fewer than still run, the owner is alerted. A subscription
+  Cancelling one sandbox of several lowers Creem's `units` with nothing charged or refunded.
+  The [seat update](https://docs.creem.io/features/seat-based-billing) sends the item's current
+  `price_id` from a fresh subscription read, or its current `product_id` if the price is absent.
+  The sandbox runs until the end paid for when cancellation was requested (`sandboxes.ends_at`),
+  even when confirmation comes after a renewal. If Creem bills fewer than still run, the owner is alerted.
+  A definitive refusal leaves the sandbox renewing and clears the pending quantity change.
+  A missing product or price returns `not_found` (404) on cancellation. Other permanent refusals
+  of subscription changes return `subscription_change_refused` (409). A subscription
   cancelled before its first payment is read still gets its sandboxes, for the time paid. The minute job checks renewing sandbox plans
   at the end of the paid period and retries hourly. While a renewal is unconfirmed
   or payment is being retried, compute stops at the paid boundary and the disk stays.
@@ -218,9 +223,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
   a day: their checkouts reserve nothing, and all of them can still buy. Over 10 checkouts, or over 20 new
   accounts checking out, in an hour only alert the admin (mail at most once an hour, and on the
   overview). 3 disputes in 24 hours pause all new sales, and so does the admin's switch. A
-  provider's alarms (boat: refused starts, funds under a week of compute, starts near its limits)
-  pause only that provider, as does the admin's switch for it; sandboxes stop selling only when
-  every provider is paused, and the licence doesn't stop for them. A grant skips both kinds.
+  provider's alarms pause only that provider, as does the admin's switch for it. Sandboxes stop
+  selling only when every provider is paused, and the licence doesn't stop for them. A grant skips both kinds.
+  Boat checks for refused starts, starts near its limits and funds below a week of compute for
+  all live rentals. While `new_rentals` is `test`, it skips the reserve and ignores any open
+  balance pause. That pause applies again immediately when testing ends. Only the admin ends it.
   A run of failures pauses every provider (kind `failures`): paid sandboxes that couldn't be made
   for 2 different accounts within 24 hours (counted once failed for good, after their own tries,
   with a refund owed or made; never a grant, one still being made or slow, or one its buyer

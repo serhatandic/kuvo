@@ -1,7 +1,7 @@
 ---
 title: Computers
 description: Add your Macs, Windows PCs and Linux computers, so sessions and bots run there too.
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 Every computer you add is yours, and each runs Kuvo on its own: its own sessions, bots and coding agents. Use **Runs on** to choose where to start work.
@@ -28,7 +28,11 @@ Chats without a project and bots with their own folders can [move between comput
 
 ## Sandbox
 
-A sandbox is a computer like any other. Rent one from any sandbox company, or use one of your own, and add it with **Add a Computer…**. Your agents can then work there instead of on this computer.
+A sandbox is a Linux computer in the cloud that's yours alone. Your agents, sessions and bots work there like on any other computer, also while your own is off.
+
+To get one, open **Settings**, click **Add a Computer…**, then **See Plans**. Pick a size and pay in your browser, and Kuvo adds it to your computers by itself. When nothing is going on there it goes on standby, and Kuvo wakes it for a message or a bot's next wake-up.
+
+A server of your own, or one from another company, works too: [add it](#add-a-computer) like any computer.
 
 ## The main computer
 

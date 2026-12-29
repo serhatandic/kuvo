@@ -83,6 +83,10 @@ impl SignIn {
                     Asking::Change(check.account.as_deref())
                 } else if query(&call.request.path, "passive").as_deref() == Some("1") {
                     Asking::Help
+                } else if query(&call.request.path, "ahead").as_deref() == Some("1")
+                    && query(&call.request.path, "used").as_deref() == Some("1")
+                {
+                    Asking::Plans
                 } else {
                     Asking::Accounts
                 };
@@ -455,7 +459,9 @@ impl SignIn {
         if let Some(known) = known {
             reading = std::mem::replace(&mut engine, Ok(known.accounts)).err();
         }
-        let older_error = if !agents_only && !passive
+        // Legacy entries are for disconnecting in Accounts. A new computer can
+        // offer plans before OpenCode has even chosen its data folder.
+        let older_error = if !agents_only && !passive && asking != Asking::Plans
             && let (Some(service), Ok(plans)) = (&self.engine, &mut engine)
             && let Err(error) = service.include_older_sign_ins(plans).await
         {
@@ -568,6 +574,19 @@ impl SignIn {
         let ((engine, known), agents) = tokio::join!(
             async {
                 if agents_only { return (Ok(Vec::new()), None); }
+                // A signed-out computer can offer the last known providers, or the
+                // shipped list if OpenCode has never run. Choosing one starts it.
+                if asking == Asking::Plans && let Some(engine) = &self.engine
+                    && !engine.opencode_running().await
+                    && engine.checked_provider_sign_in().await == Some(false)
+                {
+                    let mut accounts = engine.opencode_accounts_known().await;
+                    let github = self.github.told();
+                    if !github.is_null() {
+                        accounts.push(github);
+                    }
+                    return (Ok(accounts), None);
+                }
                 if let Asking::Change(target) = asking {
                     // Join the same discovery as the page, without substituting its read-only rows.
                     let mut accounts = self.engine_accounts_with_wait(CheckAccounts::WAIT).await;
@@ -594,6 +613,10 @@ impl SignIn {
                 } else { (self.engine_accounts().await, None) }
             },
             async {
+                if asking == Asking::Plans {
+                    let asked = kuvo_server::DispatchRequest { path: "kuvo/accounts/catalog?versions=known".into(), ..asked.clone() };
+                    return agents_accounts(&asked, dispatcher).await;
+                }
                 if let Asking::Change(target) = asking {
                     let mut rows = agents_accounts(asked, dispatcher.clone()).await?;
                     // The list leaves a slow probe running. Join only a probe we need, without
@@ -803,6 +826,8 @@ pub(crate) async fn said(reply: kuvo_server::Reply) -> (StatusCode, Value) {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Asking<'a> {
     Accounts,
+    /// Sign-in choices, including plans used on other computers. No version checks.
+    Plans,
     /// A change, optionally to a single account named by another computer.
     Change(Option<&'a str>),
     /// Help, which reads only what's known.

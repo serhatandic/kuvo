@@ -118,6 +118,12 @@ impl Engine {
     /// outlive many pages. Fail closed if we lose the beginning of the turn.
     /// One that went on after a usage limit is read back to where it began.
     pub async fn turn_prompts(&self, session: &str) -> Option<Vec<Value>> {
+        self.turn_prompts_while(session, |_| true).await
+    }
+
+    /// Inspect each row during the same walk as the prompts. Stop when a
+    /// step rules this turn out, without accumulating a history of outputs.
+    pub async fn turn_prompts_while(&self, session: &str, accepts: impl Fn(&Value) -> bool) -> Option<Vec<Value>> {
         let source = self.agent_source()?;
         let mut rows = source.recent(session, READ).await.ok()?;
         let mut prompts = Vec::new();
@@ -132,6 +138,7 @@ impl Engine {
                     }
                     return Some(prompts);
                 }
+                if !accepts(&row) { return None; }
                 if row["type"] == "user" && row["delivery"] != "queue" {
                     prompts.push(row);
                 }

@@ -67,18 +67,32 @@ pub struct MessageActions {
     id: ElementId,
     group: SharedString,
     shown: bool,
+    less: Pixels,
     child: AnyElement,
     on_reach: Option<OnReach>,
 }
 
 impl MessageActions {
     pub fn new(id: impl Into<ElementId>, group: impl Into<SharedString>, shown: bool, child: AnyElement) -> Self {
-        Self { id: id.into(), group: group.into(), shown, child, on_reach: None }
+        Self { id: id.into(), group: group.into(), shown, less: px(0.), child, on_reach: None }
     }
 
     /// Also reserved while a reply is being written, before the buttons are available.
     pub fn height() -> Pixels {
         ButtonSize::Small.height().max(TypeSize::Caption.line_height()) + space::S1 * 2.
+    }
+
+    /// How much less room it leaves under it between a bot's words and the [`crate::WorkingLine`]:
+    /// the face there is then as far below them as it is below a bubble, whose edge has no such
+    /// clear space in it as a line of words has.
+    pub fn less_over_line() -> Pixels {
+        scaled(px(2.5))
+    }
+
+    /// The working line stands right under it: [`Self::less_over_line`], and the buttons where they are.
+    pub fn over_line(mut self, over: bool) -> Self {
+        self.less = if over { Self::less_over_line() } else { px(0.) };
+        self
     }
 
     /// Told where it is as the keyboard comes to it.
@@ -97,8 +111,9 @@ impl RenderOnce for MessageActions {
             .track_focus(&focus)
             // Always measure the full hit area, with clear space on both sides.
             .w_full()
-            .h(Self::height())
-            .py(space::S1)
+            .h(Self::height() - self.less)
+            .pt(space::S1)
+            .pb(space::S1 - self.less)
             .flex()
             .items_center()
             .when(!shown, |d| d.opacity(0.).group_hover(self.group, |s| s.opacity(1.)))

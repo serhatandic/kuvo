@@ -1565,10 +1565,17 @@ const FIRST_SHOWN: usize = 6;
 /// The most a list shows however often it's opened.
 const MOST_SHOWN: usize = 5000;
 
+#[cfg(test)]
+thread_local! {
+    static CUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Chats' or Pinned's rows as they show, pinned first, then the newest, cut at `shown`. "Show more"
 /// adds all the rest at once; its cursor names this list, of all your computers (`m`), beside the
 /// one `kuvo/sessions/list` gives for this computer's alone.
 fn cut_list<'a>(rows: impl Iterator<Item = (&'a String, &'a Facts)>, shown: usize) -> CutList {
+    #[cfg(test)]
+    CUTS.set(CUTS.get() + 1);
     let mut rows: Vec<_> = rows.collect();
     let total = rows.len();
     let updated = rows

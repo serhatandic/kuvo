@@ -176,7 +176,7 @@ goes_on_from() {
     head=$(git rev-parse HEAD)
     [[ "$head" != "$built" ]] || return 0
     git merge-base --is-ancestor "$built" "$head" 2>/dev/null || return 1
-    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/rust-release\.sh|scripts/marketplace-pin\.sh|scripts/(stamp|linked)-programs\.py|scripts/release-check\.mjs|scripts/test_[a-z_]+\.py|scripts/check-desktop-app\.sh|scripts/desktop-pc/(check-wsl\.sh|check-install\.sh|test-install\.ps1)|docs/.*)$' || true)
+    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/rust-release\.sh|scripts/marketplace-pin\.sh|scripts/(stamp|linked)-programs\.py|scripts/(rustc-in-turn|sccache-server)\.sh|scripts/release-check\.mjs|scripts/test_[a-z_]+\.py|scripts/check-desktop-app\.sh|scripts/desktop-pc/(check-wsl\.sh|check-install\.sh|test-install\.ps1)|docs/.*)$' || true)
     [[ -z "$changed" ]] || return 1
     say "Going on with the release scripts of $head; what's built is $built's."
 }
@@ -210,6 +210,14 @@ EOF
     fi
     APP_ID=$(json "$R/meta.json" appId)
     export TMPDIR="$R/tmp"
+}
+
+# What a release takes ready-made from this Mac, looked at before the long compiles and not after them:
+# Sparkle (scripts/sparkle.sh gets it again if it isn't as it was unpacked) and the stored bridge.
+check_kept() {
+    local sparkle
+    sparkle=$(./scripts/sparkle.sh) || die "Sparkle isn't ready for the Mac app (above)."
+    python3 scripts/release-modes.py "$sparkle/Sparkle.framework" "$(json "$R/meta.json" bridge)"/box-*.tar.gz
 }
 
 # The six box programs, from scripts/rust-release.sh: checked there to be each system's and from the commit.
@@ -403,6 +411,7 @@ build() {
     BUILD_LOCK="$R/build.lock"
     start
     say "Kuvo $VERSION from $COMMIT, in $R${TEST:+ (a test release, signed with the keys in $TEST)}."
+    check_kept
     step rust build_rust
     step mac build_mac
     step packs build_packs

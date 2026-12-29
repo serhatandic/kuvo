@@ -1,8 +1,7 @@
 //! The bots here as agents' tools reach them (`bot_read`, `bot_propose`, `bot_change`,
 //! `bot_delete`), from this computer or another (`kuvo_peers::calls::Tool::Bots`): one read, a new
-//! one planned and later made, one changed at once and changed back. Nothing here is an agent's to
-//! call by itself: making and deleting come only from the person's answer on a card
-//! (`work::agent_tools::bots`).
+//! one planned and later made, one changed at once and changed back. The conversation checks
+//! the person's words before direct creation. Other creations and deletions use cards.
 
 use kuvo_engine::folded;
 use kuvo_protocol::bot_words;
@@ -13,7 +12,7 @@ use super::{
     here::{BotHere, MOVING, bot_id, plain_name_of},
     import::words::schedule,
     job::{Job, first_message_of, given_job, trimmed},
-    make::{MadeAs, Setup, box_projects, new_id, pick, typed_job},
+    make::{MadeAs, Setup, new_id, pick, typed_job},
     primary, reach,
 };
 use crate::wakes::{
@@ -47,7 +46,7 @@ impl Bots {
             Some("read") => self.read_for_agent(text(args, "bot").unwrap_or_default()).await,
             Some("plan") => self.plan(args).await,
             Some("make") => self.make_planned(&args["plan"]).await,
-            Some("change") => self.change_by_agent(text(args, "bot").unwrap_or_default(), args).await,
+            Some("change") => self.change_by_agent(text(args, "bot").unwrap_or_default(), args, true).await,
             Some("replace") => self.replace_by_person(args).await,
             Some("undo") => self.undo_by_person(args).await,
             Some("delete") => {
@@ -81,6 +80,20 @@ impl Bots {
     /// One of a bot's fields as an agent's change to it is kept, for whether its Undo still holds.
     pub(crate) fn field_for_agent(&self, id: &str, field: &str) -> Option<Value> {
         self.state_of(id).ok()?.fields.remove(field)
+    }
+
+    /// The owner keeps both jobs before the write. The other computer
+    /// needs only this bot's identity and the receipt for Undo.
+    pub(crate) fn requested_job(&self, id: &str, job: &Value) -> Told {
+        let state = self.state_of(id)?;
+        let job = if job.is_object() {
+            given_job(job).map_err(|why| (400, why.to_owned()))?
+        } else {
+            job_from(job.as_str().unwrap_or_default())?
+        };
+        let now = job_value(id, &whole(id, job));
+        if state.fields["job"] == now { return no(409, "That job is already in place."); }
+        Ok(json!({ "bot": id, "name": state.here.listed_name(), "was": state.fields["job"], "now": now }))
     }
 
     /// The personalities by id and name.
@@ -187,8 +200,8 @@ impl Bots {
             plan["personalityWords"] = json!(name);
         }
         if let Some(wanted) = text(args, "project") {
-            let projects = box_projects(&self.inner.home);
-            let Some((directory, name)) = projects.iter().find(|(directory, name)| directory == wanted || folded(name) == folded(wanted)) else {
+            let Some((directory, name)) = kuvo_engine::project_named(&self.inner.home, wanted)
+                .map_err(|why| (400, why))? else {
                 return no(400, format!("There's no project {wanted} on {}. list_projects lists them.", self.inner.computer));
             };
             plan["project"] = json!(directory);
@@ -288,8 +301,10 @@ impl Bots {
                 BotHere::read(&self.inner.bots, id).ok_or((503, "The bot couldn’t be made. Try again.".to_owned()))?.session
             }
         };
-        kuvo_store::files::write_atomic_through(&made, b"", &self.inner.home)
-            .map_err(|error| (503, format!("It’s made, but that couldn’t be written down: {error}. Try again.")))?;
+        if !made.exists() {
+            kuvo_store::files::write_atomic_through(&made, b"", &self.inner.home)
+                .map_err(|error| (503, format!("It’s made, but that couldn’t be written down: {error}. Try again.")))?;
+        }
         let mut first = first_message_of("", plan["job"]["details"].as_str().unwrap_or_default());
         let wakes: Vec<&str> = plan["wakes"].as_array().into_iter().flatten().filter_map(|wake| wake["words"].as_str()).collect();
         if !wakes.is_empty() {
@@ -310,7 +325,7 @@ impl Bots {
 
     /// Said with what each field it changed was and is now, for the Undo: read under the same turn
     /// as the change, so what someone else changes meanwhile is never taken for the agent's.
-    async fn change_by_agent(&self, id: &str, args: &Map<String, Value>) -> Told {
+    pub(crate) async fn change_by_agent(&self, id: &str, args: &Map<String, Value>, may_change: bool) -> Told {
         let session = self.state_of(id)?.here.session;
         let _one = self.one_at_a_time(&session).await;
         let before = self.state_of(id)?;
@@ -338,6 +353,14 @@ impl Bots {
         };
         // (Another job in place of the one it has is the person's to decide, whichever way it's given.)
         let asked = job.as_ref().filter(|job| another_job::asks(&before.here, &was, job));
+        // A wake-up or an agent's letter can only offer a replacement. Never
+        // apply the other fields of that call, or a partial edit, along with it.
+        if !may_change {
+            let Some(now) = asked else {
+                return no(409, "Only the user can change a bot: ask them, and change it when they answer.");
+            };
+            return Ok(json!({ "name": before.here.listed_name(), "asks": { "was": job_value(id, &was), "now": job_value(id, now) } }));
+        }
         if asked.is_some() && args.get("asks") != Some(&json!(true)) {
             return no(409, "That puts another job in place of the one it has, which only the user decides: they can change it on the bot's page.");
         }
@@ -424,15 +447,16 @@ impl Bots {
         Ok(())
     }
 
-    /// The job an agent asked for, once the person said yes to it on a card: in place of the one the
-    /// card showed (`was`), and no other. Said yes to again after a stop halfway, it's finished.
+    /// A requested replacement, or one the person accepted on a card.
+    /// Replace only the job that was seen. A retry finds the same result.
     async fn replace_by_person(&self, args: &Map<String, Value>) -> Told {
         let id = text(args, "bot").unwrap_or_default();
         let session = self.state_of(id)?.here.session;
         let _one = self.one_at_a_time(&session).await;
         let state = self.state_of(id)?;
         let (was, now, is) = (&args["was"], &args["now"], &state.fields["job"]);
-        if is != was && is != now {
+        if is == now { return Ok(json!({ "name": state.here.listed_name(), "already": true })); }
+        if is != was {
             return no(409, format!("{}’s job was changed since this was asked. Ask for it again.", state.here.listed_name()));
         }
         self.change_and_pause(&state.here, Map::from_iter([("job".into(), now.clone())]), None, None).await?;

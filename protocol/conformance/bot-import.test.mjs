@@ -250,6 +250,101 @@ function exportBots(account, agents, openBot = false, settings = {}) {
   return { source: "file", path: file };
 }
 
+for (const source of ["Grok Bot", "OpenBot"]) {
+  test("Imported memories from " + source + " share a title and keep complete entries on update", async t => {
+    const { account, ask, home, call } = await lab(t);
+    const preview = memories => ask("POST", "preview", exportBots(account, [{ key: "one", name: "Garden", memories }], source === "OpenBot"));
+    const original = ["Uses Claude Code", "Water early\nBefore breakfast", "Notes\n\n## Seeds\n\n- Peas"];
+    const made = await applyAndWait(ask, options(await preview(original)));
+    const id = made.bots[0].botId;
+    const folder = path.join(home, "bots", id);
+    const file = path.join(folder, "memory/kuvo-import.md");
+    const heading = "Brought over from " + source;
+    const expected = "## " + heading + "\n\n- Uses Claude Code\n- Water early\n  Before breakfast\n- Notes\n\n  ## Seeds\n\n  - Peas\n";
+    assert.equal(fs.readFileSync(file, "utf8"), expected);
+    const page = await call("GET", "kuvo/bots/" + id + "/memory");
+    assert.equal(page.json.notes.find(n => n.file === "memory/kuvo-import.md").title, heading);
+    const main = fs.readFileSync(path.join(folder, "MEMORY.md"), "utf8");
+    assert.doesNotMatch(main, /Nothing yet\./);
+    assert.match(main, /memory\/kuvo-import.md/);
+    assert.equal((await preview(original)).bots[0].state, "upToDate");
+    const mine = "\n## My notes\n\n- Water the roses\n";
+    fs.appendFileSync(file, mine);
+    const more = [...original, "Uses Claude", "Water early", "Notes", "Peas"];
+    const change = await preview(more);
+    assert.deepEqual(change.bots[0].chips, ["+4 memories"]);
+    assert.equal((await applyAndWait(ask, options(change, "update"))).bots[0].state, "updated");
+    assert.equal(fs.readFileSync(file, "utf8"), expected + "- Uses Claude\n- Water early\n- Notes\n- Peas\n" + mine);
+    assert.equal((await preview(more)).bots[0].state, "upToDate");
+    const edited = fs.readFileSync(file, "utf8").replace("\n\n- Uses", "\n\n\n- Uses")
+      .replace("\n- Water early\n  Before", "\n\nKeep the hose here.\n\n- Water early\n  Before");
+    write(file, edited);
+    assert.equal((await preview(more)).bots[0].state, "upToDate");
+    const again = await preview([...more, "Feed peas"]);
+    assert.deepEqual(again.bots[0].chips, ["+1 memory"]);
+    await applyAndWait(ask, options(again, "update"));
+    assert.equal(fs.readFileSync(file, "utf8"), edited.replace(mine, "- Feed peas\n" + mine));
+  });
+}
+
+test("Imported memories written by older versions count once alongside personal notes", async t => {
+  const { account, ask, home } = await lab(t);
+  const preview = memories => ask("POST", "preview", exportBots(account, [{ key: "one", name: "Garden", memories }]));
+  const original = ["Uses Claude Code", "Water early\nBefore breakfast", "Notes\n\n## Seeds\n\n- Peas"];
+  const made = await applyAndWait(ask, options(await preview(original)));
+  const folder = path.join(home, "bots", made.bots[0].botId);
+  const file = path.join(folder, "memory/kuvo-import.md");
+  const mine = "## My notes\n\nKeep this edit.\n";
+  const legacy = original.map(text => "## Memory\n\n" + text + "\n\n").join("") + mine;
+  const header = "\uFEFF---\ndescription: Keep this summary\n---\n\n";
+  write(file, header + legacy);
+  assert.equal((await preview(original)).bots[0].state, "upToDate");
+  assert.equal(fs.readFileSync(file, "utf8"), header + legacy, "preview never rewrites old notes");
+  const more = [original[0], original[2], "Uses Claude", "Water early", "Notes"];
+  const change = await preview(more);
+  assert.deepEqual(change.bots[0].chips, ["+3 memories"]);
+  fs.appendFileSync(file, "\nWritten after preview.\n");
+  assert.equal((await applyAndWait(ask, options(change, "update"))).bots[0].state, "updated");
+  const after = fs.readFileSync(file, "utf8");
+  assert.ok(after.startsWith(header + "## Brought over from Grok Bot\n"));
+  assert.ok(after.includes(mine + "\nWritten after preview.\n") && after.includes("Before breakfast"), after);
+  assert.equal(after.match(/Uses Claude Code/g)?.length, 1);
+  assert.equal(after.match(/## Seeds/g)?.length, 1);
+  assert.equal((await preview(more)).bots[0].state, "upToDate");
+  assert.equal((await preview(original)).bots[0].state, "upToDate");
+});
+
+test("Imported memories keep named files separate and an unrelated update leaves the notes alone", async t => {
+  const { account, ask, home } = await lab(t);
+  const preview = (title, memories) => {
+    const file = path.join(account, "garden.zip");
+    write(file, makeZip([
+      { name: "kuvo-import.json", data: JSON.stringify({ format: "kuvo-bot-import", version: 1, sourceId: "test",
+        agents: [{ key: "one", name: "Garden", title, memories }] }) },
+      { name: "agents/one/MEMORY.md", data: "My garden" },
+      { name: "agents/one/memory/monday.md", data: "Plant peas" },
+    ]));
+    return ask("POST", "preview", { source: "file", path: file });
+  };
+  const made = await applyAndWait(ask, options(await preview("Water", ["Check soil"])));
+  const folder = path.join(home, "bots", made.bots[0].botId);
+  const file = path.join(folder, "memory/kuvo-import.md");
+  const main = path.join(folder, "MEMORY.md");
+  const named = "\n## MEMORY.md\n\nMy garden\n\n## monday.md\n\nPlant peas\n\n";
+  const initial = "## Brought over from Grok Bot\n\n- Check soil\n" + named;
+  assert.equal(fs.readFileSync(file, "utf8"), initial);
+  fs.appendFileSync(main, "\nMy own words. Nothing yet.\n");
+  const change = await preview("Water", ["Check soil", "Fertilize"]);
+  assert.deepEqual(change.bots[0].chips, ["+1 memory"]);
+  await applyAndWait(ask, options(change, "update"));
+  assert.equal(fs.readFileSync(file, "utf8"), initial.replace(named, "- Fertilize\n" + named));
+  assert.ok(fs.readFileSync(main, "utf8").endsWith("My own words. Nothing yet.\n"));
+  const before = [file, main].map(p => fs.statSync(p).ino);
+  const update = await preview("Water and feed", []);
+  assert.equal((await applyAndWait(ask, options(update, "update"))).bots[0].state, "updated");
+  assert.deepEqual([file, main].map(p => fs.statSync(p).ino), before);
+});
+
 test("Daily cron runs at the hour as well as after it, alongside an hourly step", async t => {
   const { account, ask, home } = await lab(t);
   const routines = ["0 9 * * *", "15 9 * * *", "0 */2 * * *"].map(schedule => ({ instruction: schedule, schedule }));
@@ -424,7 +519,7 @@ test("Import a local OpenBot database without changing it or copying chat histor
   assert.deepEqual(fs.readFileSync(file), before);
   assert.deepEqual(fs.readdirSync(selected).sort(), ["openbot.db", "workspace"]);
   const folder = path.join(home, "bots", made.bots[0].botId);
-  assert.match(fs.readFileSync(path.join(folder, "memory", "kuvo-import.md"), "utf8"), /watered on Tuesdays/);
+  assert.equal(fs.readFileSync(path.join(folder, "memory", "kuvo-import.md"), "utf8"), "## Brought over from OpenBot\n\n- The garden is watered on Tuesdays.\n");
   assert.ok(!fs.readFileSync(path.join(folder, "memory", "kuvo-import.md"), "utf8").includes("CHAT MUST STAY BEHIND"));
   assert.ok(fs.existsSync(path.join(folder, "skills", "garden-notes", "SKILL.md")));
   await until(() => wakesOf(home, made.bots[0].botId).wakes.length === 1, "It has no wake-up.");

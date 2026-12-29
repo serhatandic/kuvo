@@ -468,10 +468,19 @@ PY
 
     def test_limits_reach_cargo_and_heavy_and_caller_values_win(self):
         default_log = self.scratch / "cargo-default.json"
+        (self.home / ".cargo").mkdir(exist_ok=True)
+        (self.home / ".cargo/config.toml").write_text('[build]\nrustc-wrapper = "/cache/bin/sccache"\n')
         r_default = self.run_release("0.9.0-beta.1", default_log)
         self.assertEqual(r_default.returncode, 0, r_default.stderr)
         default_env = json.loads(default_log.read_text())["env"]
         self.assertEqual(default_env.get("CARGO_BUILD_JOBS"), "2")
+        self.assertEqual(default_env.get("RUSTC_WRAPPER"), str(self.repo.resolve() / "scripts/rustc-in-turn.sh"))
+        self.assertEqual(default_env.get("KUVO_RUSTC_NEXT"), "/cache/bin/sccache")
+        self.assertTrue(Path(default_env["KUVO_BIG_TURNS"]).is_dir())
+        for target in TARGETS:
+            flags = default_env.get(f"CARGO_TARGET_{target.upper().replace('-', '_')}_RUSTFLAGS", "")
+            self.assertEqual("-enable-machine-outliner=never" in flags, target.startswith("aarch64"), target)
+            self.assertEqual("linker-flavor=ld.lld" in flags, "linux" in target, target)
         self.assertEqual(default_env.get("KUVO_HEAVY_LIMIT"), "5h")
 
         override_log = self.scratch / "cargo-override.json"
@@ -494,6 +503,14 @@ PY
         )
         self.assertEqual(r_timeout.returncode, 124, r_timeout.stderr)
         self.assertIn("ran past its time limit (1s)", r_timeout.stderr)
+
+    def test_a_program_that_kept_its_symbols_is_refused(self):
+        write_executable(self.bin / "nm", 'case "$1" in *x86_64-apple-darwin/kuvo-box) seq 400000 ;; *) seq 300 ;; esac')
+        run = self.run_release("0.9.0-beta.1", self.scratch / "cargo.json")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("x86_64-apple-darwin: kuvo-box still has its symbols", run.stderr)
+        self.assertEqual(run.stderr.count("still has its symbols"), 1)
+        self.assertFalse((self.out / "0.9.0-beta.1").exists())
 
     def test_no_path_handed_to_sccache_is_deleted_after_run(self):
         log_path = self.scratch / "cargo-tmpdir.json"

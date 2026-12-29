@@ -132,10 +132,14 @@ enum Trial {
 }
 
 impl Trial {
-    fn previous_to_restore(&self, deadline: Instant) -> Option<&Release> {
+    fn previous_to_restore(&self, started: Option<Instant>) -> Option<&Release> {
         match self {
             Self::Reverting(previous) => Some(previous),
-            Self::Checking(previous) if Instant::now() >= deadline => Some(previous),
+            Self::Checking(previous)
+                if started.is_some_and(|at| at.elapsed() >= fleet::keeper_trial_limit()) =>
+            {
+                Some(previous)
+            }
             Self::Checking(_) => None,
         }
     }
@@ -548,8 +552,8 @@ impl Installation {
         owner: &lease::Lease,
     ) -> io::Result<()> {
         let client = readiness::probe_client()?;
-        let mut trial_deadline = Instant::now();
-        let mut trial_reason = String::new();
+        let mut trial_started = None;
+        let mut trial_reason = None;
         let mut selected = None;
         let mut next_start = Instant::now();
         let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
@@ -623,24 +627,27 @@ impl Installation {
             };
             if selected.as_ref() != Some(&current) {
                 selected = Some(current.clone());
-                trial_deadline = Instant::now() + fleet::keeper_trial_limit();
-                trial_reason = "No resident was started".into();
+                trial_started = None;
+                trial_reason = None;
                 next_start = Instant::now();
             }
             if let Some(resident) = &mut worker
                 && let Some(reason) = resident.finished()?
             {
+                // The previous release can exit while the selector changes.
+                // Only a failure of this release delays its next start.
+                if resident.release == current {
+                    trial_reason = Some(reason);
+                    next_start = Instant::now() + RESTART;
+                }
                 worker = None;
                 ended = true;
-                trial_reason = reason;
                 files::remove_file_synced(&self.worker)?;
-                next_start = Instant::now() + RESTART;
             }
             if worker.as_ref().is_some_and(|worker| worker.release != current) {
                 // (The one that runs stays until the other could write its files. Its trial begins then.)
                 if let Err(error) = silence::takes_files(&self.run) {
                     eprintln!("Kuvo isn't changed to another release, which couldn't write its files: {error}");
-                    trial_deadline = Instant::now() + RESTART + fleet::keeper_trial_limit();
                     deadline = Some(Instant::now() + RESTART);
                     continue;
                 }
@@ -648,7 +655,7 @@ impl Installation {
                 next_start = Instant::now();
             }
             if let Some(trial) = &trial {
-                if let Some(previous) = trial.previous_to_restore(trial_deadline) {
+                if let Some(previous) = trial.previous_to_restore(trial_started) {
                     let reason = if matches!(trial, Trial::Reverting(_)) {
                         // A restarted keeper must not replace the original reason.
                         files::text_of(&self.run.join("update-cannot-reason"))
@@ -670,19 +677,25 @@ impl Installation {
                             .unwrap_or_else(|| "Finishing an interrupted rollback".into())
                     } else {
                         format!(
-                            "No resident answered within {} seconds: {trial_reason}",
-                            fleet::keeper_trial_limit().as_secs()
+                            "No resident answered within {} seconds: {}",
+                            fleet::keeper_trial_limit().as_secs(),
+                            trial_reason.as_deref().unwrap_or("No health check completed")
                         )
                     };
                     self.stop(&mut worker, true).await?;
                     self.rollback(&current, previous, &reason).await?;
+                    // Even if the same release is selected again before the
+                    // next round, it cannot inherit this trial's deadline.
+                    selected = None;
                     deadline = Some(Instant::now());
                     continue;
                 }
                 if let Some(resident) = &worker {
+                    // A restarted keeper may have adopted the selected resident.
+                    trial_started.get_or_insert_with(Instant::now);
                     match readiness::check(&client, &self.run, resident.identity().pid).await? {
                         Ok(_) => self.confirm(&current).await?,
-                        Err(reason) => trial_reason = reason,
+                        Err(reason) => trial_reason = Some(reason),
                     }
                 }
             }
@@ -730,16 +743,21 @@ impl Installation {
             }
             if worker.is_none() && Instant::now() >= next_start {
                 self.prepare_start()?;
+                // The first attempt starts the trial. Further attempts share its deadline.
+                if trial.is_some() {
+                    trial_started.get_or_insert_with(Instant::now);
+                }
                 match Worker::start(&self.home, &self.worker, current, env.clone()) {
                     Ok(resident) => {
                         worker = Some(resident);
+                        trial_reason = None;
                         if std::mem::take(&mut ended) {
                             restarts.started(kuvo_store::now_ms());
                         }
                     }
                     Err(error) => {
                         eprintln!("Starting the selected Kuvo release: {error}");
-                        trial_reason = format!("The resident could not start ({:?})", error.kind());
+                        trial_reason = Some(format!("The resident could not start ({:?})", error.kind()));
                         next_start = Instant::now() + RESTART;
                     }
                 }

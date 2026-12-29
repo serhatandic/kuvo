@@ -548,7 +548,10 @@ impl BotEngine {
         let Some(source) = self.theirs(session).await else {
             return false;
         };
-        let parts = serde_json::json!({ "kuvo": { "parts": crate::parts::read_parts(text), "person": person } });
+        let mut parts = serde_json::json!({ "kuvo": { "parts": crate::parts::read_parts(text), "person": person } });
+        // The first job is visible as the person's, but Kuvo composed the
+        // prompt. It isn't a fresh request to invoke another tool.
+        if person { parts["kuvo"]["jobStart"] = serde_json::json!(true); }
         let prompt = crate::AgentPrompt {
             id: message.to_owned(),
             text: text.to_owned(),

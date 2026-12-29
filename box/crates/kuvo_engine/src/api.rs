@@ -180,7 +180,7 @@ impl Engine {
             return Some(known);
         }
         let home = self.home.clone();
-        let saved = tokio::task::spawn_blocking(move || crate::models::kept::active_credential_ids(&home)).await.ok().flatten();
+        let saved = tokio::task::spawn_blocking(move || crate::models::kept::current_credentials(&home)).await.ok().flatten();
         saved.is_some_and(|saved| saved.is_empty()).then(Vec::new)
     }
 

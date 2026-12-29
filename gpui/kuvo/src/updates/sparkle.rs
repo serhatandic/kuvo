@@ -18,7 +18,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_foundation::{NSBundle, NSDate, NSError, NSSet, NSString, NSURL, NSUserDefaults};
 use kuvo_installed_app::releases::{RELEASES, SECOND_RELEASES, at_second};
 
-use super::{BETAS_KEY, Can, Facts, NOT_THIS_BUILD, Updater, version, wants_betas};
+use super::{AppStep, BETAS_KEY, Can, Facts, NOT_THIS_BUILD, Updater, version, wants_betas};
 
 /// What Sparkle says changes, watched so the page and the menu follow it.
 const WATCHED: &[&str] = &["canCheckForUpdates", "sessionInProgress", "lastUpdateCheckDate"];
@@ -303,6 +303,8 @@ impl Updater for Sparkle {
             can: Can::Update,
             can_check,
             busy,
+            // (It doesn't say whether it only looks.)
+            step: if busy { AppStep::Preparing } else { AppStep::Nothing },
             checked: checked.map(|date| date.timeIntervalSince1970() * 1000.0),
             automatic: false,
             ready: None,

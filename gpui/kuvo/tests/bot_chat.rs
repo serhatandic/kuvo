@@ -269,12 +269,14 @@ fn at_work_by_itself_its_line_says_why_and_the_chat_stays_as_it_was(cx: &mut Tes
     take(&view, talk.clone(), cx);
     assert_eq!(quiet(&view, cx), None, "it only just began");
     let slides = |view: &Entity<ConversationView>, cx: &mut VisualTestContext, frames: usize| {
-        let mut top = at(cx, "entry-answer#1").top();
+        let mut was = (at(cx, "words-answer").top(), quiet(view, cx));
         for frame in 0..frames {
             next_frame(cx);
-            let now = at(cx, "entry-answer#1").top();
-            assert!((now - top).abs() < px(10.), "frame {frame} jumps from {top:?} to {now:?}, {:?}", quiet(view, cx));
-            top = now;
+            let now = (at(cx, "words-answer").top(), quiet(view, cx));
+            // (Its room is there by the time the line comes. And as it goes: `its_line_never_flashes`.)
+            let most = if now.1.is_none() || was.1.is_some() { px(10.) } else { px(0.6) };
+            assert!((now.0 - was.0).abs() < most, "frame {frame} jumps from {was:?} to {now:?}");
+            was = now;
         }
     };
     slides(&view, cx, 130);
@@ -313,6 +315,135 @@ fn at_work_by_itself_its_line_says_why_and_the_chat_stays_as_it_was(cx: &mut Tes
     assert_eq!(places(cx), still);
 }
 
+/// Where a line's face is, and where its words begin.
+fn line_at(cx: &mut VisualTestContext) -> (Bounds<Pixels>, Pixels) {
+    let words = bounds(cx, "working-why").unwrap_or_else(|| at(cx, "working-word"));
+    (at(cx, "working-face"), words.left())
+}
+
+fn near(a: Pixels, b: f32) -> bool {
+    (a - px(b)).abs() < px(0.6)
+}
+
+/// The face is as far under the bot's words as the usual line's is under your bubble, and either
+/// line takes the other's place with nothing moving in any frame. The message's buttons stay where
+/// they are, clear of it.
+#[gpui::test]
+fn its_line_stands_where_the_usual_one_does(cx: &mut TestAppContext) {
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let (mut talk, view, cx) = by_itself(cx);
+        cx.update(|_, cx| Theme::set_appearance(appearance, cx));
+        let copy = |cx: &mut VisualTestContext| at(cx, "message-copy-answer#1").top() - at(cx, "words-answer").bottom();
+        let buttons = copy(cx);
+        doing(&mut talk, 1, true, "work");
+        take(&view, talk.clone(), cx);
+        after(cx, 3_000);
+        assert_eq!(quiet(&view, cx), quietly());
+        let (line, composer) = (line_at(cx), at(cx, "composer-card"));
+        // (A line of words has 2.5 clear under its letters: 34 between what's seen of them.)
+        let under = line.0.top() - at(cx, "words-answer").bottom();
+        assert!(near(under, 31.5), "{under:?}");
+        assert!(near(composer.top() - line.0.bottom(), 46.), "{composer:?} {line:?}");
+        assert_eq!((line.0.left(), line.1), (composer.left(), composer.left() + px(30.)));
+
+        let rows = RowPositions::record(&view, cx);
+        let words = at(cx, "words-answer").center();
+        point(cx, words);
+        rows.check(cx);
+        assert_eq!(copy(cx), buttons);
+        assert!(at(cx, "message-copy-answer#1").bottom() + px(3.) <= line.0.top());
+
+        // It becomes yours with nothing new above it (you answered its card), and is its own again.
+        for (next, says) in [(conversation(BOT, &two_turns()[..3], true), Some(None)), (talk.clone(), quietly())] {
+            take(&view, next, cx);
+            for frame in 0..40 {
+                assert_eq!((quiet(&view, cx), line_at(cx)), (says.clone(), line), "frame {frame}");
+                rows.check(cx);
+                next_frame(cx);
+            }
+        }
+
+        // You write.
+        let composer = view.read_with(cx, |view, _| view.composer().clone());
+        cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(composer.read(cx), cx), cx));
+        cx.simulate_input("How far is it?");
+        cx.simulate_keystrokes("enter");
+        for frame in 0..120 {
+            assert_eq!((quiet(&view, cx), line_at(cx)), (Some(None), line), "frame {frame}");
+            next_frame(cx);
+        }
+    }
+}
+
+/// In a narrow window a long reason is cut at the line's end, which stands as it does anywhere.
+#[gpui::test]
+fn a_long_reason_in_a_narrow_window(cx: &mut TestAppContext) {
+    let (view, cx) = open(BOT, &two_turns()[..3], false, cx);
+    cx.simulate_resize(size(px(440.), px(700.)));
+    cx.run_until_parked();
+    let mut talk = conversation(BOT, &two_turns()[..3], false);
+    hear(&mut talk, "session.execution.started", json!({ "turn": "t1", "unasked": true, "why": "Reading the report from “Move every settings page onto the new theme”" }));
+    doing(&mut talk, 1, true, "work");
+    take(&view, talk, cx);
+    after(cx, 3_000);
+    let (line, composer, row) = (line_at(cx), at(cx, "composer-card"), at(cx, "working-row"));
+    assert_eq!((line.0.left(), line.1), (composer.left(), composer.left() + px(30.)));
+    assert!(near(line.0.top() - at(cx, "words-answer").bottom(), 31.5));
+    assert!(near(composer.top() - line.0.bottom(), 46.));
+    assert!(at(cx, "working-why").right() <= row.right() && row.right() <= composer.right());
+}
+
+/// Under something without buttons, a group chat's line, it stands as the usual line would.
+#[gpui::test]
+fn its_line_under_a_row_without_buttons(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.list_group_chats(&[("group_chat_price", "Pricing", json!({ "state": "resting", "status": "", "end": "decided" }))]);
+    let mut all = two_turns()[..3].to_vec();
+    all.extend([groups_turn("price", 60_000., "group_chat_price", "Pricing"), said_with("priced", 59_000., json!([words("I gave my view.")])), over("over3", 58_000.)]);
+    let (view, cx) = opened_with(stand_in, BOT, &all, false, true, cx);
+    let still = at(cx, "words-answer");
+    let mut talk = conversation(BOT, &all, false);
+    hear(&mut talk, "session.execution.started", json!({ "turn": "t1", "unasked": true, "why": WHY }));
+    take(&view, talk.clone(), cx);
+    after(cx, 3_000);
+    assert_eq!(quiet(&view, cx), quietly());
+    let (line, group, composer) = (line_at(cx), at(cx, "group-group_chat_price:keyA"), at(cx, "composer-card"));
+    assert!(near(line.0.top() - group.bottom(), 22.), "{group:?} {line:?}");
+    assert!(near(composer.top() - line.0.bottom(), 46.));
+    hear(&mut talk, "session.execution.succeeded", json!({}));
+    take(&view, talk, cx);
+    after(cx, 1_000);
+    for _ in 0..30 { next_frame(cx); }
+    assert_eq!((quiet(&view, cx), at(cx, "words-answer")), (None, still));
+}
+
+/// With nothing said in its chat yet, the page that says who it is stays, and the line comes under it.
+#[gpui::test]
+fn its_line_in_a_chat_without_messages(cx: &mut TestAppContext) {
+    let (view, cx) = open(BOT, &[], false, cx);
+    let (page, name) = (at(cx, "conversation-empty"), at(cx, "conversation-empty-words"));
+    let mut talk = conversation(BOT, &[], false);
+    hear(&mut talk, "session.execution.started", json!({ "turn": "t1", "unasked": true, "why": WHY }));
+    take(&view, talk.clone(), cx);
+    let mut seen = 0;
+    for frame in 0..260 {
+        if frame == 180 {
+            hear(&mut talk, "session.execution.succeeded", json!({}));
+            take(&view, talk.clone(), cx);
+        }
+        next_frame(cx);
+        assert_eq!((at(cx, "conversation-empty"), at(cx, "conversation-empty-words")), (page, name), "frame {frame}");
+        if let Some(says) = quiet(&view, cx) {
+            seen += 1;
+            assert_eq!(says.as_deref(), Some(WHY));
+            let (line, composer) = (line_at(cx), at(cx, "composer-card"));
+            assert!(near(composer.top() - line.0.bottom(), 46.) && line.0.left() == composer.left());
+        }
+    }
+    assert!(seen > 30, "{seen}");
+    assert_eq!(quiet(&view, cx), None);
+}
+
 /// A turn of a second or so is never seen. One that ends just after its line came keeps it for long
 /// enough to be read, and one that follows it goes on in it.
 #[gpui::test]
@@ -340,8 +471,10 @@ fn its_line_never_flashes(cx: &mut TestAppContext) {
     take(&view, talk.clone(), cx);
     after(cx, 890);
     assert_eq!((quiet(&view, cx), at(cx, "entry-working")), line, "still there to be read");
+    let words = at(cx, "words-answer");
     after(cx, 10);
     assert_eq!(quiet(&view, cx), None, "and then gone");
+    assert_eq!(at(cx, "words-answer"), words, "its room closes from what it was");
 
     turn(&mut talk, "t3");
     take(&view, talk.clone(), cx);

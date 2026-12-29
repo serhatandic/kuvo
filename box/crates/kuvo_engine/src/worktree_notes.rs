@@ -20,7 +20,7 @@ pub trait WorktreeGit: Send + Sync {
         folder: &'a Path,
         args: &'a [&'a str],
         asked: bool,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>;
     /// Read an object visible only in Kuvo's worktree store.
     fn saved<'a>(
         &'a self,
@@ -32,7 +32,7 @@ pub trait WorktreeGit: Send + Sync {
     fn first_commit<'a>(
         &'a self,
         project: &'a Path,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>;
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
     /// The worktree of `project` at `root`, exactly as it is, in one word that's another once anything
     /// in it changed. None where it isn't the one Kuvo marked with `mark`, or can't be told.
     fn as_is<'a>(
@@ -89,10 +89,10 @@ impl Engine {
         folder: &Path,
         args: &[&str],
         asked: bool,
-    ) -> Option<String> {
+    ) -> Result<String, String> {
         match &self.worktree_git {
             Some(git) => git.run(folder, args, asked).await,
-            None => crate::start_session::git(folder, args).await,
+            None => crate::start_session::git_result(folder, args).await,
         }
     }
 }

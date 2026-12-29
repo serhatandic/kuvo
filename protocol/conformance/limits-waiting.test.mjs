@@ -187,7 +187,7 @@ for (const [name, agent] of Object.entries(agents)) {
     test("with nothing waiting, it goes on by itself when the limit resets", { timeout: 90000 }, async () => {
       const id = "ses_limitAlone";
       await limit(id, 15);
-      assert.equal((await queue(id)).items.length, 0);
+      await listing(id, 0);
       // (A turn of its own after the reset: the box told it to go on, and nothing you'd see.)
       await box.idles(id, 2, "It never went on after the reset.");
       const rows = await box.rows(id);

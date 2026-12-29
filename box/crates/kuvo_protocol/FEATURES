@@ -58,6 +58,7 @@ bots.page
 bots.peer-activity
 bots.pins
 bots.primary
+bots.requested
 bots.state
 bots.wake-ups
 box.app
@@ -354,6 +355,7 @@ vault.holder-conditional
 vault.import
 vault.list
 vault.pause-setup
+vault.rebuild
 vault.request-key
 vault.request-save
 vault.run
@@ -386,6 +388,7 @@ work-queue.notes.edit
 work-queue.pages
 work-queue.preferences
 work-queue.recovery
+work-queue.start-empty
 work-queue.steps
 work.background.items
 work.background.output

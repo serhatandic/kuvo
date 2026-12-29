@@ -13,7 +13,7 @@
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use crate::files::{real, resolved};
@@ -304,8 +304,7 @@ pub(super) async fn run_with_files(
     }
     let path = environment.get(std::ffi::OsStr::new("PATH")).cloned().unwrap_or_default();
     let program = kuvo_os::git::program_under(&path);
-    let mut command =
-        if low { kuvo_os::process::background_command(program) } else { tokio::process::Command::new(program) };
+    let mut command = kuvo_os::git::async_command_for(program, low);
     command
         .args(args)
         .current_dir(folder)
@@ -855,7 +854,7 @@ struct Ran {
 
 /// git with `args` from `cwd`, never asking anything, stopped after `within`.
 fn git(args: &[String], cwd: Option<&Path>, within: Duration) -> Ran {
-    let mut command = Command::new(kuvo_os::git::program());
+    let mut command = kuvo_os::git::command();
     command
         .args(args)
         .env(GIT_QUIET.0, GIT_QUIET.1)

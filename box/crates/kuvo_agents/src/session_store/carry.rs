@@ -724,6 +724,7 @@ fn read(
             .to_owned();
         let parent = header.parent().map(str::to_owned);
         let mut agent = read_agent(&folder)?;
+        super::subagents::portable(&folder, &mut agent)?;
         let threads = slots(&folder, &header, &mut agent)?.clone();
         // (Those its agents had before stay on this computer, and so does their record.)
         agent.shift_remove(super::native_earlier::KEY);

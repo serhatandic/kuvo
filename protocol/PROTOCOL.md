@@ -327,6 +327,10 @@ most: unchanged models never make a mail of their own. A receiver that keeps ano
 changed goes by itself. The same list never goes twice to a computer that has it. A computer tells its
 models as far as it knows them: no agent is started to list them. One that never listed its own is in
 the catalog's `listing`, and is told once something there asks it, such as a picker opened for that computer.
+Within a provider the catalog keeps the sending picker's order. Models marked `hidden` or
+`retiring` can still name an existing conversation. They never enter `toSignIn` or `startsOn`.
+Free models also stay out of sign-in choices. These optional marks are sent only when true.
+Through beta 106, senders sorted the models as text and omitted the marks.
 
 With `line.asked`, `setupLists` also carries `asked`: `{asked: [{action, resource, project?, days}],
 unread?}`, what that computer's agents asked the person most in the last eight days, by day
@@ -1351,6 +1355,13 @@ as a new message and wakes the agent, and the old one stays without `change`. A 
 can't be changed. The message that asked carries `metadata.kuvo.asked: [{line, answer}]`: a line that
 shows the message `answer`.
 
+For a verified request to create a bot or replace a job, a live owner with `bots.requested`
+accepts a `bots` call with `do: "requested"`, a request UUID and an action. Only `make` and `job`
+carry `input`. The conversation's computer vouches for the user's words and the check for outside
+steps. A repeated `result` asks what happened by request id. The owner checks a creation before
+Undo (`check`, then `remove` if safe) and restores a job from its own receipt (`undo` or `redo`).
+The asking computer shows the usual line only after confirmation. An older owner keeps the card.
+
 What an agent may do at once (changing or pausing a bot: `bots.by-agents`) asks nothing. Its step
 carries `changed`, one `{id, kind, title, line?, look?, changes, words, open?, undo, at}` for each thing it
 changed: draw each as a line with its title and `words`, and its `changes` under it. One with `marked` is
@@ -1737,7 +1748,7 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
   shows none.
 - `unasked` is there (true) while a bot is at work by itself: something other than the person
   started its turn, and they haven't written or answered a card in it. Nothing in the chat is on its
-  way to them then, so a client draws the line as a quiet one: without the bot's face, and first why it
+  way to them then, so a client draws the line as a quiet one: small and grey, the bot's face still, and first why it
   works (`why`: "Working for Mira", "Woken by “Morning numbers”"; "Working on its own" without one),
   then the words of `line`. It comes once the turn has lasted 2 seconds, stays for 1 at least, and gives
   its place to the usual line as soon as something of the person's is on its way. `why` is the box's,
@@ -2071,8 +2082,10 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   writes that it's open in its own folder; one from before that posts its version and process to
   `kuvo/box/app`, which writes it there. `update.waiting` in that route's answer is the version that
   opens once the app restarts, `update.held` why it still waits though the app restarted for it (a Mac's),
-  and `update.back` says once that a version didn't open. `appCheck` on this computer's own row changes when the
-  app should ask again.
+  and `update.back` says once that a version didn't open. `update.busy` says that the computer looks for a
+  version or makes one ready, `update.preparing` that it makes one ready. The open app follows
+  `kuvo/box/app/events`, only on its own computer; with a box from before that,
+  `appCheck` on this computer's own row changes when the app should ask again.
 
 ### OpenCode program updates
 

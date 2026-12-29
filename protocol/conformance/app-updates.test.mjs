@@ -28,7 +28,7 @@ test("the app is switched with its computer's Kuvo, and the one before goes once
   await old.began();
   let box = await pc.on("0.8.0");
   pc.say(old);
-  assert.deepEqual(await pc.app_(box).then(({ checked, busy, ...rest }) => rest), { installed: "0.8.0" });
+  assert.deepEqual(await pc.app_(box).then(({ checked, busy, preparing, ...rest }) => rest), { installed: "0.8.0" });
   // Prepared ahead of its time, beside the one that's open.
   const at = new Date(Date.now() + 3_600_000).toISOString();
   pc.offer("0.8.1", { switchAt: at });
@@ -221,6 +221,34 @@ for (const [opens, name] of [["fails", "doesn't run here"], ["lies", "is another
     assert.deepEqual([pc.app.current(), pc.app.versions()], ["v_0.8.0", ["v_0.8.0"]]);
   });
 }
+
+test("the open app hears each step of its own update as it begins and ends, and nothing in between", { timeout: 240000 }, async t => {
+  const pc = await computer(t);
+  const old = pc.open();
+  await old.began();
+  await pc.on("0.8.0");
+  pc.say(old);
+  pc.offer("0.8.1");
+  let goOn;
+  pc.feed.faults.set("/app-0.8.1.tar.gz", { holdAfter: 100_000, until: new Promise(go => { goOn = go; }) });
+  pc.look();
+  // The computer switched, and its app's new version is still on its way.
+  const box = await pc.on("0.8.1");
+  const line = await openLine(box, "", "kuvo/box/app/events", { "x-kuvo-from": "app" }, 120000);
+  t.after(() => line.close());
+  assert.equal(line.status, 200);
+  const said = [];
+  for await (const { update } of line.frames()) {
+    said.push(update);
+    if (update.preparing && !update.waiting) goOn();
+    if (update.waiting && !update.busy) break;
+  }
+  const last = said.at(-1);
+  assert.ok(said.some(update => update.busy && update.preparing && !update.waiting), JSON.stringify(said));
+  assert.deepEqual([last.waiting.version, last.preparing, last.busy], ["0.8.1", false, false]);
+  assert.ok(said.every((update, at) => at === 0 || JSON.stringify(update) !== JSON.stringify(said[at - 1])), "nothing is said twice");
+  assert.ok(said.length <= 8, JSON.stringify(said));
+});
 
 test("a download that's cut is gone on with, also after the computer was off", { timeout: 240000 }, async t => {
   const pc = await computer(t);

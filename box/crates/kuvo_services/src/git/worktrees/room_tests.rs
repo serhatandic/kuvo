@@ -1923,3 +1923,40 @@ async fn saved_files_reuse_a_verified_pack_after_a_failed_beta_move() {
     here.go_on(&here.root).await.unwrap();
     assert_eq!(std::fs::read_to_string(here.root.join("new")).unwrap(), "draft");
 }
+
+/// Exercise the session starter's real Git adapter. A hook can fail after Git has
+/// registered a checkout. Cleanup must preserve the refusal and leave no new tree.
+#[tokio::test]
+async fn a_session_start_reports_why_git_refused_the_worktree() {
+    let here = Here::new().await;
+    let engine = here.owner.engine.clone().with_worktree_git(Arc::new(Git));
+    let list = || git_in(&here.project, &["worktree", "list", "--porcelain"]);
+    let before = list();
+    let hook = here.project.join(".git/hooks/post-checkout");
+    write(&hook, "#!/bin/sh\necho 'Cannot create the output directory' >&2\nexit 1\n");
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let refusal = engine.create_worktree(&here.project).await.err().expect("checkout refused");
+    // A gateway failure would tell the agent's tool to wait for a session that can't exist.
+    assert_eq!(refusal.status(), StatusCode::BAD_REQUEST);
+    let body = refusal.reply().checked_body("POST", "kuvo/sessions").await;
+    let message = String::from_utf8_lossy(&body);
+    assert!(message.contains("worktree") && message.contains("Cannot create the output directory"), "{message}");
+    assert_eq!(list(), before);
+}
+
+#[tokio::test]
+async fn a_session_start_keeps_the_reason_when_git_cannot_make_the_first_commit() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("empty");
+    std::fs::create_dir_all(&project).unwrap();
+    git_in(&project, &["init", "-q", "-b", "main"]);
+    write(&project.join(".git/refs/heads/main.lock"), "held");
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_worktree_git(Arc::new(Git));
+    let refusal = engine.create_worktree(&project).await.err().expect("locked ref");
+    assert_eq!(refusal.status(), StatusCode::BAD_REQUEST);
+    let body = refusal.reply().checked_body("POST", "kuvo/sessions").await;
+    let message = String::from_utf8_lossy(&body);
+    assert!(message.contains("worktree") && message.contains("main.lock"), "{message}");
+    assert_eq!(std::fs::read_to_string(project.join(".git/refs/heads/main.lock")).unwrap(), "held");
+}

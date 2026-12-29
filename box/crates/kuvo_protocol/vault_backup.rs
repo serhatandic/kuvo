@@ -30,6 +30,15 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
 
     for route in [
         json!({
+            "route": "POST kuvo/vault/rebuild",
+            "feature": "vault.rebuild",
+            "body": { "object": { "confirm": "bool" } },
+            "answers": {
+                "200": { "object": {"rebuilt":"bool","unavailable":"number"} },
+                "403": refusal, "409": refusal, "423": refusal, "503": refusal, "507": refusal
+            }
+        }),
+        json!({
             "route": "POST kuvo/vault/export",
             "feature": "vault.export",
             "body": { "object": { "path": "string" } },

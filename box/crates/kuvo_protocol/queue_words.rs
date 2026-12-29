@@ -39,6 +39,18 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         counts.shape.owned_mut().and_then(object).ok_or_else(|| changed(name))?.push(field("badge", r#""number""#)?);
     }
     answers.routes.push(serde_json::from_value::<Route>(serde_json::json!({
+        "route": "POST kuvo/work-queue/start-empty",
+        "feature": "work-queue.start-empty",
+        "body": {"object":{"confirm":"bool"}},
+        "answers": {
+            "200": {"object":{"started":"bool"}},
+            "403": {"object":{"message":"string"}},
+            "409": {"object":{"message":"string"}},
+            "500": {"object":{"message":"string"}},
+            "503": {"object":{"message":"string"}}
+        }
+    }))?);
+    answers.routes.push(serde_json::from_value::<Route>(serde_json::json!({
         "route": "POST kuvo/work-queue/seen",
         "feature": "work-queue.badge",
         "answers": {

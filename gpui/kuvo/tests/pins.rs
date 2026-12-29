@@ -220,8 +220,8 @@ fn a_face_alone_stands_in_the_middle_and_moves_once_as_another_comes_or_goes(cx:
     assert_eq!(bounds(cx, "pin-bot_mira").unwrap(), beside);
 }
 
-/// The first face begins where the list's faces do, the third ends where its rows' words do, the
-/// second is halfway, and each name is under its own face.
+/// Three equal places share the row: the first begins and the third ends where a row does, with the
+/// gap of two rows between them, each about as tall as it's wide, and with room around its face and name.
 #[gpui::test]
 fn pinned_faces_line_up_with_the_rows_at_every_width(cx: &mut TestAppContext) {
     let stand_in = with_pins(&["bot_mira", "bot_release", "bot_wren", "group_chat_grplaunch", "bot_scout"]);
@@ -231,27 +231,35 @@ fn pinned_faces_line_up_with_the_rows_at_every_width(cx: &mut TestAppContext) {
     // The usual width, the widest and the narrowest with rows.
     for by in [0., 400., -224.] {
         if by != 0. { drag_sidebar(cx, by) }
-        let (row, face) = (bounds(cx, "bot-bot_docs").unwrap(), bounds(cx, "bot-bot_docs-avatar").unwrap());
+        let row = bounds(cx, "bot-bot_docs").unwrap();
         let pin = |cx: &mut VisualTestContext, id: &str| ["", "-face", "-name"].map(|part| bounds(cx, &format!("pin-{id}{part}")).unwrap());
         let [first, second, third] = ["bot_mira", "bot_release", "bot_wren"].map(|id| pin(cx, id));
-        assert!(near(first[1].left(), face.left()), "{first:?} over {face:?}");
-        assert!(near(third[1].right(), row.right() - px(8.)), "{third:?} over {row:?}");
+        if by == 0. {
+            // (Release Captain takes two lines here, and the two beside it are as tall.)
+            let (wide, tall, line) = (first[0].size.width, first[0].size.height, second[2].size.height - first[2].size.height);
+            assert!(line > px(10.), "{second:?}");
+            assert!(tall - line >= wide * 0.95 && tall - line <= wide * 1.03, "about square with a name on one line: {first:?}");
+        }
         assert!(near(second[1].center().x, row.center().x), "{second:?} over {row:?}");
         // One that's selected starts and ends where a selected row does.
-        assert!(near(first[0].left(), row.left()) && near(third[0].right(), row.right()));
+        assert!(near(first[0].left(), row.left()) && near(third[0].right(), row.right()), "{first:?} {third:?} over {row:?}");
+        for (left, right) in [(&first, &second), (&second, &third)] {
+            assert!((right[0].left() - left[0].right() - px(2.)).abs() <= px(1.), "a small, even gap: {left:?} {right:?}");
+        }
         for [cell, face, name] in [first, second, third] {
             assert!(near(face.center().x, cell.center().x) && near(name.center().x, face.center().x));
-            assert!(name.left() >= cell.left() && name.right() <= cell.right() && name.bottom() <= cell.bottom());
+            let beside = if by < 0. { px(3.5) } else { px(7.5) };
+            assert!(name.left() >= cell.left() + beside && name.right() <= cell.right() - beside && name.bottom() <= cell.bottom() - px(7.5));
+            assert!(face.top() >= cell.top() + px(7.5));
             assert_eq!((face.size.width, cell.size.height), (first[1].size.width, first[0].size.height));
         }
-        assert!(first[0].right() < second[0].left() && second[0].right() < third[0].left());
         // The next three stand under them.
         let [fourth, fifth] = ["group_chat_grplaunch", "bot_scout"].map(|id| pin(cx, id));
         assert_eq!((fourth[1].left(), fifth[1].left()), (first[1].left(), second[1].left()));
         assert!(fourth[0].top() > first[0].bottom());
         sizes.push((f32::from(row.size.width), f32::from(first[1].size.width)));
     }
-    assert_eq!(sizes, [(263., 68.), (423., 68.), (199., 49.)]);
+    assert_eq!(sizes, [(263., 51.), (423., 68.), (199., 39.)]);
 }
 
 #[gpui::test]

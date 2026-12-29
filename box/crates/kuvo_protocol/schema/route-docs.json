@@ -411,6 +411,11 @@
       "area": "box",
       "description": "Rename a computer; any member takes it, and the main saves the setup's accepted name."
     },
+    "POST kuvo/vault/rebuild": {
+      "relayBytes": 4096,
+      "area": "vault",
+      "description": "Local app only. Check recovery against the signed list and count unavailable items. Only confirm=true sets the damaged files aside and rebuilds the records."
+    },
     "POST kuvo/vault/export": {
       "relayBytes": 409600,
       "area": "vault",
@@ -495,6 +500,11 @@
       "relayBytes": 409600,
       "area": "box",
       "description": "This computer's desktop app as its box knows it: where a Mac's is, whether it's open or updating; on Windows and Linux, how its update stands (`update`)."
+    },
+    "GET kuvo/box/app/events": {
+      "relayBytes": 409600,
+      "area": "box",
+      "description": "The same as it changes, for the desktop app open on this computer: at once, then each time its `update` does. Never asked by another computer."
     },
     "POST kuvo/box/app": {
       "relayBytes": 32768,
@@ -2422,6 +2432,11 @@
       "relayBytes": 475136,
       "area": "work-queue",
       "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`. `ownerFilters`: who to filter by, each once (you, bots, coding agents), their ids taken by `owners=`; a bot's are also the items its sessions worked on. `empty`: what it says when it lists nothing; `counts.badge`: how many changed since it was last opened here. Item timestamps (created, updated, removed, lastNote) have atWords and atShort beside at (ms). 503 while this computer opens its saved Work Queue, never an empty placeholder."
+    },
+    "POST kuvo/work-queue/start-empty": {
+      "relayBytes": 4096,
+      "area": "work-queue",
+      "description": "Local app only. Check whether this is the only computer and its Work Queue is missing. Only confirm=true starts an empty queue."
     },
     "POST kuvo/work-queue/seen": {
       "relayBytes": 475136,

@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, scratch, until, withoutPersonLine, write } from "./adapter.mjs";
 import { announcedBy, loadWire, mailBetween, wireFixture } from "./paired.mjs";
-import { bench as conformanceBench } from "./bench.mjs";
+import { bench as conformanceBench, previousDebugBox } from "./bench.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
@@ -5929,9 +5929,12 @@ for (const mode of ["beta 105", "disk away", "later landing", "lost return input
   });
 }
 
-test("beta 105 can reopen a project sent between two newer computers and keeps unfamiliar records", {
-  skip: !process.env.KUVO_LEAD_BIN, timeout: 90000
+const previousDebug = process.env.KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN;
+test("the previous debug build can reopen a project sent between two newer computers and keeps unfamiliar records", {
+  skip: !previousDebug && "The stand-in agent needs a debug build of the previous release. Set KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN for this system.",
+  timeout: 90000,
 }, async t => {
+  const previous = await previousDebugBox(previousDebug);
   const { computer, relay } = await agentBench(t);
   const here = await computer("before-downgrade"), there = await computer("after-downgrade");
   const { main, member } = seedPeerSetup(here.home, relay.url);
@@ -5962,7 +5965,7 @@ test("beta 105 can reopen a project sent between two newer computers and keeps u
   write(journal, JSON.stringify({id:"mov_held", kind:"chat", thing:"ses_held", name:"Other", from:main.key,
     to:member.key, role:"to", stage:"copying", sessions:["ses_held"], formatVersion:0, peer:main.key,
     started:Date.now(), complete:true, setUpAt:Date.now(), trip:{id:trip}}));
-  const old = there.start(boxBinary(process.env.KUVO_LEAD_BIN));
+  const old = there.start(previous);
   const oldResident = await old.ready();
   const page = await request(oldResident, "GET", "kuvo/sessions/" + id + "/open");
   assert.equal(page.status, 200, page.text);
@@ -6228,7 +6231,107 @@ function atTrip(place,id) {
   return readJSON(path.join(agentFolder(place), id, "session.json")).location.directory;
 }
 
-for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "combine retry", "combine restart", "combine stop", "combine empty", "combine some", "combine link", "combine picture", "delete", "onward Git"]) {
+async function gitVisit(t) {
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("trip-home"), there = await computer("trip-away");
+  const { main, member } = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  const id = "ses_gitFiles", directory = path.join(here.env.HOME, "website");
+  const git = (cwd, ...args) => {
+    const result = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
+      { cwd, env: { ...here.env, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  write(path.join(directory, ".gitignore"), "node_modules/\nbuild/generated/\nprivate notes/\n*.local\n");
+  write(path.join(directory, "build/tracked"), "before");
+  git(directory, "init", "-q", "-b", "main");
+  git(directory, "add", ".");
+  git(directory, "commit", "-qm", "before");
+  here.agents.seed(id, { directory });
+  const from = here.start(), to = there.start();
+  const [source, target] = await Promise.all([from.ready(), to.ready()]);
+  const trip = await tripLeg(here, source, id, member);
+  const copy = atTrip(there, id);
+  write(path.join(copy, "node_modules/lib/index.js"), "installed");
+  write(path.join(copy, "build/generated/main.js"), "compiled");
+  write(path.join(copy, "private notes/draft.txt"), "only here");
+  return { id, main, there, source, target, trip, copy, directory, git, to };
+}
+
+test("a Git trip brings home untracked files even in build and dist", { timeout: 90000 }, async t => {
+  const { id, main, there, source, target, copy, directory, git, trip } = await gitVisit(t);
+  const names = ["build/draft", "dist/src/design", "src/target", "node_modules.txt"];
+  for (const file of names) write(path.join(copy, file), file);
+  write(path.join(copy, "build/tracked"), "edited");
+  const untracked = folder => git(folder, "ls-files", "--others", "--exclude-standard").split("\n").sort();
+  assert.deepEqual(untracked(copy), names.sort());
+  await tripLeg(there, target, id, main, true);
+  const landing = await openTrip(source, id, "landing");
+  assert.equal(landing.state, "landed", JSON.stringify(landing));
+  assert.equal(landing.stays, undefined);
+  assert.deepEqual(untracked(directory), names);
+  for (const file of names) assert.equal(fs.readFileSync(path.join(directory, file), "utf8"), file);
+  assert.equal(fs.readFileSync(path.join(directory, "build/tracked"), "utf8"), "edited");
+  assert.ok(!fs.existsSync(path.join(directory, "private notes")));
+  assert.ok(!fs.existsSync(path.join(directory, "build/generated")));
+  assert.ok(!fs.existsSync(path.join(directory, "node_modules")));
+  const trash = path.join(there.home, "trash");
+  const kept = fs.readdirSync(trash).find(n => n.endsWith("-trip-" + trip));
+  assert.equal(fs.readFileSync(path.join(trash, kept, "work/private notes/draft.txt"), "utf8"), "only here");
+});
+
+test("a Git trip names new ignored work in the delete warning and leaves generated files quiet", { timeout: 90000 }, async t => {
+  const { id, there, target, copy, trip, to } = await gitVisit(t);
+  write(path.join(copy, "journal.local"), "only here too");
+  const route = "kuvo/sessions/" + id, desktop = { "x-kuvo-from": "app" };
+  const actions = await request(target, "GET", route + "/actions", undefined, desktop);
+  assert.equal(actions.status, 200, actions.text);
+  const { message } = actions.json.actions.find(a => a.id === "delete").confirm;
+  assert.match(message, /journal\.local/);
+  assert.match(message, /private notes\/draft\.txt/);
+  assert.doesNotMatch(message, /node_modules|generated|\d+ more/);
+  const gone = await request(target, "DELETE", route, undefined, desktop);
+  assert.equal(gone.status, 200, gone.text);
+  await until(() => !fs.existsSync(copy), "The copy wasn't retired");
+  const trash = path.join(there.home, "trash");
+  const kept = fs.readdirSync(trash).find(n => n.endsWith("-trip-" + trip));
+  // Age the retired copy past the Undo week. Startup reclaims the comparison data.
+  const at = path.join(there.home, "run/trips", trip);
+  await until(() => fs.existsSync(path.join(at, "closed")), "Home didn't acknowledge retirement");
+  await to.stop();
+  const old = Math.floor(Date.now() / 1000) - 8 * 86400;
+  const aged = old * 1000 + "-trip-" + trip;
+  fs.renameSync(path.join(trash, kept), path.join(trash, aged));
+  write(at + ".json", JSON.stringify({ ...readJSON(at + ".json"), created: old }));
+  write(path.join(at, "retired"), String(old));
+  await there.start().ready();
+  await until(() => !fs.existsSync(at + ".json"), "The retired trip's comparison data stayed");
+  assert.equal(fs.readFileSync(path.join(trash, aged, "work/journal.local"), "utf8"), "only here too");
+});
+
+test("a Git trip refuses an oversized new file in build and keeps the session there", {
+  timeout: 90000, skip: process.platform === "win32" && "Needs sparse files without allocating 4 GiB"
+}, async t => {
+  const { id, main, there, target, copy } = await gitVisit(t);
+  const file = path.join(copy, "build/recording");
+  write(file, "");
+  fs.truncateSync(file, 2 ** 32 + 1);
+  await readyToMove(target, id, main);
+  const start = await request(target, "POST", "kuvo/moves", { kind: "chat", id, to: main.key, project: true, receipt: true });
+  assert.equal(start.status, 202, start.text);
+  const end = await until(async () => {
+    const r = await request(target, "GET", "kuvo/moves/receipt?id=" + start.json.move.id);
+    return ["failed", "done"].includes(r.json?.state) && r.json;
+  }, "The move never finished", 40000);
+  assert.equal(end.state, "failed", JSON.stringify(end));
+  assert.match(end.message, /build\/recording/);
+  assert.match(end.message, /4 GiB/);
+  assert.equal(atTrip(there, id), copy);
+  assert.equal(fs.statSync(file).size, 2 ** 32 + 1);
+});
+
+for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "combine retry", "combine restart", "combine saved interruption", "combine undo after restart", "combine stop", "combine empty", "combine some", "combine link", "combine picture", "delete", "onward Git"]) {
   test("a project comes home with Undo and Put Back in a " + mode, {timeout:165000}, async t=>{
     const {computer,relay}=await agentBench(t);
     const here=await computer("trip-home"),there=await computer("trip-away");
@@ -6330,10 +6433,20 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
       const line=two?"Combine 2 files that changed on both computers":"Combine 1 file that changed on both computers";
       const reply={update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"Done."}}};
       const steps=[{until:"finish-combine"},{combinePage:true, picture:picture||mode==="conflict"},reply];
-      const restart=mode==="combine restart", retry=mode==="combine retry", edit=mode==="conflict";
+      const undo=mode==="combine undo after restart", saved=mode==="combine saved interruption" || undo;
+      const restart=mode==="combine restart" || saved, retry=mode==="combine retry", edit=mode==="conflict";
       const empty=mode==="combine empty", link=mode==="combine link";
       let resident=source;
       const prompts=()=>here.agents.prompts().filter(text=>text.includes(words));
+      // The route starts a refresh and returns the last complete queue view.
+      const previousInput=present=>until(async()=>{
+        const queue=await request(resident,"GET","kuvo/sessions/"+id+"/queue?items=1",undefined,desktop);
+        assert.equal(queue.status,200,queue.text);
+        if(!Array.isArray(queue.json.items)) return false;
+        const turn=path.basename(path.dirname(first.result));
+        const item=queue.json.items.find(row=>row.id===turn);
+        return present ? item : !item;
+      },present?"The interrupted combine never appeared in the queue":"The old combine stayed in the queue");
       const folders=()=>{
         const prompt=prompts().at(-1);
         const paths=JSON.parse(prompt.match(/^\{.*"result":.*\}$/gm)?.at(-1)??"null");
@@ -6380,6 +6493,16 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
             assert.equal(stopped.status,200,stopped.text);
           }else{
             await from.stop();
+            if(saved){
+              // Shutdown can save the interruption after the inbox has closed.
+              // Reproduce that write order with the real outstanding input.
+              const file=path.join(here.home,"run/trips",active.id,"landing/state.json");
+              const record=readJSON(file);
+              assert.equal(record.phase,"Done");
+              assert.ok(record.result.Wait || record.result.Combining.turn===path.basename(path.dirname(first.result)));
+              record.result={Wait:"Combining stopped. Try again, or use Undo to take out the changes already here."};
+              write(file,JSON.stringify(record));
+            }
             resident=await here.start().ready();
           }
         }else{
@@ -6396,11 +6519,7 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
         assert.match(waiting.why,/try again/i);
         assert.equal(prompts().length,1);
         if(restart){
-          const turn=path.basename(path.dirname(first.result));
-          const item=await until(async()=>{
-            const queue=await request(resident,"GET","kuvo/sessions/"+id+"/queue?items=1",undefined,desktop);
-            return queue.json?.items?.find(row=>row.id===turn);
-          },"The interrupted combine never appeared in the queue");
+          const item=await previousInput(true);
           assert.equal(item.from,"Kuvo");
           assert.equal(item.words,line);
         }
@@ -6408,11 +6527,12 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
         assert.equal(fs.readFileSync(path.join(directory,"other"),"utf8"),"clean work");
         assert.ok(!fs.existsSync(path.join(directory,"extra")));
         if(two) assert.deepEqual(fs.readFileSync(logo),Buffer.from([0,2]));
-        if(stop||empty||link){
+        if(stop||empty||link||undo){
           if(stop) assert.match(waiting.why,/stopped/i);
           const separate=await request(resident,"POST","kuvo/landings/"+waiting.id+"/action",{action:"separateFolder"});
           assert.equal(separate.status,409,separate.text);
           assert.equal((await act(waiting,"undo")).state,"undone");
+          if(undo) await previousInput(false);
           assert.ok(!fs.existsSync(path.join(directory,"other")));
           assert.equal(fs.readFileSync(page,"utf8"),"changed at home");
           assert.equal(prompts().length,1);
@@ -6426,7 +6546,10 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
         const fresh=folders();
         assert.notEqual(fresh.result,first?.result);
         assert.equal(fs.readFileSync(path.join(fresh.here,"page"),"utf8"),edit?"another home edit":"changed at home");
-        if(restart) write(path.join(first.result,"page"),"late answer");
+        if(restart){
+          await previousInput(false);
+          write(path.join(first.result,"page"),"late answer");
+        }
         here.agents.go("retry-combine");
       }
       const result=await state("landed");

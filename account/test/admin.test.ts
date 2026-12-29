@@ -8,7 +8,7 @@ import { SIGNIN_RULES } from "../src/signin.ts";
 import { RATE_RULES } from "../src/rate-limits.ts";
 import { raiseAlert } from "../src/spikes.ts";
 import { ADMIN_EMAIL, ADMIN_KEY, admin, boat, buy, call, clock, DAY, db, deps, creem, checkoutIdOf, deliver, freshKey, hold, HOUR, humanCheck,
-  mail, minuteJob, pay, registerMachine, restart, setCapacity, sign, signIn, startSignIn, testEnv, verify, useService } from "./http.ts";
+  mail, minuteJob, overview, pay, registerMachine, restart, setCapacity, sign, signIn, startSignIn, testEnv, verify, useService } from "./http.ts";
 
 const origin = "http://localhost:8791";
 const web = { OWNER_EMAIL: ADMIN_EMAIL, TURNSTILE_SECRET: "test", TURNSTILE_SITE_KEY: "site", MAILER: "resend", RESEND_API_KEY: "test" };
@@ -587,6 +587,51 @@ describe("owner panel", () => {
     assert.equal((await call("POST", path + "/claim", { body: { computerKey, claim } })).status, 200);
     await minuteJob();
     assert.equal(boat().machines.size, 2);
+  });
+});
+
+describe("the sandbox balance reserve", () => {
+  useService({ ...web, CREEM_MODE: "test", OWNER_TEST_RENTALS: "1" }, true, true, undefined, false);
+
+  it("the owner can test with no funds, but a refused start still pauses sales", async () => {
+    const { toggle } = await browser();
+    assert.equal((await toggle("on")).status, 303);
+    await setCapacity(4);
+    const owner = await signIn(ADMIN_EMAIL);
+    await buy(owner, "starter");
+    boat().limits.wallet.balanceDollars = 0;
+    await minuteJob();
+    assert.deepEqual((await overview()).providerPauses, []);
+    assert.equal((await hold(owner, "starter")).status, 201);
+
+    boat().limits.canStart = false;
+    await minuteJob();
+    assert.equal((await hold(owner, "starter")).json.error, "sales_paused");
+    assert.deepEqual((await overview()).providerPauses.map((p: any) => p.kind), ["refused"]);
+  });
+
+  it("an existing balance pause stops applying only while the owner tests", async () => {
+    const { get, toggle } = await browser();
+    await setCapacity(4);
+    const owner = await signIn(ADMIN_EMAIL);
+    assert.equal((await toggle("on")).status, 303);
+    await buy(owner, "starter");
+    boat().limits.wallet.balanceDollars = 0;
+    await minuteJob();
+    assert.deepEqual((await overview()).providerPauses, []);
+    assert.equal((await toggle("off")).status, 303);
+    await minuteJob();
+    assert.match((await get("/admin/rentals")).text, /seven days of reserved compute/);
+
+    assert.equal((await toggle("on")).status, 303);
+    assert.equal((await call("GET", "/v1/availability", { token: owner })).json.sales, "open");
+    assert.equal((await hold(owner, "starter")).status, 201);
+    assert.doesNotMatch((await get("/admin/rentals")).text, /seven days of reserved compute/);
+
+    deps().config.creem.mode = "live";
+    db().run("UPDATE owner_settings SET new_rentals = 'live'");
+    assert.equal((await hold(owner, "starter")).json.error, "sales_paused", "before another limits check");
+    assert.match((await get("/admin/rentals")).text, /seven days of reserved compute/);
   });
 });
 

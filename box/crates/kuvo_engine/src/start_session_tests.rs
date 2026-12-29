@@ -144,7 +144,7 @@ impl crate::AgentSessionSource for Starts {
         Box::pin(async move { Ok(self.made.lock().unwrap().iter().find(|made| made["id"] == id).cloned()) })
     }
     fn create(&self, new: crate::NewAgentSession) -> crate::AgentCall<'_, serde_json::Map<String, Value>> {
-        let made = json!({ "id": new.id, "model": new.model, "title": new.title, "permissions": new.permissions, "metadata": new.metadata }).as_object().unwrap().clone();
+        let made = json!({ "id": new.id, "location": {"directory": new.directory}, "model": new.model, "title": new.title, "permissions": new.permissions, "metadata": new.metadata }).as_object().unwrap().clone();
         self.made.lock().unwrap().push(made.clone());
         Box::pin(async move { Ok(made) })
     }
@@ -457,4 +457,74 @@ async fn what_a_lead_never_allows_of_its_own_holds_in_what_it_starts() {
     };
     assert_eq!(denied(std::slice::from_ref(&push)), [push, rm.clone()]);
     assert_eq!(denied(&[]), [rm], "{made}");
+}
+
+#[tokio::test]
+async fn a_session_start_with_a_folder_never_substitutes_the_chats_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let private = home.path().join("bots/bot_ada/workspace/a & b %TEMP% [x] 'q' (1)");
+    let ordinary = home.path().join("unlisted");
+    for folder in [&private, &ordinary] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let agents = Arc::new(Starts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone());
+    let start = |folder: &std::path::Path| {
+        json!({"folder": folder, "model": {"providerID": "claude-code", "id": "one"}})
+            .as_object().unwrap().clone()
+    };
+    let refused = super::create(&engine, &start(&private), false).await.err().expect("private bot folder");
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(agents.made.lock().unwrap().is_empty());
+    let started = super::create(&engine, &start(&ordinary), false).await.ok().expect("ordinary folder");
+    assert_eq!(started["folder"], json!(ordinary));
+    assert_eq!(agents.made.lock().unwrap()[0]["location"]["directory"], json!(ordinary));
+    assert!(started["project"].is_null());
+}
+
+#[tokio::test]
+async fn a_session_start_uses_the_listed_name_and_needs_a_path_for_duplicates() {
+    let home = tempfile::tempdir().unwrap();
+    let first = home.path().join("uzun depo");
+    let other = home.path().join("another");
+    let name = "Boşluklu Klasör ğüıİ";
+    let third = home.path().join(name);
+    for folder in [&first, &other, &third, &home.path().join("box")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let agents = Arc::new(Starts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone());
+    let save = |removed| {
+        let list = json!({"version":1, "projects":[
+            {"directory":first}, {"directory":other,"name":"uzun depo","removed":removed},
+            {"directory":third,"name":""}
+        ]});
+        std::fs::write(home.path().join("box/projects.json"), list.to_string()).unwrap();
+    };
+    let start = |project: &str| {
+        json!({"project": project, "model": {"providerID": "claude-code", "id": "one"}})
+            .as_object().unwrap().clone()
+    };
+    save(true);
+    for (wanted, directory) in [("uzun depo", &first), (name, &third)] {
+        let started = super::create(&engine, &start(wanted), false).await.ok().expect("listed project");
+        assert_eq!(started["project"], wanted);
+        assert_eq!(started["folder"], json!(directory));
+    }
+    save(false);
+    let refusal = super::create(&engine, &start("uzun depo"), false).await.err().expect("ambiguous");
+    let body = refusal.reply().checked_body("POST", "kuvo/sessions").await;
+    assert!(String::from_utf8_lossy(&body).contains("full path"));
+    assert_eq!(agents.made.lock().unwrap().len(), 2);
+    let started = super::create(&engine, &start(other.to_str().unwrap()), false).await.ok().unwrap();
+    assert_eq!(started["folder"], json!(other));
+    assert_eq!(started["project"], "uzun depo");
+
+    // A display name can itself look like a path. Never let it pick another project.
+    let list = json!({"version":1, "projects":[{"directory":first,"name":other}, {"directory":other}]});
+    std::fs::write(home.path().join("box/projects.json"), list.to_string()).unwrap();
+    assert!(super::create(&engine, &start(other.to_str().unwrap()), false).await.is_err());
+    assert_eq!(agents.made.lock().unwrap().len(), 3);
 }

@@ -86,6 +86,15 @@ impl SetupSwitch {
     }
 }
 
+// Both transitions advance the signed revision, including on beta main computers.
+// An on that skipped an intermediate revision may have crossed an off. Discard
+// that batch even if the clocks disagree or the sender restarted in between.
+fn missed_off(previous: Option<&(String, u64)>, setup: &SetupSwitch) -> bool {
+    matches!((previous, setup),
+        (Some((id, before)), SetupSwitch::Kept { enabled: true, setup_id, revision, .. })
+        if setup_id == id && *revision > before.saturating_add(1))
+}
+
 /// Whether this computer's own "off", not yet in the setup's value as it reached this computer,
 /// still holds here. It holds until the main computer has said it took it and the value here is
 /// that setup's and has that very choice; then the setup's value is the newer word (off, or an
@@ -683,16 +692,53 @@ impl Sender {
 
     fn refresh(&mut self) {
         self.settle_pending_off();
-        let was_sending = self.sending();
+        let mut was_sending = self.sending();
         let mut status = status(&self.config, &self.local, &self.setup, self.identity.as_ref());
         status.waiting = self.waiting && status.enabled;
         if status.waiting && status.why.is_none() {
             status.why = Some(Why::Waiting);
         }
         if !self.known {
+            // Remember the last on seen before connecting, even on a beta home
+            // that never saved a switch revision beside the waiting events.
+            if let SetupSwitch::Kept { enabled: true, setup_id, revision, .. } = &self.setup {
+                self.daily.sharing.get_or_insert_with(|| (setup_id.clone(), *revision));
+            }
             status.sending = false;
             self.status.send_replace(status);
             return;
+        }
+        if status.sending {
+            let mut unmarked = false;
+            if self.identity.is_none() {
+                let earlier = self.daily.sharing.take();
+                self.daily = self.store.daily();
+                // A beta day may predate the very first switch seen on this
+                // run. Its events have no proof they were collected since off.
+                unmarked = self.daily.sharing.is_none() && matches!(self.setup, SetupSwitch::Kept { revision: 2.., .. })
+                    && self.store.has_unmarked_usage(&self.daily, earlier.is_some());
+                self.daily.sharing = self.daily.sharing.take().or(earlier);
+            }
+            if unmarked || missed_off(self.daily.sharing.as_ref(), &self.setup) {
+                self.status.send_modify(|status| status.sending = false);
+                if let Err(error) = self.forget() {
+                    // Keep the previous revision until the durable queue is gone.
+                    eprintln!("analytics: couldn’t discard earlier usage: {error}");
+                    status.sending = false;
+                    self.status.send_replace(status);
+                    return;
+                }
+                was_sending = false;
+            }
+            if let SetupSwitch::Kept { setup_id, revision, .. } = &self.setup {
+                let sharing = (setup_id.clone(), *revision);
+                if self.daily.sharing.as_ref() != Some(&sharing) {
+                    self.daily.sharing = Some(sharing);
+                    if self.daily.last != 0 && self.store.keep_daily(&self.daily).is_err() {
+                        status.sending = false;
+                    }
+                }
+            }
         }
         if status.sending && self.identity.is_none() {
             match self.begin() {
@@ -728,7 +774,7 @@ impl Sender {
         }
         self.status.send_replace(status);
         if !sending {
-            self.forget();
+            let _ = self.forget();
         }
         for event in std::mem::take(&mut self.held) {
             self.take(event, None);
@@ -785,7 +831,6 @@ impl Sender {
         if !self.queue.is_empty() {
             self.due = Some(Instant::now());
         }
-        self.daily = self.store.daily();
         if self.daily.last == 0 {
             self.daily.last = now_ms();
             self.store.keep_daily(&self.daily)?;
@@ -826,22 +871,27 @@ impl Sender {
     }
 
     /// Nothing waits once analytics are off.
-    fn forget(&mut self) {
+    fn forget(&mut self) -> std::io::Result<()> {
         let _writing = writing();
+        self.early.clear();
+        self.held.clear();
         self.pending.clear();
         self.queue.clear();
         self.due = None;
-        let _ = self.store.keep_queue(&[]);
-        crate::limits::forget(&self.store);
-        crate::routines::forget(&self.store);
-        crate::tasks::forget(&self.store);
-        let _ = self.store.remove_named("update-seen");
-        self.store.ended();
-        self.store.clear_crash();
-        let _ = self.store.remove_named("daily.json");
-        let _ = self.store.remove_named(store::VERSIONS);
-        self.daily = store::Daily::default();
         self.sampled = None;
+        // Try every removal even if one fails. The day and its revision
+        // are the receipt, so they must be the last thing to go.
+        self.store.keep_queue(&[])
+            .and(crate::limits::forget(&self.store))
+            .and(crate::routines::forget(&self.store))
+            .and(crate::tasks::forget(&self.store))
+            .and(self.store.remove_named("update-seen"))
+            .and(self.store.remove_named("running"))
+            .and(self.store.remove_named("crashed"))
+            .and(self.store.remove_named(store::VERSIONS))?;
+        self.store.remove_named("daily.json")?;
+        self.daily = store::Daily::default();
+        Ok(())
     }
 
     fn take(&mut self, event: Outgoing, pricing: Option<(String, bool)>) {
@@ -989,6 +1039,7 @@ impl Sender {
     /// Once a day: the summary and the inventory, then a fresh day.
     async fn day(&mut self) {
         let daily = std::mem::take(&mut self.daily);
+        self.daily.sharing.clone_from(&daily.sharing);
         let now = now_ms();
         let day = Duration::from_millis(now.saturating_sub(daily.last));
         self.daily.last = now;

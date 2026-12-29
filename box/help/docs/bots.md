@@ -1,7 +1,7 @@
 ---
 title: Bots
 description: Agents with a name and one job, that remember what they learn, wake themselves up and talk it through in group chats.
-updated: 2026-12-27
+updated: 2026-12-28
 ---
 
 A bot is an agent with a name, a look and one job, like keeping a build green or sending a morning summary. It lives on one of your computers and works there by itself, telling you when it needs you.
@@ -67,9 +67,9 @@ On the bot's page, the **Work** tab lists them: click **⋯** beside one to canc
 
 The computer a bot lives on must be awake. The Kuvo window can be closed.
 
-Kuvo doesn't wake a computer that's asleep. On a Mac, **Keep awake while agents work**, in **Settings** under the computer's **Overview**, stops it from falling asleep during work, not before it.
+Kuvo wakes a [sandbox](/docs/computers/#sandbox) by itself. It doesn't wake a computer of your own that's asleep. On a Mac, **Keep awake while agents work**, in **Settings** under the computer's **Overview**, stops it from falling asleep during work, not before it.
 
-For work at night, let the bot live on a computer that's always on, like a server or a desktop that doesn't sleep. It keeps working while your laptop is closed.
+For work at night, let the bot live in a sandbox, or on a computer that's always on, like a server or a desktop that doesn't sleep. It keeps working while your laptop is closed.
 
 A wake-up that came due while the computer slept runs when it wakes. A repeating one that was missed several times runs once.
 

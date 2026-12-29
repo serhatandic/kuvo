@@ -13,10 +13,37 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Older undone commits come back even after a long worktree history and Git cleanup.
 - If a worktree’s folder disappears, Kuvo brings back what was staged. After an interrupted restore, Kuvo keeps edits in the prepared folder and frees the branch for the next try.
 - Kuvo keeps a worktree’s changes in its own folder without copying the project’s history. Storage subtracts what Kuvo kept from the space freed.
+- After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
+- You can cancel one sandbox bought with others and keep the rest renewing together.
+- A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
+- Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.
+- On Windows, Kuvo and its agents can work with long paths in Git worktrees. On every system, Kuvo explains why Git couldn’t create a worktree when a session fails to start.
+- Agents can use the project names Kuvo lists, including names taken from folders. When two projects share a name, Kuvo asks for the full folder path.
+- When an agent asks to start a session in a bot’s private folder, Kuvo explains how to choose another folder instead of silently starting in Chats.
+- On a new sandbox or computer, Overview offers your plans to sign in to as soon as Kuvo confirms no agent is signed in.
+- The owner can test sandbox purchases even when the provider balance covers less than a week of use.
+- Before you sign in to an agent, the model picker keeps the order from your other computer and leaves hidden and retiring models out of new conversations.
+- If Kuvo restarts while combining files after a session comes home, Try Again starts a fresh attempt.
+- In Full Access, ask for a bot or a team, a new job, a skill or a reversible setting or switch. You can ask for a bot or a new job on another of your computers too. Kuvo waits for that computer to confirm the change. When Kuvo can verify your request and undo the change, you see a line with **Undo** in the chat. After reading the web or a connected service, Kuvo still asks before saving instructions, skills or new bot jobs. Raising or removing a usage cap always asks.
+
+- When a session comes home, it brings untracked files Git lists even in folders like build and dist. Deleting the session away from home warns about new files Git ignores outside generated folders.
+- On Windows, Kuvo no longer counts the previous version closing during an update as a failure of the new version.
+- Long conversations with many subagents save only the child sessions that changed.
+- A removed computer can join again with a code while keeping unsent bot edits stopped for you to check. Kuvo sets aside any it can’t verify.
+- When a bot’s new permission prevents replacing a key, the typed key stays separate on that computer and you can edit or remove the original.
+- Before you confirm a Vault rebuild, Kuvo counts the items it can’t reopen here. It sets the damaged file aside and recovers matching passwords even on a single computer.
+- If your only computer loses its Work Queue, Kuvo can start an empty one after you confirm.
+- A paused group chat remembers that you took a task back, even after 50 more edits.
+- After a failed update, Kuvo brings over the settings you changed in 0.7.2, including any new rules that deny access. An unreadable settings file no longer blocks the update.
+- A computer that missed you turning usage sharing off and back on discards what it recorded while away.
+- A Vault permission that was waiting for an answer no longer gives an agent access to a replacement item. Changes that only reduce access still apply after an edit.
 - Kuvo stops sending the same settings change every five seconds while the main computer sleeps.
 - When a bot works by itself, a small line at the end of its chat says why and what it’s doing, like “Working for Neon · Reading the build”. Its row in the sidebar says why too, until its last message is back.
 - Settings you change while the main computer is offline no longer need another change to reach it when it comes back.
 - Restarting Kuvo no longer assigns a model to a bot that had none unless it was waiting for its first sign-in.
+- The Work Queue no longer checks all its items every time a conversation title changes.
+- Changing a conversation title takes less processor time while Kuvo shows your conversations and what’s waiting for you.
+- With thousands of conversations, Kuvo uses less processor time to keep an older computer’s list up to date.
 - When an update check finishes, Kuvo no longer briefly shows the previous check’s result.
 - Find in a chat stays where it is while you type, as long as the match is in view. A match elsewhere shows at once, without the chat jumping to another place first, and stays in view while the agent writes on. Escape takes you back to where you were, also from a very long message.
 - Search finds conversations on a sleeping sandbox without waking it. If Search can’t check one conversation, it still shows matches from the others. Opening a result wakes the sandbox.
@@ -35,7 +62,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When you bring Kuvo back to the front, the chat and Activity catch up together. Waiting messages stay in place until they’re delivered or removed.
 - Choose another computer in Runs on to take a running session and its project there. Choose the original computer to bring the changes home, with Undo.
 - Search and + on top of the sidebar are larger, on a soft fill instead of an outline, and the magnifying glass is redrawn everywhere.
-- The bots and group chats pinned on top of the sidebar are larger and line up with the list under them: the first with its faces, the third with the end of its rows.
+- The bots and group chats pinned on top of the sidebar are larger and share its width evenly. A selected or pointed-at one has the same edges as a row in the list under it, and room around its face and name.
+- The update card says what’s happening with this app’s own update as it goes: whether it’s being made ready, needs a restart or couldn’t update, and why. Restart to Update is in the card too, and Settings says it in the same words.
 - A bot can be made of plush, be a sticker or be a small display (Matrix), with the color, shape and face it has. Pick it under the avatar’s pencil on the bot’s page, or by clicking the face in New Bot. Every bot stays flat until you do.
 - When a project comes home, Kuvo leaves moved or newly ignored local files alone. You can keep chatting and bring more changes home while a file waits for Try Again.
 - While files wait to be combined, Kuvo shows the file count above the message box and keeps the instructions to the agent out of your chat.
