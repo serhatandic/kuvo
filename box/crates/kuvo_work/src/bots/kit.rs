@@ -79,7 +79,7 @@ impl Looks {
                 .and_then(Value::as_str)
                 .is_some_and(|value| list.iter().any(|each| each == value))
         };
-        has(&self.colors, "color") && has(&self.shapes, "shape") && has(&self.faces, "face") && kuvo_peers::directory::Look::material_fits(look)
+        has(&self.colors, "color") && has(&self.shapes, "shape") && has(&self.faces, "face") && kuvo_peers::directory::Look::extras_fit(look)
     }
 
     pub(super) fn value(&self) -> Value {
@@ -88,6 +88,11 @@ impl Looks {
             said["materials"] = json!(self.materials);
         }
         said
+    }
+
+    /// The colors a bot can get without anyone picking one.
+    pub(super) fn given_colors(&self) -> Vec<String> {
+        self.colors.iter().filter(|color| kuvo_protocol::bot_look::given_by_itself(color)).cloned().collect()
     }
 }
 

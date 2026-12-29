@@ -1956,6 +1956,17 @@ impl StandIn {
         self.state().bots.mixed_materials = true;
     }
 
+    /// One of its bots is white, and made of `material` (the app's pictures).
+    pub fn paint_white(&self, id: &str, material: Option<&str>) {
+        for bot in self.state().bots.bots.iter_mut().filter(|bot| bot["id"] == id) {
+            bot["look"]["color"] = "graphite".into();
+            bot["look"]["paint"] = "white".into();
+            if let Some(material) = material {
+                bot["look"]["material"] = material.into();
+            }
+        }
+    }
+
     pub fn bots_readable(&self, readable: bool) {
         let mut state = self.state();
         state.bots.down = !readable;
@@ -2372,6 +2383,7 @@ impl StandIn {
 
     /// A bot and a session discussing a question across two computers.
     pub fn live_group_chat(&self) {
+        let mira = self.state().bots.bots.iter().find(|bot| bot["id"] == "bot_mira").map_or(json!({"color":"sky","shape":"round","face":"calm"}), |bot| bot["look"].clone());
         let mut detail: Value = serde_json::from_str(include_str!("../../../box/crates/kuvo_protocol/tests/group_chats/detail.json")).unwrap();
         detail.as_object_mut().unwrap().remove("result");
         detail.as_object_mut().unwrap().remove("rest");
@@ -2390,7 +2402,7 @@ impl StandIn {
         leader["member"] = json!({"bot":"bot_mira"});
         leader["name"] = "Mira".into();
         leader["conversation"] = "ses_mira".into();
-        leader["look"] = json!({"color":"sky","shape":"round","face":"calm"});
+        leader["look"] = mira;
         detail["members"][1]["person"]["provider"] = "codex".into();
         detail["speaker"] = json!({"session":"ses_neon"});
         detail["status"] = "Neon is answering…".into();

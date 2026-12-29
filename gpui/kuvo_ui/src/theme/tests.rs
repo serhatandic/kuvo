@@ -404,9 +404,9 @@ fn a_white_primary_darkens_under_the_pointer_and_more_pressed() {
 /// mark floor on every surface a face sits on, in every theme.
 #[test]
 fn an_offline_bot_face_still_shows_on_every_surface() {
-    use crate::bot::look::{Shape, body, hue};
+    use crate::bot::look::{Shape, body, edge, hue};
     let offline = crate::bot::Motion::settled_in(1, "calm", crate::bot::State::Offline, crate::bot::Manner::Calm).pose(28.);
-    let colours = ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite"];
+    let colours = ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite", "white"];
     let mut faint = Vec::new();
     for theme in themes() {
         let c = &theme.colors;
@@ -414,7 +414,9 @@ fn an_offline_bot_face_still_shows_on_every_surface() {
             for colour in colours {
                 let p = body(Shape::Round, colour, &c.art.bot, offline.color);
                 let reached = body(Shape::Round, colour, &c.art.bot, 1.);
-                for (part, paint) in [("offline", p), ("online", reached), ("loaf", body(Shape::Loaf, colour, &c.art.bot, 1.))] {
+                // (White shows by the shade along its edge.)
+                let outer = |paint, colored| edge(colour, &c.art.bot, colored).unwrap_or(paint);
+                for (part, paint) in [("offline", outer(p, offline.color)), ("online", outer(reached, 1.)), ("loaf", outer(body(Shape::Loaf, colour, &c.art.bot, 1.), 1.))] {
                     let seen = apca(bg.blend(paint), bg);
                     if seen < APCA_MARK {
                         faint.push(format!("{}: {colour} {part} on {surface} {seen:.1}", theme.name));
@@ -428,6 +430,22 @@ fn an_offline_bot_face_still_shows_on_every_surface() {
         }
     }
     assert!(faint.is_empty(), "offline faces under the mark floor ({APCA_MARK}):\n{}", faint.join("\n"));
+}
+
+/// A white bot is white, brighter than graphite in every theme, and its dark eyes read on it.
+#[test]
+fn a_white_bot_is_white_with_eyes_that_read() {
+    use crate::bot::look::{Shape, body};
+    for theme in themes() {
+        let tone = &theme.colors.art.bot;
+        for colored in [0., 1.] {
+            let [white, graphite] = ["white", "graphite"].map(|color| body(Shape::Round, color, tone, colored));
+            assert!(white.l > graphite.l + 0.05, "{}: {} and graphite {}", theme.name, white.l, graphite.l);
+        }
+        let white = body(Shape::Round, "white", tone, 1.);
+        assert!(white.l > 0.9, "{}: {}", theme.name, white.l);
+        assert!(apca(tone.eye, white) >= 75., "{}: eyes {:.1}", theme.name, apca(tone.eye, white));
+    }
 }
 
 /// Settings › Storage's bar (#5374): each part its own colour, every one showing as a mark on the

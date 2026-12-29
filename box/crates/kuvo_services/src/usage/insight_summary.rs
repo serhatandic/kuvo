@@ -770,8 +770,10 @@ impl Service {
                 }) {
                     row["look"] =
                         json!({"color":look["color"],"shape":look["shape"],"face":look["face"]});
-                    if look["material"].is_string() {
-                        row["look"]["material"] = look["material"].clone();
+                    for part in ["material", "paint"] {
+                        if look[part].is_string() {
+                            row["look"][part] = look[part].clone();
+                        }
                     }
                 }
                 if overseen > 0 {

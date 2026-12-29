@@ -603,7 +603,11 @@ fn outcome_of(request: &Request, response: &Response) -> Result<Outcome> {
 }
 
 fn look_json(look: &Look) -> Value {
-    let mut json = json!({ "color": look.color, "shape": look.shape, "face": look.face });
+    let (color, paint) = kuvo_protocol::bot_look::told(&look.color);
+    let mut json = json!({ "color": color, "shape": look.shape, "face": look.face });
+    if let Some(paint) = paint {
+        json["paint"] = paint.into();
+    }
     // (A box from before materials has none to say, and is told none.)
     if let Some(material) = &look.material {
         json["material"] = material.clone().into();
@@ -982,6 +986,18 @@ mod tests {
         let older = super::said(&json!({ "bots": [], "primaryBot": "bot_chief" })).primary.expect("Chief");
         assert_eq!((older.onboarding_done, older.guide), (None, Guide::default()));
         assert!(super::said(&json!({ "bots": [] })).primary.is_none());
+    }
+
+    #[test]
+    fn a_white_bot_reads_and_is_sent_as_graphite_with_its_paint() {
+        let read = |look: Value| serde_json::from_value::<Look>(look).unwrap().color;
+        let told = json!({ "color": "graphite", "paint": "white", "shape": "gem", "face": "wink" });
+        assert_eq!(read(told.clone()), "white");
+        assert_eq!(super::look_json(&serde_json::from_value(told).unwrap()), json!({ "color": "graphite", "paint": "white", "shape": "gem", "face": "wink" }));
+        assert_eq!(read(json!({ "color": "graphite" })), "graphite");
+        assert_eq!(read(json!({ "color": "coral", "paint": "white" })), "coral", "another colour was picked on an older Kuvo");
+        let graphite = Look { color: "graphite".into(), shape: "gem".into(), face: "wink".into(), material: None };
+        assert_eq!(super::look_json(&graphite)["paint"], "graphite", "picked, and not only what an older Kuvo makes of white");
     }
 
     #[test]

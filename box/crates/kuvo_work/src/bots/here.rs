@@ -83,9 +83,9 @@ pub struct BotHere {
 }
 
 impl BotHere {
-    /// How it looks, with what it's made of.
+    /// How it looks, with what it's made of and its paint.
     pub fn look(&self) -> Option<Value> {
-        kuvo_peers::directory::Look::kept(self.described.get("look"), self.described.get("material"))
+        kuvo_peers::directory::Look::kept(self.described.get("look"), self.described.get("material"), self.described.get("paint"))
     }
 
     /// The bot `id` in `bots`, as its folder has it now; none without a description or a

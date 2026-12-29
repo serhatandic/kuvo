@@ -1091,6 +1091,13 @@ With `bots.material`, a bot's `look` may have a `material`, one of `looks.materi
 word a client doesn't know: draw it flat and leave it as it is. A changed `look` that names no `material`
 keeps the bot's; `flat` takes it away. A change to a bot on a computer without `bots.material` that names
 another waits until that computer is updated.
+With `bots.paint`, a color older boxes and clients don't know is told as one they do, `graphite`, with its
+own name in `paint` beside it: a white bot's `look` is `color: "graphite", paint: "white"`. Draw `paint`
+where `color` is `graphite` and you know the word; otherwise draw `color`. `looks.colors` in
+`kuvo/bots/templates` has the names a person picks from, `white` among them. A changed `look` that says
+`graphite` and no `paint` comes from a client that doesn't know the color, and keeps it; `paint: "graphite"`
+says graphite itself was picked, and any other `color` takes the paint away. A change to a bot on a computer
+without `bots.paint` that names one waits until that computer is updated.
 With `work=short` the page carries only the work it shows, and the older sessions are read a page at
 a time.
 
@@ -1340,7 +1347,7 @@ for details; `changed`, different from what the card said before: mark it until 
 `first`, how many of its lines to show, with all of them a press away. A bot's changed job also has
 `marked`, all of it line by line: `{kind, text}` with `same`, `added` or `removed`, or `{kind: "changed",
 runs: [{t, text}]}` with `t` a space, `+` or `-`. A `bot` proposal has the bot's
-`look` (`{color, shape, face, material?}`, as everywhere a bot has one). For a new one, `when` says when it works and each `wake:<n>` has in
+`look` (`{color, shape, face, material?, paint?}`, as everywhere a bot has one). For a new one, `when` says when it works and each `wake:<n>` has in
 `now` what it's told then: show them all before Create. The bot it made (`open`: `bot:<id>`) says in
 `kuvo/bots` how its first work goes (`first: {state, words, result?}`, `state` being `working`, `done` or
 `stopped`): show that on the answered card in place of `words`. Create may be pressed again after a lost answer: it's the same bot, as it was accepted the

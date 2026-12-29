@@ -157,7 +157,7 @@ pub fn oklch(l: f32, c: f32, h: f32, alpha: f32) -> Hsla {
     Rgba { r: enc(r), g: enc(g), b: enc(bl), a: alpha }.into()
 }
 
-/// The colours' hues, by the box's names (graphite, and one this doesn't know, have none).
+/// The colours' hues, by the box's names (graphite, white, and one this doesn't know, have none).
 pub fn hue(name: &str) -> Option<f32> {
     Some(match name {
         "mint" => 172.,
@@ -174,8 +174,17 @@ pub fn hue(name: &str) -> Option<f32> {
 }
 
 /// The picker and the face share the same palette. Sky on Loaf is bluer.
-pub fn face_fill(shape: Shape, color: &str, tone: &BotTone) -> Hsla {
+pub(super) fn face_fill(shape: Shape, color: &str, tone: &BotTone) -> Hsla {
     body(shape, color, tone, 1.)
+}
+
+/// The shade along the edge of a body as light as the page can be: only white has one.
+pub(crate) fn edge(color: &str, tone: &BotTone, colored: f32) -> Option<Hsla> {
+    use crate::theme::{APCA_MARK, ensure_minimum_contrast};
+    (color == "white").then(|| {
+        let offline = oklch(tone.offline_lightness - 0.06, 0.007, 255., 1.);
+        ensure_minimum_contrast(tone.white_edge.blend(offline.opacity(1. - colored)), tone.selected_row, APCA_MARK)
+    })
 }
 
 pub(crate) fn body(shape: Shape, color: &str, tone: &BotTone, colored: f32) -> Hsla {
@@ -191,13 +200,17 @@ pub(crate) fn body(shape: Shape, color: &str, tone: &BotTone, colored: f32) -> H
         "orange" => 6,
         "amber" => 7,
         "lime" => 8,
+        "white" => 11,
         _ => 9,
     };
     let mut paint = tone.palette[index];
     if colored < 1. {
         let h = hue(color);
-        let offline = oklch(tone.offline_lightness, if h.is_some() { 0.024 } else { 0.007 }, h.unwrap_or(255.), 1.);
+        // (White fades less: it would be graphite.)
+        let lightness = if color == "white" { (1. + tone.offline_lightness) / 2. } else { tone.offline_lightness };
+        let offline = oklch(lightness, if h.is_some() { 0.024 } else { 0.007 }, h.unwrap_or(255.), 1.);
         paint = paint.blend(offline.opacity(1. - colored));
     }
-    ensure_minimum_contrast(paint, tone.selected_row, APCA_MARK)
+    // (White stands out by its edge, and would be grey if it had to by itself.)
+    if color == "white" { paint } else { ensure_minimum_contrast(paint, tone.selected_row, APCA_MARK) }
 }

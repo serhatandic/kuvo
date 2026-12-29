@@ -45,6 +45,7 @@ pub const HELD_FEATURE: &str = "bots.held";
 const EFFORT_FEATURE: &str = "bots.effort";
 const JOB_FIELDS_FEATURE: &str = "bots.job-fields";
 const MATERIAL_FEATURE: &str = "bots.material";
+const PAINT_FEATURE: &str = "bots.paint";
 const SUBMITTER_FEATURE: &str = "data.queued-device-authority";
 const SUBMITTER_REVOKED: &str =
     "The submitting device no longer has access. Check the record before sending again.";
@@ -1651,7 +1652,15 @@ fn missing_feature(
     {
         return Some("a material");
     }
+    if change.get("look").is_some_and(painted) && !takes(PAINT_FEATURE) {
+        return Some("the color white");
+    }
     None
+}
+
+/// Whether a look has a color not every version knows.
+fn painted(look: &Value) -> bool {
+    kuvo_peers::directory::Look::of(look).is_some_and(|look| look.paint.is_some())
 }
 
 /// Who asked, as a held edit keeps it: this computer (its app, or a Mac over SSH), or a paired
@@ -1708,16 +1717,13 @@ pub(super) fn elsewhere_said(
             .map(|edit| &edit["change"]["look"])
             .filter(|look| kuvo_peers::directory::Look::fits(Some(look)))
         {
-            // (A change from an app before materials leaves what the bot is made of.)
-            let was = said["look"]["material"].take();
-            let mut left = super::make::bot_look(look);
-            match look.get("material").and_then(Value::as_str) {
-                Some(kuvo_peers::directory::FLAT) => {}
-                Some(material) => left["material"] = json!(material),
-                None if was.is_string() => left["material"] = was,
-                None => {}
-            }
-            said["look"] = left;
+            // (A change from an app before materials or paint leaves the bot's.)
+            let mut kept: Map<String, Value> = ["material", "paint"]
+                .iter()
+                .filter_map(|part| Some(((*part).to_owned(), said["look"].get(*part)?.clone())))
+                .collect();
+            super::make::keep_extras(&mut kept, look);
+            said["look"] = kuvo_peers::directory::Look::kept(Some(&super::make::bot_look(look)), kept.get("material"), kept.get("paint")).unwrap_or_default();
         }
     };
     let marks = |said: &mut Value, id: &str| {

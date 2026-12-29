@@ -3,7 +3,7 @@ use super::{Answers, Route};
 use serde_json::json;
 use std::error::Error;
 pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
-    let look = json!({"object":{"color":"string","shape":"string","face":"string","material?":"string"}});
+    let look = json!({"object":{"color":"string","shape":"string","face":"string","material?":"string","paint?":"string"}});
     let item = json!({"object":{"id":"string","kind":"string","name":"string","state":"string","reason":"string","detail?":"string","have?":"bool"}});
     let bot = json!({"object":{"key":"string","name":"string","look?":look,"existingBot?":"string","badge?":"string","state?":"string","status?":"string","selected?":"bool","chips?":{"list":"string"},"note?":"string","items":{"list":item}}});
     let group = json!({"object":{"source":{"oneOf":["string","null"]},"name":"string","title":"string","chooseTitle?":"string","history?":"string","chooseHistory?":"string","problem?":"string","bots":{"list":bot}}});

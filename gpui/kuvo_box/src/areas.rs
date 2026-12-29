@@ -183,16 +183,36 @@ pub enum ComputerRename {
 /// a newer box names that a client doesn't know is drawn as the client's own fallback (graphite,
 /// round, flat).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "SaidLook")]
 pub struct Look {
-    #[serde(default)]
+    /// As it's drawn: white too, which a box says as graphite with its `paint` beside it.
     pub color: String,
-    #[serde(default)]
     pub shape: String,
-    #[serde(default)]
     pub face: String,
     /// None: flat colour.
-    #[serde(default)]
     pub material: Option<String>,
+}
+
+/// A look as it's sent (`kuvo_protocol::bot_look`).
+#[derive(Deserialize)]
+struct SaidLook {
+    #[serde(default)]
+    color: String,
+    #[serde(default)]
+    paint: Option<String>,
+    #[serde(default)]
+    shape: String,
+    #[serde(default)]
+    face: String,
+    #[serde(default)]
+    material: Option<String>,
+}
+
+impl From<SaidLook> for Look {
+    fn from(said: SaidLook) -> Look {
+        let color = kuvo_protocol::bot_look::meant(&said.color, said.paint.as_deref()).to_owned();
+        Look { color, shape: said.shape, face: said.face, material: said.material }
+    }
 }
 
 /// What a bot is doing now, as facts (`bots.now`): how many of its sessions are at work, how many

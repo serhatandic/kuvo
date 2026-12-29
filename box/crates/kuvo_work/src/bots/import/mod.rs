@@ -373,7 +373,7 @@ fn pick_look(bots: &Bots, existing: Option<&str>, id: &str) -> Value {
                 .colors
                 .iter()
                 .map(String::as_str)
-                .filter(|c| *c != "graphite")
+                .filter(|c| *c != "graphite" && kuvo_protocol::bot_look::given_by_itself(c))
                 .collect();
             if bright.is_empty() {
                 kit.looks.colors.iter().map(String::as_str).collect()
