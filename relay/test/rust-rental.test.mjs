@@ -356,7 +356,7 @@ test('a checkout lets in the one computer it is for: neither another key the ser
     const second=await rent(2);
     await box.stop();
     const folder=path.join(home,'run','account');
-    const file=path.join(folder,fs.readdirSync(folder).find(name=>name.endsWith('.enrolled.json')));
+    const file=path.join(folder,fs.readdirSync(folder).find(name=>name.endsWith('.places.json')));
     assert.ok(JSON.parse(fs.readFileSync(file,'utf8')).holds.includes(second.hold));
     fs.writeFileSync(file,JSON.stringify({holds:[first.hold,second.hold],invited:[],names:{}}));
     await registerMachine(second.id);
@@ -439,7 +439,7 @@ test('a granted rental joins as "Sandbox", stays on standby until an explicit op
     assert.deepEqual(seen,[[['Sandbox','getting ready',true]],[['Sandbox','joined',true]]]);
     const joined=await row();
     // Its checkout was for one computer: joined, it used that place up.
-    const enrolled=()=>{const folder=path.join(main.home,'run','account');return JSON.parse(fs.readFileSync(path.join(folder,fs.readdirSync(folder).find(name=>name.endsWith('.enrolled.json'))),'utf8'));};
+    const enrolled=()=>{const folder=path.join(main.home,'run','account');return JSON.parse(fs.readFileSync(path.join(folder,fs.readdirSync(folder).find(name=>name.endsWith('.places.json'))),'utf8'));};
     await until(()=>enrolled().checkouts[0].places[0]?.joined===true,'its place is used up',30000,100);
     assert.deepEqual(enrolled().checkouts.map(({count,places})=>({count,places:places.map(({key,joined})=>({key,joined}))})),[{count:1,places:[{key,joined:true}]}]);
     assert.deepEqual(joined.sandbox.grant,{title:'Small sandbox · Complimentary grant',words:'Managed outside billing, no renewal or charge.'});

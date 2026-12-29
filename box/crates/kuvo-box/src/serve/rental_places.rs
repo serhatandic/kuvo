@@ -36,17 +36,32 @@ pub(super) struct Enrolled {
     /// the ordinary setup removal succeeds, even across a restart.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub erased: BTreeMap<String, Option<String>>,
-    /// Last sent or accepted handover. The sign-in itself stays the same when
-    /// the previous holder returns, possibly without seeing our receipt.
+    /// Our sequence, independent of a session or any other sender.
     #[serde(default)]
-    pub turn: u64,
-    /// Sent but not yet acknowledged, by destination. Kept separately so
-    /// even a restart or an older build cannot spend one a second time.
+    turn: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sending: Option<Delivery>,
+    /// One decision per current sender. This must survive spending the
+    /// place, changing main and running a build that only knows sessions.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    sending: BTreeMap<String, Vec<Checkout>>,
+    received: BTreeMap<String, Receipt>,
+    #[serde(default)]
+    pub forward: bool,
     /// The checkouts that may still let computers in.
     #[serde(default)]
     checkouts: Vec<Checkout>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Delivery {
+    to: String,
+    work: Handover,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Receipt {
+    turn: u64,
+    accepted: bool,
 }
 
 /// Only the work that changes hands. Closed checkouts and the list of
@@ -124,64 +139,89 @@ impl Enrolled {
         !self.holds.is_empty() || !self.invited.is_empty()
     }
 
-    /// Move open places out of local circulation *before* sending. A lost
-    /// receipt leaves them available for retransmission to this peer alone.
-    pub fn sending_to(&mut self, owner: &str, epoch: u64, now: u64) -> bool {
-        if (!self.follows_rentals() && self.turn == 0) || self.invited.iter().any(|key| key == owner) {
+    /// One outstanding delivery at a time. Its identity and contents survive
+    /// a restart, a sign-out and a later change of main.
+    pub fn sending_to(&mut self, owner: &str, epoch: u64, now: u64, member: impl Fn(&str) -> bool) -> bool {
+        if !self.forward || self.sending.is_some() || self.invited.iter().any(|key| key == owner) {
             return false;
         }
-        // A retry in a later setup epoch must keep its original number.
-        // The recipient could already have spent these places.
-        if self.sending.is_empty() {
-            self.turn = self.turn.saturating_add(1).max(epoch);
-        } else if self.checkouts.is_empty() {
-            return false;
-        }
-        self.checkouts.retain(|checkout| checkout.open(now));
-        self.sending.entry(owner.to_owned()).or_default().append(&mut self.checkouts);
-        true
-    }
-
-    pub fn for_holder(mut self, owner: &str, now: u64, member: impl Fn(&str) -> bool) -> Option<Handover> {
-        self.checkouts = self.sending.remove(owner)?;
         self.note_joined(&member);
         self.checkouts.retain(|checkout| checkout.open(now));
-        self.keys.retain(|_, key| self.invited.contains(key));
-        self.invited.retain(|key| member(key) && !self.keys.values().any(|known| known == key));
-        let erased = self.erased.into_iter().filter_map(|(id, key)| {
-            key.filter(|key| member(key)).map(|key| (id, key))
+        let keys: BTreeMap<_, _> = self.keys.iter().filter(|(_, key)| self.invited.contains(key))
+            .map(|(id, key)| (id.clone(), key.clone())).collect();
+        let invited: Vec<_> = self.invited.iter()
+            .filter(|key| member(key) && !keys.values().any(|known| known == *key)).cloned().collect();
+        let erased: BTreeMap<_, _> = self.erased.iter().filter_map(|(id, key)| {
+            key.as_ref().filter(|key| member(key)).map(|key| (id.clone(), key.clone()))
         }).collect();
-        Some(Handover {
-            turn: self.turn, checkouts: self.checkouts, keys: self.keys,
-            names: self.names, invited: self.invited, erased,
-        })
-    }
-
-    /// A former holder can sign in again even while its successor is
-    /// unreachable. Its old copy must no longer open a place then.
-    pub fn handed_over(&mut self, owner: &str, accepted: bool) -> bool {
-        let Some(sent) = self.sending.remove(owner) else { return false };
-        // Older holders only accepted the sign-in. They could not use
-        // these places, so keep them for when the account comes back.
-        if !accepted { self.checkouts.extend(sent); }
+        self.forward = false;
+        if self.checkouts.is_empty() && keys.is_empty() && self.names.is_empty() && invited.is_empty() && erased.is_empty() {
+            return true;
+        }
+        self.turn = self.turn.saturating_add(1).max(epoch);
+        self.sending = Some(Delivery {
+            to: owner.into(),
+            work: Handover {
+                turn: self.turn, checkouts: std::mem::take(&mut self.checkouts), keys,
+                names: self.names.clone(), invited, erased,
+            },
+        });
         true
     }
 
-    /// Never reopen a checkout on a retry. The sender may have taken
-    /// another order while we were away and still lack the first receipt.
-    pub fn take_over(&mut self, mut from: Handover) -> bool {
-        if from.turn < self.turn { return false; }
-        if from.turn == self.turn {
-            from.checkouts.retain(|checkout| !self.holds.contains(&checkout.id));
-            if from.checkouts.is_empty() { return false; }
-            from.keys.retain(|id, _| !self.keys.contains_key(id));
-            from.names.retain(|id, _| !self.names.contains_key(id));
-        } else {
-            self.turn = from.turn;
-            self.sending.clear();
+    pub fn destination(&self) -> Option<&str> {
+        self.sending.as_ref().map(|delivery| delivery.to.as_str())
+    }
+
+    pub fn for_holder(self, owner: &str) -> Option<Handover> {
+        Some(self.sending.filter(|sent| sent.to == owner)?.work)
+    }
+
+    /// A session-only receipt never concludes a delivery. A negative
+    /// decision is durable at the original recipient before we redirect.
+    pub fn settle(&mut self, owner: &str, turn: u64, accepted: bool) -> bool {
+        if self.destination() != Some(owner) || self.turn != turn { return false; }
+        let sent = self.sending.take().expect("same destination");
+        if !accepted {
+            self.checkouts.extend(sent.work.checkouts);
+            self.forward = true;
         }
-        // Outgoing places were suspended before we sent them. Local ones
-        // (for instance after a session-only receipt) still belong here.
+        true
+    }
+
+    pub fn receipt(&self, sender: &str, turn: u64) -> Option<bool> {
+        self.received.get(sender).filter(|receipt| receipt.turn == turn).map(|receipt| receipt.accepted)
+    }
+
+    /// Resolve and delivery race through the same atomic write. Remember
+    /// the outcome even for a refusal, so late mail can never undo it.
+    pub fn decide(&mut self, sender: &str, turn: u64, work: Option<Handover>, member: impl Fn(&str) -> bool) -> bool {
+        if turn == 0 || self.received.get(sender).is_some_and(|old| turn <= old.turn) { return false; }
+        self.received.retain(|key, _| member(key));
+        self.received.insert(sender.into(), Receipt { turn, accepted: work.is_some() });
+        if let Some(from) = work {
+            self.include(from);
+            self.forward = true;
+        }
+        true
+    }
+
+    /// Take in a 0.8.0 purchase only once. Its previous holder may no
+    /// longer have a session by the time it upgrades.
+    pub fn import(&mut self, mut old: Enrolled) {
+        old.checkouts.retain(|checkout| !self.holds.contains(&checkout.id));
+        self.forward |= !old.checkouts.is_empty() || old.invited.iter().any(|key| !self.invited.contains(key));
+        for hold in old.holds {
+            if !self.holds.contains(&hold) { self.holds.push(hold); }
+        }
+        self.erased.extend(old.erased);
+        self.include(Handover {
+            turn: 0, checkouts: old.checkouts, keys: old.keys, names: old.names,
+            invited: old.invited, erased: BTreeMap::new(),
+        });
+    }
+
+    fn include(&mut self, from: Handover) {
         for checkout in from.checkouts {
             if !self.holds.contains(&checkout.id) {
                 self.holds.push(checkout.id.clone());
@@ -196,13 +236,10 @@ impl Enrolled {
             }
         }
         for (id, key) in from.erased {
-            if self.erased.get(&id).and_then(Option::as_ref) != Some(&key) {
-                self.erased.insert(id, Some(key));
-            }
+            self.erased.insert(id, Some(key));
         }
         self.keys.extend(from.keys);
         self.names.extend(from.names);
-        true
     }
 
     /// A completed checkout need no longer travel. The binding to the
@@ -254,6 +291,7 @@ impl Enrolled {
         self.holds.push(hold.to_owned());
         self.checkouts.retain(|checkout| checkout.open(now));
         if count > 0 {
+            self.forward = true;
             self.checkouts.push(Checkout { id: hold.to_owned(), count: count.min(MOST), at: now, places: Vec::new() });
         }
         true
@@ -269,15 +307,38 @@ impl Enrolled {
         news
     }
 
+    /// Time only makes an invitation eligible for review. We may have
+    /// missed both a join and a removal while away. Only the setup main
+    /// can tell, and can close the invitation against a concurrent join.
+    pub fn expired(&self, hold: &str, key: &str, now: u64) -> Vec<String> {
+        let Some(order) = self.checkouts.iter().find(|order| order.id == hold && order.open(now)) else {
+            return Vec::new();
+        };
+        if order.places.iter().any(|p| p.key == key)
+            || order.places.iter().filter(|p| p.joined || p.until != 0).count() < order.count as usize
+        {
+            return Vec::new();
+        }
+        order.places.iter().filter(|p| !p.joined && p.until != 0 && p.until <= now)
+            .map(|p| p.key.clone()).collect()
+    }
+
+    pub fn release_expired(&mut self, hold: &str, key: &str, now: u64) -> bool {
+        let Some(order) = self.checkouts.iter_mut().find(|order| order.id == hold) else { return false };
+        let before = order.places.len();
+        order.places.retain(|p| p.joined || p.key != key || p.until > now);
+        order.places.len() != before
+    }
+
     /// Takes a place of `hold` for the computer with `key`, to be saved before it's invited (so one
     /// let in is always one it may remove). False: it isn't invited.
     pub fn reserve(&mut self, hold: &str, id: &str, key: &str, now: u64, epoch: Option<u64>) -> bool {
         // (A key has one place, whichever checkout the service names it under.)
-        if self.checkouts.iter().any(|checkout| checkout.places.iter().any(|place| place.key == key && (place.joined || checkout.id != hold && now < place.until))) {
+        if self.checkouts.iter().any(|checkout| checkout.places.iter().any(|place| place.key == key && (place.joined || checkout.id != hold && place.until != 0))) {
             return false;
         }
         let Some(checkout) = self.checkouts.iter_mut().find(|checkout| checkout.id == hold && checkout.open(now)) else { return false };
-        checkout.places.retain(|place| place.joined || place.key != key && now < place.until);
+        checkout.places.retain(|place| place.joined || place.key != key && place.until != 0);
         if checkout.places.len() as u64 >= checkout.count {
             return false;
         }
@@ -298,8 +359,12 @@ mod tests {
 
     impl Enrolled {
         fn hand_over(mut self, now: u64, member: impl Fn(&str) -> bool) -> Handover {
-            self.sending_to("next", 1, now);
-            self.for_holder("next", now, member).unwrap()
+            self.sending_to("next", 1, now, member);
+            self.for_holder("next").unwrap()
+        }
+
+        fn take_over(&mut self, from: Handover) -> bool {
+            self.decide("sender", from.turn, Some(from), |_| true)
         }
 
         fn take_place(&mut self, hold: &str, key: &str, now: u64) -> bool {
@@ -333,6 +398,9 @@ mod tests {
         let mut one = started(1);
         assert!(one.take_place("hld_a", "first", NOW));
         assert!(!one.take_place("hld_a", "second", NOW + DAY), "the first may still be joining");
+        assert!(!one.take_place("hld_a", "second", NOW + INVITED));
+        assert_eq!(one.expired("hld_a", "second", NOW + INVITED), ["first"]);
+        assert!(one.release_expired("hld_a", "first", NOW + INVITED));
         assert!(one.take_place("hld_a", "second", NOW + INVITED));
         assert!(!one.take_place("hld_a", "first", NOW + INVITED));
     }
@@ -355,7 +423,7 @@ mod tests {
         assert!(!home.reserve("hld_a", "sbx_2", "waiting", NOW, Some(2)));
         home.erased.insert("sbx_1".into(), Some("joined".into()));
         let mut back = started(2);
-        assert!(back.sending_to("home", 1, NOW));
+        assert!(back.sending_to("home", 1, NOW, |_| false));
         assert!(back.take_over(home.hand_over(NOW, |_| true)));
         assert!(back.invited_for("hld_a", "sbx_2", "replacement"));
         assert!(!back.invited_for("hld_a", "sbx_2", "waiting"));
@@ -375,58 +443,65 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_receipt_does_not_turn_a_return_transfer_into_a_retry() {
+    fn a_duplicate_delivery_cannot_reopen_a_spent_checkout_or_overwrite_a_return() {
         let mut shop = started(1);
-        assert!(shop.sending_to("home", 2, NOW));
+        assert!(shop.sending_to("home", 2, NOW, |_| false));
         let stored = serde_json::to_vec(&shop).unwrap();
         let restart = || serde_json::from_slice::<Enrolled>(&stored).unwrap();
-        let outgoing = || restart().for_holder("home", NOW, |_| false).unwrap();
+        let outgoing = || restart().for_holder("home").unwrap();
         let mut home = Enrolled::default();
         assert!(home.take_over(outgoing()));
         assert!(home.take_place("hld_a", "joined", NOW));
         home.note_joined(|_| true);
         assert!(home.started("hld_b", 1, NOW));
+        let after = serde_json::to_vec(&home).unwrap();
+        let mut home: Enrolled = serde_json::from_slice(&after).unwrap();
         assert!(!home.take_over(outgoing()));
-        // The original sender can reconnect to the same holder in a
-        // different setup epoch. It is still the same unanswered transfer.
+        assert!(!home.decide("sender", 2, None, |_| true));
+        assert_eq!(home.receipt("sender", 2), Some(true));
+        assert_eq!(serde_json::to_vec(&home).unwrap(), after);
         let mut retry = restart();
-        assert!(!retry.sending_to("home", 8, NOW));
-        assert!(!home.take_over(retry.for_holder("home", NOW, |_| false).unwrap()));
-        assert!(!home.take_place("hld_a", "another", NOW + INVITED));
-        let mut again = restart();
-        assert!(again.started("hld_c", 1, NOW));
-        assert!(again.sending_to("home", 8, NOW));
-        assert!(home.take_over(again.for_holder("home", NOW, |_| false).unwrap()));
-        assert!(home.take_place("hld_c", "third", NOW));
-        assert!(!home.take_place("hld_a", "another", NOW + INVITED));
-        // Shop no longer sees Home and still has the session. It cannot
-        // spend the same checkout or pass it to yet another computer.
-        let mut shop = restart();
-        assert!(!shop.take_place("hld_a", "another", NOW));
-        assert!(!shop.sending_to("third", 3, NOW));
-        assert!(restart().for_holder("third", NOW, |_| false).is_none());
-        assert!(shop.take_over(home.hand_over(NOW, |_| true)));
-        assert!(!shop.take_place("hld_a", "another", NOW));
-        assert!(shop.take_place("hld_b", "second", NOW));
+        assert!(!retry.sending_to("third", 8, NOW, |_| false));
+        assert!(!retry.take_place("hld_a", "another", NOW));
+        assert!(retry.take_over(home.hand_over(NOW, |_| true)));
+        assert!(retry.settle("home", 2, true));
+        assert!(!retry.take_place("hld_a", "another", NOW));
+        assert!(retry.take_place("hld_b", "second", NOW));
     }
 
     #[test]
-    fn even_an_empty_handover_keeps_the_order_of_later_purchases() {
-        let mut first = started(1);
-        let mut second = Enrolled::default();
+    fn a_durable_decline_fences_late_mail_before_redirecting() {
+        let mut shop = started(1);
+        assert!(shop.sending_to("home", 2, NOW, |_| false));
+        let late = serde_json::from_value::<Enrolled>(serde_json::json!(shop)).unwrap().for_holder("home").unwrap();
+        assert!(shop.started("hld_c", 1, NOW));
+        assert!(!shop.sending_to("third", 3, NOW, |_| false));
+        let mut home = Enrolled::default();
+        assert!(home.decide("sender", 2, None, |_| true));
+        let mut home: Enrolled = serde_json::from_value(serde_json::json!(home)).unwrap();
+        assert_eq!(home.receipt("sender", 2), Some(false));
+        assert!(!home.take_over(late));
+        assert!(!shop.settle("third", 2, false));
+        assert!(shop.settle("home", 2, false));
+        assert!(shop.sending_to("third", 3, NOW, |_| false));
         let mut third = Enrolled::default();
-        let later = NOW + OPEN;
-        first.sending_to("second", 9, later);
-        assert!(second.take_over(first.for_holder("second", later, |_| false).unwrap()));
-        second.sending_to("third", 10, later);
-        let saved = serde_json::to_vec(&second).unwrap();
-        assert!(third.take_over(second.for_holder("third", later, |_| false).unwrap()));
-        let mut second: Enrolled = serde_json::from_slice(&saved).unwrap();
-        assert!(second.handed_over("third", true));
-        assert!(third.started("hld_new", 1, later));
-        third.sending_to("second", 11, later);
-        assert!(second.take_over(third.for_holder("second", later, |_| false).unwrap()));
-        assert!(second.take_place("hld_new", "guest", later));
+        assert!(third.take_over(shop.for_holder("third").unwrap()));
+        assert!(third.take_place("hld_a", "first", NOW));
+        assert!(third.take_place("hld_c", "second", NOW));
+    }
+
+    #[test]
+    fn importing_the_same_legacy_record_after_a_crash_cannot_open_a_second_place() {
+        let saved = serde_json::to_vec(&started(1)).unwrap();
+        let mut upgraded = Enrolled::default();
+        upgraded.import(serde_json::from_slice(&saved).unwrap());
+        assert!(upgraded.take_place("hld_a", "joined", NOW));
+        upgraded.note_joined(|_| true);
+        assert!(upgraded.sending_to("home", 1, NOW, |_| true));
+        assert!(upgraded.settle("home", 1, true));
+        upgraded.import(serde_json::from_slice(&saved).unwrap());
+        assert!(!upgraded.take_place("hld_a", "second", NOW));
+        assert!(!upgraded.forward);
     }
 
     #[test]

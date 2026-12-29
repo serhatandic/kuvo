@@ -524,6 +524,136 @@ test("a beta recovering while main is away keeps serving a current member", {ski
   await until(async () => (await main.sandbox())?.status === "scheduled_cancel", "the beta still holds the account", 20000);
 });
 
+const ledger = box => {
+  const dir = path.join(box.home, "run/account");
+  if (!existsSync(dir)) return;
+  const files = readdirSync(dir);
+  const name = files.find(name => name.endsWith(".places.json")) ?? files.find(name => name.endsWith(".enrolled.json"));
+  return name && path.join(dir, name);
+};
+const accountFile = box => ledger(box)?.replace(/\.(places|enrolled)\.json$/, ".json");
+
+for (const stage of ["third main", "rollback", "buyer update", "recovered sign-in"]) test(
+  "an interrupted rental delivery survives a " + stage,
+  { timeout:120000, skip:["rollback", "buyer update"].includes(stage) && !previous }, async t => {
+    const { mainEnv, guestEnv, rent, rental, service } = await rentedSandbox(t);
+    const { computer, leases, relay } = await bench(t, {handover:true});
+    const legacy = ["rollback", "buyer update"].includes(stage) ? await previousDebugBox(previous) : undefined;
+    const config = () => mainEnv;
+    const a = await computer("Shop", undefined, config);
+    const b = await computer("Home", undefined, config);
+    const guest = await computer("Guest", undefined, () => guestEnv, {canonical:true});
+    const start = async (pc, binary) => {
+      const run = pc.start(binary);
+      const ask = pc.connect(await run.ready());
+      return {run, ask, box:pc, setup:async () => (await ask("GET","kuvo/setup")).json};
+    };
+    let shop = await start(a, stage === "buyer update" ? legacy : undefined);
+    const add = async pc => {
+      const invite = await shop.ask("POST","kuvo/computers/add/code",{},desktop);
+      const {setup} = await shop.setup();
+      await until(() => leases.leaseFor(setup), "main lease");
+      const added = await pc.join(invite.json.code);
+      assert.equal(added.code, 0, added.log);
+      return start(pc);
+    };
+    let home = await add(b);
+    const c = stage === "third main" && await add(await computer("Studio", undefined, config));
+    const handover = async (from, to) => {
+      const {epoch} = await from.setup();
+      const primary = (await to.setup()).you.key;
+      await until(() => readSetup(path.join(to.box.home,"run/link.json")).leadership?.[epoch], "leadership certificate");
+      const moved = await from.ask("POST","kuvo/setup/handover",{primary,epoch},desktop,30000);
+      assert.equal(moved.status, 202, moved.text);
+      await until(async () => (await to.setup()).primary?.key === primary, "next main", 25000);
+    };
+    const install = async holder => {
+      const joining = guest.command(["install","--rental-join"]);
+      await until(() => rental.joined, "the final holder enrolled the paid guest", 25000);
+      const installed = await joining;
+      assert.equal(installed.code, 0, installed.log);
+      assert.equal((await holder.setup()).computers.filter(row => row.key === rental.key).length, 1);
+      assert.equal(rental.claims, 1);
+    };
+    const hold = await rent(shop.ask,{pay:false});
+    const first = ledger(a);
+    const signIn = accountFile(a);
+    if (stage === "recovered sign-in") {
+      await until(async () => (await home.ask("GET","kuvo/account/me",undefined,desktop)).json?.account?.email === "test@example.invalid", "member saw sign-in");
+      await shop.run.stop();
+      const signin = async (route, body) => (await home.ask("POST","kuvo/account/signin/"+route,body,desktop)).json;
+      const {challengeId} = await signin("start",{email:"test@example.invalid"});
+      const replacement = await signin("verify",{challengeId,code:"ABCD1234"});
+      assert.equal(replacement.sessionId,"session-2");
+      service.pay(hold);
+      // The original buyer remains setup main. Home keeps the recovered
+      // session and must receive the purchase alone.
+      shop = await start(a);
+      await until(() => !existsSync(signIn), "buyer retired the invalid session");
+      await install(home);
+      assert.equal(existsSync(signIn),false);
+      return;
+    }
+    if (stage === "buyer update") {
+      const before = readFileSync(first);
+      await handover(shop, home);
+      await until(() => !existsSync(signIn), "legacy sign-in transferred");
+      await shop.run.stop();
+      assert.deepEqual(readFileSync(first), before);
+      service.pay(hold);
+      // The original buyer comes back two weeks later with the update.
+      const saved = JSON.parse(before);
+      saved.checkouts[0].at -= 14 * 86400000;
+      writeFileSync(first,JSON.stringify(saved));
+      await start(a);
+      assert.equal(existsSync(signIn), false);
+      return install(home);
+    }
+    if (c) {
+      let held = false;
+      const release = relay.intercept(address(shop), address(home), () => {
+        if (readJSON(first).sending) held = true;
+        return held;
+      });
+      await handover(shop, home);
+      await until(() => held, "delivery stopped after reserving the destination");
+      await shop.run.stop();
+      release();
+      await handover(home, c);
+      service.pay(hold);
+      await start(a);
+      return install(c);
+    }
+    const release = relay.intercept(address(home), address(shop), () => {
+      const received = ledger(b);
+      return !!received && !!readJSON(received).checkouts?.length;
+    });
+    await handover(shop, home);
+    await until(() => ledger(b) && readJSON(ledger(b)).checkouts.length, "recipient saved the checkout");
+    await shop.run.stop();
+    release();
+    assert.ok(existsSync(signIn), "receipt did not arrive");
+    service.pay(hold);
+    await install(home);
+    await home.run.stop();
+    home = await start(b, legacy);
+    shop = await start(a);
+    await until(() => !existsSync(signIn), "0.8.0 acknowledged the session", 25000);
+    assert.equal(readJSON(first).checkouts.length, 0, "a session-only answer reopened a spent place");
+    await handover(home, shop);
+    await until(() => existsSync(signIn) && !existsSync(accountFile(b)), "session returned");
+    assert.equal(readJSON(first).checkouts.length, 0);
+    assert.ok(readJSON(first).sending, "the decision still belongs to the recipient");
+    // Updating the recipient completes both the outstanding receipt and
+    // the return of its invited key, in either order.
+    await home.run.stop();
+    await start(b);
+    await until(() => !readJSON(first).sending && Object.values(readJSON(first).keys).includes(rental.key),
+      "settled the original delivery and returned only the guest identity", 25000);
+    assert.equal(readJSON(first).checkouts.length, 0);
+    assert.equal(rental.claims, 1);
+  });
+
 for (const stage of ["checkout", "paid", "claimed", "confirming", "joined", "older holder"]) test(
   "a sandbox follows the account when the main changes at " + stage,
   {timeout:120000, skip:stage === "older holder" && !previous}, async t => {
@@ -598,9 +728,8 @@ for (const stage of ["checkout", "paid", "claimed", "confirming", "joined", "old
     const firstOffer = rental.bound?.invitation;
     if (stage === "joined") await install();
     await handover(shop, home, b);
-    const dir = path.join(a.home, "run/account");
-    const file = path.join(dir, readdirSync(dir).find(name => name.endsWith(".enrolled.json")));
-    await until(() => !existsSync(file.replace(".enrolled.json",".json")), "the former holder received the acknowledgement");
+    const file = ledger(a);
+    await until(() => !existsSync(accountFile(a)), "the former holder received the acknowledgement");
     assert.equal(readJSON(file).checkouts.length, older ? 1 : 0);
     assert.equal(readJSON(file).sending, undefined);
     await source.stop();
@@ -641,6 +770,41 @@ for (const stage of ["checkout", "paid", "claimed", "confirming", "joined", "old
     assert.equal(service.requests.filter(r => r.route === "POST /v1/holds").length, 1);
   });
 
+test("an expired place stays spent after the guest joined and left while its holder was away", {timeout:90000}, async t => {
+  const { computer } = await bench(t);
+  const { mainEnv, guestEnv, rent, rental, service } = await rentedSandbox(t);
+  const holder = await computer("Studio", undefined, () => mainEnv);
+  const guest = await computer("Rental", undefined, () => guestEnv, { canonical:true });
+  const run = holder.start();
+  const ask = holder.connect(await run.ready());
+  await rent(ask);
+  rental.waiting = rental.delayJoin = true;
+  const installer = guest.command(["install","--rental-join"]);
+  await until(() => rental.bound, "guest invited", 20000);
+  const file = ledger(holder);
+  // The holder's last view when it went offline. Keep the real setup
+  // and let it admit and retire the guest in the intervening time.
+  const away = readJSON(file);
+  rental.waiting = false;
+  const joined = await installer;
+  assert.equal(joined.code,0,joined.log);
+  const old = rental.key;
+  const removed = await ask("DELETE","kuvo/computers/"+old,{wipe:false},desktop,30000);
+  assert.ok([200,202].includes(removed.status),removed.text);
+  await until(async () => !(await ask("GET","kuvo/setup")).json.computers.some(row => row.key === old), "guest retired");
+  await run.stop();
+  away.checkouts[0].places[0].until = Date.now() - 1;
+  writeFileSync(file,JSON.stringify(away));
+  rental.key = Buffer.alloc(32,9).toString("base64url");
+  rental.bound = undefined;
+  rental.checkingJoin = false;
+  const reads = () => service.requests.filter(r => r.route === "GET /v1/rentals/sbx_fixture").length;
+  const before = reads();
+  await holder.start().ready();
+  await until(() => reads() >= before + 2, "holder checked the attempted substitution twice", 25000);
+  assert.equal(!!rental.bound,false,"a retired key spent this place");
+});
+
 test("a replacement gets the held place after the first invitation expires", { timeout:60000 }, async t => {
   const sandbox = await rentedSandbox(t);
   const { computer } = await bench(t);
@@ -657,8 +821,7 @@ test("a replacement gets the held place after the first invitation expires", { t
   const after = requests.length;
   await until(() => requests.slice(after).some(r => r.route === "GET /v1/rentals/sbx_fixture"), "retry while occupied");
   assert.equal(sandbox.rental.bound, undefined);
-  const dir = path.join(box.home, "run/account");
-  const file = path.join(dir, readdirSync(dir).find(name => name.endsWith(".enrolled.json")));
+  const file = ledger(box);
   const places = JSON.parse(readFileSync(file,"utf8"));
   places.checkouts[0].places[0].until = Date.now()-1;
   writeFileSync(file, JSON.stringify(places));

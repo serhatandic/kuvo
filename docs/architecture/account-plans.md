@@ -5,10 +5,13 @@ does not require an account. The accepted main computer normally keeps the sign-
 If it is a rental or has announced that it lacks `account.plans`, the first capable personal
 computer by key takes its place. An online change of owner transfers the session by encrypted
 peer mail and the source keeps it until the destination acknowledges saving it.
-The same mail passes on the setup's remaining checkout places with their original
-counts and deadlines, the public keys and names of its rentals and any removal
-still due. The receiving computer saves those before the session. An unanswered
-transfer can be repeated without reopening a place the new holder already used.
+Checkout places have a [separate delivery receipt](stored-formats.md#rental-enrollment-during-account-handover).
+When both computers support it, the same mail can carry the remaining places
+with their original counts and deadlines, the invited public keys and names
+and any removal still due. An older buyer sends them when it updates, even
+after its sign-in moved. If main changes with a delivery unanswered, the
+buyer checks the original recipient's decision before redirecting a purchase.
+A lost receipt or running an earlier version cannot reopen a spent place.
 Only the time remaining on an open checkout's usual session checks follows it.
 Until then the new main may answer a session read through the old main. If the
 old main goes offline before sending the session, the transfer needs it to return.
@@ -130,7 +133,7 @@ list arrives. A failed read leaves the rows visible and the check due.
 The installer follows starting rentals. A change of main invalidates an outstanding
 offer, so the new main can invite the same key immediately. A failed attempt can
 give its place back only after the main closes its invitations and checks that
-the computer never joined. Ready and sleeping rentals need no individual
+the computer never joined, even after the offer expires. Ready and sleeping rentals need no individual
 reads. After a plan ends and its export window closes, the holder checks for
 `revoke`. Provider acceptance changes the session revision even when the list looks
 the same. The holder records that final answer beside the checkout and retries local

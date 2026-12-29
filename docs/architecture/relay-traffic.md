@@ -167,11 +167,15 @@ encrypted frames including relay headers. Transferring just the session and
 acknowledging it costs 483 bytes. With a checkout open for 123 seconds, a
 two-digit main epoch and full-size IDs, keys and token, the costs are
 
-| Computers invited on one checkout | Transfer and receipt | Local enrollment file | File while awaiting receipt |
-| ---: | ---: | ---: | ---: |
-| 0 | 569 B | 194 B | 256 B |
-| 1 | 687 B | 474 B | 536 B |
-| 10 | 1,303 B | 3,032 B | 3,094 B |
+| Computers invited on one checkout | With session and receipt | Purchase and receipt alone | Local enrollment file | File while awaiting receipt |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 569 B | 433 B | 209 B | 308 B |
+| 1 | 687 B | 558 B | 489 B | 743 B |
+| 10 | 1,303 B | 1,176 B | 3,047 B | 4,526 B |
+
+Resolving a delivery with its original recipient after main moves again
+costs 373 bytes for both frames. The `rental.places` capability adds 16 bytes
+to a full peer announcement.
 
 Adding 4,000 past purchases, guests and erasures changes none of the
 transfer sizes. With 1,000 open checkouts a minute apart the two frames

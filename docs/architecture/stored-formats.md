@@ -68,7 +68,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Vault values, activity and pause | `vault/values/`, `activity.jsonl`, `paused.json` | Activity lines write v1. The signed pause envelope is gated on `v:2` and accepts older ones. Sealed value files have their own encryption contract. |
 | Vault list | `vault/lists/<setup>.db{,-wal,-shm}`, `vault/copy-batches-v1/` | SQLite, `user_version` 1, of the setup this computer is in. Never a value. One that can't be read is kept once as `<setup>.damaged` and asked for again. The setup's main signs what the list comes to (`vaultList` in the signed setup document); a change counts once its signature is there. See [the Vault's list](#the-vaults-list). A batch is sealed as a waiting change is, and goes once its items are kept. Drafts of writes that were stopped halfway go at the next start. |
 | SSH trust and agent sockets | `known_hosts`, local agent sockets | External. OpenSSH owns them. |
-| Sign-ins and integration credentials | managed account index and agent homes, `box/keys/`, integration key files, Mac Keychain | The accounts array has a v1 header older readers skip; ended sign-ins write v1 and refuse unsupported records before Disconnect. Provider stores and Keychain are external; key files are opaque. Private Kuvo Account sessions in `run/account/` use the folder version. The optional `recovered` flag keeps a replacement on its computer. Older readers ignore it. `*.enrolled.json` keeps a checkout's open places in the optional `checkouts`; an older version leaves the field out when it next writes, which shuts them. Its optional `keys` (rental id to the key it was invited with) can be left out too: then a sandbox's row and its computer's stand apart until the account service says it joined. The optional `erased` map records each final provider revocation by rental ID and the invited key, when known, for local removal. Losing it on downgrade means checking that rental again. A missing `digest` in `*.rentals.json` means the next holder announcement needs a read. An empty `*.rentals.<hash>.asleep-v1` beside it records confirmed sleep for one live rental in that setup, keyed by rental ID and computer key. Waking or losing the rental removes it. Older versions ignore it. |
+| Sign-ins and integration credentials | managed account index and agent homes, `box/keys/`, integration key files, Mac Keychain | The accounts array has a v1 header older readers skip; ended sign-ins write v1 and refuse unsupported records before Disconnect. Provider stores and Keychain are external; key files are opaque. Private Kuvo Account sessions in `run/account/` use the folder version. The optional `recovered` flag keeps a replacement on its computer. Older readers ignore it. Rental enrollment uses `*.places.json`, imported from `*.enrolled.json` on upgrade as described under [rental enrollment](#rental-enrollment-during-account-handover). A missing `digest` in `*.rentals.json` means the next holder announcement needs a read. An empty `*.rentals.<hash>.asleep-v1` beside it records confirmed sleep for one live rental in that setup, keyed by rental ID and computer key. Waking or losing the rental removes it. Older versions ignore it. |
 | Plan limits and usage readings | `agents/usage/` caches, `limits*.json`, `usage*.json`, call summaries | Folder. The peer exchange is v1. A count of resets has optional `read` and `knew`, and `accepted-limits-peers.json` an optional `resets_used` (account row, then computer, to its last sign of a used reset). |
 | Cursor fallback cache | `agents/usage/cursor-history` | `version:1`. An unknown version is discarded and rebuilt. |
 | Usage settings | `agents/usage/settings.json` | `kuvo:1`, gates opening and saving. Field stamps order merges. Explicit notice delivery choices travel separately in the signed `setupUsageNotices` record in `run/setup.db`. Older computers keep their existing switches. |
@@ -964,30 +964,47 @@ in peer mail.
 
 ### Rental enrollment during account handover
 
-The setup-scoped `run/account/*.enrolled.json` keeps its existing folder format.
-The last handover sent or accepted is `turn` (absent means zero). Before sending, open
-checkouts move to `sending`, keyed by destination. Only that destination can
-receive them on retry. The previous holder cannot spend them, even on restart.
-A checkout place can include the main's `epoch` when it was offered. Earlier
-readers skip these fields. If the epoch is missing, a current main may refresh
-the offer for the same key. A cancelled reservation uses the existing expired
-value `until: 0`. A joined place stays spent. Older hold IDs alone never open places.
-The installer uses its existing `cancelled` mark through expiry so a repeated
-request cannot restore a cancelled invitation.
+The setup-scoped `run/account/*.places.json` uses the account folder version.
+Beta 105–107 and 0.8.0 ignore it. Their buyer keeps its own `*.enrolled.json`
+when its session moves. On upgrade, even without a session, the buyer renames
+that file to `*.import.json`, includes any new checkout IDs in one atomic write
+and removes the import. A crash repeats the import by ID. A purchase during a
+rollback leaves another legacy file for the next upgrade. Old hold IDs alone
+never open places. The original count and 30-day deadline still apply.
 
-Peer mail v1 `accountTransfer` optionally carries `rentals` beside the unchanged
-session. It contains open checkouts, current names and invited public keys,
-and unfinished erasures. Its `turn` advances at each handover, at least to the
-current setup epoch, even when no places remain. Retries keep that number.
-Above 48 KiB `rentals` is
+An open checkout keeps the public key and optional main `epoch` of each offer.
+Missing or changed epochs allow refreshing only that key. Expiry alone never
+returns a place. The setup main must close the invitation and check both the
+current roster and retired keys in the same operation. A confirmed cancellation
+uses `until: 0`. The installer keeps its existing `cancelled` mark through expiry
+so delayed requests cannot revive the invitation. Joined places stay spent.
+
+A personal computer advertises `rental.places` in the peer directory. Without
+it, only the existing sign-in can move. With it, v1 encrypted `accountTransfer`
+can carry `rentals` together with or separately from the session. Optional
+`checkoutAge` is elapsed seconds. The payload contains open checkouts, current
+names and invited public keys, and unfinished erasures. Above 48 KiB it is
 the same JSON compressed with zstd and encoded as unpadded base64url. Decoding
-is limited to 256 KiB. Optional `checkoutAge` is elapsed seconds. The recipient
-saves enrollment before accepting the session and echoes the turn in
-`accountTransferred.rentals`. A duplicate repeats the acknowledgement.
-Beta 105–107 and 0.8.0 send only the session and ignore additions when
-receiving one. After a session-only receipt the sender retains its places for
-when the account returns. A service response cannot recover checkout authority
-omitted by an older sender.
+is limited to 256 KiB.
+
+On disk `forward` means there is work to pass on. Before sending, the buyer
+moves its open checkouts into one `sending` record with a destination `to`
+and immutable payload `work`. Its local `turn` increases once per delivery.
+A restart, sign-out or change of main leaves that delivery intact. The
+receiver saves the purchase and its decision together before acknowledging
+the session. It retains the latest `{turn, accepted}` in `received` per sender
+in the setup. Repeats echo `accountTransferred.rentals` without applying
+the purchase again. A session receipt alone never releases places. A
+duplicate arriving after sign-out acknowledges only the purchase. The
+sender must validate any remaining session before transferring it alone.
+
+If main changes again, the buyer first sends `rentalResolve {setup, turn}`
+to the previous destination. That peer replies with `rentalSettled` for the
+same setup and turn, adding `accepted`. It saves a refusal before answering
+if it never took the delivery. The buyer can redirect only after that refusal.
+An acceptance means the previous destination owns onward delivery. While
+the answer is uncertain, the buyer waits for that computer to reconnect
+with support for rental places. There is no new resting timer.
 
 The account service stores `checking_join` in the existing rentals phase column
 when a claimed machine fails. It stops delivery by expiring `invitation_until`

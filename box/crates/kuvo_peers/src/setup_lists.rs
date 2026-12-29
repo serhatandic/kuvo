@@ -62,6 +62,8 @@ mod copy_changes;
 #[cfg(test)]
 mod later_tests;
 pub const LIST_DELTA_FEATURE: &str = delta::FEATURE;
+/// A personal computer that durably acknowledges delivery of rental places.
+pub const RENTAL_PLACES: &str = "rental.places";
 use publish::*;
 
 const LIST_FILE: &str = "lists-v1.json";
@@ -2215,6 +2217,8 @@ mod announced_tests {
         let mut without_tool = names.clone();
         without_tool.retain(|&name| name != crate::moves::TOOL_MOVES);
         assert_eq!(now.len(), announcement(&without_tool).len() + 14);
+        let before: Vec<_> = names.iter().copied().filter(|&name| name != super::RENTAL_PLACES).collect();
+        assert_eq!(now.len(), announcement(&before).len() + 16);
         let before: Vec<_> = names.iter().copied().filter(|&name| name != "sandbox.work").collect();
         assert_eq!(now.len(), announcement(&before).len() + 15);
         let before: Vec<_> = names.iter().copied().filter(|&name| name != read_marks::FEATURE).collect();

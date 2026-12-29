@@ -174,6 +174,8 @@ It's set once and never changed:
   reporting a failure cannot free a joined computer's place. Open checkout places
   move with the account over encrypted mail. The previous holder sets them aside
   before sending, so a lost acknowledgement cannot make them usable twice.
+  A session receipt cannot reopen them. Only a durable refusal from that
+  same personal computer allows redirection.
 
 An invitation without a record is refused, whoever made it. The refusal comes before the applicant
 binds a claim, so a new code works there at once. Unlinking a computer ends every invitation nobody
