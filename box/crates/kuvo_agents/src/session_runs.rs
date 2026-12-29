@@ -427,9 +427,12 @@ struct Conversation {
     child_inputs: BTreeSet<String>,
     relays: BTreeMap<String, line::Relay>,
     retired: bool,
-    /// Its saved changes couldn't be read yet. Keep the handover until
-    /// recovery succeeds, before touching its line.
+    /// Its startup transaction couldn't be read yet. Keep even an adopted turn
+    /// here until the transaction is resolved, before touching its line.
     recovering: Option<Box<Update>>,
+    /// Kept across attempts, including ones that read the header but fail later.
+    recovery_wait: Option<(Instant, Duration)>,
+    recovery_failed: bool,
     /// A deferred child still belongs to the replay that claimed it at startup.
     replay_with_parent: bool,
     waiting_files: Vec<Command>,
@@ -2051,13 +2054,6 @@ impl Service {
             for header in headers {
                 let session = header.id();
                 if let Err(error) = self.recover_saved(session, header.parent().is_some()).await {
-                    if update.adopted.iter().any(|turn| turn.note.session == session) {
-                        // A live agent still owns this turn. Leave its release
-                        // to take_up, never run it as a queued message.
-                        eprintln!("Kuvo could not recover an interrupted edit in {session}: {error}");
-                        state.conversation(session).retired = true;
-                        continue;
-                    }
                     eprintln!("Kuvo will retry recovering {session}: {error}");
                     let pending = update.for_later(session);
                     state.conversation(session).recovering = Some(Box::new(pending));
@@ -2065,7 +2061,10 @@ impl Service {
                 }
             }
         }
-        let (resumed, retried) = self.take_up(&mut state, update, true).await;
+        let (mut resumed, retried) = self.take_up(&mut state, update, true).await;
+        // Their children may still be replayed too.
+        resumed.extend(state.conversations.iter().filter(|(_, c)| c.recovering.as_ref()
+            .is_some_and(|pending| !pending.adopted.is_empty())).map(|(id, _)| id.clone()));
         if let Ok(headers) = self.store.headers().await {
             self.wake_saved(&mut state, &resumed, &retried, headers).await;
         }
@@ -2149,20 +2148,32 @@ impl Service {
             return Box::pin(self.run_command(state, command)).await;
         };
         let session = session.to_owned();
-        if state.conversations.get(&session).is_some_and(|c| c.recovering.is_some()) {
-            let busy = || io::Error::new(ErrorKind::WouldBlock, "Kuvo is still recovering this conversation. Try again in a moment.");
+        if state.conversations.get(&session).is_some_and(|c| c.recovery_failed)
+            && matches!(&command, Command::Line(_) | Command::MoveProject { .. } | Command::Revert { .. } | Command::EditResend { .. })
+            && !matches!(&command, Command::Line(line::Request::ArchiveIdle { .. }))
+            && let Ok(Some(header)) = self.store.read(&session).await
+            && self.recover_saved(&session, header.parent().is_some()).await.is_ok()
+            && self.store.line_after_restart(&session).await.is_ok()
+        {
+            state.conversation(&session).recovery_failed = false;
+            self.store.repair_when_needed([session.clone()]);
+        }
+        if state.conversations.get(&session).is_some_and(|c| c.recovering.is_some() || c.recovery_failed) {
+            let failed = state.conversation(&session).recovery_failed;
+            let busy = || if failed {
+                io::Error::other("Kuvo couldn’t reopen this conversation. Check that its files are readable and try again.")
+            } else {
+                io::Error::new(ErrorKind::WouldBlock, "Kuvo is still recovering this conversation. Try again in a moment.")
+            };
             match command {
                 Command::MoveProject { reply, .. } | Command::Revert { reply, .. } | Command::EditResend { reply, .. } => {
                     let _ = reply.send(Err(busy()));
                     return;
                 }
+                Command::Line(line::Request::ArchiveIdle { .. }) => {}
                 Command::Line(request) => {
                     line::forget_relay(state, &request);
                     request.while_unavailable(busy);
-                    return;
-                }
-                Command::Retire { reply, .. } => {
-                    let _ = reply.send(Err(busy()));
                     return;
                 }
                 _ => {}
@@ -2650,6 +2661,7 @@ impl Service {
                         .push(Command::Retire { session, reply });
                     return;
                 }
+                self.release_recovery(state, &session);
                 state.disarm_idle(&session);
                 self.asks.forget_allowances(&session);
                 let conversation = state.conversation(&session);

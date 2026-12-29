@@ -6,7 +6,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     io,
     path::PathBuf,
     sync::{
@@ -88,10 +88,15 @@ pub(super) struct Process {
     sessions: Plain<Map<String, Value>>,
     /// Sessions being opened in it: updates for one not yet known wait for it.
     opening: Plain<Staging>,
+    /// Native child to native parent. None is a retired or unowned address.
     children: Plain<HashMap<String, Option<String>>>,
-    /// Taken up from its holder: what it says waits until the turns taken up in it are ready.
-    waiting: Plain<HashSet<String>>,
-    gate: watch::Sender<bool>,
+    unclaimed: Plain<Unclaimed>,
+}
+
+#[derive(Default)]
+struct Unclaimed {
+    events: Vec<(String, Event)>,
+    bytes: usize,
 }
 
 #[derive(Default)]
@@ -147,10 +152,24 @@ impl Process {
             .send_modify(|change| *change = change.wrapping_add(1));
     }
 
+    fn with_children(&self, native: &str, mut note: Value) -> Value {
+        let children: Vec<_> = lock(&self.children).iter()
+            .filter(|(_, owner)| owner.as_deref() == Some(native)).map(|(id, _)| id.clone()).collect();
+        if !children.is_empty() { note["state"]["children"] = json!(children); }
+        note
+    }
+
+    async fn save_children(&self, native: &str) {
+        let _notes = self.notes.lock().await;
+        let Some(note) = self.turn_note(native) else { return };
+        let turns = change(&self.turns, native, Some(self.with_children(native, note)));
+        self.rpc.note(Metadata::from_iter([("turns".into(), Value::Object(turns))])).await;
+    }
+
     /// Keeps `session`'s turn (none: it ended) in its holder's record, for a resident taking it up.
     pub async fn note_turn(&self, session: &str, note: Option<Value>) {
         let _notes = self.notes.lock().await;
-        let turns = change(&self.turns, session, note);
+        let turns = change(&self.turns, session, note.map(|n| self.with_children(session, n)));
         self.rpc
             .note(Metadata::from_iter([(
                 "turns".into(),
@@ -164,7 +183,7 @@ impl Process {
     /// sharing this process until the RPC connection has assigned the ID.
     pub(super) async fn prompt(&self, session: &str, params: Value, note: Value) -> Result<u64, crate::rpc::Failure> {
         let _notes = self.notes.lock().await;
-        let turns = change(&self.turns, session, Some(note));
+        let turns = change(&self.turns, session, Some(self.with_children(session, note)));
         let meta = Metadata::from_iter([("turns".into(), Value::Object(turns))]);
         let id = self.rpc.send_noted("session/prompt", Some(params), Some((session, meta))).await?;
         if let Some(note) = lock(&self.turns).get_mut(session) {
@@ -178,6 +197,9 @@ impl Process {
         let _notes = self.notes.lock().await;
         if lock(&self.sessions).get(session) == note.as_ref() {
             return;
+        }
+        if note.is_none() {
+            lock(&self.children).insert(session.into(), None);
         }
         let sessions = change(&self.sessions, session, note);
         self.rpc
@@ -204,25 +226,6 @@ impl Process {
             .min()
     }
 
-    /// A turn taken up in it is ready for its lines (or let go): once all are, they come.
-    pub fn ready(&self, session: &str) {
-        let mut waiting = lock(&self.waiting);
-        if waiting.remove(session) && waiting.is_empty() {
-            self.open_gate();
-            self.touch();
-        }
-    }
-
-    fn open_gate(&self) {
-        if self.gate.send_if_modified(|open| {
-            let changed = !*open;
-            *open = true;
-            changed
-        }) {
-            self.touch();
-        }
-    }
-
     /// A session is being opened: updates for sessions not known yet wait, until `opened`.
     pub fn opening(&self) {
         lock(&self.opening).opening += 1;
@@ -244,6 +247,7 @@ fn change(map: &Plain<Map<String, Value>>, key: &str, value: Option<Value>) -> M
 
 /// What a conversation hears from the process it's in.
 pub(super) enum Event {
+    Gap,
     Update {
         process: u64,
         update: SessionUpdate,
@@ -292,6 +296,7 @@ pub(super) struct Shared {
     slots: Mutex<Slots>,
     /// One start at a time: the others wait for it, and may share it.
     starting: Mutex<()>,
+    pub(super) mail: crate::mailbox::Mailboxes<Process, Event>,
     routes: Plain<HashMap<String, Route>>,
     next: AtomicU64,
     /// Shut down (or let go of) this many times: a start under way then fails, and stops its own.
@@ -314,6 +319,7 @@ impl Shared {
             provider,
             slots: Mutex::default(),
             starting: Mutex::new(()),
+            mail: Default::default(),
             routes: Plain::default(),
             next: AtomicU64::new(0),
             shutdowns: watch::Sender::new(0),
@@ -332,7 +338,7 @@ impl Shared {
 
     fn used(&self, process: &Process) -> bool {
         process.users.any()
-            || !*process.gate.borrow()
+            || self.mail.pending(process.id)
             || self.routes().values().any(|route| route.process == Some(process.id))
     }
 
@@ -625,6 +631,19 @@ impl Shared {
                 .cloned()
                 .unwrap_or_default()
         };
+        // Older holders only have the native child in the parent's tool row.
+        let mut turns = object("turns");
+        let store = crate::session_store::SessionStore::new(self.home.root().join("agents/sessions"));
+        for note in turns.values_mut() {
+            if note["state"]["children"].is_array() { continue; }
+            let (Some(session), Some(turn)) = (note["session"].as_str(), note["turn"].as_str()) else { continue };
+            if let Ok(Some(open)) = store.open_turn_for(session, turn).await {
+                let children: Vec<_> = open.rows.iter().flat_map(|row| row["content"].as_array().into_iter().flatten())
+                    .filter(|part| part["type"] == "tool" && part["name"] == "subagent")
+                    .filter_map(|part| part["id"].as_str()?.strip_prefix("acp-subagent:")).collect();
+                if !children.is_empty() { note["state"]["children"] = json!(children); }
+            }
+        }
         let process = self.serve(
             controller,
             key,
@@ -632,7 +651,7 @@ impl Shared {
             temporary,
             capabilities,
             first,
-            object("turns"),
+            turns,
             object("sessions"),
         );
         // COMPAT(2027-03-11): Take up the older ACP holder record. Goes once no supported old holder can remain or be resumed.
@@ -693,7 +712,7 @@ impl Shared {
             })
         };
         let holder_id = controller.holder_id.clone();
-        let (rpc, mut incoming) = Rpc::over(
+        let (rpc, mut incoming, start) = Rpc::before_reading(
             controller,
             Options {
                 framing: Framing::JsonRpc2,
@@ -701,8 +720,14 @@ impl Shared {
                 filter: Some(filter),
             },
         );
-        let waiting: HashSet<String> = turns.keys().cloned().collect();
-        let (gate, mut open) = watch::channel(waiting.is_empty());
+        let mut requests = crate::mailbox::requests(&turns);
+        let mut children = HashMap::new();
+        for (parent, note) in &turns {
+            for child in note["state"]["children"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                let owner = children.entry(child.to_owned()).or_insert_with(|| Some(parent.clone()));
+                if owner.as_ref() != Some(parent) { *owner = None; }
+            }
+        }
         let process = Arc::new(Process {
             id: self.next.fetch_add(1, Ordering::Relaxed) + 1,
             holder_id,
@@ -723,18 +748,15 @@ impl Shared {
             notes: Mutex::new(()),
             sessions: Plain::new(sessions),
             opening: Plain::default(),
-            children: Plain::default(),
-            waiting: Plain::new(waiting),
-            gate,
+            children: Plain::new(children),
+            unclaimed: Plain::default(),
         });
+        self.mail.reserve_turns(process.id, &process, &lock(&process.turns));
+        self.mail.reserve_turns(process.id, &process, &lock(&process.sessions));
+        start();
         let shared = Arc::downgrade(self);
         let own = Arc::downgrade(&process);
         tokio::spawn(async move {
-            let _ =
-                tokio::time::timeout(Duration::from_secs(60), open.wait_for(|open| *open)).await;
-            if let Some(process) = own.upgrade() {
-                process.open_gate();
-            }
             loop {
                 let message = tokio::select! {
                     message = incoming.recv() => message,
@@ -750,22 +772,146 @@ impl Shared {
                 else {
                     return;
                 };
-                shared.dispatch(&process, message).await;
+                let native = match &message {
+                    Incoming::Stray { id, .. } => requests.remove(id),
+                    Incoming::Notification { params, .. } | Incoming::Request { params, .. } =>
+                        params["sessionId"].as_str().or_else(|| params["params"]["sessionId"].as_str()).map(str::to_owned),
+                    _ => None,
+                };
+                shared.dispatch(&process, native.as_deref(), message).await;
             }
         });
         process
     }
 
-    /// Where an update or request for `native` goes in `process`: its conversation's events.
-    fn route_to(
-        &self,
-        process: &Process,
-        native: Option<&str>,
-    ) -> Option<mpsc::UnboundedSender<Event>> {
-        route_in(&self.routes(), process, native)
+    pub(super) fn listen(&self, id: u64, session: &str) {
+        if let Some(route) = self.routes().get(session) {
+            let process = self.mail.process(session);
+            self.mail.attach(id, session, &route.events);
+            if let Some(p) = process { self.close_unclaimed(&p); }
+        }
+        self.note_activity();
     }
 
-    async fn dispatch(self: &Arc<Self>, process: &Arc<Process>, message: Incoming) {
+    pub(super) async fn discard_mail(&self, process: &Process, native: &str, session: &str) {
+        let dropped = {
+            let mut routes = self.routes();
+            if let Some(route) = routes.get_mut(session).filter(|r| r.process == Some(process.id)) {
+                route.process = None;
+            }
+            // This is a known root, never a previously unseen child of a neighbour.
+            lock(&process.children).insert(native.into(), None);
+            process.close_children(native);
+            let dropped = self.mail.take(process.id, session);
+            self.close_unclaimed(process);
+            dropped
+        };
+        for event in dropped { Self::decline(event).await; }
+        self.note_activity();
+    }
+
+    async fn decline(event: Event) {
+        if let Event::Request { process, id, method, sequence, .. } = event {
+            process.rpc.answer(Asked { id, sequence }, unrouted(&method)).await;
+        }
+    }
+
+    // Under the same lock as attach. Once the last saved route is open,
+    // a child still without an owner cannot belong to a future neighbour.
+    fn close_unclaimed(&self, process: &Process) {
+        if self.mail.pending(process.id) { return; }
+        let mut children = lock(&process.children);
+        for (id, event) in std::mem::take(&mut *lock(&process.unclaimed)).events {
+            children.insert(id, None);
+            if matches!(event, Event::Request { .. }) { tokio::spawn(Self::decline(event)); }
+        }
+    }
+
+    fn send(&self, process: &Process, routes: &HashMap<String, Route>, native: Option<&str>, event: Event) -> Option<Event> {
+        let event = if let Some(native) = native {
+            self.mail.post_output(process.id, native, event, |e| match e {
+                Event::Update { update, .. } => Some(update.bytes()),
+                _ => None,
+            }, |e| match e {
+                Event::Update { update, .. } => update.keep_end(),
+                _ => false,
+            }, Event::Gap)?
+        } else { event };
+        let Some(sender) = route_in(routes, process, native) else { return Some(event) };
+        sender.send(event).err().map(|failed| failed.0)
+    }
+
+    /// Choose the owner before looking for a reader. A saved route is as
+    /// much a candidate as a running one, regardless of attachment order.
+    fn route_event(&self, process: &Process, native: Option<&str>, params: &Value, event: Event)
+        -> (Option<Event>, Option<String>) {
+        let routes = self.routes();
+        let Some(native) = native else {
+            let turns = lock(&process.turns);
+            if self.mail.pending(process.id) && turns.len() != 1 { return (Some(event), None); }
+            let only = (turns.len() == 1).then(|| turns.keys().next().unwrap().clone());
+            drop(turns);
+            return (self.send(process, &routes, only.as_deref(), event), None);
+        };
+        let here = |r: &&Route| r.process == Some(process.id);
+        let known = |id: &str| routes.values().filter(here).any(|r| r.native.as_deref() == Some(id))
+            || lock(&process.turns).contains_key(id) || lock(&process.sessions).contains_key(id);
+        if known(native) {
+            return (self.send(process, &routes, Some(native), event), None);
+        }
+        let owner = lock(&process.children).get(native).cloned();
+        if let Some(owner) = owner {
+            return (match owner {
+                Some(parent) => self.send(process, &routes, Some(&parent), event),
+                None => Some(event),
+            }, None);
+        }
+        // Opening and claiming staged updates both hold routes. A reader
+        // cannot finish opening between this decision and the enqueue.
+        {
+            let mut opening = lock(&process.opening);
+            if opening.opening > 0 {
+                return match event {
+                    Event::Update { update, sequence, .. } => {
+                        if opening.updates.len() < STAGED { opening.updates.push_back((update, sequence)); }
+                        (None, None)
+                    }
+                    other => (Some(other), None),
+                };
+            }
+        }
+        let mut waiting = lock(&process.unclaimed);
+        let parent = [params, &params["_meta"], &params["update"], &params["update"]["_meta"]].into_iter()
+            .find_map(|data| data["parentSessionId"].as_str().or_else(|| data["parentSessionID"].as_str()));
+        let selected = if let Some(parent) = parent {
+            known(parent).then(|| parent.to_owned())
+        } else if !waiting.events.iter().any(|(id, _)| id == native)
+            && matches!(&event, Event::Update { update, .. } if !update.replay && matches!(update.update,
+                super::wire::Update::UserChunk(_) | super::wire::Update::Chunk { .. } | super::wire::Update::Tool(_))) {
+            let mut parents: std::collections::HashSet<_> = lock(&process.turns).keys().cloned().collect();
+            parents.extend(routes.values().filter(here).filter(|r| r.busy.load(Ordering::Acquire))
+                .filter_map(|r| r.native.clone()));
+            if parents.len() == 1 { parents.into_iter().next() } else { None }
+        } else { None };
+        let Some(parent) = selected else {
+            if self.mail.pending(process.id) && waiting.events.len() < STAGED {
+                waiting.bytes = waiting.bytes.saturating_add(params.to_string().len());
+                if waiting.bytes <= 32 << 20 {
+                    waiting.events.push((native.into(), event));
+                    return (None, None);
+                }
+            }
+            lock(&process.children).insert(native.into(), None);
+            return (Some(event), None);
+        };
+        lock(&process.children).insert(native.into(), Some(parent.clone()));
+        for (_, earlier) in waiting.events.extract_if(.., |(id, _)| id == native) {
+            if let Some(event) = self.send(process, &routes, Some(&parent), earlier) { tokio::spawn(Self::decline(event)); }
+        }
+        (self.send(process, &routes, Some(&parent), event), Some(parent))
+    }
+
+    async fn dispatch(self: &Arc<Self>, process: &Arc<Process>, native: Option<&str>, message: Incoming) {
         match message {
             Incoming::Notification {
                 method,
@@ -773,59 +919,9 @@ impl Shared {
                 sequence,
             } if method == "session/update" => {
                 let update = SessionUpdate::read(&params);
-                // (Under the routes' lock: a session being opened is known, or what's said of it
-                // waits for it.)
-                let routes = self.routes();
-                let destination =
-                    route_in(&routes, process, update.session.as_deref()).or_else(|| {
-                        let native = update.session.as_deref()?;
-                        if update.replay
-                            || lock(&process.opening).opening > 0
-                            || !matches!(
-                                &update.update,
-                                super::wire::Update::UserChunk(_)
-                                    | super::wire::Update::Chunk { .. }
-                                    | super::wire::Update::Tool(_)
-                            )
-                        {
-                            return None;
-                        }
-                        let mut children = lock(&process.children);
-                        // A previously associated child's late frames must not go to another parent.
-                        if children.contains_key(native) {
-                            return None;
-                        }
-                        let turns = lock(&process.turns);
-                        let mut parents = routes.iter().filter(|(_, route)| {
-                            route.process == Some(process.id)
-                                && (route
-                                    .native
-                                    .as_ref()
-                                    .is_some_and(|id| turns.contains_key(id))
-                                    || route.busy.load(Ordering::Acquire))
-                        });
-                        let (parent, route) = parents.next()?;
-                        if parents.next().is_some() {
-                            return None;
-                        }
-                        children.insert(native.to_owned(), Some(parent.clone()));
-                        Some(route.events.clone())
-                    });
-                match destination {
-                    Some(events) => {
-                        let _ = events.send(Event::Update {
-                            process: process.id,
-                            update,
-                            sequence,
-                        });
-                    }
-                    None => {
-                        let mut staging = lock(&process.opening);
-                        if staging.opening > 0 && staging.updates.len() < STAGED {
-                            staging.updates.push_back((update, sequence));
-                        }
-                    }
-                }
+                let event = Event::Update { process: process.id, update, sequence };
+                let (_, parent) = self.route_event(process, native, &params, event);
+                if let Some(parent) = parent { process.save_children(&parent).await; }
             }
             Incoming::Notification { .. } => {}
             Incoming::Request {
@@ -834,31 +930,10 @@ impl Shared {
                 params,
                 sequence,
             } => {
-                let native = params["sessionId"]
-                    .as_str()
-                    .or_else(|| params["params"]["sessionId"].as_str());
-                let unsent = match self.route_to(process, native) {
-                    Some(events) => events
-                        .send(Event::Request {
-                            process: process.clone(),
-                            id,
-                            method,
-                            params,
-                            sequence,
-                        })
-                        .err()
-                        .and_then(|failed| match failed.0 {
-                            Event::Request { id, method, .. } => Some((id, method)),
-                            _ => None,
-                        }),
-                    None => Some((id, method)),
-                };
-                if let Some((id, method)) = unsent {
-                    process
-                        .rpc
-                        .answer(Asked { id, sequence }, unrouted(&method))
-                        .await;
-                }
+                let event = Event::Request { process: process.clone(), id, method, params: params.clone(), sequence };
+                let (missed, parent) = self.route_event(process, native, &params, event);
+                if let Some(parent) = parent { process.save_children(&parent).await; }
+                if let Some(event) = missed { Self::decline(event).await; }
             }
             Incoming::Answer { id, answer, .. } => {
                 for route in self
@@ -874,16 +949,8 @@ impl Shared {
                 }
             }
             Incoming::Stray { id, answer } => {
-                for route in self
-                    .routes()
-                    .values()
-                    .filter(|route| route.process == Some(process.id))
-                {
-                    let _ = route.events.send(Event::Answer {
-                        process: process.id,
-                        id: id.clone(),
-                        answer: answer.clone(),
-                    });
+                if native.is_some() {
+                    self.send(process, &self.routes(), native, Event::Answer { process: process.id, id, answer });
                 }
             }
             Incoming::Exited { code, signal } => {
@@ -920,11 +987,13 @@ impl Shared {
                 if exit.asks_sign_in && exit.young {
                     self.flavour.sign_in_ended();
                 }
-                for route in self.routes().values() {
-                    let _ = route.events.send(Event::Stopped {
-                        process: process.id,
-                        exit: exit.clone(),
-                    });
+                let routes = self.routes();
+                let stopped = || Event::Stopped { process: process.id, exit: exit.clone() };
+                let waiting = self.mail.broadcast(process.id, stopped);
+                for (session, route) in routes.iter() {
+                    if route.process == Some(process.id) && !waiting.contains(session) {
+                        let _ = route.events.send(stopped());
+                    }
                 }
                 remove(process.temporary.clone());
             }
@@ -970,7 +1039,7 @@ impl Shared {
                 *release = None;
                 if !self.busy(process.id)
                     && !process.users.any()
-                    && lock(&process.waiting).is_empty()
+                    && !self.mail.pending(process.id)
                 {
                     stopping.push(process.clone());
                 }
@@ -1036,18 +1105,22 @@ impl Shared {
     /// A turn taken up that no conversation here goes on with: cancelled in the agent, and the
     /// lines of the others come.
     pub async fn let_go(&self, session: &str) -> io::Result<()> {
-        for process in self.running().await {
+        let processes = match self.mail.process(session) {
+            Some(process) => vec![process],
+            None => self.running().await,
+        };
+        for process in processes {
             let native = lock(&process.turns)
                 .iter()
                 .find(|(_, note)| note["session"] == session)
                 .map(|(native, _)| native.clone());
             let Some(native) = native else { continue };
+            self.discard_mail(&process, &native, session).await;
             process.note_turn(&native, None).await;
             process
                 .rpc
                 .notify("session/cancel", Some(json!({"sessionId": native})))
                 .await;
-            process.ready(&native);
         }
         Ok(())
     }
@@ -1074,12 +1147,7 @@ fn route_in(
     match native {
         Some(native) => in_it
             .find(|route| route.native.as_deref() == Some(native))
-            .map(|route| route.events.clone())
-            .or_else(|| {
-                let children = lock(&process.children);
-                let route = routes.get(children.get(native)?.as_ref()?)?;
-                (route.process == Some(process.id)).then(|| route.events.clone())
-            }),
+            .map(|route| route.events.clone()),
         None => {
             let only = in_it.next()?;
             in_it.next().is_none().then(|| only.events.clone())
@@ -1099,4 +1167,124 @@ pub(super) fn lock<T>(value: &Plain<T>) -> std::sync::MutexGuard<'_, T> {
 
 pub(super) fn stopped(name: &str) -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, format!("{name} stopped."))
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn acp_recovery_orders() {
+    use crate::{hold::{Replay, stand_in::Wire}, recovery_cases::{orders, Step::*}};
+    let scratch = tempfile::tempdir().unwrap();
+    let home = Home::new(scratch.path().join("home")).unwrap();
+    let flavour = super::antigravity::Antigravity::new(home.clone(), "agy".into(), None, "unused".into(), None);
+    let shared = Shared::new(Arc::new(flavour), home, "unused".into(), "agy".into());
+    for order in orders(&[Ask, Answer, Child, Finish]) {
+        let (wire, agent) = Wire::start().await;
+        let controller = wire.holders.adopt(&agent.record(), Replay::Idle).await.unwrap();
+        let turns = json!({"a":{"session":"a","request":19,"earlier":[18],"from":0,"state":{"children":["saved-child"]}},"b":{"session":"b","from":0}});
+        let process = shared.serve(controller, "key".into(), None, None, None, 100,
+            turns.as_object().unwrap().clone(), Map::new());
+        shared.slots.lock().await.processes.push(process.clone());
+        let route = |native: &str| {
+            let (events, read) = mpsc::unbounded_channel();
+            shared.routes().insert(native.into(), Route {
+                native: Some(native.into()), process: Some(process.id), events, busy: Arc::new(AtomicBool::new(true)),
+            });
+            read
+        };
+        let mut live = route("live");
+        let question = |id: i32, name: &str| json!({"id":id,"method":"session/request_permission","params":{"sessionId":name}});
+        agent.say(r#"{"method":"session/update","params":{"sessionId":"b","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"private"}}}}"#).await;
+        agent.say(&question(6,"b").to_string()).await;
+        agent.say(&question(8,"live").to_string()).await;
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(3), live.recv()).await, Ok(Some(Event::Request { id, .. })) if id==8));
+        shared.let_go("b").await.unwrap();
+        agent.say(&question(9,"live").to_string()).await;
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(3), live.recv()).await, Ok(Some(Event::Request { id, .. })) if id==9),
+            "a closed session was mistaken for a child");
+        // A's mailbox exists, but only B's neighbour has attached.
+        let child = |id: &str| json!({"method":"session/update","params":{"sessionId":id,
+            "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"private"}}}});
+        agent.say(&child("unknown").to_string()).await;
+        agent.say(&child("saved-child").to_string()).await;
+        if order == [Ask, Answer, Child, Finish, Exit, Attach] {
+            agent.say(&child("identified").to_string()).await;
+            let mut proof = question(12, "identified");
+            proof["params"]["parentSessionId"] = json!("a");
+            agent.say(&proof.to_string()).await;
+        }
+        agent.say(&question(11, "live").to_string()).await;
+        assert!(matches!(live.recv().await, Some(Event::Request { id, .. }) if id == 11), "another session got A's child");
+        let mut a = route("a");
+        for step in &order {
+            let line = match step {
+                Ask => question(7, "a"),
+                Answer | Finish => json!({"id":if *step==Answer {18} else {19},"result":{"stopReason":"end_turn"}}),
+                Attach => { shared.listen(process.id, "a"); continue; }
+                Exit => {
+                    shared.dispatch(&process, None, Incoming::Exited { code: 1, signal: None }).await;
+                    continue;
+                }
+                Child => json!({"method":"session/update","params":{"sessionId":"saved-child",
+                    "update":{"sessionUpdate":"tool_call_update","toolCallId":"call","status":"completed"}}}),
+            };
+            agent.say(&line.to_string()).await;
+            agent.say(&question(10,"live").to_string()).await;
+            assert!(matches!(tokio::time::timeout(Duration::from_secs(3), live.recv()).await,
+                Ok(Some(Event::Request { id, .. })) if id == 10));
+        }
+        assert!(matches!(a.recv().await, Some(Event::Update { update, .. }) if update.session.as_deref()==Some("saved-child")));
+        if order == [Ask, Answer, Child, Finish, Exit, Attach] {
+            assert!(matches!(a.try_recv(), Ok(Event::Update { update, .. }) if update.session.as_deref()==Some("identified")));
+            assert!(matches!(a.try_recv(), Ok(Event::Request { id, .. }) if id==12));
+            let saved = process.turn_note("a").unwrap();
+            assert!(saved["state"]["children"].as_array().unwrap().contains(&json!("identified")));
+        }
+        assert_eq!(lock(&process.children).get("unknown"), Some(&None));
+        for expected in order.iter().filter(|s| **s != Attach) {
+            let seen = match tokio::time::timeout(Duration::from_secs(3), a.recv()).await {
+                Ok(Some(Event::Update { update, .. })) if update.session.as_deref()==Some("saved-child") => Child,
+                Ok(Some(Event::Request { id, .. })) if id==7 => Ask,
+                Ok(Some(Event::Answer { id, .. })) if id==18 => Answer,
+                Ok(Some(Event::Answer { id, .. })) if id==19 => Finish,
+                Ok(Some(Event::Stopped { .. })) => Exit,
+                _ => panic!("missing or misdirected {expected:?} in {order:?}"),
+            };
+            assert_eq!(seen, *expected, "{order:?}");
+        }
+        assert!(a.try_recv().is_err());
+        assert!(matches!(live.try_recv(), Ok(Event::Stopped { .. })));
+        assert!(live.try_recv().is_err());
+        agent.finish().await;
+    }
+}
+
+#[cfg(all(test, unix))]
+#[tokio::test]
+async fn completed_tools_share_the_replay_budget() {
+    use crate::hold::{Replay, stand_in::Wire};
+    let scratch = tempfile::tempdir().unwrap();
+    let home = Home::new(scratch.path().join("home")).unwrap();
+    let flavour = super::antigravity::Antigravity::new(home.clone(), "agy".into(), None, "unused".into(), None);
+    let shared = Shared::new(Arc::new(flavour), home, "unused".into(), "agy".into());
+    let (wire, agent) = Wire::start().await;
+    let controller = wire.holders.adopt(&agent.record(), Replay::Idle).await.unwrap();
+    let turns = json!({"a":{"session":"a","from":0}});
+    let p = shared.serve(controller, "key".into(), None, None, None, 100, turns.as_object().unwrap().clone(), Map::new());
+    shared.mail.post(p.id, "a", Event::Gap, |_| Some(32 << 20), Event::Gap);
+    for status in ["completed", "failed"] {
+        let params = json!({"sessionId":"a","update":{"sessionUpdate":"tool_call_update","toolCallId":"cmd",
+            "status":status,"rawOutput":"large","content":[{"type":"text","text":"large"}]}});
+        shared.dispatch(&p, Some("a"), Incoming::Notification { method: "session/update".into(), params, sequence: 1 }).await;
+    }
+    let mut events = shared.mail.take(p.id,"a").into_iter();
+    assert!(matches!(events.next(), Some(Event::Gap)));
+    for status in ["completed", "failed"] {
+        let Some(Event::Update { update, .. }) = events.next() else { panic!("missing tool end") };
+        let super::wire::Update::Tool(fields) = update.update else { panic!("wrong update") };
+        assert_eq!(fields["status"], status);
+        assert_eq!(fields["toolCallId"], "cmd");
+        assert!(!fields.contains_key("rawOutput") && !fields.contains_key("content"));
+    }
+    assert!(events.next().is_none());
+    agent.finish().await;
 }

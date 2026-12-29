@@ -384,10 +384,8 @@ impl Projection {
             // Full replay normally regenerates the saved rows by ID. When its
             // beginning was evicted, keep those rows instead of overwriting
             // them with an unrelated suffix, and continue below a gap notice.
-            let mut closed = Vec::new();
-            projection.end_replay(&mut closed, Words::Partial);
+            let closed = projection.rows(&TurnEvent::ReplayGap);
             projection.write(closed).await?;
-            projection.notice("Some agent output could not be replayed after reconnecting. The saved conversation is kept; the remaining output follows and may overlap it.".into()).await?;
         }
         if matches!(input.kind, TurnKind::Compact { .. }) {
             let created = now();
@@ -533,16 +531,6 @@ impl Projection {
         } else {
             Err(io::Error::new(io::ErrorKind::WouldBlock, "something else is using its database"))
         }
-    }
-
-    /// A note in the conversation from Kuvo itself (not the agent), told and saved like any event.
-    pub(crate) async fn notice(&mut self, text: String) -> io::Result<()> {
-        self.apply(&EventEnvelope {
-            position: None,
-            delivery: crate::session::Delivery::Live,
-            event: TurnEvent::Notice(text),
-        })
-        .await
     }
 
     /// A piece streamed (words, or a tool's input as it's written): told now, saved with the
@@ -1151,6 +1139,14 @@ impl Projection {
             TurnEvent::Cost(cost) => {
                 self.bills.cost(*cost);
                 Vec::new()
+            }
+            TurnEvent::ReplayGap => {
+                let mut rows = Vec::new();
+                self.end_replay(&mut rows, Words::Partial);
+                rows.extend(self.event_rows(&TurnEvent::Notice(
+                    "Part of this reply is missing because Kuvo couldn’t recover it after reconnecting.".into()
+                )));
+                rows
             }
             TurnEvent::Notice(text) => {
                 // Said again with nothing since (each hook failing the same way): once is enough.

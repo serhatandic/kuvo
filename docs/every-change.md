@@ -6,6 +6,9 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- If Kuvo can’t reopen a conversation after a restart, it tells you after three minutes. You can still archive or delete it.
+- After an update from beta 105 or 106, a Codex message that never started stops showing as working.
+- After a restart, Kuvo keeps each conversation’s questions and replies in order, even when another conversation takes longer to open.
 
 - After an update, Kuvo keeps track of prompts and Claude Code task results sent to an older running agent, and keeps a subagent’s reply when its conversation takes longer to reopen.
 
