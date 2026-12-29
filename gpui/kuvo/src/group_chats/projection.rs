@@ -293,8 +293,13 @@ impl Projection {
         Some(crate::entries::said_line(activity)).filter(|(_, look)| *look != Look::Start)
     }
 
+    /// Who writes in it now, as its line says.
+    pub(super) fn writes(&self, d: &GroupChatDetail) -> bool {
+        self.said(d).is_some_and(|(words, _)| words.words.as_ref() == "Writing")
+    }
+
     /// Everyone at work on a part of it now, as far as their computers are heard; the one speaking first.
-    fn at_work<'a>(&self, d: &'a GroupChatDetail) -> Vec<&'a Person> {
+    pub(super) fn at_work<'a>(&self, d: &'a GroupChatDetail) -> Vec<&'a Person> {
         let speaks = d.speaker.as_ref().filter(|_| self.said(d).is_some_and(|(_, look)| look.lit()));
         let parts = d.results.iter().flat_map(|result| &result.tasks).filter(|task| task.status == TaskStatus::Started).map(|task| &task.member);
         let mut at_work: Vec<&Person> = Vec::new();

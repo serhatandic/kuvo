@@ -58,6 +58,8 @@ pub(super) struct Chat {
     pub(super) rows: Vec<Row>,
     pub(super) working_room: crate::entries::WorkingRoom,
     pub(super) stage: LineStage,
+    /// What its faces act.
+    pub(super) moments: super::moments::Moments,
     /// Whether its computer was heard, as it was last drawn.
     heard: bool,
     /// The Work Queue items its messages name, as chips.
@@ -122,7 +124,10 @@ impl Chat {
             cx.observe(&asks, |_, _, cx| cx.notify()),
             cx.subscribe(&composer, |v: &mut Self, _, event: &ComposerEvent, cx| match event {
                 ComposerEvent::Submitted => v.send(cx),
-                ComposerEvent::StopRequested => v.stop(cx),
+                ComposerEvent::StopRequested => {
+                    v.stage.play(Moment::Stopped, cx);
+                    v.stop(cx);
+                }
                 _ => {}
             }),
             cx.subscribe(&search, |v: &mut Self, _, event: &TextFieldEvent, cx| match event {
@@ -165,6 +170,7 @@ impl Chat {
             rows: vec![],
             working_room: Default::default(),
             stage: LineStage::new(cx),
+            moments: Default::default(),
             heard: false,
             items: Default::default(),
             selection: SelectionState::new(),
@@ -195,6 +201,7 @@ impl Chat {
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.notify();
         self.sync_rows(cx);
+        self.act_since(cx);
         self.follow_asking(cx);
         let data = self.data.read(cx);
         let Some(d) = &data.detail else { return };

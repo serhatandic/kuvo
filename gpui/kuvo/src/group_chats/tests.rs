@@ -1189,6 +1189,56 @@ fn neon() -> Value {
 fn mira() -> Value {
     json!({"bot":"bot_mira"})
 }
+/// Those with nothing to do look towards whoever writes, and a second longer than that; one that joins
+/// peeks in, and one whose result it is smiles. What was there as the chat was opened isn't acted.
+#[gpui::test]
+fn the_faces_of_a_group_chat_follow_who_writes(cx: &mut TestAppContext) {
+    use kuvo_ui::bot::{Attention, Moment};
+    let host = Host::new();
+    host.state.lock().unwrap().detail["members"][0]["person"]["look"] = json!({ "color": "violet", "shape": "round", "face": "a" });
+    let mut said = vec![("speech", mira(), "Titles first.")];
+    let (chat, cx) = talk(cx, &host, &said);
+    let does = |cx: &mut VisualTestContext| chat.read_with(cx, |chat, cx| chat.face_does("bot_mira", cx));
+    let pass = |ms: u64, cx: &mut VisualTestContext| {
+        for _ in 0..ms / 50 {
+            cx.executor().advance_clock(std::time::Duration::from_millis(50));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    };
+    let read = |cx: &mut VisualTestContext| {
+        chat.read_with(cx, |chat, _| chat.data.clone()).update(cx, |data, cx| data.read(cx));
+        cx.run_until_parked();
+    };
+    let nothing = (None, None);
+    assert_eq!(does(cx), nothing);
+    let aside = (None, Some(Attention::Aside));
+    host.state.lock().unwrap().detail["speaker"] = neon();
+    host.state.lock().unwrap().detail["line"] = json!({ "phase": "writing", "mark": "make", "title": "Writing", "order": 1, "line": { "step": "t", "verb": "Writing", "running": true, "look": "work" } });
+    read(cx);
+    assert_eq!(does(cx), aside, "while another writes");
+    host.state.lock().unwrap().detail.as_object_mut().unwrap().remove("line");
+    said.push(("speech", neon(), "Titles only."));
+    host.state.lock().unwrap().detail["page"] = page(&said);
+    read(cx);
+    pass(800, cx);
+    assert_eq!(does(cx), aside, "a second longer");
+    pass(400, cx);
+    assert_eq!(does(cx), nothing);
+
+    said.push(("result", mira(), "Both agree."));
+    host.state.lock().unwrap().detail["page"] = page(&said);
+    read(cx);
+    pass(100, cx);
+    assert_eq!(does(cx).0, Some(Moment::Done), "its own result: it smiles, once it's there");
+    pass(3_000, cx);
+    assert_eq!(does(cx), nothing);
+    said.push(("added", mira(), "Mira joined the group chat."));
+    host.state.lock().unwrap().detail["page"] = page(&said);
+    read(cx);
+    pass(100, cx);
+    assert_eq!(does(cx).0, Some(Moment::Arrives));
+}
 /// From `from`'s start to `to`'s end, each a message and the path of the text in it.
 fn select(chat: &Entity<super::Chat>, cx: &mut VisualTestContext, from: (&str, &[u32]), to: (&str, &[u32], usize)) {
     chat.update_in(cx, |chat, window, cx| {
