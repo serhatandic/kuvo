@@ -104,7 +104,10 @@ impl SessionStore {
             let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1)).map_err(io::Error::other)?;
             let mut statement = db.prepare(match order {
                 MessageOrder::NewestFirst => "SELECT body FROM message ORDER BY position DESC",
-                MessageOrder::OldestFirst => "SELECT body FROM message ORDER BY position",
+                // A long task's tool output mustn't exhaust the budget before
+                // the next message. Insight has the type without the output.
+                MessageOrder::OldestFirst => "SELECT body FROM message
+                    WHERE json_extract(coalesce(insight, body), '$.type') = 'user' ORDER BY position",
             }).map_err(io::Error::other)?;
             let mut rows = statement.query([]).map_err(io::Error::other)?;
             let (mut found, mut read) = (Vec::new(), 0);
@@ -231,5 +234,7 @@ mod tests {
         store.write_messages(ID, steps).await.unwrap();
         store.write_messages(ID, vec![user(20)]).await.unwrap();
         assert_eq!(last(9).await, ["msg_20"], "what's further back isn't read");
+        let first = store.user_rows(ID, 5, super::MessageOrder::OldestFirst, |_| true).await.unwrap();
+        assert_eq!(first[4]["id"], "msg_20", "the long task doesn't hide an early job change");
     }
 }

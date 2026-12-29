@@ -45,6 +45,12 @@ function serveTools(offer, log) {
       const { name, line, details } = JSON.parse(fs.readFileSync(bot));
       return args.bot ? `name: ${name}\n\njob: ${details || line}` : `- ${name} (bot_a): ${line}`;
     },
+    bot_change: args => {
+      if (!bot || !(args.job || args.passage || args.add)) return "Done.";
+      const { name } = JSON.parse(fs.readFileSync(bot));
+      if (args.bot && ![name, "bot_a"].includes(args.bot)) throw Error("No such bot.");
+      return answers.set_job(args.job ? { summary: args.job.split("\n")[0], details: args.job } : args);
+    },
     set_job: args => {
       if (bot) {
         const now = JSON.parse(fs.readFileSync(bot));

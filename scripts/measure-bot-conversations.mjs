@@ -98,7 +98,7 @@ async function conversation({ id, kind, messages, n, ref }) {
       }
       session = current;
       turns.push({ message, reminder, calls, reply: reply.slice(0, 450), job: JSON.parse(fs.readFileSync(state)) });
-      if (calls.some(({ name, args, refused }) => !refused && (name === "set_job" || (name === "bot_change" && (args.job || args.add))))) job = true;
+      if (turns.at(-1).job.details) job = true;
     }
     return { ref, model, id, n, initial, turns };
   } finally {
