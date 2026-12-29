@@ -21,6 +21,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - If a worktree’s folder disappears, Kuvo brings back what was staged. After an interrupted restore, Kuvo keeps edits in the prepared folder and frees the branch for the next try.
 - Kuvo keeps a worktree’s changes in its own folder without copying the project’s history. Storage subtracts what Kuvo kept from the space freed.
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
+- Export an ended sandbox to any of your own computers while the computer holding your Kuvo Account is online.
 - An ended sandbox keeps its name and plan card while Kuvo saves its files.
 - Subscription emails say how to get your files back after a sandbox plan ends.
 - If you turn off a skill and then delete it, you can undo both changes in reverse order.

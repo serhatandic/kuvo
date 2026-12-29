@@ -30,9 +30,8 @@ pub(super) struct Said<'a> {
     pub listed: &'a dyn Fn(&str) -> Option<String>,
     /// The name it was given here before it joined (by its id).
     pub given: &'a dyn Fn(&str) -> Option<String>,
-    /// Whether its export can be made here (this computer holds the account); else the name of the
-    /// one that can.
-    pub exports_here: Result<(), Option<String>>,
+    /// Whether this app can export here, or what the person can do instead.
+    pub exports_here: Result<(), String>,
     /// Whether its plan can be taken again now, where the service doesn't say whether the rental
     /// itself can come back: on sale to the account (sales open and the plan available).
     pub resubscribe: &'a dyn Fn(&str) -> bool,
@@ -278,10 +277,7 @@ pub(super) fn say(rental: &mut Rental, others: Others, said: &Said) {
             deletes_at: until.to_string(),
             file_name: format!("{}-export-{}.{}", file.trim_matches('-'), today.strftime("%Y-%m-%d"), super::rental_export::FORMAT),
             export_label: said.exports_here.is_ok().then(|| "Export Data".into()),
-            export_note: said.exports_here.as_ref().err().map(|owner| match owner {
-                Some(owner) => format!("Export it from {owner}, which holds your Kuvo Account."),
-                None => "Export it from the computer that holds your Kuvo Account.".into(),
-            }),
+            export_note: said.exports_here.as_ref().err().cloned(),
             // (Brought back only once its old subscription is cancelled; while that's unpaid or
             // paused, paying it brings it back instead.)
             // Whether it can come back is the service's to say (a grant brings one back while no
@@ -419,7 +415,7 @@ mod tests {
             zone: jiff::tz::TimeZone::UTC,
             listed,
             given: &|_| None,
-            exports_here: if export_here { Ok(()) } else { Err(Some("Studio".into())) },
+            exports_here: if export_here { Ok(()) } else { Err("Export it from Studio, which holds your Kuvo Account.".into()) },
             resubscribe: if resubscribe { can } else { &|_| false },
             plan_name: &|plan| match plan { "starter" => Some("Small".into()), "pro" => Some("Medium".into()), "max" => Some("Large".into()), _ => None },
             price: &|plan, billing| (plan == "pro").then(|| if billing == "yearly" { "$490/yr".into() } else { "$49/mo".into() }),

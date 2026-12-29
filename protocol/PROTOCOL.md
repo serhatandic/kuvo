@@ -838,10 +838,12 @@ The row has no computer actions. While `sandbox.savingFiles` is true, show `bann
 `banner.exportNote`. The deadline and file name are empty until the export window opens.
 `GET kuvo/account/rentals/:id/export/file` (`rental.export.file`, this computer's app only) streams
 one tar with its exact `Content-Length`. The app can send the space available at the
-destination in bytes as `x-kuvo-export-space`. For layered snapshots the buying computer
+destination in bytes as `x-kuvo-export-space`. For layered snapshots the exporting computer
 opens the layers and selects each surviving home path from its source in the final
-inventory. Other file exports have a `README.txt` and the listed files. Only the buying
-computer receives the signed links and any opening keys. The last two tar blocks are
+inventory. Other file exports have a `README.txt` and the listed files. With `rental.export.peer`
+the account holder sends the signed links and opening keys to the requesting personal
+computer over encrypted mail. That computer downloads directly from storage. Renewals
+carry just the new links and lifetime after the holder checks the file identities again. The last two tar blocks are
 sent only after verification. The app writes beside the selected file, syncs the complete
 archive, replaces the destination atomically and then sends
 `POST …/export/saved {bytes, path}`, and the box says `saved` (verified) or `failed`.
