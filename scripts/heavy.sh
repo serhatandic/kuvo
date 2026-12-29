@@ -298,7 +298,7 @@ box_hold() {
 # different, its intermediate build folder must BOTH be free. Unknown shell
 # commands, custom configurations and releases keep the original exclusive turn.
 rust_plan() {
-    [ "$PRIORITY" = 1 ] || return 0
+    [ "$build_mode" = ordinary ] || return 0
     case "$1" in
         */cargo-worktree.sh) [ "${2-}" = rust-box ] || return 0
             scripts=$(CDPATH="" cd -- "$(dirname "$1")" && pwd -P) || return 0
@@ -405,6 +405,12 @@ EOF
     echo "$PPID $pool $target $build" > "$QUEUE/writer-1.$$" && mv -f "$QUEUE/writer-1.$$" "$QUEUE/writer-1"
 }
 
+# Keep six GiB in reserve above the 35 GiB floor for concurrent output.
+compile_space() {
+    disk=$(df -Pk "$HOME" 2>/dev/null | awk 'END {print $4}')
+    [ "${disk:-0}" -ge $((41*1024*1024)) ]
+}
+
 # Executed by TURN under the same guard as the original single-slot lane.
 # Each new waiter names both outputs. A missing record is an older writer.
 rust_pick() {
@@ -412,8 +418,9 @@ rust_pick() {
     [ -n "$free" ] || return 0
     busy_keys=" "
     legacy=
-    disk=$(df -Pk "$HOME" 2>/dev/null | awk 'END {print $4}')
-    if [ "${disk:-0}" -lt $((41*1024*1024)) ]; then
+    reason=
+    if ! compile_space; then
+        reason="disk below 41 GiB"
         [ "$free" = 123 ] || return 0
         free=1
     fi
@@ -421,10 +428,12 @@ rust_pick() {
         [ -z "$(box_hold "$PWD")" ] || return 0
         for n in 1 2 3; do
             case "$free" in *"$n"*) continue ;; esac
+            reason="earlier build"
             [ -s "writer-$n" ] || return 0
             read -r pid pool target build < "writer-$n" || return 0
             [ "$pool" != exclusive ] && kill -0 "$pid" 2>/dev/null || return 0
             busy_keys="$busy_keys$target $build "
+            reason=
         done
     fi
     for entry in [01]-*; do
@@ -432,6 +441,7 @@ rust_pick() {
         if [ ! -s "outputs-$entry" ]; then
             # An old ticket cannot take either extra slot. Its place on
             # slot one stays intact, with the final check at handoff.
+            reason="older ticket"
             case "$free" in *1*) return 0 ;; esac
             old_compile_waiter "$entry" || return 0
             legacy=1
@@ -440,15 +450,18 @@ rust_pick() {
         read -r pool target build since < "outputs-$entry" || return 0
         if [ -n "$legacy" ] && [ "$pool" != shared ]; then return 0; fi
         if [ "$pool" = exclusive ]; then
+            reason="exclusive ticket"
             if [ "$entry" = "$ticket" ] && [ "$1" = 123 ]; then echo 1; fi
             return 0
         fi
         options=$free
+        reason="target busy"
         case "$busy_keys" in *" $target "*|*" $build "*) options= ;; esac
         if [ "$pool" = shared ] && [ -n "$options" ]; then
             # Only the caller knows which caches exist in its HOME. Re-read
             # affinity after waiting, since a previous request could have moved it.
             preferred=
+            reason="warm cache busy"
             if [ -f affinity ] && [ "${disk:-0}" -ge $((41*1024*1024)) ]; then preferred=$(awk -v k="$target" '$1==k {print $2}' affinity); fi
             case "$preferred" in
                 1|2|3) case "$options" in *"$preferred"*) options=$preferred ;; *) options= ;; esac ;;
@@ -460,12 +473,14 @@ rust_pick() {
             [ "$entry" != "$ticket" ] && [ "$((now - since))" -lt 120 ] || return 0
             continue
         fi
-        [ "$entry" = "$ticket" ] || return 0
+        [ "$entry" = "$ticket" ] || [ "$ticket" = status ] || return 0
+        reason="cache not seeded"
         for n in 1 2 3; do
             case "$options" in *"$n"*) ;; *) continue ;; esac
             if [ "$pool" = shared ] && [ "$n" != 1 ]; then
                 [ -f "$HOME/.kuvo-code-build/heavy-rust-box-$n/.seeded" ] || continue
             fi
+            reason=
             echo "$n"
             return 0
         done
@@ -520,6 +535,25 @@ if [ "${1:-}" = --box-hold ]; then
     exit 0
 fi
 
+# Use the same decision as the scheduler to explain idle slots. No
+# ticket or claim is made. The queue can move while status reads it.
+compile_hold() {
+    compile_space || { echo "disk below 41 GiB"; return; }
+    [ -d "$queue" ] || return 0
+    cd "$queue" || return 0
+    available=
+    for i in 1 2 3; do
+        slot_lock "$i"
+        [ ! -f "claim-$i" ] || continue
+        [ ! -f "$lock" ] || lockf -ks -t 0 "$lock" true || continue
+        [ ! -f "$lock.running" ] || lockf -ks -t 0 "$lock.running" true || continue
+        available=$available$i
+    done
+    reason=
+    rust_pick "$available" status "$(date +%s)" >/dev/null
+    echo "$reason"
+}
+
 # Each lane's health (`status`): for each slot, who holds it, since when and whether its command
 # runs, and the line's length and its longest wait. It only reads: locks, queue folders, processes.
 status() {
@@ -529,6 +563,7 @@ status() {
         line="$lane:"
         hold=
         [ "$lane" != box ] && [ "$lane" != rust-box ] || hold=$(box_hold "$queue")
+        if [ "$lane" = rust-box ] && [ -z "$hold" ]; then hold=$(compile_hold); fi
         for n in $numbers; do
             slot_lock "$n"
             slot_said=
@@ -793,9 +828,19 @@ esac
 #   guard             the lock whoever reads or changes the queue holds, for milliseconds
 QUEUE="$prefix-$uid.queue"
 plan=
-if [ "$kind" = rust-box ]; then
-    case "${KUVO_RELEASE_BUILD:-0}:${RELEASE:-0}: $* " in
-        1:*|*:1:*|*" --release "*|*" -r "*|*" --profile=release "*|*" --profile release "*) PRIORITY=0 ;;
+# merge-one prioritizes its ordinary box and desktop checks. They keep
+# their place ahead of normal tickets, without reserving release memory.
+# Unknown high-priority wrappers may still launch a linker.
+build_mode=ordinary
+case "${KUVO_RELEASE_BUILD:-0}:${RELEASE:-0}: $* " in
+    1:*|*:1:*|*" --release "*|*" -r "*|*" --profile=release "*|*" release "*)
+        build_mode=release
+        [ "$kind" != rust-box ] || PRIORITY=0 ;;
+esac
+if [ "$PRIORITY" = 0 ] && [ "$build_mode" = ordinary ]; then
+    case "$1:${2-}:${3-}" in
+        */cargo-worktree.sh:rust-box:check|*/cargo-worktree.sh:rust:check|cargo:check:*|*/cargo:check:*) ;;
+        *) build_mode=release ;;
     esac
 fi
 case "$0" in /*) helper=$0 ;; *) helper=$PWD/$0 ;; esac
@@ -1178,13 +1223,7 @@ if [ -n "$TAKEN" ]; then
     slot_env "$n"
     # It says it holds the slot (status reads it), and, once it runs, since when its command does.
     holder_file="$QUEUE/holder-$n"
-    mode=ordinary
-    case "${KUVO_RELEASE_BUILD:-0}:${RELEASE:-0}:$PRIORITY" in
-        1:* | *:1:* | *:0) mode=release ;;
-    esac
-    case " $* " in
-        *" --release "* | *" -r "* | *" --profile=release "* | *" release "*) mode=release ;;
-    esac
+    mode=$build_mode
     taken_at=$(date +%s)
     say_holder() {
         { printf '%s %s %s %s %s\n%s\n' "$$" "$PPID" "$taken_at" "$1" "$PWD" "$mode" > "$holder_file.$$" && mv -f "$holder_file.$$" "$holder_file"; } 2>/dev/null || true

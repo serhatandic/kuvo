@@ -290,6 +290,7 @@ esac
             self.assertEqual(self.run_heavy("rust-box", *other), (0, ""))
             ticket, = Path(self.queue("rust-box")).glob("outputs-1-*")
             ticket.write_text(ticket.read_text().rsplit(" ", 1)[0] + " 1\n")
+            self.assertIn("slot 2 held back (target busy)", self.status()["rust-box"])
             self.assertEqual(self.run_heavy("rust-box", *other)[0], WAITS)
             release = self.queued("rust-box", [*cmd, "release", order],
                                   KUVO_HEAVY_PRIORITY="high", expected_wait="box compile slot")
@@ -322,6 +323,34 @@ esac
                     self.assertEqual(probe(), WAITS)
             finally:
                 owner.let_go()
+
+    def test_high_priority_merge_checks_are_not_release_builds(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 4")
+        root = Path(self.locks)
+        wrapper = root / "cargo-worktree.sh"
+        wrapper.write_text('#!/bin/sh\nshift 4\nexec "$@"\n')
+        wrapper.chmod(0o755)
+        cargo = root / "cargo"
+        cargo.write_text('#!/bin/sh\nexit 0\n')
+        cargo.chmod(0o755)
+        for lane in ("rust-box", "rust"):
+            for flag, expected in (("--tests", 0), ("--release", WAITS)):
+                command = [HEAVY, lane, str(wrapper), lane, "check", "--workspace", flag]
+                owner = Held(command, dict(self.env, KUVO_HEAVY_PRIORITY="high", CARGO_TARGET_DIR="one"))
+                try:
+                    code, _ = self.run_heavy("rust-box", "cargo", "check", CARGO_TARGET_DIR="other")
+                    if lane == "rust-box":
+                        self.assertEqual(code, expected)
+                    self.assertEqual("release build" in self.status()["box"], expected == WAITS)
+                finally:
+                    owner.let_go()
+
+    def test_compile_status_shows_why_disk_space_closes_extra_slots(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 4")
+        self.env["TEST_SPACE"] = "40000000"
+        self.assertIn("slot 2 held back (disk", self.status()["rust-box"])
 
     def test_old_compiler_handoff_discovers_its_real_outputs(self):
         self.rust_machine()
