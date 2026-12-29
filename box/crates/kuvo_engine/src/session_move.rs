@@ -2,7 +2,7 @@
 //! the activation decision. This handle pins the engine for the lifetime of the lease.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fmt, fs, io,
     path::{Path, PathBuf},
     time::Duration,
@@ -937,8 +937,13 @@ impl AgentMove {
         Ok(())
     }
 
-    pub async fn waiting_order(&self, session: &str) -> Result<Vec<String>, MoveEngineError> {
-        queue::move_order(&self.engine, queue::Target(self.source.as_ref()), session).await
+    pub async fn waiting_order(
+        &self, sessions: Vec<String>, turns: std::sync::Arc<BTreeMap<String, String>>,
+        listed: fn(&str, &str) -> serde_json::Result<Value>,
+    ) -> io::Result<BTreeMap<String, Vec<String>>> {
+        let home = self.engine.home.clone();
+        tokio::task::spawn_blocking(move || queue::QueueStore::saved_order(&home, &sessions, &turns, listed))
+            .await.map_err(io::Error::other)?
     }
 
     /// The source owns the turn already. Persist the answered card through

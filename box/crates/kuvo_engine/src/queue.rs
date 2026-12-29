@@ -1848,16 +1848,6 @@ pub(crate) async fn continue_move(engine: &Engine, session: &str, turn: &str, wa
     }).await.map(drop)
 }
 
-/// Record ids in the same order as the normal dispatcher, without reading
-/// attachments or duplicating the body of any message in the journal.
-pub(crate) async fn move_order(
-    engine: &Engine, target: Target<'_>, session: &str,
-) -> Result<Vec<String>, MoveEngineError> {
-    let state = engine.queues.get(session).await.map_err(MoveEngineError::UnreadableQueue)?;
-    let entries = inbox(engine, target, session).await?;
-    Ok(state.order(&entries).into_iter().map(str::to_owned).collect())
-}
-
 pub(crate) async fn pack_move(
     engine: &Engine,
     target: Target<'_>,
@@ -1880,7 +1870,11 @@ pub(crate) async fn pack_move(
         // Check ownership *before* adding any instruction to the snapshot.
         // The move reservation, a saved continuation or a pause keeps
         // the agent from taking queued inputs. The agent still owns steers.
-        let owns_line = next.is_some() || !state.waiting.is_empty();
+        // A reservation covers the family, but a turn in one session
+        // cannot claim an independently running child's line.
+        let owns_line = state.in_turn() || next.is_some_and(|next| {
+            next.turns.is_some_and(|turns| turns[session].is_string())
+        });
         if !state.is_paused() && entries.iter().any(|entry| {
             !owns_line || !entry.is_queued() || !entry.is_message()
                 || entry.handed_over || entry.taken || entry.edit_hold || entry.turn_wait.is_some()

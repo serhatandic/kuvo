@@ -179,6 +179,31 @@ impl QueueStore {
         .unwrap_or(Ok(()))
     }
 
+    /// Take the ranks from a single committed view of both queues. An
+    /// admitted write can be holding the writer while it waits for the
+    /// fence. The copy reads through the writer once admission has closed.
+    pub(crate) fn saved_order(
+        home: &Path, sessions: &[String], turns: &BTreeMap<String, String>,
+        listed: fn(&str, &str) -> serde_json::Result<serde_json::Value>,
+    ) -> io::Result<BTreeMap<String, Vec<String>>> {
+        Ok(kuvo_store::messages::read_in(home, |db| {
+            let mut waiting = BTreeMap::new();
+            for session in sessions {
+                let queue = load(db, session)?;
+                if !queue.in_turn() && !turns.contains_key(session) { continue; }
+                let entries = rows::messages(db, Of::Line, session)?.into_iter()
+                    .filter(|row| row.state == State::Waiting)
+                    .map(|row| listed(session, &row.input).and_then(serde_json::from_value))
+                    .collect::<Result<Vec<Inbox>, _>>().map_err(unreadable)?;
+                let order = queue.order(&entries);
+                if !order.is_empty() {
+                    waiting.insert(session.clone(), order.into_iter().map(str::to_owned).collect());
+                }
+            }
+            Ok(waiting)
+        })?.unwrap_or_default())
+    }
+
     pub(crate) async fn release_send_now(&self, session: &str) -> io::Result<()> {
         self.put(session, Queue::resume).await.map(drop)
     }

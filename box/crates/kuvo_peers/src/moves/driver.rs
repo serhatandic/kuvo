@@ -760,11 +760,10 @@ impl Driver {
             if trip.is_none() {
                 row.sessions = agents.carrying.family(root_of(&row)).await.map_err(unsaved)?;
             }
-            for session in &row.sessions {
-                let ids = agents.sessions.waiting_order(session).await.map_err(|e| unsaved(io::Error::other(e)))?;
-                if !ids.is_empty() { waiting.insert(session.clone(), ids); }
-            }
             let active = agents.carrying.runs().turns();
+            waiting = agents.sessions.waiting_order(row.sessions.clone(), active.clone(), |id, input| {
+                serde_json::from_str::<kuvo_agents::inbox::Input>(input).map(|input| input.listed(id))
+            }).await.map_err(unsaved)?;
             let turns = row.sessions.iter().filter_map(|id| active.get(id).map(|turn| (id, turn)))
                 .collect::<std::collections::BTreeMap<_, _>>();
             row.extra.insert("turns".into(), json!(turns));
@@ -2119,10 +2118,10 @@ impl Driver {
         Ok(())
     }
 
-    fn repack(&mut self, row: &mut Journal) -> io::Result<()> {
+    fn repack(&mut self, row: &mut Journal, change: &str) -> io::Result<()> {
         if row.bundle.generation.unwrap_or_default() >= 3 {
             return Err(io::Error::other(format!(
-                "{} kept changing while it moved, so it stayed where it is. Try again in a moment.",
+                "{} kept {change} while it moved, so it stayed where it is. Try again in a moment.",
                 row.display_name()
             )));
         }
@@ -2158,7 +2157,7 @@ impl Driver {
             || session_notes::pack(self.run_dir(), &row.sessions)? != sending.manifest.session_notes
             || evidence != sending.manifest.forward_evidence
         {
-            return self.repack(row);
+            return self.repack(row, "getting messages");
         }
         let home = self.run_dir().parent().expect("resident has a home");
         session_files::source_unchanged(
@@ -2178,7 +2177,7 @@ impl Driver {
                 // fenced in sending, without pausing any conversation twice.
                 row.extra.shift_remove("left");
                 row.extra.shift_remove("projectPass");
-                return self.repack(row);
+                return self.repack(row, "changing");
             }
         }
         if row.kind == Some(Kind::Bot) {
@@ -2189,7 +2188,7 @@ impl Driver {
                 proof.is_some_and(|proof| archive::bot_matches(&folder, &name, &proof).unwrap_or(false))
             }).await?;
             if !unchanged {
-                return self.repack(row);
+                return self.repack(row, "changing");
             }
         }
         let decision = try_file_lock(&self.run_dir().join("moves/.admission-edit.lock"))?;
@@ -2282,7 +2281,13 @@ impl Driver {
             }
             let mut released = true;
             for session in &row.sessions {
-                released &= self.engine.release_waiting(session, row.reservation.is_some() || row.extra.contains_key("toolDestination")).await?;
+                // Give the idle event back only to a line the move held.
+                let held = row.reservation.as_ref().map_or_else(
+                    || row.extra.contains_key("toolDestination"),
+                    |reservation| reservation.waiting.contains_key(session)
+                        || row.extra.get("turns").is_some_and(|turns| turns[session].is_string()),
+                );
+                released &= self.engine.release_waiting(session, held).await?;
             }
             if released {
                 row.extra.insert("released".into(), true.into());
