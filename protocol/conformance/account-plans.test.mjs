@@ -109,6 +109,47 @@ test("rental exports renew expired links without restarting or mixing snapshots"
   assert.equal(fs.readdirSync(path.dirname(folder.json.path)).length, 1);
 });
 
+test("an ended sandbox keeps its name and only its plan while its files are saved", { timeout: 60000 }, async t => {
+  const service = await accountStandIn(t);
+  const { computer, leases } = await bench(t);
+  const config = () => ({ KUVO_TEST_ACCOUNT_URL: service.url });
+  const a = await computer("Main", undefined, config);
+  const b = await computer("Sandbox 2", undefined, config);
+  const app = { "x-kuvo-from": "mac" };
+  const ask = a.connect(await a.start().ready());
+  const setup = (await ask("GET", "kuvo/setup")).json;
+  const invite = await ask("POST", "kuvo/computers/add/code", {}, app);
+  await until(() => leases.leaseFor(setup.setup), "main lease");
+  assert.equal((await b.join(invite.json.code)).code, 0);
+  const guest = b.connect(await b.start().ready());
+  const key = (await guest("GET", "kuvo/setup")).json.you.key;
+  const start = await ask("POST", "kuvo/account/signin/start", {email: "test@example.invalid"}, app);
+  assert.equal((await ask("POST", "kuvo/account/signin/verify", {challengeId: start.json.challengeId, code: "ABCD1234"}, app)).status, 200);
+  const hold = await ask("POST", "kuvo/account/holds", {plan:"starter", billing:"monthly"}, app);
+  service.pay(hold.json.id);
+  service.ready(key);
+  const row = async () => (await ask("GET", "kuvo/computers")).json.computers.find(r => r.key === key);
+  await until(async () => (await row())?.sandbox?.state === "ready", "sandbox joined");
+  for (const saving of [true, false]) {
+    service.endRental(saving ? {savingFiles:true, exportUntil:null} : {savingFiles:false, exportUntil:new Date(Date.now()+86400000).toISOString()});
+    await ask("GET", "kuvo/account/subscriptions", undefined, app);
+    await until(async () => {
+      const sandbox = (await row())?.sandbox;
+      return saving ? sandbox?.state !== "ready" : !!sandbox?.exportUntil;
+    }, "new subscription reading");
+    const current = await row();
+    assert.equal(current.name, "Sandbox 2");
+    assert.equal(current.sandbox?.state, "ended");
+    assert.equal(current.sandbox.planOnly, true);
+    assert.deepEqual(current.actions, []);
+    if (saving) {
+      assert.match(current.sandbox.banner.title, /Plan ended/);
+      assert.match(current.sandbox.banner.exportNote, /saving/i);
+      assert.equal(current.sandbox.banner.exportLabel, undefined);
+    } else assert.equal(current.sandbox.banner.exportLabel, "Export Data");
+  }
+});
+
 test("one setup account buys, changes and cancels sandboxes and a licence", { timeout: 90000 }, async t => {
   const service = await accountStandIn(t);
   const { computer, leases } = await bench(t, { handover: true });

@@ -8,6 +8,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - After paying, the browser page fits whatever you bought. It no longer tells someone who bought only a work licence that a sandbox is getting ready.
+- An ended sandbox keeps its name and plan card while Kuvo saves its files.
+- Subscription emails say how to get your files back after a sandbox plan ends.
 - You can cancel one sandbox bought with others and keep the rest renewing together.
 - A sandbox’s page says when its plan changes and whether the included work licence ends then. It mentions monthly or yearly billing only when that changes too.
 - Memories brought over from Grok Bot or OpenBot now share one list. Bringing a bot over again keeps your notes and adds only missing memories.
