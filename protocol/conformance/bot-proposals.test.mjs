@@ -723,6 +723,32 @@ test("only the first five messages from the person get private job notes, until 
   assert.equal((await d.card(other.session)).proposal.accept, "Change Job");
 });
 
+for (const name of ["bot_change", "set_job"]) {
+  test(`a job replacement without an agent step answers with a card on the first turn (${name})`, { timeout: 90000 }, async t => {
+    const d = await desk(t);
+    const made = await d.call("POST", "kuvo/bots", { name: "Scout", job: JOB }, app, 30000);
+    assert.equal(made.status, 201, made.text);
+    const { id, session } = made.json.bot;
+    // There is a real user turn, but no tool step to carry Undo.
+    await d.box.agents.holdTurn(session);
+    try {
+      const job = "Prepare the weekly newsletter.";
+      // Even the person's exact words cannot stand in for that step.
+      const words = (await d.rows(session)).findLast(row => row.type === "user").text;
+      const args = name === "bot_change" ? { bot: id, job } : { summary: "News", details: job, user_request: words };
+      const reply = await d.call("POST", "kuvo/agent-tools", { session, name, arguments: args });
+      assert.equal(reply.status, 200, reply.text);
+      assert.equal(reply.json.isError, false, reply.text);
+      assert.equal((await d.bot(id)).jobDetails, JOB);
+      const card = await d.card(session);
+      assert.equal(card.proposal.accept, "Change Job");
+      assert.equal(by(card.proposal.changes, "job").now, job);
+    } finally {
+      await d.box.agents.finishTurn(session);
+    }
+  });
+}
+
 test("the bot can rewrite its starting job with Undo, but reading outside still needs a card", { timeout: 180000 }, async t => {
   const d = await desk(t);
   const made = await d.call("POST", "kuvo/bots", { name: "Scout", job: JOB }, app, 30000);
