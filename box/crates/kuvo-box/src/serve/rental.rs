@@ -393,21 +393,26 @@ pub(super) fn start(
             };
             #[cfg(not(debug_assertions))]
             let census = true;
+            let mut sampled = true;
             if busy.is_none() && census {
                 let home = updates.as_ref().map(crate::updates::RentalWake::home);
+                let checking = gate.clone();
                 busy = match tokio::task::spawn_blocking(move || {
                     let updater = home.as_ref().and_then(kuvo_keeper::rental_updater);
-                    kuvo_os::rental::service_has_other_processes(updater)
+                    checking.process_sample(|| kuvo_os::rental::service_has_other_processes(updater))
                 }).await {
-                    Ok(Ok(false)) => None,
-                    Ok(Ok(true)) => Some("running service process"),
-                    Ok(Err(reason)) => Some(reason),
+                    Ok(None) => { sampled = false; None }
+                    Ok(Some(Ok(false))) => None,
+                    Ok(Some(Ok(true))) => Some("running service process"),
+                    Ok(Some(Err(reason))) => Some(reason),
                     Err(_) => Some("process check failed"),
                 };
             }
-            let decision = gate.drain(busy, |overdue| {
-                updates.as_mut().is_none_or(|worker| worker.can_sleep(overdue))
-            });
+            let decision = if sampled {
+                gate.drain(busy, |overdue| updates.as_mut().is_none_or(|worker| worker.can_sleep(overdue)))
+            } else {
+                Err("checking storage")
+            };
             let drained = decision.is_ok();
             if !drained { offered_usage = false; }
             if gate.blocked() == Some(Blocked::Unpaid) && !revoked {

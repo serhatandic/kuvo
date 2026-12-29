@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- Leaving a sandbox’s Settings open lets it sleep at the usual time. Changing a setting starts the idle time over.
 - While another computer is away, Storage keeps showing the last complete reading if the next one was still measuring files or putting away worktrees.
 - Insights waits for a busy index before it counts conversations, so a brief overlap no longer interrupts the scan.
 - Messages waiting for sign-in go one at a time. If the agent rejects the first sign-in, the next message stays queued until you’re signed in again.
