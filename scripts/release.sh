@@ -233,7 +233,8 @@ build_mac_program() {
     same_checkout "the Mac app's program"
     rm -rf "$R/mac-program"
     mkdir "$R/mac-program"
-    KUVO_HEAVY_PRIORITY="${KUVO_HEAVY_PRIORITY:-high}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
+    # (Few jobs: it has the whole time the six take.)
+    KUVO_HEAVY_PRIORITY="${KUVO_HEAVY_PRIORITY:-high}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
         ./scripts/build-mac-program.sh "$R/mac-program/kuvo"
     same_checkout "the Mac app's program"
     mac_program_is_stamped "$R/mac-program/kuvo"
@@ -247,6 +248,9 @@ mac_program_is_stamped() {
 # at the end, with its error; the six go on, since what they come to is kept. One of theirs ends both.
 build_programs() {
     local log="$R/mac-program.log"
+    # (Both take their turns with the large crates here, by this Mac's memory: scripts/rustc-in-turn.sh.)
+    export KUVO_BIG_TURNS="$R/tmp/turns"
+    mkdir -p "$KUVO_BIG_TURNS"
     if [[ -e "$R/done/mac-program" ]]; then
         step mac-program build_mac_program
     else
@@ -262,6 +266,7 @@ build_programs() {
         set +m
     fi
     step rust build_rust
+    unset KUVO_BIG_TURNS
     [[ -n "$BESIDE" ]] || return 0
     PHASE=mac-program
     wait "$BESIDE" || { BESIDE=""; mac_program_failed >&2; exit 1; }

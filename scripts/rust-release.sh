@@ -36,6 +36,8 @@
 #                     they link with the toolchain's rust-lld
 #   CARGO_BUILD_JOBS  Cargo parallel jobs for the release build (default 12: the large crates and the final
 #                     links take turns by memory, scripts/rustc-in-turn.sh, and one that waits holds a job)
+#   KUVO_BIG_TURNS    the folder those turns are taken in (default in Cargo's target folder), to share with
+#                     another build beside this one
 #   KUVO_HEAVY_LIMIT  heavy.sh lane time limit of the build (default 5h)
 #
 # Self-tests: the Apple silicon program here; the Intel Mac one where Rosetta is installed. The
@@ -283,7 +285,7 @@ prepare() {
     # The large crates and final links take turns by memory, and everything still compiles through
     # the wrapper Cargo is set up with (sccache).
     KUVO_RUSTC_NEXT=$(./scripts/sccache-server.sh wrapper)
-    KUVO_BIG_TURNS="$target_dir/turns"
+    KUVO_BIG_TURNS="${KUVO_BIG_TURNS:-$target_dir/turns}"
     RUSTC_WRAPPER="$PWD/scripts/rustc-in-turn.sh"
     mkdir -p "$KUVO_BIG_TURNS"
     export KUVO_RUSTC_NEXT KUVO_BIG_TURNS RUSTC_WRAPPER

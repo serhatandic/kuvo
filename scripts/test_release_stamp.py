@@ -100,7 +100,7 @@ class Stamp(unittest.TestCase):
 [ "$1" != metadata ] || {{ echo '{{"target_directory":"{target}"}}'; exit; }}
 [ ! -e "$HOME/fresh" ] || exit 0
 mkdir -p "{target}/release"
-echo "kuvo-release-stamp-v1:::{'-' * 48} compiled=$KUVO_APP_VERSION$GITHUB_SHA" > "{target}/release/kuvo"
+echo "kuvo-release-stamp-v1:::{'-' * 48} compiled=$KUVO_APP_VERSION$GITHUB_SHA${{RUSTC_WRAPPER:+ in turn through $KUVO_RUSTC_NEXT}}" > "{target}/release/kuvo"
 chmod 755 "{target}/release/kuvo"
 echo "{target}/release/kuvo: {repo}/gpui/main.rs" > "{target}/release/kuvo.d"
 """)
@@ -127,6 +127,11 @@ echo "{target}/release/kuvo: {repo}/gpui/main.rs" > "{target}/release/kuvo.d"
             made = build(VERSION="9.0.0-beta.1", GITHUB_SHA=of)
             self.assertEqual(made.returncode, 0, made.stderr)
             self.assertIn(stamp(of) + "compiled=\n", (home / "kuvo").read_text())
+            # Beside a build of the box: in the same turns, still through the cache.
+            (home / ".cargo").mkdir()
+            (home / ".cargo/config.toml").write_text('[build]\nrustc-wrapper = "/cache/other"\n')
+            made = build(VERSION="9.0.0-beta.1", GITHUB_SHA=of, KUVO_BIG_TURNS=scratch)
+            self.assertIn(stamp(of) + "compiled= in turn through /cache/other\n", (home / "kuvo").read_text(), made.stderr)
             # The next version of the same source: nothing compiled again, and its own stamp.
             (home / "fresh").touch()
             later = commit("one")

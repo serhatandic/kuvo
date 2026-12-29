@@ -7,6 +7,8 @@
 #       GITHUB_SHA  the commit it's built from, for a release (the private feed's too). Then neither is
 #                   compiled in: both are written into the finished program (scripts/stamp-programs.py),
 #                   so a release of source that's compiled already compiles nothing again.
+#       KUVO_BIG_TURNS  a folder of turns to share with a build of the box beside this one
+#                   (scripts/rustc-in-turn.sh), so that both together keep to this Mac's memory
 #       NODE        the Node to read Cargo's answer with (default: node)
 set -eu
 umask 022
@@ -36,6 +38,11 @@ cd gpui
     target=$(cargo metadata --format-version 1 --no-deps --locked | "$1" -e "$3")
     linked=../scripts/linked-programs.py
     if [ -n "$4" ]; then mkdir -p "$target"; python3 -I "$linked" begin "$target/release-starts.json" "$5"; fi
+    if [ -n "${KUVO_BIG_TURNS:-}" ]; then
+        KUVO_RUSTC_NEXT=$(../scripts/sccache-server.sh wrapper)
+        RUSTC_WRAPPER=$(cd ../scripts && pwd -P)/rustc-in-turn.sh
+        export KUVO_RUSTC_NEXT RUSTC_WRAPPER
+    fi
     cargo build --release --locked -p kuvo --bin kuvo
     test -x "$target/release/kuvo" || { echo "No kuvo at $target/release/kuvo" >&2; exit 1; }
     if [ -n "$4" ]; then python3 -I "$linked" check "$target/release-starts.json" "$5" "$target/release/kuvo"; fi

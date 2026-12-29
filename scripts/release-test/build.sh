@@ -6,6 +6,7 @@ set -euo pipefail
 case "$(basename "$0")" in
 rust-release.sh)
     [[ $1 != check* ]] || exit 0
+    [[ -d "$KUVO_BIG_TURNS" ]]
     commit=$(git rev-parse HEAD)
     echo "const char *stamp = \"$commit $1\"; int main(void){return 0;}" | clang -x c - -o "$HOME/program"
     for cpu in aarch64 x86_64; do
@@ -32,6 +33,7 @@ PY
         done
     done ;;
 build-mac-program.sh)
+    [[ -d "$KUVO_BIG_TURNS" ]]
     stamp=$(printf '%.12s%-36s' "$GITHUB_SHA" "$VERSION" | tr ' ' -)
     [[ ! -e "$HOME/unstamped" ]] || stamp=$(printf '%048d' 0 | tr 0 -)
     echo "const char *stamp = \"kuvo-release-stamp-v1:::$stamp\"; int main(void){return 0;}" | clang -x c - -o "$1" ;;

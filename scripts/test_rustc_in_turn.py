@@ -79,6 +79,16 @@ class InTurn(unittest.TestCase):
         self.finish("kuvo_agents")
         self.assertEqual(self.started(4), ["kuvo_agents", "kuvo_services", "kuvo_work", "serde"])
 
+    def test_the_mac_app_takes_a_turn_among_the_largest(self):
+        self.compile("kuvo_box@first")
+        self.compile("kuvo")
+        self.assertEqual(self.started(2), ["kuvo", "kuvo_box@first"])
+        self.compile("kuvo_work@first")
+        self.compile("kuvo_ui")
+        self.assertEqual(self.started(3), ["kuvo", "kuvo_box@first", "kuvo_ui"])
+        self.finish("kuvo")
+        self.assertIn("kuvo_work@first", self.started(4))
+
     def test_one_final_program_at_a_time_with_one_other_beside_it(self):
         self.compile("kuvo_box")
         self.assertEqual(self.started(1), ["kuvo_box"])

@@ -8,7 +8,8 @@
 #
 # Cargo takes the systems of one build forward together, so a first link would come late and all six
 # then run one after another with nothing beside them. So a link that waits goes before the crates
-# that do, and the crates of an earlier system before a later one's (scripts/rustc-turns.py).
+# that do, and the crates of an earlier system before a later one's (scripts/rustc-turns.py). The Mac
+# app (the crate kuvo), which a release compiles beside the box, takes its turns among them.
 #
 #   KUVO_BIG_TURNS        the folder of the turns
 #   KUVO_BUILD_ORDER      the targets, in the order they should be finished in
@@ -29,7 +30,7 @@ case " $* " in
     *" --crate-name kuvo_box "*) exec python3 -I "$turns" link "$@" ;;
     *" --crate-name kuvo_protocol "* | *" --crate-name kuvo_engine "* | *" --crate-name kuvo_agents "* | \
         *" --crate-name kuvo_peers "* | *" --crate-name kuvo_setup "* | *" --crate-name kuvo_services "* | \
-        *" --crate-name kuvo_work "*) exec python3 -I "$turns" large "$@" ;;
+        *" --crate-name kuvo_work "* | *" --crate-name kuvo "*) exec python3 -I "$turns" large "$@" ;;
 esac
 export DYLD_LIBRARY_PATH="$KUVO_RUSTC_LIB"
 [ -n "${KUVO_FAILED_COMPILES:-}" ] || exec "$@"
