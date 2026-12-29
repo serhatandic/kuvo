@@ -2276,6 +2276,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-a-unreached", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(machine) },
     Screen { slug: "settings-a-search-yours", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(search_yours) },
     Screen { slug: "settings-a-search-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(search_computer) },
+    Screen { slug: "settings-a-search-apart", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(search_apart) },
     Screen { slug: "settings-a-stale", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(stale) },
     Screen { slug: "settings-a-kinds", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(kinds) },
     Screen { slug: "settings-a-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(usage) },
@@ -5229,6 +5230,14 @@ fn search_computer(w: &mut Workspace, window: &mut Window, cx: &mut Context<Work
     let view = settings(w, "Browser", window, cx);
     let field = view.read(cx).search_field().clone();
     field.update(cx, |field, cx| field.set_text("sign", cx));
+    window.focus(&field.focus_handle(cx), cx);
+}
+/// What's found on some computers, with a sandbox on standby, one that's offline and one
+/// this app doesn't reach.
+fn search_apart(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "yours/general", window, cx);
+    let field = view.read(cx).search_field().clone();
+    field.update(cx, |field, cx| field.set_text("recent kuvo", cx));
     window.focus(&field.focus_handle(cx), cx);
 }
 /// A switch flipped after another app changed it: the box turns it down, and says what's there.
@@ -8283,6 +8292,12 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             _ if screen.slug.starts_with("r5065-") => stand_in.cloud(r5065_cloud(screen.slug)),
+            "settings-a-search-apart" => {
+                use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+                let sandbox = Sandbox::new("Sandbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z")
+                    .saying(serde_json::json!({ "standby": { "words": "Standby · wakes automatically" } }), serde_json::json!({ "reach": "away", "title": "Available" }));
+                stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+            },
             _ if screen.slug.starts_with("storage-") => {
                 let state = storage_state(screen.slug);
                 for (section, page) in kuvo::stand_in::settings::described_pages(state) {

@@ -547,6 +547,12 @@ impl Settings {
         self.set_agent_metadata(account, json!({ "signInEnded": true }));
     }
 
+    /// The key of OpenCode's provider `account` was turned down here: it's to be added again.
+    pub fn end_key(&mut self, account: &str) {
+        self.connect(false, account, "key", "API key");
+        self.ended.push(account.to_owned());
+    }
+
     /// Whether an account is signed in to here, and its sign-in still good.
     pub fn is_signed_in(&self, agents: bool, account: &str) -> bool {
         let list = if agents { &self.agents } else { &self.engine };
