@@ -181,6 +181,9 @@ same functions as the page's buttons:
 A save, edit or turn-on still asks after a web, browser or connected service step in this turn.
 Undo for a switch follows the skill through edits and updates. It checks the source and
 restoration key for a managed skill, the folder for a local one or the id for a built-in one.
+When a restore changes the key, a switch can still be undone if the saved package digest
+matches the name, origin, source, version and every file. Older switches without that digest
+still require the original installation. Undo that changes files keeps its installation check.
 
 An add card holds each file as the agent's request found it, and the yes adds exactly that: a
 repository is fetched again at the same commit, and a folder or ZIP that says something else by then

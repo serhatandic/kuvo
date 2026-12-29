@@ -833,6 +833,8 @@ private final class InTheTests {}
         #expect(try await post(host, "/keys/set", ["name": "KUVO_KEY_GITHUB_TOKEN", "value": "ghp_rotated"]).status == 200)
         #expect(try await post(host, "/keys/get", ["name": "KUVO_KEY_GITHUB_TOKEN"]).json["value"] as? String == "ghp_rotated")
         #expect(try await post(host, "/vault/get", ["id": "v_abcdefghij"], vault: vaultSecret).json["values"] as? [String: String] == ["password": "hunter2"])
+        #expect(try await post(host, "/vault/ids", [:]).status == 403)
+        #expect(try await post(host, "/vault/ids", [:], vault: vaultSecret).json["ids"] as? [String] == ["v_abcdefghij"])
         #expect(try await post(host, "/vault/set", ["id": "v_abcdefghij", "values": ["password": "rotated"]], vault: vaultSecret).status == 200)
         #expect(try await post(host, "/vault/get", ["id": "v_abcdefghij"], vault: vaultSecret).json["values"] as? [String: String] == ["password": "rotated"])
         #expect(try await post(host, "/vault/generations", ["file": "items", "generation": 3], vault: vaultSecret).json["generations"] as? [String: Int] == ["items": 3])

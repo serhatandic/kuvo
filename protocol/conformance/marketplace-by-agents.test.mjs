@@ -544,22 +544,75 @@ test("a skill, two switches and instructions need the user's own words and Full 
   await unchanged();
 });
 
+const accept = async (d, call) => {
+  ok((await d.agent([call]))[0]);
+  const card = await d.card();
+  const saved = await d.answer(card, yes(card));
+  assert.equal(saved.status, 200, saved.text);
+};
+
+test("Undo of a switch cannot enable a different skill restored under the same name", { timeout: 180000 }, async t => {
+  const d = await desk(t, offline);
+  const name = "release-steps";
+  const make = async instructions => {
+    const made = await d.call("POST", "kuvo/marketplace/skills/create", { name, description: "Release steps", instructions }, app);
+    assert.ok(made.status < 300, made.text);
+  };
+  const change = async act => {
+    ok((await d.agent([["skill_change", { skill: name, do: act }]]))[0]);
+    return (await changed(d)).at(-1).id;
+  };
+  await make("Review the tests.");
+  const first = await change("turn_off");
+  await change("delete");
+  await make("Write the announcement.");
+  await change("turn_off");
+  await undo(d, await change("delete"));
+  assert.match(d.skill(name), /Write the announcement/);
+  const attempt = await d.call("POST", `${ASKS}/${first}`, { answer: "undo" }, app);
+  assert.equal(attempt.status, 409, attempt.text);
+  assert.match(ok((await d.agent([["skill_read", {}]]))[0]), /release-steps: .*off on Studio/);
+});
+
+test("a service's switches undo last first, including after its command is restored", { timeout: 180000 }, async t => {
+  const d = await desk(t, offline);
+  assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
+  const add = ["service_add", { from: "node /nowhere/notes.mjs", name: "notes" }];
+  const turn = async (act, user_request) => {
+    const [step] = await d.agent([["service_change", { service: "notes", do: act, user_request }]], SESSION, user_request);
+    assert.match(ok(step), /Undo/);
+    return (await changed(d)).at(-1).id;
+  };
+  await accept(d, add);
+  const off = await turn("turn_off", "Turn off notes.");
+  const disabled = servers(d.box).notes;
+  assert.equal(disabled.disabled, true);
+  const on = await turn("turn_on", "Turn notes back on.");
+  assert.notEqual(servers(d.box).notes.disabled, true);
+  await undo(d, on);
+  assert.deepEqual(servers(d.box).notes, disabled);
+
+  // Remove has a confirmation card and no Undo. Put back the same command
+  // and its switch through Marketplace before undoing the earlier change.
+  await accept(d, ["service_change", { service: "notes", do: "remove" }]);
+  assert.deepEqual(servers(d.box), {});
+  await accept(d, add);
+  await turn("turn_off", "Restore notes with its switch off.");
+  assert.deepEqual(servers(d.box).notes, disabled);
+  await undo(d, off);
+  assert.notEqual(servers(d.box).notes.disabled, true);
+});
+
 test("Undo refuses a replacement server but follows the same skill through a text edit", { timeout: 180000 }, async t => {
   const d = await desk(t, offline);
   assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
-  const accept = async call => {
-    ok((await d.agent([call]))[0]);
-    const card = await d.card();
-    const saved = await d.answer(card, yes(card));
-    assert.equal(saved.status, 200, saved.text);
-  };
   const add = file => ["service_add", { from: "node /nowhere/" + file, name: "notes" }];
   const off = ["service_change", { service: "notes", do: "turn_off" }];
-  await accept(add("one.mjs"));
+  await accept(d, add("one.mjs"));
   ok((await d.agent([off]))[0]);
   const oldServer = (await changed(d)).at(-1);
-  await accept(["service_change", { service: "notes", do: "remove" }]);
-  await accept(add("two.mjs"));
+  await accept(d, ["service_change", { service: "notes", do: "remove" }]);
+  await accept(d, add("two.mjs"));
   ok((await d.agent([off]))[0]);
   const blocked = async line => {
     const attempt = await d.call("POST", `${ASKS}/${line.id}`, { answer: "undo" }, app);

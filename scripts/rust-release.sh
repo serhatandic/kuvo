@@ -5,8 +5,8 @@
 #   scripts/rust-release.sh <version> <bridge>
 #       builds kuvo-box for aarch64-apple-darwin, x86_64-apple-darwin, x86_64-unknown-linux-musl,
 #       aarch64-unknown-linux-musl, x86_64-pc-windows-gnullvm and aarch64-pc-windows-gnullvm (each
-#       with kuvo-starter.exe and libunwind.dll) from this checkout's HEAD, which has no changes, in pairs through the box's
-#       lane; checks every program is the target's and carries HEAD's commit (scripts/stamp-programs.py writes it in);
+#       with kuvo-starter.exe and libunwind.dll) from this checkout's HEAD, which has no changes, in one Cargo run
+#       in the box's lane; checks every program is the target's and carries HEAD's commit (scripts/stamp-programs.py writes it in);
 #       self-tests the ones this Mac runs; and stages them, with the TypeScript bridge (<bridge>: a
 #       folder with its signed boxes.json and the pack it names, checked), in
 #       $OUT/<version>/{programs,bridge}, beside built-from (the commit and each file's sha256).
@@ -15,6 +15,7 @@
 #       only the building, ahead of a release, in this checkout: nothing is staged, and no version or
 #       commit is needed. A release from the same checkout then compiles only what changed since: with
 #       the same source, whatever its commit is, nothing.
+#       Either one, stopped or failed, goes on where it was when it's run again.
 #   scripts/rust-release.sh check <programs> <commit> [version]
 #       the check alone, on a programs folder (rust-program-<target>/…).
 #   scripts/rust-release.sh check-stamp <programs> <commit> [version]
@@ -33,8 +34,11 @@
 #   LLVM_MINGW        existing llvm-mingw override for both Windows targets (default ~/.kuvo-code-build/tools/llvm-mingw-20261117-ucrt-macos-universal)
 #   ZIG               existing zig override, whose cc builds the Linux programs' C (default ~/.kuvo-code-build/tools/ziglang/zig);
 #                     they link with the toolchain's rust-lld
-#   CARGO_BUILD_JOBS  Cargo parallel jobs for the release build (default 2, to fit 16 GB RAM under fat LTO)
-#   KUVO_HEAVY_LIMIT  heavy.sh lane time limit per pair (default 5h)
+#   CARGO_BUILD_JOBS  Cargo parallel jobs for the release build (default 12: the large crates and the final
+#                     links take turns by memory, scripts/rustc-in-turn.sh, and one that waits holds a job)
+#   KUVO_BIG_TURNS    the folder those turns are taken in (default in Cargo's target folder), to share with
+#                     another build beside this one
+#   KUVO_HEAVY_LIMIT  heavy.sh lane time limit of the build (default 5h)
 #
 # Self-tests: the Apple silicon program here; the Intel Mac one where Rosetta is installed. The
 # Linux and Windows programs aren't run here: say so, and they're run where they run (a lokum
@@ -113,6 +117,11 @@ check() {
             kind=$(file -b "$program")
             # shellcheck disable=SC2254 # (The kind is a pattern.)
             case "$kind" in $(kind_of "$target")) ;; *) say "$target: $name is for another system ($kind)." >&2; bad=1; continue ;; esac
+            # (Stripped: a few hundred names are left of some 400,000. On a failed strip Cargo only warns.)
+            case "$target" in
+                *-apple-darwin) [ "$(nm "$program" 2>/dev/null | wc -l)" -lt 5000 ] || kind="not stripped" ;;
+            esac
+            case "$kind" in *"not stripped"*) say "$target: $name still has its symbols: its strip failed (Cargo's warning says why)." >&2; bad=1 ;; esac
         done
     done
     [ "$bad" = 0 ] || return 1
@@ -242,6 +251,13 @@ toolchain() {
         export "CC_${arch}_pc_windows_gnullvm=$LLVM_MINGW/bin/$arch-w64-mingw32-clang" "AR_${arch}_pc_windows_gnullvm=$LLVM_MINGW/bin/llvm-ar"
         export "CARGO_TARGET_${upper}_PC_WINDOWS_GNULLVM_LINKER=$LLVM_MINGW/bin/$arch-w64-mingw32-clang"
     done
+    # On Arm, LLVM ends with a pass over the whole program (the machine outliner) that keeps every
+    # function's machine code in memory until then: the keeper's link peaks at 1.2 GB with it and 0.8
+    # without. It only looks at code built for the smallest size (opt-level z), and ours isn't, so
+    # without it the program is the same but for a few bytes of the standard library.
+    outliner="-C llvm-args=-enable-machine-outliner=never"
+    export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="$outliner" CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_RUSTFLAGS="$outliner"
+    export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS $outliner"
     # (Each target's flags are its own, as above: none from the caller's environment.)
     unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
     # (The Macs' as the release's: from macOS 13.)
@@ -266,40 +282,66 @@ prepare() {
     export PATH
     toolchain "$BUILD_HOME/tools/rust-release-wrappers"
     target_dir=$(cd box && cargo metadata --format-version 1 --no-deps --locked | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
+    # The large crates and final links take turns by memory, and everything still compiles through
+    # the wrapper Cargo is set up with (sccache).
+    KUVO_RUSTC_NEXT=$(./scripts/sccache-server.sh wrapper)
+    KUVO_BIG_TURNS="${KUVO_BIG_TURNS:-$target_dir/turns}"
+    RUSTC_WRAPPER="$PWD/scripts/rustc-in-turn.sh"
+    mkdir -p "$KUVO_BIG_TURNS"
+    export KUVO_RUSTC_NEXT KUVO_BIG_TURNS RUSTC_WRAPPER
 }
 
-# Builds the six in pairs, and runs $1 with each pair's targets once it's built, before the next.
-build_pairs() {
-    built_pair=$1
+# Builds the six in one Cargo run, so that one system's crates compile beside another's final link.
+# heavy.sh gives a release the box's lane before builds that wait, and alone.
+build_all() {
     head=$(git rev-parse HEAD)
-    # Two fat LTO links can use about 10 GB on the 16 GB Mini. Keep one box slot
-    # and give queued sessions a turn between pairs, even on a priority release.
-    priority=${KUVO_HEAVY_PRIORITY:-normal}
-    # shellcheck disable=SC2086 # Each target triple is a separate argument.
-    set -- $TARGETS
-    while [ "$#" -gt 0 ]; do
-        since=$(date +%s)
-        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-5h}" \
-            KUVO_HEAVY_PRIORITY="$priority" KUVO_RELEASE_BUILD=1 CARGO_INCREMENTAL=0 \
+    starts="$target_dir/release-starts.json"
+    KUVO_FAILED_COMPILES="$KUVO_BIG_TURNS/failed.$$"
+    KUVO_BUILD_ORDER=$TARGETS
+    export KUVO_FAILED_COMPILES KUVO_BUILD_ORDER
+    said="$KUVO_BIG_TURNS/said.$$"
+    rm -f "$KUVO_FAILED_COMPILES"
+    # (What a killed run left.)
+    find "$KUVO_BIG_TURNS" \( -name 'said.*' -o -name 'failed.*' \) -mtime +1 -delete
+    python3 -I scripts/linked-programs.py begin "$starts" . || die "nothing was built."
+    # shellcheck disable=SC2046 # Each target triple is a separate argument.
+    {
+        answer=0
+        CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-12}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-5h}" \
+            KUVO_RELEASE_BUILD=1 CARGO_INCREMENTAL=0 \
             ./scripts/cargo-box.sh build --locked --release -p kuvo-box --bin kuvo-box --bin kuvo-starter \
-                -p kuvo_keeper --bin kuvo-keeper --target "$1" --target "$2"
-        if [ "$(git rev-parse HEAD)" != "$head" ] || ! clean_checkout; then
-            die "the checkout changed while it built: nothing staged."
-        fi
-        for target in "$1" "$2"; do
-            for name in $(programs_of "$target"); do
-                python3 -I scripts/linked-programs.py "$since" . "$target_dir/$target/release/$name" || die "nothing staged."
-            done
-        done
-        "$built_pair" "$1" "$2"
-        shift 2
-        priority=normal
+                -p kuvo_keeper --bin kuvo-keeper $(printf -- '--target %s ' $TARGETS) 2>&1 || answer=$?
+        echo "$answer" >"$said.answer"
+    } | tee "$said" >&2
+    answer=$(cat "$said.answer")
+    [ "$answer" = 0 ] || say_failure "$said" >&2
+    rm -f "$said" "$said.answer" "$KUVO_FAILED_COMPILES"
+    [ "$answer" = 0 ] || exit "$answer"
+    if [ "$(git rev-parse HEAD)" != "$head" ] || ! clean_checkout; then
+        die "the checkout changed while it built: nothing staged."
+    fi
+    set --
+    for target in $TARGETS; do
+        for name in $(programs_of "$target"); do set -- "$@" "$target_dir/$target/release/$name"; done
     done
+    python3 -I scripts/linked-programs.py check "$starts" . "$@" || die "nothing staged."
 }
 
-# Copies a pair into the private staging folder ($programs), and writes the release's stamp into it.
-stage_pair() {
-    for target in "$1" "$2"; do
+# Which compile failed, for which system, and its error again: Cargo names no system, and what else
+# was compiling goes on for minutes after it.
+say_failure() {
+    say ""
+    if [ -s "$KUVO_FAILED_COMPILES" ]; then
+        while read -r failed; do say "rust-release: $failed didn't compile."; done <"$KUVO_FAILED_COMPILES"
+    else
+        say "rust-release: the six programs weren't built."
+    fi
+    awk '/^error/ { on = 1 } on && lines++ < 60 { print } on && /could not compile/ { exit }' "$1"
+}
+
+# Copies the six into the private staging folder ($programs), and writes the release's stamp into them.
+stage_all() {
+    for target in $TARGETS; do
         mkdir -p "$programs/rust-program-$target"
         built="$target_dir/$target/release"
         case "$target" in
@@ -322,7 +364,7 @@ prebuild() {
     [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "the six programs are built on a Mac with Apple silicon."
     mkdir -p "$BUILD_HOME"
     prepare
-    build_pairs :
+    build_all
     say "Built ahead in $target_dir, from $(git rev-parse HEAD). Nothing is staged."
 }
 
@@ -351,7 +393,8 @@ release() {
     clean_checkout || die "building the generated files changed the checkout: commit them first."
 
     programs="$work/programs"
-    build_pairs stage_pair
+    build_all
+    stage_all
     check "$programs" "$commit" "$version" || die "nothing staged: a program isn't what the release needs."
 
     selftest() { [ "$("$@" selftest)" = ok ] || die "$1 failed its self-test: nothing staged."; }

@@ -119,7 +119,13 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/b
   scripts/heavy.sh box node --test protocol/conformance/two-boxes.test.mjs
 ```
 
-For a current installer joining an older main, set `KUVO_LEAD_BIN` to a **debug build of that version** in a scratch folder. Run `joining-approved.test.mjs` to exercise approval through the local setup code service and `work-elsewhere.test.mjs` to exercise remote work. A release such as beta.105 ignores both `KUVO_TEST_SETUP_PORT` and `KUVO_TEST_INVITATIONS` even when the WebSocket relay is local. Use the signed program in scenarios that start with the two computers already paired.
+For a current installer joining an older main, set `KUVO_LEAD_BIN` to a **debug build of that version** in a scratch folder. Run `joining-approved.test.mjs` to exercise approval through the local setup code service and `work-elsewhere.test.mjs` to exercise remote work. A release such as beta.105 ignores both `KUVO_TEST_SETUP_PORT` and `KUVO_TEST_INVITATIONS` even when the WebSocket relay is local. A pre-paired computer can usually use the signed program.
+
+For a scenario that reopens a moved project with a stand-in agent on the previous release, set
+`KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN` to a scratch copy of that release’s debug build for
+the system running the test. Linux needs a Linux build. The scenario names the missing fixture
+when skipped. The shared round takes it from `LEAD_BOX` and reports missing coverage even if
+the rest of the file passes. Keep `KUVO_CONFORMANCE_PREVIOUS_BOX_BIN` for released programs.
 
 Once a computer has started, its setup is in `run/setup.db`, and `run/link.json` has only a small part of it. In `setup-store.mjs`, `readSetup` reads all of it and `seedEarlierSetup` gives a stopped computer another one; in Rust, `kuvo_store::link::read` and `write`. A scenario that writes `run/link.json` itself after the first start is stopped with an error, as the computer wouldn't read it.
 

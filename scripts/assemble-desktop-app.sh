@@ -94,6 +94,8 @@ mkdir "$RELEASE_DIR"
 # the stored signed bridge. The primary archive is the Apple silicon target.
 set --
 for target in $RUST_TARGETS; do
+    made="${MADE_PACKS:-}/$target/box-$VERSION-$target.tar.gz"
+    if [ -n "${MADE_PACKS:-}" ] && [ -s "$made" ]; then cp "$made" "$PACKS/"; continue; fi
     case "$target" in *-windows-*) program=kuvo-box.exe ;; *) program=kuvo-box ;; esac
     case "$target" in *-apple-darwin) bundle="$work/helper/Kuvo Helper.app" ;; *) bundle="" ;; esac
     NODE="$NODE" ./scripts/box-release.sh --rust-pack "$target" \

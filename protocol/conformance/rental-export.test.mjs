@@ -9,6 +9,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { gunzipSync, zstdCompressSync } from "node:zlib";
 import { accountStandIn } from "./account-stand-in.mjs";
+import { until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { tar } from "./installed-app.mjs";
 
@@ -117,7 +118,7 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
   let setupId, manifest, storageBytes, inventory, expire, refreshed;
   let chunksRead = 0, manifests = 0, changeInventory = false;
   const faults = new Set();
-  let overlap, waiting;
+  let overlap, waiting, stall;
   const storage = http.createServer((req,res) => {
     assert.ok(!req.headers.authorization);
     if (faults.delete(req.url)) {
@@ -129,6 +130,7 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
       return res.write(part.subarray(0,-1), () => res.destroy());
     }
     if (expire && !refreshed && req.url === "/1") { refreshed = true; return res.writeHead(403).end(); }
+    if (req.url === "/inventory" && stall) return stall(res);
     if (req.url === "/inventory") return res.end(inventory);
     chunksRead++;
     if (overlap === false && ["/0", "/1"].includes(req.url)) {
@@ -152,7 +154,7 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
       return manifest;
     },
   });
-  const { computer } = await bench(t);
+  const { computer, leases } = await bench(t);
   const owner = await computer("Owner", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
   const ask = owner.connect(await owner.start().ready());
   setupId = (await ask("GET", "kuvo/setup")).json.setup;
@@ -326,6 +328,61 @@ test("the buying computer opens sealed snapshots into ordinary files and refuses
     assert.equal(contents(reply.bytes).get("src/file.txt")?.toString(), "revision 6");
     assert.equal((await ask("POST", route + "/saved", { bytes: reply.bytes.length }, app)).json.state, "saved");
   }
+  await t.test("a second computer exports sealed files independently and can cancel and retry", async () => {
+    const laptop = await computer("Laptop", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url }));
+    const invite = await ask("POST", "kuvo/computers/add/code", {}, app);
+    await until(() => leases.leaseFor(setupId), "main lease");
+    assert.equal((await laptop.join(invite.json.code)).code, 0);
+    const remote = laptop.connect(await laptop.start().ready());
+    for (const client of [ask, remote]) await until(async () => (await client("GET", "kuvo/computers")).json.computers
+      .some(row => !row.here && row.reach === "connected" && row.features?.includes("account.plans")), "paired");
+    seed();
+    const noSpace = await remote("GET", route + "/file", undefined, {...app, "x-kuvo-export-space":"100"});
+    assert.equal(noSpace.status, 503);
+    assert.match(noSpace.json.message, /space/);
+    let pending;
+    stall = res => { pending = res; };
+    const stopped = remote("GET", route + "/file", undefined, app);
+    await until(() => !!pending, "the requester reached storage");
+    stall = undefined;
+    assert.equal((await remote("DELETE", route, undefined, app)).status, 204);
+    pending.end(inventory);
+    assert.notEqual((await stopped).status, 200);
+    await Promise.all([ask, remote].map(async client => {
+      const reply = await client("GET", route + "/file", undefined, app);
+      assert.equal(reply.status, 200);
+      assert.equal(contents(reply.bytes).get("base.txt")?.toString(), "keep me");
+      assert.equal((await client("POST", route + "/saved", {bytes:reply.bytes.length}, app)).json.state, "saved");
+    }));
+    expire = true;
+    refreshed = false;
+    const renewed = await remote("GET", route + "/file", undefined, app);
+    assert.equal(renewed.status, 200);
+    assert.ok(refreshed);
+    assert.equal(contents(renewed.bytes).get("src/file.txt")?.toString(), "revision 6");
+    assert.equal((await remote("POST", route + "/saved", {bytes:renewed.bytes.length}, app)).json.state, "saved");
+    expire = false;
+    const before = manifests;
+    // Even a computer that previously exported cannot request a manifest as a guest.
+    const marker = path.join(laptop.home, "run", "rental-broker.json");
+    fs.writeFileSync(marker, "{}", {flag:"wx"});
+    try {
+      assert.equal((await remote("GET", route + "/file", undefined, app)).status, 503);
+      assert.equal(manifests, before);
+    } finally {
+      fs.unlinkSync(marker);
+    }
+    const key = (await remote("GET", "kuvo/setup")).json.you.key;
+    assert.equal((await ask("DELETE", "kuvo/computers/" + key, {wipe:false}, app)).status, 200);
+    await until(async () => !(await ask("GET","kuvo/computers")).json.computers.some(row => row.key === key), "removed");
+    // Removal can close the listener, or the former peer can still be
+    // waiting for an answer that will never come. Allow the 35 s mail deadline.
+    const denied = await remote("GET", route + "/file", undefined, app, 40000).catch(error => {
+      if (!["ECONNRESET","ECONNREFUSED"].includes(error.code)) throw error;
+    });
+    if (denied) assert.ok(denied.status >= 400);
+    assert.equal(manifests, before);
+  });
   // Above the provider's largest observed frame, with incompressible data.
   large = randomBytes(17 * 1024 * 1024);
   seed();

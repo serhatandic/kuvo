@@ -58,7 +58,7 @@ interface Card {
   body: string;
   action?: { label: string; href: string };
   contact?: { message: string; email: string };
-  footer: string;
+  footer?: string;
   unsubscribe?: string;
 }
 
@@ -121,7 +121,7 @@ ${e(contact.message)} <a class="muted" style="color:#52525b;" href="mailto:${e(c
 </td></tr>` : ""}
 </table>
 </td></tr>
-<tr><td align="center" class="muted footer" style="padding:18px 28px 0;font-family:${font};font-size:13px;line-height:20px;color:#52525b;">${lines(footer)}${unsubscribe ? ` <a class="muted" style="color:#52525b;" href="${e(unsubscribe)}">Unsubscribe</a> and we’ll delete your address from this list.` : ""}</td></tr>
+${footer ? `<tr><td align="center" class="muted footer" style="padding:18px 28px 0;font-family:${font};font-size:13px;line-height:20px;color:#52525b;">${lines(footer)}${unsubscribe ? ` <a class="muted" style="color:#52525b;" href="${e(unsubscribe)}">Unsubscribe</a> and we’ll delete your address from this list.` : ""}</td></tr>` : ""}
 </table>
 <!--[if mso]></td></tr></table><![endif]-->
 </td></tr></table>
@@ -223,12 +223,7 @@ export function paymentFailedMail(to: string, plan: PlanId | null, portalLink: s
     heading: "Your payment failed",
     body: action ? body : `${body}\n\n${fallback}`,
     action,
-    footer: subscriptionFooter(name),
   });
-}
-
-function subscriptionFooter(name: string): string {
-  return `We sent this to the email address on your ${name}.`;
 }
 
 /** Two licence checkouts were open and both got paid: the second is undone. */
@@ -237,7 +232,7 @@ export function licencePaidTwiceMail(to: string): Mail {
   const body = `You paid for two ${name}s, and you only need one. We ended one of them and are refunding what you paid for it in full. ` +
     `Your bank may take a few days to show it. Your other ${name} stays as it is, and there's nothing for you to do.`;
   return cardMail({ to, subject: `You paid for your ${name} twice: one payment is being refunded`, text: `${body}\n` }, {
-    kind: "licence-paid-twice", heading: "We're refunding one of your payments", body, footer: subscriptionFooter(`Kuvo ${name}`),
+    kind: "licence-paid-twice", heading: "We're refunding one of your payments", body,
   });
 }
 
@@ -245,19 +240,19 @@ export function planEndedMail(to: string, plan: PlanId | null): Mail {
   const name = subscriptionName(plan);
   const subject = `Your ${name} has ended`;
   const body = plan
-    ? `The sandbox is stopped. Its files are kept for ${EXPORT_DAYS} days. Renew in that time and it comes back as it was.`
+    ? `The sandbox is stopped. Its files are kept for ${EXPORT_DAYS} days. Resubscribe in that time and it comes back as it was, or export your files in Kuvo.`
     : "You can still use Kuvo for free for personal projects.";
   return cardMail({ to, subject, text: `${subject}.\n\n${body}\n` }, {
-    kind: "plan-ended", body, footer: subscriptionFooter(name),
+    kind: "plan-ended", body,
   });
 }
 
 export function rentalExportReminderMail(to: string, plan: PlanId, remaining: number): Mail {
   const name = subscriptionName(plan);
   const time = `${remaining} day${remaining === 1 ? "" : "s"}`;
-  const body = `Your ${name} is stopped. Its data window ends in ${time}. Renew or export your files before it ends.`;
+  const body = `Your ${name} is stopped. Its files are kept for ${time} more. Resubscribe or export your files in Kuvo before then.`;
   return cardMail({ to, subject: `${time} left to export your ${name}`, text: `${body}\n` }, {
-    kind: "export-reminder", body, footer: subscriptionFooter(name),
+    kind: "export-reminder", body,
   });
 }
 
@@ -268,7 +263,7 @@ export function mainComputerHeldMail(to: string, plan: PlanId, erasesAt: number)
   const body = `Your sandbox was still your main computer when its plan ended. Open Kuvo on another of your computers and it takes over; the sandbox is then deleted. ` +
     `If not, it's deleted on ${day}.`;
   return cardMail({ to, subject: `Your ${name} is still your main computer`, text: `${body}\n` }, {
-    kind: "main-computer-held", body, footer: subscriptionFooter(name),
+    kind: "main-computer-held", body,
   });
 }
 

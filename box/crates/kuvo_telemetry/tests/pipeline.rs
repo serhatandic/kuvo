@@ -1094,3 +1094,52 @@ async fn an_off_the_next_main_computer_never_had_is_passed_on_again() {
     assert!(analytics.status().sending);
     assert_eq!(capture.requests(), before);
 }
+
+#[tokio::test]
+async fn sharing_off_and_on_while_away_discards_the_old_batch_even_after_restart() {
+    for restart in [false, true] {
+        let (capture, url) = Capture::start(&[]).await;
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("analytics");
+        let kept = |revision| SetupSwitch::Kept { enabled: true, noted: true,
+            setup_id: "00112233445566778899aabbccddeeff".into(), setup_since: None,
+            revision, taken: None, epoch: 1 };
+        let (mut analytics, ended) = Analytics::start(folder.clone(), config(&url, 0));
+        analytics.setup_switch(kept(4)).await;
+        analytics.flush().await;
+        analytics.setup_unheard(kept(4)).await;
+        analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
+        if restart {
+            drop(analytics);
+            ended.wait().await;
+            let crash = Outgoing { name: "agent_crashed".into(), at: now_ms(), properties: Default::default() };
+            std::fs::write(folder.join("queue.jsonl"), format!("{}\n", serde_json::to_string(&crash).unwrap())).unwrap();
+            analytics = Analytics::start(folder.clone(), config(&url, 0)).0;
+            analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
+        }
+        analytics.setup_switch(kept(6)).await;
+        analytics.flush().await;
+        let sent = names(&capture.events());
+        assert!(!sent.iter().any(|s| s == "feature_used" || s == "agent_crashed"), "{sent:?}");
+        analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
+        analytics.flush().await;
+        assert_eq!(names(&capture.events()).iter().filter(|s| *s == "feature_used").count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn sharing_off_and_on_while_away_drops_a_beta_queue_without_a_revision() {
+    let (capture, url) = Capture::start(&[]).await;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let store = store::Store::new(folder.clone());
+    store.identity().unwrap();
+    let crash = Outgoing { name: "agent_crashed".into(), at: now_ms(), properties: Default::default() };
+    std::fs::write(folder.join("queue.jsonl"), format!("{}\n", serde_json::to_string(&crash).unwrap())).unwrap();
+    let (analytics, _) = Analytics::start(folder, config(&url, 0));
+    analytics.setup_switch(SetupSwitch::Kept { enabled: true, noted: true,
+        setup_id: "00112233445566778899aabbccddeeff".into(), setup_since: None,
+        revision: 6, taken: None, epoch: 1 }).await;
+    analytics.flush().await;
+    assert!(!names(&capture.events()).iter().any(|name| name == "agent_crashed"));
+}

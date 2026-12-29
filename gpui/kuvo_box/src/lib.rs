@@ -95,6 +95,7 @@ pub mod ssh;
 pub mod stale;
 #[cfg(feature = "stand-in")]
 pub mod stand_in_contract;
+pub mod this_app;
 pub mod transport;
 pub mod typed;
 pub mod vault;

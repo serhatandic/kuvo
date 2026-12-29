@@ -7,8 +7,8 @@
 #       goes on, or stops with the reason. A stable release is published only with --stable in the command.
 #       For a rehearsal use ship <version> --test <keys> --trial <local gh folder>.
 #   scripts/release.sh build <version>
-#       from this checkout's HEAD, with no changes: the box's six programs, the Mac app, the box's
-#       packs, then (once signed) KuvoSetup for x64 and ARM64 and the Linux files, built on the PC;
+#       from this checkout's HEAD, with no changes: the box's six programs and beside them the Mac
+#       app's, the box's packs, the Mac app, then (once signed) KuvoSetup for x64 and ARM64 and the Linux files, built on the PC;
 #       then (once signed again) all of it checked and staged in ~/.kuvo-code-build/releases/<version>/release,
 #       with files.txt (each file's SHA-256 and size). Where it needs a signature it asks for one
 #       (~/.kuvo-code-build/releases/sign-request names the command) and waits. Run again after an
@@ -176,7 +176,7 @@ goes_on_from() {
     head=$(git rev-parse HEAD)
     [[ "$head" != "$built" ]] || return 0
     git merge-base --is-ancestor "$built" "$head" 2>/dev/null || return 1
-    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/rust-release\.sh|scripts/marketplace-pin\.sh|scripts/(stamp|linked)-programs\.py|scripts/release-check\.mjs|scripts/test_[a-z_]+\.py|scripts/check-desktop-app\.sh|scripts/desktop-pc/(check-wsl\.sh|check-install\.sh|test-install\.ps1)|docs/.*)$' || true)
+    changed=$(git diff --name-only "$built" "$head" | grep -v -E '^(scripts/release\.sh|scripts/rust-release\.sh|scripts/marketplace-pin\.sh|scripts/(stamp|linked)-programs\.py|scripts/(rustc-in-turn|sccache-server)\.sh|scripts/rustc-turns\.py|scripts/release-check\.mjs|scripts/test_[a-z_]+\.py|scripts/check-desktop-app\.sh|scripts/desktop-pc/(check-wsl\.sh|check-install\.sh|test-install\.ps1)|docs/.*)$' || true)
     [[ -z "$changed" ]] || return 1
     say "Going on with the release scripts of $head; what's built is $built's."
 }
@@ -212,6 +212,14 @@ EOF
     export TMPDIR="$R/tmp"
 }
 
+# What a release takes ready-made from this Mac, looked at before the long compiles and not after them:
+# Sparkle (scripts/sparkle.sh gets it again if it isn't as it was unpacked) and the stored bridge.
+check_kept() {
+    local sparkle
+    sparkle=$(./scripts/sparkle.sh) || die "Sparkle isn't ready for the Mac app (above)."
+    python3 scripts/release-modes.py "$sparkle/Sparkle.framework" "$(json "$R/meta.json" bridge)"/box-*.tar.gz
+}
+
 # The six box programs, from scripts/rust-release.sh: checked there to be each system's and from the commit.
 build_rust() {
     rm -rf "$R/rust"
@@ -219,6 +227,56 @@ build_rust() {
     ./scripts/rust-release.sh check "$R/rust/$VERSION/programs" "$COMMIT" "$VERSION"
 }
 programs() { echo "$R/rust/$VERSION/programs/rust-program-$1"; }
+
+# The Mac app's program, compiled beside the six: it needs none of them. What it says goes to a log of its own.
+build_mac_program() {
+    same_checkout "the Mac app's program"
+    rm -rf "$R/mac-program"
+    mkdir "$R/mac-program"
+    # (Few jobs: it has the whole time the six take.)
+    KUVO_HEAVY_PRIORITY="${KUVO_HEAVY_PRIORITY:-high}" KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
+        ./scripts/build-mac-program.sh "$R/mac-program/kuvo"
+    same_checkout "the Mac app's program"
+    mac_program_is_stamped "$R/mac-program/kuvo"
+}
+# Its commit and version are written in after it's compiled: one without them never ships.
+mac_program_is_stamped() {
+    python3 -I scripts/stamp-programs.py check "$COMMIT" "$VERSION" "$1" || die "the Mac app isn't $VERSION built from $COMMIT."
+}
+
+# Everything that's compiled on this Mac. A failure of the Mac app's program is said when it happens and again
+# at the end, with its error; the six go on, since what they come to is kept. One of theirs ends both.
+build_programs() {
+    local log="$R/mac-program.log"
+    # (Both take their turns with the large crates here, by this Mac's memory: scripts/rustc-in-turn.sh.)
+    export KUVO_BIG_TURNS="$R/tmp/turns"
+    mkdir -p "$KUVO_BIG_TURNS"
+    if [[ -e "$R/done/mac-program" ]]; then
+        step mac-program build_mac_program
+    else
+        say "→ mac-program, beside rust ($log)"
+        # (A group of its own, so that all it started ends with the release: finish_release.)
+        set -m
+        (
+            exec 3>&2 > "$log" 2>&1 < /dev/null
+            trap '(($? == 0)) || mac_program_failed >&3' EXIT
+            step mac-program build_mac_program
+        ) &
+        BESIDE=$!
+        set +m
+    fi
+    step rust build_rust
+    unset KUVO_BIG_TURNS
+    [[ -n "$BESIDE" ]] || return 0
+    PHASE=mac-program
+    wait "$BESIDE" || { BESIDE=""; mac_program_failed >&2; exit 1; }
+    BESIDE=""
+    tail -n 1 "$log"
+}
+mac_program_failed() {
+    say "The Mac app's program wasn't built. The end of $R/mac-program.log:"
+    tail -n 40 "$R/mac-program.log"
+}
 
 # The Mac app, signed ad hoc for now, and Kuvo Helper out of it: signed with the Developer ID when the
 # release is. (The release it carries here is replaced by the signed one then.)
@@ -237,15 +295,16 @@ build_mac() {
         feed=(RELEASE=1)
     fi
     env -u KUVO_BOX_SIGNING_KEY -u PRIVATE_FEED -u SIGN_IDENTITY "${feed[@]}" APP_ID="$APP_ID" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
-        RUST_PROGRAMS="$R/rust/$VERSION/programs" OUT="$R/mac/build" BOX_URL="$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" \
+        APP_PROGRAM="$R/mac-program/kuvo" MADE_PACKS="$R/packs" RUST_PROGRAMS="$R/rust/$VERSION/programs" OUT="$R/mac/build" BOX_URL="$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" \
         KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/build-desktop-app.sh
     same_checkout 'the Mac app'
     mkdir "$R/mac/helper"
     tar -xzf "$R/mac/build/Kuvo.app/Contents/Resources/box-release/box-$VERSION-aarch64-apple-darwin.tar.gz" -C "$R/mac/helper" "./bin/Kuvo Helper.app"
-    grep -aqF "$(printf '%s' "$COMMIT" | cut -c1-12)" "$R/mac/build/Kuvo.app/Contents/MacOS/kuvo" || die "the Mac app wasn't built from $COMMIT."
+    mac_program_is_stamped "$R/mac/build/Kuvo.app/Contents/MacOS/kuvo"
 }
 
-# The packs of the four systems that need no Mac signature: Linux's and Windows's.
+# The packs of the four systems that need no Mac signature: Linux's and Windows's. (The Mac's two are made
+# in the Mac app's build, and again once their programs are signed: sign_box.)
 build_packs() {
     local target program dir
     same_checkout 'the packs'
@@ -310,7 +369,7 @@ build_pc() {
     [[ -n "${KUVO_WIN_HOST:-}" ]] || die "KUVO_WIN_HOST: the PC the Windows and Linux apps are built on."
     mkdir -p "$R/pc"
     # (A build that starts cold on the PC takes longer than its lane's usual hour.)
-    KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/build-desktop-pc.sh --commit "$COMMIT" --out "$R/pc" --box-release "$R/carried/$(pack_target "$target")" "$target"
+    KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/build-desktop-pc.sh --commit "$COMMIT" --out "$R/pc" --box-release "$R/carried/$(pack_target "$target")" "$target" --generated "$R/generated"
     local pack
     pack="$R/pc/app-$VERSION-$(pack_target "$target").tar.gz"
     [[ -s "$pack" && "$(cat "$pack.built-from")" == "$COMMIT" ]] || die "$target: no app pack from $COMMIT."
@@ -368,7 +427,7 @@ check_dmg() {
     app="$mount/Kuvo.app"
     [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")" == "$VERSION" ]] || { say "The Mac app isn't $VERSION." >&2; bad=1; }
     [[ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" == "$APP_ID" ]] || { say "The Mac app isn't $APP_ID." >&2; bad=1; }
-    grep -aqF "$(printf '%s' "$COMMIT" | cut -c1-12)" "$app/Contents/MacOS/kuvo" || { say "The Mac app wasn't built from $COMMIT." >&2; bad=1; }
+    (mac_program_is_stamped "$app/Contents/MacOS/kuvo") || bad=1
     cmp -s "$app/Contents/Resources/box-release/boxes.json" "$R/signed/carried/boxes.json" || { say "The Mac app doesn't carry the signed release." >&2; bad=1; }
     ./scripts/check-desktop-app.sh "$app" >/dev/null || bad=1
     if [[ -z "$TEST" ]]; then
@@ -403,9 +462,11 @@ build() {
     BUILD_LOCK="$R/build.lock"
     start
     say "Kuvo $VERSION from $COMMIT, in $R${TEST:+ (a test release, signed with the keys in $TEST)}."
-    step rust build_rust
-    step mac build_mac
+    check_kept
+    build_programs
+    # (The Mac app's release names every pack: the four that are done are taken as they are.)
     step packs build_packs
+    step mac build_mac
     wait_for_signature box
     step carried build_carried
     local target
@@ -443,7 +504,7 @@ sign() {
     mkdir -p "$R/tmp"
     export TMPDIR="$R/tmp"
     local stage=""
-    if [[ ! -e "$R/done/sign-box" && -e "$R/done/packs" ]]; then stage=box
+    if [[ ! -e "$R/done/sign-box" && -e "$R/done/packs" && -e "$R/done/mac" ]]; then stage=box
     elif [[ -e "$R/done/sign-box" && ! -e "$R/done/sign-apps" && -e "$R/done/install-sh" ]]; then stage=apps
     else say "Nothing of $VERSION waits to be signed."; return 0
     fi
@@ -567,6 +628,8 @@ sign_apps() {
     mkdir -p "$work" "$R/signed/mac"
     app="$work/Kuvo.app"
     ditto "$R/mac/build/Kuvo.app" "$app"
+    # (Before it's signed: a signed one can't be changed.)
+    mac_program_is_stamped "$app/Contents/MacOS/kuvo"
     # The native installer reads only its own target. The bridge travels in boxes.json.
     local release="$app/Contents/Resources/box-release"
     rm -rf "$release"
@@ -1323,7 +1386,7 @@ status_of() {
     [[ -f "$R/meta.json" ]] || { say "  nothing built yet"; return; }
     say "  from $(json "$R/meta.json" commit), at $(json "$R/meta.json" address)${TEST:+ (a test release)}"
     local name
-    for name in rust mac packs sign-box carried pc-windows-x64 pc-windows-arm64 pc-linux-x64 pc-linux-arm64 install-sh pc-checked sign-apps assemble latest-appcast upload publish; do
+    for name in rust mac-program packs mac sign-box carried pc-windows-x64 pc-windows-arm64 pc-linux-x64 pc-linux-arm64 install-sh pc-checked sign-apps assemble latest-appcast upload publish; do
         [[ "$name" != latest-appcast || "$LANE" == before ]] || continue
         if [[ -e "$R/done/$name" ]]; then say "  ✓ $name  $(cat "$R/done/$name")"; else say "  · $name"; fi
     done
@@ -1344,6 +1407,8 @@ phase() {
 }
 finish_release() {
     local status=$?
+    # (What still compiles beside the step that ended: its group, which this script started.)
+    if [[ -n "${BESIDE:-}" ]]; then kill -TERM -- "-$BESIDE" 2>/dev/null || true; wait "$BESIDE" 2>/dev/null || true; fi
     [[ -z "${PUBLISH_LOCK:-}" ]] || rm -f "$PUBLISH_LOCK"
     [[ -z "${BUILD_LOCK:-}" ]] || rm -f "$BUILD_LOCK"
     [[ -z "${SHIP_LOCK:-}" ]] || rm -f "$SHIP_LOCK"
@@ -1355,7 +1420,7 @@ finish_release() {
 }
 case "${1:-}" in
     ship|build|publish)
-        PHASE=arguments BUILD_LOCK="" SHIP_LOCK="" PUBLISH_LOCK=""
+        PHASE=arguments BESIDE="" BUILD_LOCK="" SHIP_LOCK="" PUBLISH_LOCK=""
         printf -v RESUME '%q ' scripts/release.sh "$@"
         trap finish_release EXIT
         trap 'exit 130' INT TERM HUP ;;

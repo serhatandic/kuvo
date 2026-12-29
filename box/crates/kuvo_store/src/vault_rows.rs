@@ -208,9 +208,138 @@ pub struct VaultRows {
     leftovers: AtomicBool,
 }
 
+fn archives(folder: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let number = match name {
+            "damaged" => 1,
+            _ => {
+                let Some(n) = name.strip_prefix("damaged-").and_then(|s| s.parse::<u64>().ok()) else { continue };
+                if n < 2 || name != format!("damaged-{n}") { continue }
+                n
+            }
+        };
+        if entry.file_type()?.is_dir() {
+            all.push((number, entry.path()));
+        }
+    }
+    all.sort_unstable_by_key(|(n, _)| *n);
+    Ok(all)
+}
+
+fn metadata_only(folder: &Path) -> Result<bool, Error> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() { return Ok(false) }
+        match entry.file_name().to_str() {
+            Some("vault.db" | "vault.db-shm") => (),
+            Some("vault.db-wal" | "vault.db-journal") if entry.metadata()?.len() == 0 => (),
+            _ => return Ok(false),
+        }
+    }
+    let Ok(mut uri) = url::Url::from_file_path(folder.join("vault.db")) else { return Ok(false) };
+    uri.set_query(Some("immutable=1"));
+    let db = sqlite::open_immutable_index(uri.as_str(), BUSY)?;
+    let version: usize = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let check: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+    Ok(version == STEPS.len() && check == "ok" &&
+        db.query_row("SELECT NOT EXISTS(SELECT 1 FROM pending)", [], |row| row.get::<_, bool>(0))?)
+}
+
 impl VaultRows {
     pub fn of(home: &Path) -> Self {
         Self { path: home.join(FILE), kept: Mutex::new(None), leftovers: AtomicBool::new(false) }
+    }
+
+    pub fn rebuilding(home: &Path) -> Self {
+        let mut staged = Self::of(home);
+        staged.path.set_file_name("rebuilding.db");
+        staged
+    }
+
+    /// A complete replacement must be durable before moving the damaged
+    /// database. The new file is self-contained, including any redo record.
+    pub fn seal_rebuild(&self) -> Result<(), Error> {
+        if self.with(false, |db| Ok(sqlite::empty_log(db)?))? != Some(true) {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+        }
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        files::seal_state(&self.path)?;
+        Ok(())
+    }
+
+    pub fn publish_rebuild(&self, staged: Self) -> Result<(), Error> {
+        if self.path.try_exists()? {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+        }
+        files::replace_synced(&staged.path, &self.path)?;
+        Ok(())
+    }
+
+    /// Only on a confirmed rebuild, with the Vault writer lock held. Move the database
+    /// first. A retry after a stop can then finish moving its side files before SQLite
+    /// is allowed to create a new database with the old name.
+    pub fn set_aside(&self) -> Result<(), Error> {
+        crate::fence::check()?;
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, old)) = kept.take() {
+            old.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        }
+        let folder = files::parent(&self.path)?;
+        let saving = folder.join("setting-aside");
+        files::private_folder(&saving)?;
+        for name in ["vault.db", "vault.db-wal", "vault.db-shm", "vault.db-journal"] {
+            let from = folder.join(name);
+            if from.try_exists()? {
+                let to = saving.join(name);
+                if to.try_exists()? {
+                    return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+                }
+                files::replace_synced(&from, &to)?;
+            }
+        }
+        if std::fs::read_dir(&saving)?.next().is_none() {
+            std::fs::remove_dir(&saving)?;
+            return Ok(());
+        }
+        let damaged = match archives(folder)?.last() {
+            None => folder.join("damaged"),
+            Some((number, _)) => {
+                let next = number.checked_add(1).ok_or_else(|| io::Error::from(io::ErrorKind::AlreadyExists))?;
+                folder.join(format!("damaged-{next}"))
+            }
+        };
+        if damaged.try_exists()? {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+        }
+        files::replace_synced(&saving, &damaged)?;
+        self.leftovers.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    /// Once on a later start under the writer lock, never during a rebuild.
+    /// Unreadable records and journals might hold a password's only copy.
+    pub fn retire_archives(&self) -> io::Result<()> {
+        let folder = files::parent(&self.path)?;
+        if !self.path.try_exists()? || folder.join("rebuilding.db").try_exists()? || folder.join("setting-aside").try_exists()? {
+            return Ok(());
+        }
+        let mut old = archives(folder)?;
+        old.pop(); // Always keep the newest.
+        for (_, path) in old {
+            if !metadata_only(&path).unwrap_or(false) {
+                continue;
+            }
+            crate::fence::check()?;
+            for name in ["vault.db-wal", "vault.db-shm", "vault.db-journal", "vault.db"] {
+                files::remove_file_synced(&path.join(name))?;
+            }
+            std::fs::remove_dir(path)?;
+        }
+        Ok(())
     }
 
     /// Also whether it's empty: nothing was ever kept in it, or all of it is lost.
@@ -427,6 +556,57 @@ fn apply(connection: &Connection, kind: Kind, change: &Change) -> Result<String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rebuild_can_stop_between_moving_the_database_and_its_log() {
+        let home = tempfile::tempdir().unwrap();
+        let db = VaultRows::of(home.path());
+        let folder = db.path.parent().unwrap();
+        let saving = folder.join("setting-aside");
+        files::private_folder(&saving).unwrap();
+        std::fs::write(saving.join("vault.db"), b"first").unwrap();
+        for name in ["vault.db-wal", "vault.db-shm", "vault.db-journal"] {
+            std::fs::write(folder.join(name), name).unwrap();
+        }
+        db.set_aside().unwrap();
+        std::fs::write(&db.path, b"second").unwrap();
+        db.set_aside().unwrap();
+        let first = folder.join("damaged");
+        assert_eq!(std::fs::read(first.join("vault.db")).unwrap(), b"first");
+        for name in ["vault.db-wal", "vault.db-shm", "vault.db-journal"] {
+            assert_eq!(std::fs::read_to_string(first.join(name)).unwrap(), name);
+            assert!(!folder.join(name).exists());
+        }
+        assert_eq!(std::fs::read(folder.join("damaged-2/vault.db")).unwrap(), b"second");
+    }
+
+    #[test]
+    fn a_later_start_retires_only_older_proven_metadata() {
+        let home = tempfile::tempdir().unwrap();
+        let db = VaultRows::of(home.path());
+        let folder = db.path.parent().unwrap();
+        for n in 1..=5 {
+            keep(&db, Kind::Items, vec![named(n)]);
+            if n == 2 {
+                db.commit(&[], Some("only copy of a stopped change"), sign).unwrap();
+            }
+            db.seal_rebuild().unwrap();
+            db.set_aside().unwrap();
+        }
+        std::fs::write(folder.join("damaged-3/vault.db"), b"unknown").unwrap();
+        std::fs::write(folder.join("damaged-4/vault.db-wal"), b"unknown").unwrap();
+        assert!(folder.join("damaged/vault.db").exists());
+        db.retire_archives().unwrap();
+        assert!(folder.join("damaged/vault.db").exists(), "still rebuilding");
+        keep(&db, Kind::Items, vec![named(6)]);
+        db.retire_archives().unwrap();
+        assert!(!folder.join("damaged").exists());
+        for n in 2..=5 {
+            assert!(folder.join(format!("damaged-{n}/vault.db")).exists());
+        }
+        db.set_aside().unwrap();
+        assert!(folder.join("damaged-6/vault.db").exists());
+    }
 
     fn sign(_: Kind, number: u64, digest: &str) -> String {
         format!("{number}:{digest}")

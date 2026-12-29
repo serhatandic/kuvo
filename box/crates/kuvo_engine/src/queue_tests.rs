@@ -302,6 +302,7 @@ struct Ran {
     line_changed: Option<tokio::sync::watch::Sender<u64>>,
     observed: tokio::sync::Notify,
     waiting: std::sync::Mutex<Vec<Value>>,
+    after_read: std::sync::Mutex<Option<Value>>,
     sent: std::sync::Mutex<Vec<String>>,
     rows: std::sync::Mutex<Vec<Value>>,
     /// Its turn ends at a limit just before a stop reaches it.
@@ -331,6 +332,13 @@ impl AgentSessionSource for Ran {
         Box::pin(async move { Ok((id == "msg_work").then_some(1000)) })
     }
 
+    fn waiting_since<'a>(&'a self, _: &'a str, id: &'a str) -> AgentCall<'a, Option<u64>> {
+        Box::pin(async move {
+            let waiting = self.waiting.lock().unwrap();
+            Ok(waiting.iter().find(|row| row["id"] == id).and_then(|row| row["at"].as_u64()))
+        })
+    }
+
     fn interrupt<'a>(&'a self, _: &'a str, _: bool) -> AgentCall<'a, bool> {
         Box::pin(async move {
             if self.ends_first {
@@ -356,6 +364,9 @@ impl AgentSessionSource for Ran {
     fn line<'a>(&'a self, _: &'a str) -> AgentCall<'a, Option<Vec<Value>>> {
         Box::pin(async move {
             let waiting = self.waiting.lock().unwrap().clone();
+            if let Some(next) = self.after_read.lock().unwrap().take() {
+                self.waiting.lock().unwrap().push(next);
+            }
             if !waiting.is_empty() {
                 self.observed.notify_one();
             }
@@ -404,6 +415,63 @@ impl AgentSessionSource for Ran {
 
     fn recent<'a>(&'a self, _: &'a str, _: u32) -> AgentCall<'a, Vec<Value>> {
         Box::pin(async move { Ok(self.rows.lock().unwrap().clone()) })
+    }
+}
+
+#[tokio::test]
+async fn a_failed_turn_cannot_hold_a_message_sent_after_its_end() {
+    use super::{QueueEvent, react};
+
+    for (with_waiting, between_reads) in [(false, false), (true, false), (false, true)] {
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Ran::default());
+        // The person saw the failure and sent the next prompt before the queue heard of it.
+        *agents.rows.lock().unwrap() = vec![json!({
+            "type": "idle", "outcome": "failed", "time": {"created": 2000}
+        })];
+        let next = json!({"id":"msg_next", "delivery":"steer", "at":2001});
+        let mut inbox = Vec::new();
+        if between_reads {
+            *agents.after_read.lock().unwrap() = Some(next.clone());
+        } else {
+            inbox.push(next.clone());
+        }
+        if with_waiting {
+            inbox.push(json!({"id":"msg_waiting", "delivery":"steer", "at":1999}));
+        }
+        *agents.waiting.lock().unwrap() = inbox;
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+            .with_agent_sessions(agents.clone());
+
+        react(&engine, SESSION, QueueEvent::Failed(None), 2002).await.unwrap();
+        let queue = engine.queues.get(SESSION).await.unwrap();
+        let waiting = agents.waiting.lock().unwrap();
+        assert_eq!(waiting[0], next);
+        assert_eq!(queue.is_paused(), with_waiting);
+        assert_eq!(queue.held, if with_waiting { vec!["msg_waiting"] } else { vec![] });
+        if with_waiting {
+            assert_eq!(waiting[1]["delivery"], "queue");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stop_or_sign_in_wait_still_holds_the_next_message() {
+    use super::{QueueEvent, react};
+
+    for event in [QueueEvent::Interrupted { turn: None, stopped: true }, QueueEvent::Failed(None)] {
+        let home = tempfile::tempdir().unwrap();
+        let agents = Arc::new(Ran::default());
+        *agents.rows.lock().unwrap() = vec![json!({
+            "type": "idle", "outcome": "failed", "time": {"created": 2000}, "error": {"type": "signin"}
+        })];
+        *agents.waiting.lock().unwrap() = vec![json!({"id":"msg_next", "delivery":"steer", "at":2001})];
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+            .with_agent_sessions(agents.clone());
+
+        react(&engine, SESSION, event, 2002).await.unwrap();
+        assert_eq!(agents.waiting.lock().unwrap()[0]["delivery"], "queue");
+        assert!(engine.queues.get(SESSION).await.unwrap().is_paused());
     }
 }
 

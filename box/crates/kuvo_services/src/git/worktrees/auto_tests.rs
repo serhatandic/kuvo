@@ -210,6 +210,7 @@ fn a_build_someone_develops_with_never_makes_room_in_the_kuvo_they_use() {
 async fn whats_asked_for_goes_one_after_the_other_and_says_what_stayed_and_why() {
     let here = Here::new().await;
     let (busy, last) = (here.another("busy", 0).await, here.another("last", 0).await);
+    write(&here.root.join("node_modules/payload"), &"x".repeat(128 * 1024));
     write(&here.root.join("code.txt"), "changed\n");
     here.agents.running.send_replace(Arc::new(BTreeSet::from(["ses_busy".to_owned()])));
     let mut changes = here.owner.job_changes();

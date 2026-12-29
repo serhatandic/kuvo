@@ -159,11 +159,14 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   await minuteJob();
   assert.equal(boat().machines.size, 1);
   await deliver(endPeriod(subscriptionId));
+  assert.equal((await subscription()).savingFiles, true);
+  assert.equal((await subscription()).exportUntil, null);
   await minuteJob(); // overdue retention refresh after the clock jump
   clock.advance(MINUTE);
   await minuteJob();
   assert.equal((await read()).phase, "export");
   assert.equal(mail.to("renter@example.com").filter(m=>m.subject.endsWith("has ended")).length,1);
+  assert.equal((await subscription()).savingFiles, undefined);
   const expiry = (await read()).exportUntil;
   assert.equal(expiry, clock.now() + 3 * DAY);
   assert.equal((await own("wake")).status, 409);

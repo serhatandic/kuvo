@@ -227,6 +227,7 @@ fn answer(kept: &mut Kept, route: &str, asked: &Value, port: u16) -> (u16, Value
             json!({"generations": kept.generations, "adopt": false})
         }
         "/vault/set" => { kept.values.insert(id, asked["values"].clone()); json!({}) }
+        "/vault/ids" => json!({"ids": kept.values.keys().collect::<Vec<_>>()}),
         "/vault/get" => json!({"values": kept.values.get(&id).cloned().unwrap_or_else(|| json!({}))}),
         "/vault/delete" => { kept.values.remove(&id); json!({}) }
         other => panic!("{other}"),
@@ -798,4 +799,192 @@ fn how_long_a_large_vault_takes() {
         let mut n = 0;
         time("rename", &mut || { n += 1; vault.change_logged(&id, given(json!({"name":format!("Renamed {n}")})), 5, Some("mac".into())).unwrap(); });
     }
+}
+
+#[test]
+fn a_rebuild_can_stop_and_resume_without_overwriting_the_damaged_file() {
+    for step in ["replacement ready", "set aside", "replacement published"] {
+        let home = tempfile::tempdir().unwrap();
+        let mut vault = fixture(home.path());
+        vault.make().unwrap();
+        with_two(&mut vault);
+        drop(vault);
+        let file = home.path().join(vault_rows::FILE);
+        std::fs::write(&file, b"damaged fixture").unwrap();
+        let mut vault = fixture(home.path());
+        vault.signed.remember(File::Items, 91);
+        vault.signed.remember(File::Grants, 85);
+        cut_at(Some(step));
+        assert!(vault.rebuild_rows(&Catalogue::default(), "setup", "mac", true, true).is_err());
+        cut_at(None);
+        drop(vault);
+        let mut vault = fixture(home.path());
+        vault.signed.remember(File::Items, 91);
+        vault.signed.remember(File::Grants, 85);
+        vault.recover_if_pending().unwrap();
+        if step != "replacement published" {
+            vault.rebuild_rows(&Catalogue::default(), "setup", "mac", true, true).unwrap();
+        }
+        assert_eq!(std::fs::read(file.with_file_name("damaged").join("vault.db")).unwrap(), b"damaged fixture");
+        assert_eq!(vault.signed.rows.head(Kind::Items).unwrap().unwrap().number, 92);
+        assert_eq!(vault.signed.rows.head(Kind::Grants).unwrap().unwrap().number, 86);
+        assert!(vault.rebuild_rows(&Catalogue::default(), "setup", "mac", true, true).is_err());
+        with_two(&mut vault);
+        assert_eq!(seen(&mut vault).items.len(), 2);
+    }
+}
+
+#[test]
+fn a_rebuild_can_stop_after_moving_the_only_proof_of_a_local_password() {
+    let home = tempfile::tempdir().unwrap();
+    let mut vault = fixture(home.path());
+    vault.make().unwrap();
+    with_two(&mut vault);
+    let id = vault.named("First").unwrap().unwrap().id;
+    vault.set_grant(&id, Who::Bots { bots: true }, Some(How::Own), 6, Vec::new()).unwrap();
+    let before = seen(&mut vault);
+    assert!(!before.grants.is_empty());
+    drop(vault);
+    rusqlite::Connection::open(home.path().join(vault_rows::FILE)).unwrap()
+        .execute_batch("UPDATE head SET signature = 'damaged' WHERE kind = 2").unwrap();
+    let mut vault = fixture(home.path());
+    cut_at(Some("set aside"));
+    assert!(vault.rebuild_rows(&Catalogue::default(), "setup", "mac", true, true).is_err());
+    cut_at(None);
+    drop(vault);
+    let mut vault = fixture(home.path());
+    vault.rebuild_rows(&Catalogue::default(), "setup", "mac", true, true).unwrap();
+    assert_eq!(seen(&mut vault).items, before.items);
+    assert!(vault.grants().unwrap().is_empty(), "no permissions without a signed list for the item");
+}
+
+#[test]
+fn a_rebuild_can_stop_before_the_keychain_remembers_the_new_heads() {
+    let home = tempfile::tempdir().unwrap();
+    let helper = helper(home.path());
+    let mut vault = on_mac(home.path());
+    with_two(&mut vault);
+    let id = vault.named("First").unwrap().unwrap().id;
+    vault.set_grant(&id, Who::Bots { bots: true }, Some(How::Own), 6, Vec::new()).unwrap();
+    drop(vault);
+    let file = home.path().join(vault_rows::FILE);
+    std::fs::write(&file, b"damaged fixture").unwrap();
+    let mut vault = on_mac(home.path());
+    let before = helper.lock().unwrap().generations.clone();
+    cut_at(Some("replacement published"));
+    assert!(vault.rebuild_rows(&Catalogue::default(), "setup", "mac", true, true).is_err());
+    cut_at(None);
+    drop(vault);
+    assert_eq!(helper.lock().unwrap().generations, before);
+    let mut vault = on_mac(home.path());
+    vault.recover_if_pending().unwrap();
+    let after = helper.lock().unwrap().generations.clone();
+    for kind in [File::Items, File::Grants] {
+        assert_eq!(after[kind.name()], before.get(kind.name()).copied().unwrap_or_default() + 1);
+    }
+    assert_eq!(helper.lock().unwrap().values.len(), 2);
+    assert!(vault.items().unwrap().is_empty());
+    assert!(!vault.state(false).unwrap().tampered);
+}
+
+#[test]
+fn a_rebuild_matches_local_values_before_confirmation_and_counts_each_gap_once() {
+    for mac in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let _helper = mac.then(|| helper(home.path()));
+        let open = || if mac { on_mac(home.path()) } else { fixture(home.path()) };
+        let mut vault = open();
+        if !mac { vault.make().unwrap(); }
+        with_two(&mut vault);
+        let mut list = Catalogue { items: vault.items().unwrap(), ..Default::default() };
+        for item in &mut list.items {
+            item.fleet_setup = Some("setup".into());
+            item.origin = Some("mac".into());
+            item.revision = Some("current".into());
+        }
+        list.items.sort_by(|a, b| a.name.cmp(&b.name));
+        let first = list.items[0].id.clone();
+        let second = list.items[1].id.clone();
+        list.items[0].only_on_computer = Some("mac".into());
+        list.grants.push(Grant { item: first.clone(), who: Who::Bots { bots: true }, how: How::Ask, at: 8, computer: None });
+        vault.add_for(login("Unlisted", "third-secret"), 2, Some("mac".into()), None).unwrap();
+        let orphan = vault.named("Unlisted").unwrap().unwrap().id;
+        drop(vault);
+        let file = home.path().join(vault_rows::FILE);
+        std::fs::write(&file, b"damaged fixture").unwrap();
+        let mut vault = open();
+        let preview = |vault: &mut Vault, list: &Catalogue, alone| vault.rebuild_rows(list, "setup", "mac", alone, false).unwrap();
+        // On another computer's shared copy, only the original host can prove the revision.
+        assert_eq!(preview(&mut vault, &list, false), 2);
+        list.items[1].fields.push("unknown".into());
+        assert_eq!(preview(&mut vault, &list, true), 2);
+        list.items[1].fields.pop();
+        list.items[1].ssh_public_key = Some("other key".into());
+        assert_eq!(preview(&mut vault, &list, true), 2);
+        list.items[1].ssh_public_key = None;
+        assert_eq!(preview(&mut vault, &list, true), 1);
+        assert_eq!(std::fs::read(&file).unwrap(), b"damaged fixture");
+        assert!(!file.with_file_name("damaged").exists());
+        assert_eq!(vault.rebuild_rows(&list, "setup", "mac", true, true).unwrap(), 1);
+        vault.set_fleet_fence("setup", "mac", &Arc::new(list), None).unwrap();
+        assert_eq!(vault.values(&first).unwrap()["password"].expose(), "first-secret");
+        assert_eq!(vault.values(&second).unwrap()["password"].expose(), "second-secret");
+        assert_eq!(vault.backend_values(&orphan).unwrap()["password"].expose(), "third-secret");
+        assert!(vault.values(&orphan).is_err());
+        let grants = vault.grants().unwrap();
+        assert_eq!(grants.len(), 1);
+        assert!(grants[0].how == How::Ask && grants[0].item == first);
+    }
+}
+
+#[test]
+fn a_rebuild_keeps_another_revision_to_give_back_without_the_lists_permissions() {
+    use crate::vault::copies::Edit;
+    let home = tempfile::tempdir().unwrap();
+    let mut vault = fixture(home.path());
+    vault.make().unwrap();
+    let added = vault.prepare_fleet_edit("setup", "lab", &Catalogue::default(), "mac".into(),
+        Edit::Add(login("Shop", "newer-fixture"), None)).unwrap();
+    let current = added.item.clone().unwrap();
+    let id = current.id.clone();
+    let mut list = Catalogue {
+        items: vec![current.clone()],
+        grants: vec![Grant { item: id.clone(), who: Who::Bots { bots: true }, how: How::Own, at: 2, computer: None }],
+        ..Default::default()
+    };
+    vault.keep_fleet_pending(&added).unwrap();
+    vault.settle_fleet_pending(&added, &list, "lab").unwrap();
+    drop(vault);
+    // The main went back to an earlier list. Only the permissions here are damaged.
+    list.items[0].revision = Some("earlier".into());
+    let db = rusqlite::Connection::open(home.path().join(vault_rows::FILE)).unwrap();
+    assert_eq!(db.execute("UPDATE head SET signature = 'damaged' WHERE kind = 2", []).unwrap(), 1);
+    drop(db);
+    let mut vault = fixture(home.path());
+    assert_eq!(vault.rebuild_rows(&list, "setup", "lab", false, true).unwrap(), 1);
+    vault.reconcile_fleet_grants(&list).unwrap();
+    let grants: Vec<Grant> = vault.read_for_change(File::Grants).unwrap().unwrap();
+    assert!(grants.is_empty());
+    let wanted = Returned { item: current, grants: Vec::new(), paused: None, changed: None };
+    let (back, missing) = vault.prepare_fleet_returns("setup", "lab", vec![wanted], None, None, 1 << 20).unwrap();
+    assert!(missing.is_empty());
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].id, id);
+    assert_eq!(back[0].values.as_ref().unwrap()["password"].expose(), "newer-fixture");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_archive_check_does_not_stop_clearing_drafts() {
+    let home = tempfile::tempdir().unwrap();
+    let mut vault = fixture(home.path());
+    vault.make().unwrap();
+    with_two(&mut vault);
+    let folder = home.path().join("box/vault");
+    std::os::unix::fs::symlink("rebuilding.db", folder.join("rebuilding.db")).unwrap();
+    let draft = folder.join("values/.kuvo-write-fixture");
+    std::fs::write(&draft, "abandoned").unwrap();
+    assert!(vault.signed.rows.retire_archives().is_err());
+    assert!(vault.sweep_drafts().unwrap());
+    assert!(!draft.exists());
 }

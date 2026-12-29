@@ -677,6 +677,12 @@ impl State {
                         Control::Input(connection, frame) if self.current(connection)
                             && self.controller.as_ref().is_some_and(|controller| !controller.gap_sent) => {
                             if let Some(line) = frame.line {
+                                // From here on the holder owns the whole input, even if the
+                                // controller disappears or a new generation attaches before
+                                // stdin has space. Never publish a note for a partial frame.
+                                if let Some(meta) = frame.meta && stdin.is_some() {
+                                    self.handle(Input { meta: Some(meta), ..Input::default() }, &mut agent)?;
+                                }
                                 pending_input = Some((line, frame.answers));
                                 false
                             } else {
@@ -1020,6 +1026,7 @@ impl State {
         let resume_from = hello.recover.then_some(from.max(self.journal.first() - 1));
         let welcome = Welcome {
             hello: PROTOCOL.into(),
+            noted_input: true,
             pid: record.pid,
             child: record.child,
             generation: record.generation,

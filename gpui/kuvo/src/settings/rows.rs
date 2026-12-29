@@ -3,6 +3,7 @@
 
 use kuvo_box::accounts::Side;
 use kuvo_box::areas::Level;
+use kuvo_box::update_menu::Mark;
 use kuvo_box::settings_pages::{BadgeTone, Confirm as Asks, FlowState, Form, Row as Described};
 use kuvo_ui::IconName;
 use serde_json::Value;
@@ -806,25 +807,29 @@ pub(crate) fn own_titles(section: &str, yours: &crate::yours::Yours) -> Vec<Stri
 
 // MARK: Updates
 
-/// The app itself, only where it isn't as its computers' updates would have it: a newer one that
-/// opens once it restarts, why it isn't on it, or that it doesn't update itself. The rest of the
-/// page is every computer's, as the box describes it.
+/// The app itself, only where it isn't as its computers' updates would have it: a newer one that's
+/// made ready or opens once it restarts, why it isn't on it, or that it doesn't update itself, in the
+/// update card's words. The rest of the page is every computer's, as the box describes it.
 fn updates(facts: Option<&UpdateFacts>) -> Vec<Block> {
     let Some(facts) = facts else { return Vec::new() };
-    let on = format!("This app is on Kuvo {}", facts.version);
-    let row = |title: String, detail: &str, control: Control, leading: Leading| Row::new("row-app-version", title, detail, control).leading(leading);
-    let row = match (&facts.can, &facts.ready, &facts.notice) {
-        (Can::Not(why), ..) if why == crate::updates::NOT_THIS_BUILD => row(on, why, Control::None, Leading::Plain(IconName::Info)),
-        (Can::Not(why), ..) => row(on, why, Control::None, Leading::Failed),
-        (_, Some(ready), _) => {
-            let (detail, leading) = facts.held.as_deref().map_or(("It opens once Kuvo restarts.", Leading::Plain(IconName::Download)), |held| (held, Leading::Failed));
-            row(format!("Kuvo {ready} is ready"), detail, Control::Buttons(vec![Push::new("Restart", Act::Restart)]), leading)
-        }
-        (.., Some(notice)) => row(on, notice, Control::None, Leading::Failed),
-        // (Sparkle couldn't start: it said why once, in its own window.)
-        _ if !facts.automatic && !facts.can_check && !facts.busy => row(on, "It can’t look for updates now.", Control::None, Leading::Failed),
+    let row = |title: String, detail: &str| Row::new("row-app-version", title, detail, Control::None);
+    if let Can::Not(why) = &facts.can
+        && why == crate::updates::NOT_THIS_BUILD
+    {
+        let row = row(format!("This app is on Kuvo {}", facts.version), why).leading(Leading::Plain(IconName::Info));
+        return vec![Block::Group(String::new(), String::new(), vec![row])];
+    }
+    let app = facts.open_app(None);
+    let mut row = row(app.title, app.status.detail.as_deref().unwrap_or_default()).leading(match app.status.mark {
+        Mark::Failed => Leading::Failed,
+        Mark::Prepared => Leading::Plain(IconName::Download),
+        Mark::Preparing => Leading::Going,
+        // (Nothing known to be in its way: the computers' own rows say it all.)
         _ => return Vec::new(),
-    };
+    });
+    if facts.ready.is_some() {
+        row.control = Control::Buttons(vec![Push::new("Restart to Update", Act::Restart)]);
+    }
     vec![Block::Group(String::new(), String::new(), vec![row])]
 }
 

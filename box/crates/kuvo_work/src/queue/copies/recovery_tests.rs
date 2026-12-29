@@ -8,6 +8,50 @@ fn base() -> Row {
 }
 
 #[test]
+fn a_persons_wording_and_handoff_survive_independent_history_trims() {
+    let original = base();
+    let changed = |computer: &str, field: &str, value: Value| {
+        let mut copy = original.clone();
+        copy.item[field] = value;
+        crate::queue::items::session_links::retire(&mut copy.item,
+            &json!({"at":3,"kind":"edited","by":{"user":true},"fields":[field]}));
+        reconcile::record(&original.item, &mut copy.item, computer, 5);
+        copy
+    };
+    let words = changed("lab", "title", json!("Reap"));
+    let handoff = changed("desk", "assignee", json!({"kind":"bot", "id":"bot_other"}));
+    let merged = both_ways(&words, &handoff);
+    assert_eq!(merged.item["wordsByUser"], 3);
+    assert_eq!(merged.item["assigneeByUser"], 3);
+}
+
+#[test]
+fn a_persons_later_handoff_survives_an_older_copy_trimming_its_agent_last() {
+    let original = base();
+    let mut old = original.clone();
+    let agent = json!({"at":2,"kind":"edited","by":{"session":"ses_a"},"fields":["assignee"]});
+    old.item["events"] = json!([agent]);
+    let mut home = original.clone();
+    let person = json!({"at":4,"kind":"handed","by":{"user":true}});
+    crate::queue::items::append_event(&mut home.item, person);
+    for at in 5..55 {
+        crate::queue::items::append_event(&mut home.item,
+            json!({"at":at,"kind":"edited","by":{"user":true},"fields":["priority"]}));
+    }
+    reconcile::record(&original.item, &mut home.item, "home", 54);
+    assert_eq!(both_ways(&home, &old).item["assigneeByUser"], 4);
+    // Both already trimmed it, and the older decision was retired later.
+    crate::queue::items::session_links::retire(&mut old.item, &agent);
+    old.item["events"] = json!([]);
+    reconcile::record(&original.item, &mut old.item, "away", 88);
+    assert_eq!(both_ways(&home, &old).item["assigneeByUser"], 4);
+    let previous = old.item.clone();
+    crate::queue::items::session_links::retire(&mut old.item, &json!({"at":7,"kind":"handed","by":{"session":"ses_a"}}));
+    reconcile::record(&previous, &mut old.item, "away", 89);
+    assert_eq!(both_ways(&home, &old).item["assigneeByUser"], -7);
+}
+
+#[test]
 fn a_copy_missing_only_defaults_has_nothing_to_return_after_a_comment() {
     let mut copy = row("usr_you", "a", 1, "Sow");
     copy.item["notes"] = json!([]);

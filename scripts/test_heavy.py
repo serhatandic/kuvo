@@ -108,6 +108,24 @@ class HeavyTests(unittest.TestCase):
         # As from the 29th, when the old single lock is over (the day before, test_the_day_before).
         self.env = without_background_priority(dict(clean_environment(), KUVO_HEAVY_DIR=self.locks, KUVO_HEAVY_LOAD="1000", KUVO_HEAVY_MEMORY="0", KUVO_HEAVY_OLD_UNTIL="20000101", KUVO_XCODE_CACHE="0"))
 
+        self.readings = Path(self.locks) / "readings"
+        # Most tests exercise the two always available slots on a busy computer.
+        self.readings.write_text("12 78 1 11")
+        sysctl = Path(self.locks) / "sysctl"
+        sysctl.write_text("""#!/bin/sh
+case "$*" in
+    "-n hw.ncpu kern.memorystatus_level kern.memorystatus_vm_pressure_level vm.loadavg")
+        read -r cores free pressure load < "$KUVO_HEAVY_DIR/readings" || :
+        echo "$cores"
+        echo "$free"
+        echo "$pressure"
+        echo "{ $load 0 0 }" ;;
+    *) exec /usr/sbin/sysctl "$@" ;;
+esac
+""")
+        sysctl.chmod(0o755)
+        self.env["PATH"] = self.locks + os.pathsep + self.env["PATH"]
+
     def run_heavy(self, kind, *command, **env):
         result = subprocess.run([HEAVY, kind, *command], env=dict(self.env, KUVO_HEAVY_WAIT="0", **env), capture_output=True, text=True, timeout=30)
         return result.returncode, result.stderr
@@ -200,10 +218,10 @@ class HeavyTests(unittest.TestCase):
         out, _ = second.communicate(timeout=30)
         self.assertEqual((second.returncode, out), (7, "ran\n"))
 
-    def queued(self, kind, command, cwd=None, expected_wait=None, **env):
+    def queued(self, kind, command, cwd=None, expected_wait=None, helper=HEAVY, **env):
         """A job that waits in line: started, once it says it waits. Stopped with its session at the
         end of the test if it's still there."""
-        job = subprocess.Popen([HEAVY, kind, *command], cwd=cwd, env=dict(self.env, **env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        job = subprocess.Popen([helper, kind, *command], cwd=cwd, env=dict(self.env, **env), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         def stop():
             if job.poll() is None:
                 os.killpg(job.pid, signal.SIGKILL)
@@ -222,6 +240,190 @@ class HeavyTests(unittest.TestCase):
         folder = os.path.join(self.locks, f"kuvo-code-heavy-{kind}-{os.getuid()}.queue")
         os.makedirs(folder, exist_ok=True)
         return folder
+
+    def rust_machine(self):
+        df = Path(self.locks) / "df"
+        df.write_text('#!/bin/sh\necho "disk 0 0 ${TEST_SPACE:-64000000}"\n')
+        df.chmod(0o755)
+
+    def test_rust_box_uses_three_distinct_targets_and_respects_pressure(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 5")
+        target = Path(self.locks) / "targets"
+        target.mkdir()
+        (target / "alias").symlink_to(target, target_is_directory=True)
+        def job(name, *args):
+            return self.run_heavy("rust-box", "cargo", "build", "--target-dir", str(target / name), *args)
+        cargo = Path(self.locks) / "cargo"
+        cargo.write_text('#!/bin/sh\nshift 3\nif [ "$#" -gt 0 ]; then exec "$@"; fi\n')
+        cargo.chmod(0o755)
+        with ExitStack() as stack:
+            def hold(name):
+                return Held([HEAVY, "rust-box", "cargo", "build", "--target-dir", str(target / name)], self.env)
+            stack.callback(hold("one").let_go)
+            self.assertEqual(job("alias/one")[0], WAITS)
+            for values in ("12 75 1 10", "12 30 1 3", "12 75 2 3"):
+                self.readings.write_text(values)
+                self.assertEqual(job("two")[0], WAITS)
+            self.readings.write_text("12 75 1 4")
+            self.assertEqual(job("two"), (0, ""))
+            self.assertEqual(job("one")[0], WAITS)
+            stack.callback(hold("two").let_go)
+            stack.callback(hold("three").let_go)
+            self.assertEqual(job("four")[0], WAITS)
+            self.assertIn("slot 3 pid", self.status()["rust-box"])
+
+    def test_rust_box_skips_a_busy_target_but_drains_for_release_and_age(self):
+        self.rust_machine()
+        self.readings.write_text("12 73 1 5")
+        root = Path(self.locks)
+        cargo = root / "cargo"
+        cargo.write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
+        cargo.chmod(0o755)
+        other = ["cargo", "build", "--target-dir", "other", "true"]
+        same = ["cargo", "build", "--target-dir", "same"]
+        order = root / "order"
+        holder = Held([HEAVY, "rust-box", *same], self.env)
+        try:
+            cmd = ["sh", "-c", 'echo "$1" >> "$2"', "sh"]
+            waiting = self.queued("rust-box", [*same, *cmd, "same", order], expected_wait="box compile slot")
+            self.assertEqual(self.run_heavy("rust-box", *other), (0, ""))
+            ticket, = Path(self.queue("rust-box")).glob("outputs-1-*")
+            ticket.write_text(ticket.read_text().rsplit(" ", 1)[0] + " 1\n")
+            self.assertEqual(self.run_heavy("rust-box", *other)[0], WAITS)
+            release = self.queued("rust-box", [*cmd, "release", order],
+                                  KUVO_HEAVY_PRIORITY="high", expected_wait="box compile slot")
+            self.assertEqual(self.run_heavy("rust-box", *other)[0], WAITS)
+        finally:
+            holder.let_go()
+        self.assertEqual(release.wait(timeout=20), 0)
+        self.assertEqual(waiting.wait(timeout=20), 0)
+        self.assertEqual(order.read_text().splitlines(), ["release", "same"])
+
+    def test_rust_box_cannot_overlap_an_unknown_build_or_shared_intermediates(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 3")
+        cargo = Path(self.locks) / "cargo"
+        cargo.write_text('#!/bin/sh\nshift 1\nexec "$@"\n')
+        cargo.chmod(0o755)
+        def probe(**extra):
+            return self.run_heavy("rust-box", "cargo", "check", "true", CARGO_TARGET_DIR="other", **extra)[0]
+        for args, settings in (([], {}), (["cargo", "check"], {"CARGO_TARGET_DIR": "one", "CARGO_BUILD_BUILD_DIR": "build"})):
+            owner = Held([HEAVY, "rust-box", *args], dict(self.env, **settings))
+            try:
+                self.assertEqual(probe(CARGO_BUILD_BUILD_DIR="./build"), WAITS)
+                if args:
+                    self.assertEqual(probe(), 0)
+                    self.assertEqual(probe(KUVO_RELEASE_BUILD="1"), WAITS)
+                    self.assertEqual(probe(TEST_SPACE="40000000"), WAITS)
+                    (Path(self.queue("rust-box")) / "swapping").write_text(f"{int(time.time())}\n")
+                    self.assertEqual(probe(), 0)  # a legacy waiter's light page-in
+                    (Path(self.queue("rust-box")) / "swap-rate").write_text(f"{int(time.time())}\n")
+                    self.assertEqual(probe(), WAITS)
+            finally:
+                owner.let_go()
+
+    def test_old_compiler_handoff_discovers_its_real_outputs(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 4")
+        root = Path(self.locks)
+        queue = Path(self.queue("rust-box"))
+        cargo = root / "cargo"
+        cargo.write_text('#!/bin/sh\nshift 1\nexec "$@"\n')
+        cargo.chmod(0o755)
+        # A waiter that queued before the upgrade re-opens the current script
+        # after lockf takes slot one. It has no writer record.
+        lock = self.lock("rust-box")
+        old = ["/bin/bash", "-c", 'export KUVO_HEAVY_HOLDING="$1:$$"; exec lockf -k "$1" "$2" rust-box cargo check "${@:3}"',
+               "sh", lock, HEAVY]
+        owner = Held(old, dict(self.env, CARGO_TARGET_DIR="old"))
+        try:
+            def probe(target):
+                return self.run_heavy("rust-box", "cargo", "check", "true", CARGO_TARGET_DIR=target)[0]
+            self.assertEqual(probe("old"), WAITS)
+            self.assertEqual(probe("other"), 0)
+            self.assertEqual((queue / "writer-1").read_text().split()[0], str(owner.process.pid))
+        finally:
+            owner.let_go()
+
+    def test_legacy_compile_waiter_reserves_only_the_original_slot(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 4")
+        queue = Path(self.queue("rust-box"))
+        # Simulate the view TURN sees before a pre-upgrade process takes
+        # slot one. Only a waiter reopening this very script can be checked.
+        older = "1-000000000001-8888-1"
+        current = "1-000000000002-9999-1"
+        (queue / older).touch()
+        (queue / current).touch()
+        (queue / ("outputs-" + current)).write_text("shared X X 1\n")
+        (queue / "writer-1").write_text(f"{os.getpid()} shared Y Y\n")
+        cache = Path(self.locks) / ".kuvo-code-build/heavy-rust-box-2"
+        cache.mkdir(parents=True)
+        (cache / ".seeded").touch()
+        ps = Path(self.locks) / "ps"
+        ps.write_text('#!/bin/sh\necho "$TEST_WAITER"\n')
+        ps.chmod(0o755)
+        def pick(free, command):
+            result = subprocess.run([HEAVY, "--rust-pick", free, current, "500"],
+                                    cwd=queue, env=dict(self.env, HOME=self.locks, TEST_WAITER=command),
+                                    text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+        regular = f"/bin/sh {HEAVY} rust-box /earlier/scripts/cargo-worktree.sh rust-box build --locked"
+        self.assertEqual(pick("23", regular), "2")
+        self.assertEqual(pick("123", regular), "")
+        self.assertEqual(pick("23", regular + " --release"), "")
+        self.assertEqual(pick("23", regular.replace(HEAVY, "/different/heavy.sh")), "")
+        self.assertEqual(pick("23", ""), "")
+
+    def test_compile_recognizes_only_safe_manifest_and_config_options(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 4")
+        root = Path(self.locks)
+        (root / "box").mkdir()
+        (root / "scripts").mkdir()
+        (root / "box/Cargo.toml").touch()
+        script = root / "scripts/cargo-worktree.sh"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+        cargo = root / "cargo"
+        cargo.write_text('#!/bin/sh\nshift; exec "$@"\n')
+        cargo.chmod(0o755)
+        owner = Held([HEAVY, "rust-box", "cargo", "check"], dict(self.env, CARGO_TARGET_DIR="one"))
+        try:
+            def run(*args):
+                return subprocess.run([HEAVY, "rust-box", script, "rust-box", "check", *args],
+                                      cwd=root / "box", env=dict(self.env, KUVO_HEAVY_WAIT="0"),
+                                      capture_output=True, timeout=15).returncode
+            self.assertEqual(run("--manifest-path", "./Cargo.toml"), 0)
+            self.assertEqual(run("--config=net.offline=true"), 0)
+            self.assertEqual(run("--manifest-path=../elsewhere/Cargo.toml"), WAITS)
+            self.assertEqual(run("--config", "build.target-dir='elsewhere'"), WAITS)
+        finally:
+            owner.let_go()
+
+    def test_recent_compile_samples_allow_light_page_ins_but_reject_heavy_swap(self):
+        self.rust_machine()
+        self.readings.write_text("12 75 1 5")
+        root = Path(self.locks)
+        queue = Path(self.queue("rust-box"))
+        for name, body in (("cargo", 'shift; exec "$@"'),
+                           ("vm_stat", 'echo "Swapins: 20000."'),
+                           ("sleep", 'if [ "$1" = 3 ]; then touch "$KUVO_HEAVY_DIR/paused"; fi; exec /bin/sleep "$@"')):
+            tool = root / name
+            tool.write_text("#!/bin/sh\n" + body + "\n")
+            tool.chmod(0o755)
+        owner = Held([HEAVY, "rust-box", "cargo", "check"], dict(self.env, CARGO_TARGET_DIR="one"))
+        try:
+            for pages, expected in ((20000, 0), (19930, 0), (0, WAITS)):
+                (queue / "sample").write_text(f"{int(time.time()) - 1} {pages}\n")
+                code, _ = self.run_heavy("rust-box", "cargo", "check", "true",
+                                         CARGO_TARGET_DIR="two", KUVO_HEAVY_MEMORY="1", KUVO_HEAVY_MEMORY_WAIT_FOR="0")
+                self.assertEqual(code, expected)
+                self.assertFalse((root / "paused").exists())
+        finally:
+            owner.let_go()
 
     def test_box_compile_wait_is_announced_once_in_ticket_order(self):
         holder = Held([HEAVY, "rust-box"], self.env)
@@ -354,7 +556,8 @@ class HeavyTests(unittest.TestCase):
         """The race between looking at a slot and taking it: of many jobs that find a slot free at
         the same moment, one gets it, and the others say so at once (none waits for it, nor runs
         after it). The winners hold their slots until every other has answered."""
-        for kind, slots, env in (("mac", 1, {}), ("mac-build", 2, {}), ("box", 2, {})):
+        self.readings.write_text("12 78 1 5")
+        for kind, slots, env in (("mac", 1, {}), ("mac-build", 2, {}), ("box", 4, {})):
             for attempt in range(3):
                 with self.subTest(kind=kind, attempt=attempt):
                     done = os.path.join(self.locks, f"done-{kind}-{attempt}")
@@ -580,7 +783,7 @@ class HeavyTests(unittest.TestCase):
         scripts = root / "scripts"
         scripts.mkdir()
         (root / "gpui").mkdir()
-        for name in ("heavy.sh", "build-version.sh", "build-desktop-app.sh", "assemble-desktop-app.sh"):
+        for name in ("heavy.sh", "build-version.sh", "build-desktop-app.sh", "build-mac-program.sh", "assemble-desktop-app.sh"):
             shutil.copy2(Path(HEAVY).with_name(name), scripts / name)
         for name in ("LICENSE", "NOTICE", "THIRD_PARTY_LICENSES.txt", "gpui/LICENSES-DEPS.md", "gpui/kuvo/mac/Info.plist"):
             (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -625,7 +828,14 @@ esac
         tool("plutil", "true")
         tool("strip", "true")
         tool("lipo", "exit 1")
+        # Linux's and Windows's packs are made already: only the Mac's two are made here.
+        for cpu in ("aarch64", "x86_64"):
+            for system in ("unknown-linux-musl", "pc-windows-gnullvm"):
+                pack = root / f"made/{cpu}-{system}/box-0.0.0-{cpu}-{system}.tar.gz"
+                pack.parent.mkdir(parents=True)
+                pack.write_text("made before")
         tool("box-release.sh", """
+            case "$2" in *-apple-darwin) ;; *) exit 18 ;; esac
             mkdir "$5"
             touch "$5/box-$4-$2.tar.gz" "$5/kuvo-install-bin" "$5/kuvo-install"
         """)
@@ -633,13 +843,14 @@ esac
             if [ "$1" = -e ]; then printf '%s' "$PWD"; exit 0; fi
             test "$1" = scripts/sign-box.mjs
             test "$2" = --key-stdin
+            test "$(cat "${4%/*}"/box-0.0.0-*-linux-musl.tar.gz "${4%/*}"/box-0.0.0-*-gnullvm.tar.gz)" = "made beforemade beforemade beforemade before"
             test "$(cat)" = 'pipe-canary
 second line'
             touch "$HOME/arrived"
             exit 17
         """)
         env = dict(self.env, HOME=str(root), OUT=str(root / "build"), PATH=str(scripts) + os.pathsep + self.env["PATH"],
-                   NODE="node", RUST_PROGRAMS=str(root), KUVO_BOX_SIGNING_KEY="pipe-canary\nsecond line",
+                   NODE="node", RUST_PROGRAMS=str(root), MADE_PACKS=str(root / "made"), KUVO_BOX_SIGNING_KEY="pipe-canary\nsecond line",
                    BOX_SIGNING_KEY="inherited", BOX_KEY="pipe-canary")
         result = subprocess.run([scripts / "build-desktop-app.sh"], env=env, cwd=root, capture_output=True, text=True, timeout=30)
         if (root / "leak").exists():
@@ -815,6 +1026,96 @@ second line'
         finally:
             first.let_go()
 
+    def test_box_uses_extra_slots_only_while_there_is_room(self):
+        with ExitStack() as stack:
+            for _ in range(2):
+                stack.callback(Held([HEAVY, "box"], self.env).let_go)
+            for values, reason in (("12 78 1 10", "load"), ("12 39 1 5", "memory"),
+                                   ("12 78 2 5", "pressure"), ("", "unknown")):
+                with self.subTest(values=values):
+                    self.readings.write_text(values)
+                    self.assertEqual(self.run_heavy("box", "true")[0], WAITS)
+                    line = self.status()["box"]
+                    for n in (3, 4):
+                        self.assertIn(f"slot {n} held back ({reason})", line)
+            job = self.queued("box", ["sh", "-c", 'echo "$KUVO_HEAVY_SLOT"'])
+            self.readings.write_text("12 78 1 5")
+            self.assertEqual(job.communicate(timeout=30)[0], "3\n")
+            self.assertEqual(job.returncode, 0)
+            for n, env in ((3, self.env), (4, self.refused_ps())):
+                # Re-enter after pressure rises. A stale slot and suffix must not survive.
+                script = """echo '12 78 2 5' > "$KUVO_HEAVY_DIR/readings"
+                    "$1" --holds box && KUVO_HEAVY_SLOT=1 KUVO_HEAVY_BUILD_SUFFIX=-1 "$1" box sh -c '
+                        echo "$KUVO_HEAVY_SLOT|${KUVO_HEAVY_BUILD_SUFFIX-}"'"""
+                result = subprocess.run([HEAVY, "box", "sh", "-c", script, "sh", HEAVY],
+                                        env=dict(env, KUVO_HEAVY_WAIT="0"), capture_output=True, text=True, timeout=30)
+                self.assertEqual((result.returncode, result.stdout), (0, f"{n}|\n"), result.stderr)
+                self.readings.write_text("12 78 1 5")
+                if n == 3:
+                    third = Held([HEAVY, "box"], self.env)
+                    stack.callback(third.let_go)
+                    self.assertIn("slot 3 pid", self.status()["box"])
+
+    def test_box_swap_still_limits_extra_slots_after_the_initial_wait_expires(self):
+        self.readings.write_text("12 78 1 5")
+        with ExitStack() as stack:
+            for _ in range(2):
+                stack.callback(Held([HEAVY, "box"], self.env).let_go)
+            vm_stat = Path(self.locks) / "vm_stat"
+            vm_stat.write_text("""#!/bin/sh
+echo "Mach Virtual Memory Statistics: (page size of 16384 bytes)"
+echo "Swapouts: $(date +%s)000."
+""")
+            vm_stat.chmod(0o755)
+            code, _ = self.run_heavy("box", "true", KUVO_HEAVY_MEMORY="1", KUVO_HEAVY_MEMORY_WAIT_FOR="0")
+            self.assertEqual(code, WAITS)
+            self.assertIn("slot 3 held back (swap)", self.status()["box"])
+            (Path(self.queue("box")) / "swapping").write_text("1\n")
+            self.assertEqual(self.run_heavy("box", "true")[0], 0)
+
+    def test_box_release_blocks_extra_slots_and_the_waiter_sees_it_end(self):
+        self.readings.write_text("12 78 1 5")
+        with ExitStack() as stack:
+            for _ in range(2):
+                stack.callback(Held([HEAVY, "box"], self.env).let_go)
+            ordinary = Held([HEAVY, "rust-box"], self.env)
+            try:
+                self.assertEqual(self.run_heavy("box", "true")[0], 0)
+            finally:
+                ordinary.let_go()
+            for kind, env in (("rust-box", {"KUVO_RELEASE_BUILD": "1"}), ("rust", {"KUVO_HEAVY_PRIORITY": "high"})):
+                release = Held([HEAVY, kind], dict(self.env, **env))
+                try:
+                    self.assertIn("slot 3 held back (release build)", self.status()["box"])
+                    job = self.queued("box", ["sh", "-c", 'echo "$KUVO_HEAVY_SLOT"'])
+                finally:
+                    release.let_go()
+                self.assertEqual(job.communicate(timeout=30)[0], "3\n")
+
+    def test_box_extra_slots_keep_the_same_line_with_an_old_copy(self):
+        old = self.previous_heavy("5f542849d3")
+        output = Path(self.locks) / "order"
+        with ExitStack() as stack:
+            stack.callback(Held([old, "box"], self.env).let_go)
+            stack.callback(Held([HEAVY, "box"], self.env).let_go)
+
+            def join(helper, name, priority="normal"):
+                command = ["sh", "-c", f'echo {name} "$KUVO_HEAVY_SLOT" >> "{output}"']
+                return self.queued("box", command, helper=helper, KUVO_HEAVY_PRIORITY=priority)
+            first = join(old, "first")
+            second_job = join(HEAVY, "second")
+            dead = join(HEAVY, "dead", "high")
+            high = join(HEAVY, "high", "high")
+            dead.kill()
+            dead.wait(timeout=30)
+            self.readings.write_text("12 78 1 5")
+            self.assertEqual(high.wait(timeout=30), 0)
+            self.assertEqual(self.run_heavy("box", "true")[0], WAITS)
+            self.assertEqual(output.read_text(), "high 3\n")
+        for job in (first, second_job):
+            self.assertEqual(job.wait(timeout=30), 0)
+        self.assertCountEqual([line.split()[0] for line in output.read_text().splitlines()], ["high", "first", "second"])
+
     def test_two_box_jobs_run_at_once_each_knowing_its_slot_and_a_third_waits(self):
         # Any caller: nothing to opt into. No simulator and no build folder: only its slot's number.
         first = Held([HEAVY, "box"], self.env)
@@ -824,7 +1125,7 @@ second line'
                 self.assertEqual((first.seen, second.seen), ("|1|", "|2|"))
                 code, said = self.run_heavy("box", "true")
                 self.assertEqual(code, WAITS)
-                self.assertIn("Another box job is running in each of its two slots", said)
+                self.assertIn("All available box slots are busy", said)
                 self.assertEqual(self.run_heavy("mac-build", "true")[0], 0)
             finally:
                 second.let_go()
@@ -1167,10 +1468,10 @@ second line'
         self.assertEqual(sorted(lanes), ["box", "lokum", "mac", "mac-build", "observe", "pc", "rust", "rust-box"])
         job = Held([HEAVY, "box"], self.env)
         try:
-            self.assertRegex(self.status()["box"], r"^box: slot 1 pid \d+ \(.+\), held \d+s, running \d+s; slot 2 free; none waiting$")
+            self.assertRegex(self.status()["box"], r"^box: slot 1 pid \d+ \(.+\), held \d+s, running \d+s; slot 2 free; slot 3 held back \(load\); slot 4 held back \(load\); none waiting$")
             other = Held([HEAVY, "box"], self.env)
             try:
-                self.assertRegex(self.status()["box"], r"^box: slot 1 pid \d+ \(.+\), held \d+s, running \d+s; slot 2 pid \d+ \(.+\), held \d+s, running \d+s; none waiting$")
+                self.assertRegex(self.status()["box"], r"^box: slot 1 pid \d+ \(.+\), held \d+s, running \d+s; slot 2 pid \d+ \(.+\), held \d+s, running \d+s; slot 3 held back \(load\); slot 4 held back \(load\); none waiting$")
                 waiting = self.queued("box", ["true"])
                 self.assertRegex(self.status()["box"], r"; 1 waiting, the longest for \d+s$")
             finally:
@@ -1178,9 +1479,9 @@ second line'
         finally:
             job.let_go()
         self.assertEqual(waiting.wait(timeout=30), 0)
-        self.assertEqual(self.status()["box"], "box: slot 1 free; slot 2 free; none waiting")
+        self.assertEqual(self.status()["box"], "box: slot 1 free; slot 2 free; slot 3 held back (load); slot 4 held back (load); none waiting")
         holder = self.older_holder("box")
-        self.assertRegex(self.status()["box"], rf"^box: slot 1 pid {holder.pid} \(an older heavy.sh\)(, held for [\d:]+)?, not running its command: it waits for room under the lock; slot 2 free; none waiting$")
+        self.assertRegex(self.status()["box"], rf"^box: slot 1 pid {holder.pid} \(an older heavy.sh\)(, held for [\d:]+)?, not running its command: it waits for room under the lock; slot 2 free; slot 3 held back \(load\); slot 4 held back \(load\); none waiting$")
 
     def test_those_in_line_say_when_a_slots_holder_hasnt_run_its_command_for_a_while(self):
         holder = self.older_holder()
@@ -1590,7 +1891,11 @@ class SharedCargoTests(unittest.TestCase):
                                    cwd=Path(HEAVY).parent.parent / "box",
                                    capture_output=True, text=True) if shutil.which("rustup") else None
         if toolchain is None or toolchain.returncode != 0:
-            self.skipTest("pinned Rust toolchain unavailable")
+            cargo = shutil.which("cargo")
+            if not cargo or not shutil.which("rustc"):
+                self.skipTest("Rust toolchain unavailable")
+        else:
+            cargo = toolchain.stdout.strip()
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
             home = root / "home"
@@ -1598,7 +1903,7 @@ class SharedCargoTests(unittest.TestCase):
             env = {k: v for k, v in clean_environment().items()
                    if not k.startswith(("CARGO_", "RUST", "KUVO_"))}
             env.update(HOME=str(home), CARGO_HOME=str(home / ".cargo"),
-                       PATH=str(Path(toolchain.stdout.strip()).parent) + os.pathsep + env["PATH"],
+                       PATH=str(Path(cargo).parent) + os.pathsep + env["PATH"],
                        KUVO_HEAVY_CANONICAL="", KUVO_HEAVY_DIR=str(home),
                        KUVO_HEAVY_MEMORY="0", KUVO_XCODE_CACHE="0")
             common = root / "common"
@@ -1639,6 +1944,39 @@ class SharedCargoTests(unittest.TestCase):
                         '}\n')
 
             yield root, env
+
+    def test_parallel_box_build_reuses_dependencies_then_its_own_fresh_program(self):
+        with self.checkouts() as (root, env):
+            # Control the measurements, but let real Cargo judge the fingerprints.
+            for name, body in (("sysctl", 'printf "12\\n76\\n1\\n{ 5 0 0 }\\n"'), ("df", 'echo "disk 0 0 64000000"')):
+                tool = root / name
+                tool.write_text("#!/bin/sh\n" + body + "\n")
+                tool.chmod(0o755)
+            env.update(PATH=str(root) + os.pathsep + env["PATH"], KUVO_HEAVY_WAIT="0")
+            a, b = (root / name / "box" for name in ("a", "b"))
+            def build(project):
+                result = subprocess.run([project.parent / "scripts/cargo-box.sh", "build", "--offline", "-v"],
+                                        cwd=project, env=env, text=True, capture_output=True, timeout=45)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stderr
+            build(a)
+            build(a)  # seed the other slots from the populated cache
+            # An independent writer on slot one.
+            cargo = root / "fake" / "cargo"
+            cargo.parent.mkdir()
+            cargo.write_text('#!/bin/sh\nshift 3\nexec "$@"\n')
+            cargo.chmod(0o755)
+            owner = Held([HEAVY, "rust-box", str(cargo), "build", "--target-dir", str(a / "target")], env)
+            try:
+                alternate = build(b)
+                self.assertIn("Fresh common", alternate)
+                self.assertIn("heavy-rust-box-2", alternate)
+            finally:
+                owner.let_go()
+            self.assertIn("Fresh probe", build(b))
+            (b / "src/main.rs").write_text('fn main() { println!("new"); }\n')
+            self.assertIn("Compiling probe", build(b))
+            self.assertEqual(subprocess.check_output([b / "target/debug/probe"], text=True), "new\n")
 
     def test_test_binaries_outlive_their_compile_slot(self):
         with self.checkouts() as (root, env), socket.socket() as listener:
@@ -1898,9 +2236,9 @@ class CacheServerTests(unittest.TestCase):
             self.assertEqual((self.root / "cargo-tmp").read_text(), session, "the build lost its own TMPDIR")
 
     def test_a_server_a_build_starts_works_after_its_session_is_gone(self):
-        app = Path(HEAVY).with_name("build-desktop-app.sh").read_text()
+        app = Path(HEAVY).with_name("build-mac-program.sh").read_text()
         # The app's own build step: what it runs in the rust lane, up to where Cargo has built.
-        step = app.split("heavy.sh rust sh -ec '", 1)[1].split("target=", 1)[0]
+        step = app.split("heavy.sh rust sh -ec '", 1)[1].split("    target=", 1)[0] + "cargo build --release"
         for name, command in (
             ("box build", [Path(HEAVY).with_name("cargo-box.sh"), "build"]),
             ("app check", [CARGO_LOCKED, "check"]),

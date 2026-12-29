@@ -420,15 +420,19 @@ struct Conversation {
     /// Messages being handed to the running turn, and whether each was
     /// taken back meanwhile.
     handing: BTreeMap<String, Arc<line::Handing>>,
+    /// Only live acknowledgements from agents with no receipt to check.
+    /// The writer may have already made its last pass through the line.
+    accepted_without_receipt: BTreeSet<String>,
     /// Native child input sent, before the agent acknowledges it and opens its child writer.
     child_inputs: BTreeSet<String>,
     relays: BTreeMap<String, line::Relay>,
     retired: bool,
+    /// Its saved changes couldn't be read yet. Keep the handover until
+    /// recovery succeeds, before touching its line.
+    recovering: Option<Box<Update>>,
     waiting_files: Vec<Command>,
     editing: bool,
     checking: bool,
-    /// Steers its agent said here that it took. (Only the turn's writer hears what it read.)
-    accepted: BTreeSet<String>,
     /// The line was to go on while its agent was still asked what it read, and how the turn before
     /// ended (`advance`).
     behind_asked: Option<Option<bool>>,
@@ -2004,7 +2008,24 @@ impl Service {
         store.set_reads(None);
     }
 
-    async fn run_until_closed(self, mut commands: mpsc::Receiver<Command>, update: Update, requests: NoticeRequests) {
+    async fn recover_saved(&self, session: &str, child: bool) -> io::Result<()> {
+        let line = self.store.rewinding(session).await;
+        self.store.recover_edit(&line).await?;
+        if child {
+            self.store.recover_child_end(session).await?;
+        }
+        match self.store.recover_revert(&line, self.agents.roster()).await {
+            // A malformed agent record is refused by the operation that needs it,
+            // with its file named. It isn't a transient read failure.
+            Err(error) if error.kind() == ErrorKind::InvalidData => {
+                eprintln!("Kuvo could not read the agent record in {session}: {error}");
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    async fn run_until_closed(self, mut commands: mpsc::Receiver<Command>, mut update: Update, requests: NoticeRequests) {
         let mut state = State {
             requests,
             conversations: BTreeMap::new(),
@@ -2034,30 +2055,26 @@ impl Service {
         // Repair transactions before any saved line can send its next message.
         if let Ok(headers) = self.store.headers().await {
             for header in headers {
-                let line = self.store.rewinding(header.id()).await;
-                let recovered = match self.store.recover_edit(&line).await {
-                    Ok(()) => self
-                        .store
-                        .recover_revert(&line, self.agents.roster())
-                        .await
-                        // (An agent record it can't read is refused, with its file named, by
-                        // everything that would change the conversation: not hidden as gone.)
-                        .map_err(|error| (error.kind() != ErrorKind::InvalidData, error)),
-                    Err(error) => Err((true, error)),
-                };
-                if let Err((retire, error)) = recovered {
-                    eprintln!(
-                        "Kuvo could not recover an interrupted edit in {}: {error}",
-                        header.id()
-                    );
-                    if retire {
-                        state.conversation(header.id()).retired = true;
+                let session = header.id();
+                if let Err(error) = self.recover_saved(session, header.parent().is_some()).await {
+                    if update.adopted.iter().any(|turn| turn.note.session == session) {
+                        // A live agent still owns this turn. Leave its release
+                        // to take_up, never run it as a queued message.
+                        eprintln!("Kuvo could not recover an interrupted edit in {session}: {error}");
+                        state.conversation(session).retired = true;
+                        continue;
                     }
+                    eprintln!("Kuvo will retry recovering {session}: {error}");
+                    let pending = update.for_later(session);
+                    state.conversation(session).recovering = Some(Box::new(pending));
+                    self.check_steers_soon(&mut state, session);
                 }
             }
         }
-        let (resumed, retried) = self.take_up(&mut state, update).await;
-        self.wake_saved(&mut state, &resumed, &retried).await;
+        let (resumed, retried) = self.take_up(&mut state, update, true).await;
+        if let Ok(headers) = self.store.headers().await {
+            self.wake_saved(&mut state, &resumed, &retried, headers).await;
+        }
         loop {
             let deadline = state
                 .idle
@@ -2138,6 +2155,25 @@ impl Service {
             return Box::pin(self.run_command(state, command)).await;
         };
         let session = session.to_owned();
+        if state.conversations.get(&session).is_some_and(|c| c.recovering.is_some()) {
+            let busy = || io::Error::new(ErrorKind::WouldBlock, "Kuvo is still recovering this conversation. Try again in a moment.");
+            match command {
+                Command::MoveProject { reply, .. } | Command::Revert { reply, .. } | Command::EditResend { reply, .. } => {
+                    let _ = reply.send(Err(busy()));
+                    return;
+                }
+                Command::Line(request) => {
+                    line::forget_relay(state, &request);
+                    request.while_unavailable(busy);
+                    return;
+                }
+                Command::Retire { reply, .. } => {
+                    let _ = reply.send(Err(busy()));
+                    return;
+                }
+                _ => {}
+            }
+        }
         if self.goes_now(state, &session, needs).await {
             return Box::pin(self.run_command(state, command)).await;
         }
@@ -2336,6 +2372,7 @@ impl Service {
                     || conversation.retired
                     || conversation.editing
                     || conversation.checking
+                    || conversation.recovering.is_some()
                     || conversation.recovered.is_some()
                     || conversation.own.is_some()
                     || !conversation.handing.is_empty()
@@ -2353,11 +2390,14 @@ impl Service {
     /// `turn`, the one under way, was handed.)
     async fn unconfirmed_in(&self, session: &str, edited: Option<&str>, turn: Option<&str>) -> Option<io::Error> {
         let line = self.store.line(session).await.ok().flatten()?;
-        line.iter().any(|input| input.waits_for_person() && edited != Some(input.id.as_str())
-            && turn != Some(input.handoff_turn())).then(|| io::Error::new(
-            ErrorKind::WouldBlock,
-            "A message here isn’t confirmed. Send it again or remove it first.",
-        ))
+        let input = line.iter().find(|input| input.waits_for_person() && edited != Some(input.id.as_str())
+            && turn != Some(input.handoff_turn()))?;
+        let why = if input.card_answer.is_some() {
+            "An answer here isn’t confirmed. Send it again first."
+        } else {
+            "A message here isn’t confirmed. Send it again or remove it first."
+        };
+        Some(io::Error::new(ErrorKind::WouldBlock, why))
     }
 
     /// `command`, now: one at a time, none inside another (`State::passed_on`).

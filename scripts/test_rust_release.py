@@ -8,6 +8,7 @@ import select
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 import marketplace_fixture
@@ -262,7 +263,12 @@ if sleep_for > 0:
     time.sleep(sleep_for)
 
 if os.environ.get("TEST_CARGO_FAIL") == "1":
-    sys.exit(1)
+    # What Cargo and the wrapper leave of a crate that didn't compile, while others still did.
+    print("   Compiling serde v1.0.0\\nerror[E0308]: mismatched types\\n --> src/lib.rs:7:5\\n\\n"
+          "error: could not compile `kuvo_work` (lib) due to 1 previous error\\nwarning: build failed, waiting for other jobs to finish...", file=sys.stderr)
+    with open(os.environ["KUVO_FAILED_COMPILES"], "a") as failed:
+        print("kuvo_work for x86_64-pc-windows-gnullvm", file=failed)
+    sys.exit(101)
 
 # Cargo finding nothing to do, rightly or not.
 if os.environ.get("TEST_CARGO_FRESH") == "1":
@@ -291,7 +297,9 @@ if "TEST_ORDER" in os.environ:
                 sys.exit("no session queued")
             time.sleep(0.05)
 
-for target in targets:
+# A build that's stopped after so many systems.
+links = os.environ.get("TEST_CARGO_LINKS", " ".join(targets)).split()
+for target in links[:int(os.environ.get("TEST_CARGO_STOPS_AFTER", 6))]:
     out_dir = target_dir / target / "release"
     out_dir.mkdir(parents=True, exist_ok=True)
     if "windows" in target:
@@ -305,6 +313,8 @@ for target in targets:
     for name in ("kuvo-box", "kuvo-keeper"):
         built = out_dir / (name + (".exe" if "windows" in target else ""))
         (out_dir / (name + ".d")).write_text(f"{{built}}: {self.repo}/box/source.rs {{out_dir}}/build/out/map.json\\n")
+if "TEST_CARGO_STOPS_AFTER" in os.environ:
+    sys.exit(143)
 PY
 """,
         )
@@ -349,31 +359,85 @@ PY
         marketplace_fixture.pin(self.repo, marketplace_fixture.PLACEHOLDER)
         refused("still the test key")
 
-    def test_waiting_session_runs_between_release_pairs_even_for_a_priority_release(self):
+    def test_the_six_are_one_cargo_run_that_goes_before_a_session_waiting_in_the_lane(self):
         order = self.scratch / "order"
         env = self.release_env(self.scratch / "cargo.json")
-        with subprocess.Popen(
-            ["sh", str(self.repo / "scripts/rust-release.sh"), "0.9.0-beta.1", str(self.bridge)],
-            env=dict(env, TEST_ORDER=str(order), KUVO_HEAVY_PRIORITY="high"),
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        ) as release:
-            self.assertTrue(select.select([release.stderr], [], [], 15)[0])
-            self.assertEqual(release.stderr.readline().strip(), "compiling")
-            with subprocess.Popen(
-                [str(self.repo / "scripts/heavy.sh"), "rust-box", "sh", "-c",
-                 'echo session >> "$1"', "sh", str(order)],
-                env=env, stderr=subprocess.PIPE, text=True,
-            ) as session:
-                try:
-                    self.assertTrue(select.select([session.stderr], [], [], 10)[0])
-                    self.assertIn("Waiting", session.stderr.readline())
-                finally:
-                    order.with_suffix(".go").touch()
-                self.assertEqual(session.wait(timeout=15), 0)
-                self.assertEqual(release.wait(timeout=20), 0, release.stderr.read())
-        self.assertEqual(order.read_text().splitlines(), [
-            " ".join(TARGETS[:2]), "session", " ".join(TARGETS[2:4]), " ".join(TARGETS[4:]),
-        ])
+        # A session has the lane, another waits, and the release comes last.
+        session = 'echo "$2" >> "$1"; echo started >&2; while [ -n "${3:-}" ] && [ ! -e "$3" ]; do sleep 0.05; done'
+        go = self.scratch / "go"
+        def lane(name, *until):
+            return subprocess.Popen([str(self.repo / "scripts/heavy.sh"), "rust-box", "sh", "-c", session, "sh", str(order), name, *until],
+                                    env=env, stderr=subprocess.PIPE, text=True)
+        def heard(process, words):
+            while select.select([process.stderr], [], [], 15)[0]:
+                line = process.stderr.readline()
+                if words in line:
+                    return
+                if not line:
+                    break
+            self.fail(f"never said {words}")
+        order.with_suffix(".go").touch()
+        with lane("first", str(go)) as first:
+            try:
+                heard(first, "started")
+                with lane("second") as second:
+                    heard(second, "Waiting")
+                    with subprocess.Popen(
+                        ["sh", str(self.repo / "scripts/rust-release.sh"), "0.9.0-beta.1", str(self.bridge)],
+                        env=dict(env, TEST_ORDER=str(order)), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    ) as release:
+                        heard(release, "Waiting")
+                        go.touch()
+                        said = release.communicate(timeout=30)[1]
+                        self.assertEqual(release.returncode, 0, said)
+                    self.assertEqual(second.wait(timeout=15), 0)
+            finally:
+                go.touch()
+        self.assertEqual(order.read_text().splitlines(), ["first", " ".join(TARGETS), "second"])
+
+    def test_a_failed_compile_is_named_with_its_system_and_error_at_the_end(self):
+        run = self.run_release("0.9.0-beta.1", self.scratch / "cargo.json", {"TEST_CARGO_FAIL": "1"})
+        self.assertEqual(run.returncode, 101)
+        self.assertTrue(run.stderr.endswith(
+            "waiting for other jobs to finish...\n\nrust-release: kuvo_work for x86_64-pc-windows-gnullvm didn't compile.\n"
+            "error[E0308]: mismatched types\n --> src/lib.rs:7:5\n\nerror: could not compile `kuvo_work` (lib) due to 1 previous error\n"), run.stderr)
+        self.assertFalse(self.out.exists())
+        self.assertEqual([path.name for path in (self.target_dir / "turns").iterdir()], [])
+
+    def test_a_stopped_build_goes_on_with_what_it_had_linked(self):
+        log = self.scratch / "cargo.json"
+        stopped = self.run_release("0.9.0-beta.1", log, {"TEST_CARGO_STOPS_AFTER": "2"})
+        self.assertEqual(stopped.returncode, 143)
+        linked = [self.target_dir / target / "release/kuvo-box" for target in TARGETS[:2]]
+        # (A while ago, so that they aren't of the second run.)
+        for path in linked:
+            os.utime(path, (time.time() - 3, time.time() - 3))
+        starts = self.target_dir / "release-starts.json"
+        begun = json.loads(starts.read_text())
+        begun[0]["since"] -= 60
+        starts.write_text(json.dumps(begun))
+        # A script changed in between, which no program is built from.
+        (self.repo / "scripts/later.sh").write_text("")
+        subprocess.run(["git", "add", "."], cwd=self.repo, env=self.git_env, check=True)
+        self.commit_again("later")
+        run = self.run_release("0.9.0-beta.1", log, {"TEST_CARGO_LINKS": " ".join(TARGETS[2:])})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(starts.exists())
+
+    def test_a_stopped_build_of_other_source_leaves_nothing_a_release_takes(self):
+        log = self.scratch / "cargo.json"
+        self.run_release("0.9.0-beta.1", log, {"TEST_CARGO_STOPS_AFTER": "6"})
+        starts = self.target_dir / "release-starts.json"
+        begun = json.loads(starts.read_text())
+        begun[0]["since"] -= 60
+        starts.write_text(json.dumps(begun))
+        for path in self.target_dir.glob("*/release/kuvo-*"):
+            os.utime(path, (time.time() - 3, time.time() - 3))
+        (self.repo / "box/source.rs").write_text("fn main() { new() }\n")
+        self.commit_again("changed")
+        run = self.run_release("0.9.0-beta.1", log, {"TEST_CARGO_FRESH": "1"})
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("isn't known to be of this source", run.stderr)
 
     def test_a_release_gone_on_with_later_scripts_is_built_from_the_commit_it_was_started_from(self):
         started = "0123456789abcdef" * 2 + "01234567"
@@ -468,10 +532,20 @@ PY
 
     def test_limits_reach_cargo_and_heavy_and_caller_values_win(self):
         default_log = self.scratch / "cargo-default.json"
+        (self.home / ".cargo").mkdir(exist_ok=True)
+        (self.home / ".cargo/config.toml").write_text('[build]\nrustc-wrapper = "/cache/bin/sccache"\n')
         r_default = self.run_release("0.9.0-beta.1", default_log)
         self.assertEqual(r_default.returncode, 0, r_default.stderr)
         default_env = json.loads(default_log.read_text())["env"]
-        self.assertEqual(default_env.get("CARGO_BUILD_JOBS"), "2")
+        self.assertEqual(default_env.get("CARGO_BUILD_JOBS"), "12")
+        self.assertEqual(default_env.get("KUVO_BUILD_ORDER"), " ".join(TARGETS))
+        self.assertEqual(default_env.get("RUSTC_WRAPPER"), str(self.repo.resolve() / "scripts/rustc-in-turn.sh"))
+        self.assertEqual(default_env.get("KUVO_RUSTC_NEXT"), "/cache/bin/sccache")
+        self.assertTrue(Path(default_env["KUVO_BIG_TURNS"]).is_dir())
+        for target in TARGETS:
+            flags = default_env.get(f"CARGO_TARGET_{target.upper().replace('-', '_')}_RUSTFLAGS", "")
+            self.assertEqual("-enable-machine-outliner=never" in flags, target.startswith("aarch64"), target)
+            self.assertEqual("linker-flavor=ld.lld" in flags, "linux" in target, target)
         self.assertEqual(default_env.get("KUVO_HEAVY_LIMIT"), "5h")
 
         override_log = self.scratch / "cargo-override.json"
@@ -494,6 +568,14 @@ PY
         )
         self.assertEqual(r_timeout.returncode, 124, r_timeout.stderr)
         self.assertIn("ran past its time limit (1s)", r_timeout.stderr)
+
+    def test_a_program_that_kept_its_symbols_is_refused(self):
+        write_executable(self.bin / "nm", 'case "$1" in *x86_64-apple-darwin/kuvo-box) seq 400000 ;; *) seq 300 ;; esac')
+        run = self.run_release("0.9.0-beta.1", self.scratch / "cargo.json")
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("x86_64-apple-darwin: kuvo-box still has its symbols", run.stderr)
+        self.assertEqual(run.stderr.count("still has its symbols"), 1)
+        self.assertFalse((self.out / "0.9.0-beta.1").exists())
 
     def test_no_path_handed_to_sccache_is_deleted_after_run(self):
         log_path = self.scratch / "cargo-tmpdir.json"

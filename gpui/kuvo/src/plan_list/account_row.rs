@@ -23,7 +23,7 @@ impl EventEmitter<Over> for AccountRow {}
 impl AccountRow {
     /// Signs in to the account `key` there.
     pub fn new(sign_ins: Entity<SignIns>, key: String, cx: &mut Context<Self>) -> Self {
-        let list = cx.new(|cx| PlanList::in_app(sign_ins.clone(), cx));
+        let list = cx.new(|cx| PlanList::of_one(sign_ins.clone(), cx));
         let watch = [
             cx.observe(&sign_ins, |this: &mut Self, sign_ins, cx| {
                 if matches!(sign_ins.read(cx).now_of(&this.key, cx), Now::Out { .. } | Now::Unknown | Now::In) {

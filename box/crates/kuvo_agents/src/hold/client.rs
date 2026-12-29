@@ -562,10 +562,16 @@ impl Attachment {
 pub struct ControllerInput {
     writer: WriteHalf<LocalStream>,
     legacy_journal: bool,
+    pub(crate) noted_input: bool,
 }
 pub struct ControllerOutput(BufReader<ReadHalf<LocalStream>>);
 
 impl ControllerInput {
+    pub(crate) async fn write_noted(&mut self, line: String, meta: Metadata) -> io::Result<()> {
+        debug_assert!(self.noted_input);
+        self.send(Input { line: Some(line), meta: Some(meta), ..Input::default() }).await
+    }
+
     pub async fn write(&mut self, line: impl Into<String>) -> io::Result<()> {
         self.send(Input {
             line: Some(line.into()),
@@ -725,12 +731,13 @@ async fn connect(
                 generation,
                 legacy_journal,
             },
-            welcome,
-            cursor,
             input: ControllerInput {
                 writer,
                 legacy_journal,
+                noted_input: welcome.noted_input,
             },
+            welcome,
+            cursor,
             output: ControllerOutput(reader),
         })
     })
@@ -740,6 +747,22 @@ async fn connect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_prompt_and_its_number_survive_the_same_socket_cut() {
+        let (wire, mut agent) = crate::hold::stand_in::Wire::start().await;
+        let controller = wire.holders.adopt(&agent.record(), Replay::Idle).await.unwrap();
+        let (rpc, _incoming) = crate::rpc::Rpc::over(controller, crate::rpc::Options::default());
+        let mut turns = serde_json::json!({"native":{"session":"ses_chat","turn":"msg_work","from":0}});
+        let meta = Metadata::from_iter([("turns".into(), turns.clone())]);
+        let id = rpc.send_noted("session/prompt", None, Some(("native", meta))).await.unwrap();
+        assert_eq!(agent.hear().await["id"], id);
+        wire.cut(0);
+        turns["native"]["request"] = id.into();
+        assert_eq!(agent.record().meta.get("turns"), Some(&turns));
+        agent.finish().await;
+    }
 
     #[test]
     fn a_cut_holder_record_still_blocks_retention_on_rollback() {

@@ -25,8 +25,9 @@ import { mainComputerSeen, Rentals } from "./rentals.ts";
 import { alertOverdue } from "./rental-checks.ts";
 import { refundFailedRentals, undoDoubledLicences } from "./refunds.ts";
 import { Analytics } from "./analytics.ts";
-import { secretsEqual } from "./crypto.ts";
+import { secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
+import { ERASE } from "./rental-term.ts";
 import { ApiError } from "./errors.ts";
 import { checkProviderAccess, checkProviderAlarms, endPause, openPause, openProviderPause } from "./pauses.ts";
 import { parseBilling, parsePlanId, type Billing, type PlanId } from "./plans.ts";
@@ -131,6 +132,25 @@ interface Route {
 
 function json(value: unknown, status = 200): Response {
   return Response.json(value, { status });
+}
+
+// A holder already checks whether its session was retired. Tell it if it also missed
+// a change (for example, a refund while its sandbox slept). Room to switch to a
+// different plan matters only when opening Plans, never to a computer at rest.
+const PLAN_REVISION = "kuvo-plan-revision";
+function withPlanRevision(deps: Deps, account: string, response: Response, subscriptions: ReturnType<typeof listSubscriptions>): Response {
+  // The holder must invite a claimed machine before it can join, and remove it
+  // once deletion is accepted. Neither transition need change a displayed row.
+  const connections = deps.db.all(
+    `SELECT r.sandbox_id, r.setup_id, r.guest_key, r.joined_at IS NOT NULL AS joined,
+            r.erase_requested = ?2 OR r.deleted_at IS NOT NULL AS revoke
+       FROM sandboxes s JOIN rentals r ON r.sandbox_id = s.id
+      WHERE s.account_id = ?1 AND s.subscription_id IS NOT NULL ORDER BY r.sandbox_id`,
+    account, ERASE.accepted,
+  );
+  const state = JSON.stringify([subscriptions, connections], (name, value) => name === "changes" ? undefined : value);
+  response.headers.set(PLAN_REVISION, sha256Hex(state));
+  return response;
 }
 
 function noContent(): Response {
@@ -370,7 +390,8 @@ export async function createService(deps: Deps): Promise<Service> {
        WHERE id = ?3 AND (setup_id IS NULL OR setup_id = ?1) AND holder IS NOT ?2`,
       info[1]!, info[2]!, who.sessionId,
     );
-    return json({ account: { id: who.accountId, email: who.email }, sessionId: who.sessionId });
+    const answer = json({ account: { id: who.accountId, email: who.email }, sessionId: who.sessionId });
+    return c.header(PLAN_REVISION) === "1" ? withPlanRevision(deps, who.accountId, answer, listSubscriptions(deps, who)) : answer;
   });
 
   route("GET", "/v1/sessions", (c) => json({ sessions: listSessions(deps, c.signedIn()) }));
@@ -409,7 +430,12 @@ export async function createService(deps: Deps): Promise<Service> {
     return noContent();
   });
 
-  route("GET", "/v1/subscriptions", (c) => json({ subscriptions: listSubscriptions(deps, c.signedIn()) }));
+  route("GET", "/v1/subscriptions", (c) => {
+    const who = c.signedIn();
+    const subscriptions = listSubscriptions(deps, who);
+    const answer = json({ subscriptions });
+    return c.header(PLAN_REVISION) === "1" ? withPlanRevision(deps, who.accountId, answer, subscriptions) : answer;
+  });
 
   route("POST", "/v1/subscriptions/:id/cancel", async (c) => json(await cancelSubscription(deps, c.signedIn(), c.param("id"))));
 

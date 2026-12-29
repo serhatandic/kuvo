@@ -19,7 +19,6 @@ use std::{
 };
 
 use futures_util::StreamExt;
-use hmac::{Hmac, Mac};
 use tokio::{sync::Notify, time::Instant};
 use kuvo_peers::{
     directory::{Member, RecordScope},
@@ -29,9 +28,7 @@ use kuvo_peers::{
 };
 use kuvo_server::Caller;
 use kuvo_wire::{keys::encode, mail::Envelope};
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sha2::Sha256;
 
 use super::{
     BOT_GONE, Bots,
@@ -79,60 +76,7 @@ const NOT_THERE_TRIES: u32 = 3;
 
 type Answer = Result<(u16, Value), (u16, String)>;
 
-/// An edit held here: the bot's computer by its key (empty while this box doesn't know it: one you
-/// removed, named by the client in `on`), the change and when each field was given (`times`), or a
-/// delete, since when it's held and when it last changed, this version's id, and its seal.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-struct Held {
-    id: String,
-    bot: String,
-    to: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    on: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    change: Option<Map<String, Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    times: Option<Map<String, Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    delete: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    scope: Option<Value>,
-    since: i64,
-    at: i64,
-    /// The bot's name and look, as its computer last told this box by the time this was held.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    known: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    stopped: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    seal: Option<String>,
-}
-
-impl Held {
-    fn deletes(&self) -> bool {
-        self.delete == Some(true)
-    }
-
-    /// What its seal is of, in order (what it knew of the bot, its scope and why it stopped only
-    /// where it has them).
-    fn sealed_parts(&self) -> Value {
-        let mut parts = vec![
-            json!(self.id),
-            json!(self.bot),
-            json!(self.to),
-            json!(self.on),
-            json!(self.change),
-            json!(self.times),
-            json!(self.deletes()),
-            json!(self.since),
-            json!(self.at),
-        ];
-        parts.extend(self.known.clone());
-        parts.extend(self.scope.clone());
-        parts.extend(self.stopped.clone().map(Value::String));
-        Value::Array(parts)
-    }
-}
+use kuvo_setup::held_edits::{Held, seal_with, sealed};
 
 /// This box's link as the holder reads it (`run/link.json`): its secret, and the setup it follows
 /// (its id, and whether it's managed).
@@ -176,29 +120,6 @@ fn new_edit_id() -> String {
     getrandom::fill(&mut bytes).expect("the system gives random bytes");
     format!("bte_{}", encode(&bytes))
 }
-
-fn seal_with(value: &Value, secret: &[u8; 32]) -> String {
-    let mut key = Hmac::<Sha256>::new_from_slice(secret).expect("any length is a key");
-    key.update(b"kuvo bot edits held");
-    let key = key.finalize().into_bytes();
-    let mut seal = Hmac::<Sha256>::new_from_slice(&key).expect("any length is a key");
-    seal.update(value.to_string().as_bytes());
-    encode(&seal.finalize().into_bytes())
-}
-
-fn sealed(given: Option<&str>, value: &Value, link: &HeldLink) -> bool {
-    let (Some(given), Some(secret)) = (given, &link.secret) else {
-        return false;
-    };
-    let seal = seal_with(value, secret);
-    given.len() == seal.len()
-        && given
-            .bytes()
-            .zip(seal.bytes())
-            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-            == 0
-}
-
 
 fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(folder) = file.parent() {
@@ -323,7 +244,7 @@ impl Bots {
     fn read_held(&self, bot: &str, link: &HeldLink) -> io::Result<Option<Held>> {
         let file = self.held_file(bot);
         let Some(bytes) = kuvo_store::files::read(&file)? else { return Ok(None) };
-        let held: Held = serde_json::from_slice(&bytes)
+        let mut held: Held = serde_json::from_slice(&bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{}: {error}", file.display())))?;
         let valid = held.bot == bot
             && is_edit(&held.id)
@@ -335,7 +256,7 @@ impl Bots {
             && held.scope.as_ref().is_none_or(|scope| {
                 scope["setup"].is_string() && submitter_of_value(&scope["submitter"]).is_some()
             });
-        if !valid || !sealed(held.seal.as_deref(), &held.sealed_parts(), link) {
+        if !valid || !held.verified(link.secret.as_ref()) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Unrecognized held bot edit: {}", file.display())));
         }
         Ok(Some(held))
@@ -343,6 +264,7 @@ impl Bots {
 
     fn write_held(&self, mut held: Held, link: &HeldLink) -> io::Result<Held> {
         let secret = link.secret.as_ref().ok_or_else(|| io::Error::other("The computer's secret isn't available"))?;
+        held.next_seal = None;
         held.seal = Some(seal_with(&held.sealed_parts(), secret));
         let text = serde_json::to_string(&held)?;
         write_private(&self.held_file(&held.bot), &text)?;
@@ -665,6 +587,7 @@ impl Bots {
             known,
             stopped: None,
             seal: None,
+            next_seal: None,
         };
         let refused = match self.read_refused(now, &link) {
             Ok(refused) => refused,
@@ -1367,7 +1290,7 @@ impl Bots {
         };
         let kept: Value = serde_json::from_slice(&bytes)?;
         let refused = kept["refused"].as_array()
-            .filter(|_| sealed(kept["seal"].as_str(), &kept["refused"], link))
+            .filter(|_| sealed(kept["seal"].as_str(), kept["nextSeal"].as_str(), &kept["refused"], link.secret.as_ref()))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Unrecognized refused bot edits"))?;
         if refused.iter().any(|each| {
             !["bot", "box", "computer", "message"].iter().all(|key| each[*key].is_string())

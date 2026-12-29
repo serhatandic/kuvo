@@ -6,6 +6,51 @@ import { ADMIN_EMAIL, buy, call, checkoutIdOf, clock, creem, DAY, db, deliver, d
 
 useService();
 
+it("a session check notices changes to this account's plans without returning the list", async () => {
+  await setCapacity(10);
+  const token = await signIn("watch@example.com");
+  const options = { token, headers: { "kuvo-plan-revision": "1" } };
+  const check = async () => {
+    const me = await call("GET", "/v1/me", options);
+    assert.equal(me.status, 200);
+    assert.equal(me.json.subscriptions, undefined);
+    const revision = me.headers.get("kuvo-plan-revision");
+    assert.ok(revision);
+    assert.equal((await call("GET", "/v1/subscriptions", options)).headers.get("kuvo-plan-revision"), revision);
+    return revision;
+  };
+  const empty = await check();
+  assert.equal((await call("GET", "/v1/me", { token })).headers.get("kuvo-plan-revision"), null);
+  const { subscriptionId } = await buy(token, "pro");
+  const paid = await check();
+  assert.notEqual(paid, empty);
+  await setCapacity(2);
+  assert.equal(await check(), paid, "room for other plans isn't a change to this one");
+  assert.equal((await call("POST", `/v1/subscriptions/${subscriptionId}/cancel`, { token })).status, 200);
+  assert.notEqual(await check(), paid);
+});
+
+for (const event of ["claim", "revoke"]) it(`the plan revision notices a rental ${event} when the visible list is unchanged`, async () => {
+  await setCapacity(10);
+  const token = await signIn("holder@example.com");
+  const { sandboxId } = await buy(token, "pro");
+  db().run("INSERT OR IGNORE INTO rentals (sandbox_id, phase) VALUES (?, 'getting_ready')", sandboxId);
+  if (event === "revoke") {
+    db().run("UPDATE sandboxes SET state='ended' WHERE id=?", sandboxId);
+    db().run("UPDATE rentals SET phase='deleting',ended_at=?,erase_requested=1 WHERE sandbox_id=?", clock.now(), sandboxId);
+  }
+  const options = { token, headers: { "kuvo-plan-revision": "1" } };
+  const before = await call("GET", "/v1/subscriptions", options);
+  if (event === "claim") db().run("UPDATE rentals SET guest_key=? WHERE sandbox_id=?", "a".repeat(43), sandboxId);
+  else db().run("UPDATE rentals SET erase_requested=2 WHERE sandbox_id=?", sandboxId);
+  const after = await call("GET", "/v1/subscriptions", options);
+  assert.equal(after.status, 200);
+  assert.deepEqual(after.json, before.json);
+  const revision = (await call("GET", "/v1/me", options)).headers.get("kuvo-plan-revision");
+  assert.equal(revision, after.headers.get("kuvo-plan-revision"));
+  assert.notEqual(revision, before.headers.get("kuvo-plan-revision"));
+});
+
 const change = (token: string, id: string, plan: string, billing = "monthly") => call("POST", `/v1/subscriptions/${id}/change`, { token, body: { plan, billing } });
 const only = async (token: string) => (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0];
 const outstanding = () => db().get<{ n: number }>("SELECT COUNT(*) AS n FROM subscription_changes")!.n;

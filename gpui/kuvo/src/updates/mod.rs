@@ -20,6 +20,7 @@ pub mod sparkle;
 use std::rc::Rc;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, Task};
+use kuvo_box::update_menu::{AppFacts, AppStep, OpenApp};
 
 /// COMPAT(2027-03-11): what the user's betas kept or wrote, read so updating from one loses nothing.
 /// Where 0.7 kept "Get beta updates", in the app's own defaults: the desktop app has the same
@@ -37,6 +38,8 @@ pub struct Facts {
     pub can_check: bool,
     /// A check, a download or an install is under way.
     pub busy: bool,
+    /// What's under way, as what updates it says it now.
+    pub step: AppStep,
     /// When it last looked (ms since 1970).
     pub checked: Option<f64>,
     /// Its updates come by themselves with its computer's Kuvo: nothing about them is chosen here.
@@ -60,7 +63,31 @@ pub enum Can {
 impl Facts {
     /// A build that doesn't update itself, and why.
     pub fn without(version: impl Into<String>, why: impl Into<String>) -> Facts {
-        Facts { version: version.into(), can: Can::Not(why.into()), can_check: false, busy: false, checked: None, automatic: false, ready: None, notice: None, held: None, back: None }
+        Facts { version: version.into(), can: Can::Not(why.into()), can_check: false, busy: false, step: AppStep::Nothing, checked: None, automatic: false, ready: None, notice: None, held: None, back: None }
+    }
+
+    /// How the open app stands, in the words of the update card and of Settings. `target`: the newest
+    /// version of the computers it works with, where that's known.
+    pub fn open_app(&self, target: Option<&str>) -> OpenApp {
+        let cannot = match &self.can {
+            Can::Not(why) if why.is_empty() || why == NOT_THIS_BUILD => Some(GET_THE_NEWEST),
+            Can::Not(why) => Some(why.as_str()),
+            // (Sparkle couldn't start: it said why once, in its own window.)
+            Can::Update if !self.automatic && !self.can_check && !self.busy => Some(GET_THE_NEWEST),
+            Can::Update => None,
+        };
+        OpenApp::new(&AppFacts {
+            version: &self.version,
+            target,
+            ready: self.ready.as_deref(),
+            held: self.held.as_deref(),
+            back: self.back.as_ref().map(|(version, words)| (version.as_str(), words.as_str())),
+            said: self.notice.as_deref(),
+            cannot,
+            step: self.step,
+            by_computer: self.automatic,
+            can_check: self.can_check,
+        })
     }
 
     pub fn updates(&self) -> bool {
@@ -68,9 +95,9 @@ impl Facts {
     }
 }
 
-/// This app's version, as the bundle's build stamped it (`KUVO_APP_VERSION`).
+/// This app's version: its release's ([`kuvo_box::this_app`]), or a developer's build's own.
 pub fn version() -> &'static str {
-    option_env!("KUVO_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+    kuvo_box::this_app::version().unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// A beta: a version tried out before everyone gets it ("0.8.0-beta.2").
@@ -121,6 +148,8 @@ impl Updater for Without {
 
 /// The words for a build that doesn't update itself.
 pub const NOT_THIS_BUILD: &str = "This build doesn’t update itself.";
+/// What helps an app that can't.
+const GET_THE_NEWEST: &str = "Get the newest Kuvo from kuvo.run/download and install it. Your sessions and settings stay.";
 
 /// The app's updater, and how it stands, for Settings and the menu.
 pub struct Updates {
@@ -180,6 +209,15 @@ impl Updates {
     /// Why the version that's ready isn't what runs although a person restarted for it, until it's closed.
     pub fn held(&self) -> Option<&String> {
         self.stays.as_ref().or(self.facts.held.as_ref().filter(|_| self.facts.ready.is_some())).filter(|held| self.read.as_ref() != Some(held))
+    }
+
+    /// How it stands, with what kept it from beginning to restart.
+    pub fn standing(&self) -> Facts {
+        let mut facts = self.facts.clone();
+        if facts.ready.is_some() && self.stays.is_some() {
+            facts.held = self.stays.clone();
+        }
+        facts
     }
 
     /// It was read, and closed.
@@ -325,7 +363,7 @@ pub mod stand_in {
     impl StandIn {
         /// One that updates itself, at `version`, last checked at `checked`.
         pub fn new(version: &str, checked: Option<f64>) -> StandIn {
-            let facts = Facts { version: version.into(), can: Can::Update, can_check: true, busy: false, checked, automatic: false, ready: None, notice: None, held: None, back: None };
+            let facts = Facts { version: version.into(), can: Can::Update, can_check: true, busy: false, step: super::AppStep::Nothing, checked, automatic: false, ready: None, notice: None, held: None, back: None };
             StandIn { facts: RefCell::new(facts), asked: RefCell::new(Vec::new()), betas: Cell::new(super::is_beta(version)) }
         }
 
@@ -346,6 +384,7 @@ pub mod stand_in {
             self.asked.borrow_mut().push("check".into());
             let mut facts = self.facts.borrow_mut();
             facts.busy = true;
+            facts.step = super::AppStep::Looking;
             facts.can_check = false;
         }
         fn check_quietly(&self) {
@@ -363,6 +402,7 @@ pub mod stand_in {
         pub fn checked(&self, at: f64) {
             let mut facts = self.facts.borrow_mut();
             facts.busy = false;
+            facts.step = super::AppStep::Nothing;
             facts.can_check = true;
             facts.checked = Some(at);
         }

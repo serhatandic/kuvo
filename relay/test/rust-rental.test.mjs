@@ -365,6 +365,15 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     const row=async()=> (await ask('GET','kuvo/computers')).json?.computers?.find(row=>row.sandbox?.id===rental);
     // Named by the main before it joins, and joining under that name, not boat's host name.
     await until(async()=> (await row())?.name==='Sandbox','the new rental is named Sandbox',30000,100);
+    // It's one row all the way through, from getting ready to joined.
+    const seen=[];let watching=true;
+    const watched=(async()=>{while(watching){
+      const rows=(await ask('GET','kuvo/computers')).json?.computers??[];
+      const now=rows.filter(row=>!row.here).map(row=>[row.name,row.key.startsWith('sandbox:')?'getting ready':'joined',row.sandbox?.id===rental]);
+      if(JSON.stringify(now)!==JSON.stringify(seen.at(-1)))seen.push(now);
+      // Looks again until told to stop: what's wanted is every state the row went through.
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }})();
     const guest=await computer('Rental',{...machine.env,KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_RENTAL_BROKER:serviceBase(),KUVO_TEST_RENTAL_IDLE_MS:'10000'},true);
     const installer=boxCommand(binary,guest.home,guest.env,relay,['install','--rental-join']);children.push(installer);
     installer.child.stdin.end();
@@ -373,6 +382,8 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     let guestBox=guest.start();let guestRecord=await guestBox.ready();
     const key=(await request(guestRecord,'GET','kuvo/setup',undefined,{'x-kuvo-from':'app'})).json.you.key;
     await until(async()=>{const shown=await row();return shown?.key===key&&shown.name==='Sandbox'&&shown.sandbox.state==='ready';},'joined as Sandbox',30000,100);
+    watching=false;await watched;
+    assert.deepEqual(seen,[[['Sandbox','getting ready',true]],[['Sandbox','joined',true]]]);
     const joined=await row();
     // Its checkout was for one computer: joined, it used that place up.
     const enrolled=()=>{const folder=path.join(main.home,'run','account');return JSON.parse(fs.readFileSync(path.join(folder,fs.readdirSync(folder).find(name=>name.endsWith('.enrolled.json'))),'utf8'));};
@@ -388,7 +399,13 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     const second=await ask('POST','kuvo/account/holds',{plan:'starter',billing:'monthly'});assert.equal(second.status,201,second.text);
     await until(async()=>{await minuteJob();return boat().machines.size===2;},'second rental made',30000,100);
     const secondId=[...boat().machines.values()].find(made=>made.env.KUVO_RENTAL_ID!==rental).env.KUVO_RENTAL_ID;
-    await until(async()=> (await ask('GET','kuvo/computers')).json?.computers?.find(row=>row.sandbox?.id===secondId)?.name==='Sandbox 2','the second rental is named Sandbox 2',30000,100);
+    // That's its name from the first moment it's listed, on the main computer and on every other.
+    const named=async record=>{
+      let first;
+      await until(async()=>first=(await request(record,'GET','kuvo/computers',undefined,{'x-kuvo-from':'app'})).json?.computers?.find(row=>row.sandbox?.id===secondId)?.name,'the second rental is listed',30000,50);
+      return first;
+    };
+    assert.deepEqual(await Promise.all([mainRecord,guestRecord].map(named)),['Sandbox 2','Sandbox 2']);
 
     // Idle: stopped, it's on standby and available, never away.
     await until(async()=>{clock.at=Date.now();await minuteJob();return machine.state==='archived';},'idle stop',60000,500);

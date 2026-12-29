@@ -5,7 +5,7 @@ use crate::fleet::{Line, Phase, Standing, Tone};
 use kuvo_box::{
     areas::FleetUpdate,
     boxes::Reach,
-    update_menu::{self, Mark, Progress, Read, Request, Status},
+    update_menu::{self, AppStep, Mark, OpenApp, Progress, Read, Request, Status},
 };
 use std::time::SystemTime;
 
@@ -105,6 +105,10 @@ pub(crate) struct Menu {
     /// The computers that can be asked to look for an update now: on an older version, with
     /// nothing under way.
     pub can_check: Vec<String>,
+    /// The open app's own update can be looked for now, and only that is left to say.
+    pub can_check_app: bool,
+    /// Its update is being looked for.
+    pub app_looks: bool,
     /// This computer's own Kuvo, first in the card, where it stopped or doesn't answer.
     pub here: Option<HereSays>,
 }
@@ -163,7 +167,7 @@ impl Workspace {
 
     fn app_update(&self, cx: &App) -> crate::updates::Facts {
         crate::updates::Updates::get(cx)
-            .map(|app| app.read(cx).facts().clone())
+            .map(|app| app.read(cx).standing())
             .unwrap_or_else(|| crate::updates::Facts::without(crate::updates::version(), ""))
     }
 
@@ -407,7 +411,7 @@ impl Workspace {
                 ref stands if stands.at_work() => (Mark::Switching, Tone::Working, Some(Phase::GettingReady(None))),
                 _ => (Mark::Failed, Tone::Warning, None),
             };
-            (HereSays::Stands(stands), update_menu::Heading { title: words.title, detail: words.detail, mark }, (tone, phase, words.row))
+            (HereSays::Stands(stands), update_menu::Heading { title: words.title, detail: words.detail, mark, of_app: false }, (tone, phase, words.row))
         } else {
             // A switch already has its own row, even if the computer stays away.
             // A confirmed stop or failure above still takes precedence.
@@ -435,6 +439,7 @@ impl Workspace {
                 title: format!("Kuvo on {} isn’t answering", crate::launch::HERE_IN_WORDS),
                 detail: Some("It may be busy. Its version and updates can’t be checked until it answers.".into()),
                 mark: Mark::Away,
+                of_app: false,
             };
             (HereSays::NoAnswer, heading, (Tone::Off, Some(Phase::Off), "No answer"))
         };
@@ -444,12 +449,12 @@ impl Workspace {
         // Only the open app beside it: the others wait until the list of them is current. (Nor is the
         // app said to be up to date by it.)
         let facts = self.app_update(cx);
-        let mut app = Status::app(&facts.version, &facts.version, facts.ready.as_deref(), facts.back.as_ref());
+        let mut app = facts.open_app(Some(&facts.version)).status;
         if app.mark == Mark::Current {
             app.mark = Mark::Behind;
         }
-        let rows = vec![first, menu_row("app", OPEN_APP.into(), &app, None)];
-        Some(Menu { heading, rows, target: menu.map(|menu| menu.target).unwrap_or_default(), can_check: Vec::new(), here: Some(here) })
+        let rows = vec![first, menu_row("app", OpenApp::NAME.into(), &app, None)];
+        Some(Menu { heading, rows, target: menu.map(|menu| menu.target).unwrap_or_default(), can_check: Vec::new(), can_check_app: false, app_looks: false, here: Some(here) })
     }
 
     fn listed_updates(&self, cx: &App) -> Option<Menu> {
@@ -461,13 +466,8 @@ impl Workspace {
             return None;
         }
         let facts = self.app_update(cx);
-        let app = Status::app(
-            &facts.version,
-            &target,
-            facts.ready.as_deref(),
-            facts.back.as_ref(),
-        );
-        let mut rows = vec![menu_row("app", OPEN_APP.into(), &app, None)];
+        let app = facts.open_app(Some(&target));
+        let mut rows = vec![menu_row("app", OpenApp::NAME.into(), &app.status, None)];
         let mut can_check = Vec::new();
         let mut work = None;
         let local = self.update_sources.as_ref().and_then(|b| b.nearest_key());
@@ -521,6 +521,8 @@ impl Workspace {
         }
         let heading = update_menu::heading(&target, &app, work.as_ref().map(|(n, s)| (*n, s)));
         Some(Menu {
+            can_check_app: heading.of_app && app.can_check,
+            app_looks: heading.of_app && app.status.mark == Mark::Behind && facts.step == AppStep::Looking,
             heading,
             rows,
             target,
@@ -535,12 +537,22 @@ impl Workspace {
     }
 
     /// Check Now, from the update's card: each computer in it that's on an older version with
-    /// nothing under way looks for an update itself (`kuvo/update`), as its own Settings asks it.
+    /// nothing under way looks for an update itself (`kuvo/update`), as its own Settings asks it, and the
+    /// open app's own is looked for where only that is left.
     pub(crate) fn fleet_check_now(&mut self, cx: &mut Context<Self>) {
         if self.fleet_card.checking || self.fleet_card.retrying.is_some() {
             return;
         }
         let Some(menu) = self.updates_menu(cx) else { return };
+        // (Where its computer's Kuvo updates the app, one look there is for both.)
+        let here = self.update_sources.as_ref().and_then(|sources| sources.nearest_key());
+        let both = self.app_update(cx).automatic && here.is_some_and(|here| menu.can_check.contains(&here));
+        if menu.can_check_app && !both && let Some(app) = crate::updates::Updates::get(cx) {
+            app.update(cx, |app, cx| app.check(cx));
+        }
+        if menu.can_check.is_empty() {
+            return;
+        }
         let (Some(sources), Some(list)) = (self.update_sources.as_ref(), self.switching.as_ref()) else { return };
         let asked: Vec<(String, BoxClient)> = menu.can_check.iter().filter_map(|key| {
             let row = list.rows.iter().find(|row| row.key() == key)?;
@@ -573,9 +585,6 @@ impl Workspace {
         cx.notify();
     }
 }
-
-/// The open app's own row.
-const OPEN_APP: &str = "Open app";
 
 fn status(read: &Read, name: &str, target: &str, app: &str, update: Option<&FleetUpdate>, now: f64) -> Status {
     let build = update.map(|u| update_menu::ListedBuild {

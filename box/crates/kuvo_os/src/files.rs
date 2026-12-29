@@ -87,8 +87,9 @@ impl PinnedDirectory {
         self.publish_checked(name, bytes, replace, None, || Ok(()))
     }
 
-    fn check_child(&self, name: &str) -> io::Result<()> {
-        if Path::new(name).file_name() != Some(name.as_ref()) || name.contains(':') {
+    fn check_child(&self, name: impl AsRef<std::ffi::OsStr>) -> io::Result<()> {
+        let name = name.as_ref();
+        if Path::new(name).file_name() != Some(name) || name.as_encoded_bytes().contains(&b':') {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         self.check()

@@ -84,6 +84,65 @@ class Stamp(unittest.TestCase):
                                  'Some("be91d442af60") Some("0.8.0-beta.106")\n')
                 self.assertIn("has a stamp already", stamped(commit, "0.8.0-beta.107", binary).stderr)
 
+    def test_the_mac_program_is_stamped_for_a_release_and_compiled_with_its_version_otherwise(self):
+        with tempfile.TemporaryDirectory(prefix="kuvo-mac-program.") as scratch:
+            home = Path(scratch).resolve()
+            repo, target = home / "repo", home / "repo/gpui/target"
+            (repo / "scripts").mkdir(parents=True)
+            (repo / "gpui").mkdir()
+            for name in ["build-mac-program.sh", "heavy.sh", "sccache-server.sh", "linked-programs.py", "stamp-programs.py"]:
+                shutil.copy2(ROOT / "scripts" / name, repo / "scripts" / name)
+            (repo / "gpui/main.rs").write_text("one")
+            (repo / ".gitignore").write_text("target\n")
+            cargo = home / "bin/cargo"
+            cargo.parent.mkdir()
+            cargo.write_text(f"""#!/bin/sh
+[ "$1" != metadata ] || {{ echo '{{"target_directory":"{target}"}}'; exit; }}
+[ ! -e "$HOME/fresh" ] || exit 0
+mkdir -p "{target}/release"
+echo "kuvo-release-stamp-v1:::{'-' * 48} compiled=$KUVO_APP_VERSION$GITHUB_SHA${{RUSTC_WRAPPER:+ in turn through $KUVO_RUSTC_NEXT}}" > "{target}/release/kuvo"
+chmod 755 "{target}/release/kuvo"
+echo "{target}/release/kuvo: {repo}/gpui/main.rs" > "{target}/release/kuvo.d"
+""")
+            cargo.chmod(0o755)
+            env = {"HOME": scratch, "TMPDIR": scratch, "PATH": f"{cargo.parent}:{Path(shutil.which('node')).parent}:/usr/bin:/bin",
+                   "KUVO_HEAVY_DIR": scratch, "KUVO_HEAVY_CANONICAL": "", "KUVO_HEAVY_MEMORY": "0"}
+            git = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+
+            def commit(text):
+                (repo / "gpui/main.rs").write_text(text)
+                subprocess.run([*git, "add", "."], cwd=repo, env=env, check=True)
+                subprocess.run([*git, "commit", "-qm", text, "--allow-empty"], cwd=repo, env=env, check=True)
+                return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, env=env, text=True).strip()
+
+            def build(**more):
+                return subprocess.run([repo / "scripts/build-mac-program.sh", home / "kuvo"], env={**env, **more}, capture_output=True, text=True)
+
+            subprocess.run(["git", "init", "-q"], cwd=repo, env=env, check=True)
+            of = commit("one")
+            local = build(VERSION="1.2.3-try")
+            self.assertEqual(local.returncode, 0, local.stderr)
+            self.assertIn("compiled=1.2.3-try\n", (home / "kuvo").read_text())
+            self.assertIn("v1:::------", (home / "kuvo").read_text())
+            made = build(VERSION="9.0.0-beta.1", GITHUB_SHA=of)
+            self.assertEqual(made.returncode, 0, made.stderr)
+            self.assertIn(stamp(of) + "compiled=\n", (home / "kuvo").read_text())
+            # Beside a build of the box: in the same turns, still through the cache.
+            (home / ".cargo").mkdir()
+            (home / ".cargo/config.toml").write_text('[build]\nrustc-wrapper = "/cache/other"\n')
+            made = build(VERSION="9.0.0-beta.1", GITHUB_SHA=of, KUVO_BIG_TURNS=scratch)
+            self.assertIn(stamp(of) + "compiled= in turn through /cache/other\n", (home / "kuvo").read_text(), made.stderr)
+            # The next version of the same source: nothing compiled again, and its own stamp.
+            (home / "fresh").touch()
+            later = commit("one")
+            again = build(VERSION="9.0.0-beta.2", GITHUB_SHA=later)
+            self.assertIn("was built from this source already", again.stdout, again.stderr)
+            self.assertIn(stamp(later, "9.0.0-beta.2"), (home / "kuvo").read_text())
+            # Other source that Cargo took for the same: refused.
+            stale = build(VERSION="9.0.0-beta.3", GITHUB_SHA=commit("two"))
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn("isn't known to be of this source", stale.stderr)
+
     def test_feed_refuses_a_missing_stamp_before_signing(self):
         with tempfile.TemporaryDirectory(prefix="kuvo-release-stamp.") as scratch:
             home = Path(scratch)

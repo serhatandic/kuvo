@@ -1,9 +1,12 @@
 #!/bin/bash
 # Compiler substitutes for test_release_ship.py. Keep real signing, archives and checks.
 set -euo pipefail
+# What a test has happen while a compiler runs.
+[[ ! -x "$HOME/compiling" || ${1:-} == check* ]] || "$HOME/compiling" "$(basename "$0" .sh)"
 case "$(basename "$0")" in
 rust-release.sh)
     [[ $1 != check* ]] || exit 0
+    [[ -d "$KUVO_BIG_TURNS" ]]
     commit=$(git rev-parse HEAD)
     echo "const char *stamp = \"$commit $1\"; int main(void){return 0;}" | clang -x c - -o "$HOME/program"
     for cpu in aarch64 x86_64; do
@@ -29,13 +32,19 @@ PY
             esac
         done
     done ;;
+build-mac-program.sh)
+    [[ -d "$KUVO_BIG_TURNS" ]]
+    stamp=$(printf '%.12s%-36s' "$GITHUB_SHA" "$VERSION" | tr ' ' -)
+    [[ ! -e "$HOME/unstamped" ]] || stamp=$(printf '%048d' 0 | tr 0 -)
+    echo "const char *stamp = \"kuvo-release-stamp-v1:::$stamp\"; int main(void){return 0;}" | clang -x c - -o "$1" ;;
 build-desktop-app.sh)
     app="$OUT/Kuvo.app/Contents"
     media="$app/Resources/box-release"
     helper="$OUT/bin/Kuvo Helper.app/Contents"
     in_app="$app/Library/Kuvo Helper.app/Contents"
     mkdir -p "$app/MacOS" "$app/Frameworks" "$media" "$helper/MacOS" "$in_app/MacOS"
-    cp "$HOME/program" "$app/MacOS/kuvo"
+    cp "$APP_PROGRAM" "$app/MacOS/kuvo"
+    [[ $(ls "$MADE_PACKS"/*/box-"$VERSION"-*.tar.gz | wc -l) -eq 4 ]]
     cp "$HOME/program" "$app/MacOS/kuvo-keys"
     cp "$HOME/program" "$helper/MacOS/Kuvo Helper"
     cp "$HOME/program" "$in_app/MacOS/Kuvo Helper"
@@ -61,6 +70,7 @@ build-desktop-app.sh)
     rm -rf "$frame/XPCServices" "$frame/Versions/B/XPCServices" ;;
 build-desktop-pc.sh)
     commit=$2 out=$4 release=$6
+    [[ $8 == --generated && $9 == "$(dirname "$out")/generated" ]]
     target=$(basename "$release")
     version=$(basename "$release"/box-*.tar.gz)
     version=${version#box-}

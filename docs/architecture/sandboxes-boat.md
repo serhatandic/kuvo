@@ -161,7 +161,14 @@ the disk. The inventory and chunk addresses use the same storage allowlist.
 The signed inventory path must match the object name. If the list is still
 being built, the service retries the same snapshot.
 
-On the buying computer `rental_export/layers.rs` reads the signed JSON.zst inventory
+The computer running the app asks the holder for that list over authenticated peer mail
+when both advertise `rental.export.peer`. A request names only the setup, rental, request
+ID and, on renewal, the digest of the original list without addresses or lifetime. The
+holder checks the requester against current membership and rental records before it
+asks and before sending each part. Replies are consumed in memory. A matching renewal
+returns only the signed addresses and lifetime. The sign-in stays with the holder.
+
+On the computer running the app `rental_export/layers.rs` reads the signed JSON.zst inventory
 and selects only paths beneath `__system__/home/kuvo/`. The inventory names the
 source of each final path. The storage ID after `/snapshots/` in each chunk's
 `r2Key` is the source ID, including for inherited image files. The clone's snapshot

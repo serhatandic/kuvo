@@ -33,6 +33,53 @@ enum Tail {
     Empty,
 }
 
+/// Only the final unsaved rows, and only while the child's database is held.
+/// The idle row carries the totals needed to finish the header after a crash.
+const CHILD_END: &str = "child-end-v1.json";
+const CHILD_END_LIMIT: usize = 64 * 1024 * 1024;
+
+/// A broken journal cannot be fixed by retrying. Keep one copy for
+/// inspection, leaving the usual repair free to close an interrupted turn.
+/// Failure to read the file, header or database is still retryable.
+fn pending_child_end(folder: &Path, id: &str) -> io::Result<Option<(Vec<Value>, Value)>> {
+    let file = folder.join(CHILD_END);
+    if !file.try_exists()? {
+        return Ok(None);
+    }
+    let _guard = super::lock_conversation(&folder.with_file_name(format!(".{id}.lock")), folder)?;
+    let aside = |why: &str| {
+        files::replace_synced(&file, &folder.join("child-end-v1.damaged"))?;
+        eprintln!("Kuvo set aside the saved subagent end in {id}: {why}");
+        Ok(None)
+    };
+    match std::fs::metadata(&file) {
+        Ok(info) if info.len() > CHILD_END_LIMIT as u64 => return aside("file too large"),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+        Ok(_) => {}
+    }
+    let bytes = std::fs::read(&file)?;
+    let Ok(mut rows) = serde_json::from_slice::<Vec<Value>>(&bytes) else {
+        return aside("invalid JSON");
+    };
+    let Some(idle) = rows.last().filter(|row| row["type"] == "idle"
+        && row["time"]["created"].is_u64()
+        && matches!(row["outcome"].as_str(), Some("succeeded" | "failed" | "interrupted")))
+    else { return aside("missing or invalid end") };
+    if rows.iter().any(|row| row["id"].as_str().is_none_or(str::is_empty) || !row["type"].is_string()) {
+        return aside("invalid message");
+    }
+    if !read_header(folder, id)?.is_some_and(|header| header.parent().is_some_and(super::valid_id)) {
+        return aside("missing subagent parent");
+    }
+    // A crash after commit must never write these steps again over later work.
+    let idle = idle.clone();
+    if super::read_row(folder, idle["id"].as_str().expect("validated ID"))?.is_some() {
+        rows.clear();
+    }
+    Ok(Some((rows, idle)))
+}
+
 enum Find {
     End,
     Start(Option<String>),
@@ -88,6 +135,47 @@ fn missing_usage<'a>(header: &super::SessionHeader, idle: &'a Value) -> Option<&
 }
 
 impl SessionStore {
+    pub(crate) async fn keep_child_end(&self, id: &str, rows: &[Value]) -> io::Result<()> {
+        let bytes = serde_json::to_vec(rows)?;
+        if bytes.len() > CHILD_END_LIMIT {
+            return Err(io::Error::new(ErrorKind::InvalidData, "The subagent's pending end is too large."));
+        }
+        let kept = self.mutate_existing(id, move |folder| {
+            files::write_new(&folder.join(CHILD_END), &bytes)
+        }).await?;
+        if kept { Ok(()) } else { Err(ErrorKind::NotFound.into()) }
+    }
+
+    pub(crate) async fn forget_child_end(&self, id: &str) {
+        if let Some(folder) = self.folder(id)
+            && let Err(error) = tokio::task::spawn_blocking(move || files::remove_file_synced(&folder.join(CHILD_END)))
+                .await.map_err(io::Error::other).and_then(|result| result)
+        {
+            eprintln!("Kuvo could not remove the saved subagent end in {id}: {error}");
+        }
+    }
+
+    /// A previous writer can have acknowledged its journal while its final
+    /// commit is still waiting. Recover a journal it left if the commit failed.
+    pub(crate) async fn before_child_turn(&self, id: &str) -> io::Result<()> {
+        self.background().child_end_saved(id).await;
+        self.recover_child_end(id).await
+    }
+
+    /// Before a parent can replay or a restart can mark the child interrupted.
+    pub(crate) async fn recover_child_end(&self, id: &str) -> io::Result<()> {
+        let Some(folder) = self.folder(id) else { return Ok(()) };
+        let session = id.to_owned();
+        let Some((rows, idle)) = tokio::task::spawn_blocking(move || pending_child_end(&folder, &session)).await??
+            else { return Ok(()) };
+        if !rows.is_empty() && !self.write_rows(id, rows).await? {
+            return Err(ErrorKind::NotFound.into());
+        }
+        self.repair_idle(id, idle).await?;
+        self.forget_child_end(id).await;
+        Ok(())
+    }
+
     /// The conversation's last turn when it has no end yet. None when it
     /// ended, or when the conversation isn't here.
     pub(crate) async fn open_turn(&self, id: &str) -> io::Result<Option<OpenTurn>> {
@@ -177,6 +265,7 @@ impl SessionStore {
     /// waited for it is dropped, unless it was held for the next resident.
     /// Whether anything changed.
     pub async fn repair(&self, id: &str) -> io::Result<bool> {
+        self.recover_child_end(id).await?;
         let open = match self.tail(id, Find::Interrupted).await? {
             Tail::Open(open) => open,
             Tail::Idle(idle) => return self.repair_idle(id, idle).await,

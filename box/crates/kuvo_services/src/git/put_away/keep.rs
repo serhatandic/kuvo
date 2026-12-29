@@ -24,6 +24,7 @@ const REHEARSAL: &str = "check";
 pub(crate) struct Kept {
     /// The commit with everything Git holds of it.
     pub(crate) commit: String,
+    pub(crate) bytes: u64,
 }
 
 /// `kept.json`: how what's beside it goes back.
@@ -73,7 +74,7 @@ pub(crate) fn folder(home: &Path, id: &str) -> PathBuf {
     home.join("box/put-away").join(id)
 }
 
-/// Keeps all of the worktree of `project` at `root`: its commit is on the disk as `reference`, and
+/// Keeps all of the worktree of `project` at `root`: its commit is in Kuvo's private store, and
 /// the rest is in [`folder`]. Nothing of it stays behind
 /// where it can't be kept.
 #[allow(clippy::too_many_arguments)]
@@ -84,16 +85,21 @@ pub(crate) async fn keep(
     root: &Path,
     id: &str,
     state: &State,
-    survey: &Survey,
-    reference: &str,
+    survey: Option<&Survey>,
 ) -> Result<Kept, Stays> {
     let to = folder(home, id);
     let kept = async {
         kuvo_store::files::create_private_dirs(&to).map_err(|error| Stays::failed(&to, &error))?;
-        fits(git, root, &to, survey).await?;
-        let kept = commit(git, root, &to, state).await?;
-        rest(git, project, root, &to, state, survey).await?;
-        git.write(root, &["update-ref", reference, &kept.commit], &[]).await.map_err(|error| not_kept(&error))?;
+        if let Some(survey) = survey { fits(git, root, &to, survey).await?; }
+        let store = super::Store::new(home, project, id);
+        let (objects, project_objects) = store.begin(git).await.map_err(|error| not_kept(&error))?;
+        let env = [("GIT_OBJECT_DIRECTORY", objects.as_str()), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", project_objects.as_str())];
+        let at = if survey.is_some() { root } else { project };
+        let mut kept = commit(git, at, &to, state, &env, survey.is_some()).await?;
+        rest(git, project, root, &to, state, survey, &env).await?;
+        store.pin(git, &kept.commit, None).await.map_err(|error| not_kept(&error))?;
+        let allocated = store.allocated(git).await.and_then(|bytes| Ok(bytes.saturating_add(super::allocated(&to)?)));
+        kept.bytes = allocated.map_err(|error| Stays::failed(&to, &error))?;
         Ok(kept)
     }
     .await;
@@ -111,15 +117,26 @@ async fn fits(git: Git, root: &Path, to: &Path, survey: &Survey) -> Result<(), S
         Ok(listed.split(|byte| *byte == 0).filter(|name| !name.is_empty()).map(from_git).collect())
     };
     let (known, modified) = (listed(&["ls-files", "-z"]).await?, listed(&["ls-files", "--modified", "-z"]).await?);
+    let untracked = listed(&["ls-files", "--others", "--exclude-standard", "-z"]).await?;
     let mut sizes = BTreeMap::new();
+    let mut draft = 0u64;
     for (place, entry) in &survey.entries {
         if !known.contains(place) || modified.contains(place) {
             add(&mut sizes, place, entry.size);
+            if untracked.contains(place) || modified.contains(place) {
+                draft = draft.saturating_add(entry.size);
+            }
         }
     }
     within_most(&sizes)?;
-    // (Written twice at most, in Git and as it's compared; and all of the worktree is checked out once.)
-    let needed = sizes.values().sum::<u64>() + survey.entries.values().map(|entry| entry.size).sum::<u64>();
+    // The rehearsal is gone before we copy verbatim files. Ignored files
+    // never go through Git. The final pack has a separate check which also
+    // charges for staged versions and commits absent from the checkout.
+    let index = git.text(root, &["rev-parse", "--git-path", "index"]).await.map_err(|e| not_kept(&e))?;
+    let index = fs::metadata(root.join(index)).map_err(|e| Stays::failed(Path::new("index"), &e))?.len();
+    let needed = draft
+        .saturating_add(survey.entries.values().map(|entry| entry.size).sum::<u64>())
+        .saturating_add(index.saturating_mul(2));
     match kuvo_os::platform::available_space(to) {
         Ok(free) if free < needed => Err(Stays::no_room()),
         _ => Ok(()),
@@ -167,68 +184,101 @@ fn not_kept(error: &str) -> Stays {
 /// Everything Git holds of it as one commit: its tree is what's in the folder, its first parent
 /// the commit the worktree is on, its second what was staged. Then come the commits only the
 /// worktree's own history still names (made on no branch, or undone).
-async fn commit(git: Git, root: &Path, to: &Path, state: &State) -> Result<Kept, Stays> {
+async fn commit(git: Git, root: &Path, to: &Path, state: &State, objects: &[(&str, &str)], checkout: bool) -> Result<Kept, Stays> {
     let failed = |error: String| not_kept(&error);
     // (An index of its own, begun as the worktree's: what didn't change isn't read again.)
     let index = to.join("index");
-    fs::copy(state.gitdir.join("index"), &index).map_err(|error| Stays::failed(Path::new("index"), &error))?;
+    if checkout || state.index.is_some() {
+        fs::copy(state.gitdir.join("index"), &index).map_err(|error| Stays::failed(Path::new("index"), &error))?;
+    }
     let index = index.to_str().ok_or_else(|| Stays::until_changed("Kuvo’s folder has a name Git can’t use."))?;
-    let env = [("GIT_INDEX_FILE", index)];
+    let env = [objects, &[("GIT_INDEX_FILE", index)]].concat();
+    if !checkout && state.index.is_none() {
+        git.write(root, &["read-tree", &state.head], &env).await.map_err(failed)?;
+    }
     let staged = git.write(root, &["write-tree"], &env).await.map_err(failed)?;
-    git.files(root, &["add", "--all"], &env).await.map_err(failed)?;
-    let all = git.write(root, &["write-tree"], &env).await.map_err(failed)?;
-    let env = &BY_KUVO;
+    // With no folder the surviving index is the newest version we have.
+    let all = if checkout {
+        git.files(root, &["add", "--all"], &env).await.map_err(failed)?;
+        git.write(root, &["write-tree"], &env).await.map_err(failed)?
+    } else {
+        staged.clone()
+    };
+    let env = &[objects, &BY_KUVO].concat();
     let staged = git
         .write(root, &["commit-tree", &staged, "-p", &state.head, "-m", "What was staged in a worktree Kuvo put away"], env)
         .await
         .map_err(failed)?;
     let mut parents = vec![state.head.clone(), staged];
-    parents.extend(unnamed(git, root, state).await?);
+    let history = unnamed(git, root, state).await?;
+    // Keep HEAD and the index as the first two parents. Link longer sets of
+    // otherwise unnamed commits in groups that also fit Windows' command line.
+    let mut chain = None;
+    let history_tree = format!("{}^{{tree}}", state.head);
+    for group in history.rchunks(BATCH) {
+        let mut args = vec!["commit-tree", &history_tree];
+        for parent in group.iter().chain(chain.iter()) {
+            args.extend(["-p", parent.as_str()]);
+        }
+        args.extend(["-m", "Worktree history"]);
+        chain = Some(git.write(root, &args, env).await.map_err(failed)?);
+    }
+    parents.extend(chain);
     let mut args = vec!["commit-tree", &all];
     for parent in &parents {
         args.extend(["-p", parent]);
     }
     args.extend(["-m", "A worktree Kuvo put away"]);
     let commit = git.write(root, &args, env).await.map_err(failed)?;
-    Ok(Kept { commit })
+    Ok(Kept { commit, bytes: 0 })
 }
 
-/// The commits only the worktree's own history (its reflog) still names, at most the last 200.
+const BATCH: usize = 200;
+
+/// Both ends of every entry count. A non-UTF-8 author or message is immaterial.
 pub(crate) async fn unnamed(git: Git, root: &Path, state: &State) -> Result<Vec<String>, Stays> {
-    let log = match fs::read_to_string(state.gitdir.join("logs/HEAD")) {
+    // Older Git echoes an unknown option. Newer Git may keep reflogs in
+    // reftable instead of a file we can copy back verbatim.
+    match git.text(root, &["rev-parse", "--show-ref-format"]).await.as_deref() {
+        Ok("files" | "--show-ref-format") => {}
+        _ => return Err(Stays::until_changed("Git can’t keep this worktree’s history as a file.")),
+    }
+    let log = match fs::read(state.gitdir.join("logs/HEAD")) {
         Ok(log) => log,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(Stays::failed(Path::new("logs/HEAD"), &error)),
     };
     let mut named = BTreeSet::new();
-    let last: Vec<&str> = log
-        .lines()
-        .rev()
-        .flat_map(|line| line.split(' ').take(2))
-        .filter(|id| id.len() >= 40 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) && !id.bytes().all(|byte| byte == b'0'))
+    let ids: Vec<_> = log.split(|byte| *byte == b'\n')
+        .flat_map(|line| line.split(|byte| *byte == b' ').take(2))
+        .filter_map(|id| std::str::from_utf8(id).ok())
+        .filter(|id| id.len() == state.head.len() && id.bytes().all(|byte| byte.is_ascii_hexdigit()) && !id.bytes().all(|byte| byte == b'0'))
         .filter(|id| **id != state.head && named.insert(*id))
-        .take(200)
         .collect();
-    if last.is_empty() {
-        return Ok(Vec::new());
+    let mut history = Vec::new();
+    for group in ids.chunks(BATCH) {
+        let mut args = vec!["rev-list", "--no-walk", "--ignore-missing"];
+        args.extend_from_slice(group);
+        // --all includes other detached checkouts. They can go away too.
+        args.extend(["--not", "--branches", "--tags", "--remotes", &state.head]);
+        let only = git.text(root, &args).await.map_err(|error| not_kept(&error))?;
+        history.extend(only.lines().map(str::to_owned));
     }
-    let mut args = vec!["rev-list", "--no-walk", "--ignore-missing"];
-    args.extend(&last);
-    args.extend(["--not", "--all", &state.head]);
-    let only = git.text(root, &args).await.map_err(|error| not_kept(&error))?;
-    Ok(only.lines().map(str::to_owned).collect())
+    Ok(history)
 }
 
 /// Checks out what was committed and compares it with the worktree: whatever isn't there, or isn't
 /// the same, is copied as it is.
-async fn rest(git: Git, project: &Path, root: &Path, to: &Path, state: &State, survey: &Survey) -> Result<(), Stays> {
+async fn rest(git: Git, project: &Path, root: &Path, to: &Path, state: &State, survey: Option<&Survey>, objects: &[(&str, &str)]) -> Result<(), Stays> {
     let check = to.join(REHEARSAL);
     fs::create_dir(&check).map_err(|error| Stays::failed(&check, &error))?;
     let (index, prefix) = (to.join("index"), format!("{}/", check.display()));
-    let env = [("GIT_INDEX_FILE", index.to_str().unwrap_or_default())];
-    git.files(root, &["checkout-index", "--all", &format!("--prefix={prefix}")], &env)
-        .await
-        .map_err(|error| not_kept(&error))?;
+    let env = [objects, &[("GIT_INDEX_FILE", index.to_str().unwrap_or_default())]].concat();
+    if survey.is_some() {
+        git.files(root, &["checkout-index", "--all", &format!("--prefix={prefix}")], &env)
+            .await
+            .map_err(|error| not_kept(&error))?;
+    }
     let work = Rest {
         root: root.to_owned(),
         to: to.to_owned(),
@@ -239,10 +289,10 @@ async fn rest(git: Git, project: &Path, root: &Path, to: &Path, state: &State, s
             root: root.to_owned(),
             project: project.to_owned(),
             modes: BTreeMap::new(),
-            left_out: survey.left_out.iter().map(|place| name(place)).collect(),
+            left_out: survey.into_iter().flat_map(|survey| &survey.left_out).map(|place| name(place)).collect(),
         },
     };
-    let entries = survey.entries.clone();
+    let entries = survey.map(|survey| survey.entries.clone()).unwrap_or_default();
     on_own_thread(git.low, move || work.copy(&entries))
         .await
         .map_err(|_| Stays::for_now("Kuvo couldn’t copy its files just now."))?
@@ -283,6 +333,12 @@ impl Rest {
             }
         }
         within_most(&sizes)?;
+        let failed = |error: io::Error| Stays::failed(Path::new(NOTE), &error);
+        fs::remove_dir_all(&self.check).map_err(failed)?;
+        fs::remove_file(self.to.join("index")).map_err(failed)?;
+        if kuvo_os::platform::available_space(&self.to).is_ok_and(|free| free < sizes.values().sum::<u64>()) {
+            return Err(Stays::no_room());
+        }
         let files = self.to.join(FILES);
         fs::create_dir(&files).map_err(|error| Stays::failed(&files, &error))?;
         for (place, entry) in copies {
@@ -293,9 +349,6 @@ impl Rest {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(Stays::failed(Path::new("logs/HEAD"), &error)),
             _ => {}
         }
-        let failed = |error: io::Error| Stays::failed(Path::new(NOTE), &error);
-        fs::remove_dir_all(&self.check).map_err(failed)?;
-        fs::remove_file(self.to.join("index")).map_err(failed)?;
         let note = serde_json::to_vec_pretty(&self.note).map_err(|error| failed(error.into()))?;
         kuvo_store::files::write_secret(&self.to.join(NOTE), &note).map_err(failed)?;
         let through = self.to.ancestors().nth(2).expect("in Kuvo’s folder");

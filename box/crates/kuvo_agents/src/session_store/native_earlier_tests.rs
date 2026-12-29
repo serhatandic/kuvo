@@ -256,3 +256,187 @@ async fn a_thread_named_under_an_unknown_account_or_agent_stays_and_one_nobody_n
         }
     }
 }
+
+#[tokio::test]
+async fn saved_files_of_a_deleted_thread_go_after_the_account_is_readable_again() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    let file = rollout(home.path(), "work", FIRST);
+    let other = rollout(home.path(), "home", FIRST);
+    let settings = home.path().join("agents/accounts.json");
+    fs::rename(&settings, settings.with_extension("aside")).unwrap();
+    assert!(store.delete(ID).await.unwrap());
+    assert!(!record(home.path(), ID).exists() && file.exists());
+    fs::rename(settings.with_extension("aside"), &settings).unwrap();
+    let restarted = SessionStore::new(home.path().join("agents/sessions"));
+    restarted.look_after_snapshots().await.unwrap();
+    assert!(!file.exists() && other.exists());
+}
+
+#[tokio::test]
+async fn saved_files_are_checked_again_for_owners_on_retry() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    create(&store, OTHER).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    fresh(&store, ID, WORK, SECOND).await;
+    let kept = rollout(home.path(), "work", FIRST);
+    let gone = rollout(home.path(), "work", SECOND);
+    let path = record(home.path(), OTHER);
+    put(&path, "{");
+    assert!(store.delete(ID).await.unwrap());
+    assert!(kept.exists() && gone.exists());
+    put(&path, "{}");
+    fresh(&store, OTHER, WORK, FIRST).await;
+    store.retry_native_removals().await.unwrap();
+    assert!(kept.exists() && !gone.exists());
+    assert!(store.delete(OTHER).await.unwrap());
+    assert!(!kept.exists());
+}
+
+#[tokio::test]
+async fn saved_files_are_safe_on_either_side_of_retiring_the_session() {
+    for committed in [false, true] {
+        let (home, store) = box_home();
+        create(&store, ID).await;
+        fresh(&store, ID, WORK, FIRST).await;
+        let file = rollout(home.path(), "work", FIRST);
+        let folder = store.folder(ID).unwrap();
+        let pending = super::super::native_delete::prepare(&store.root, &folder, ID).unwrap();
+        assert_eq!(pending.len(), 1);
+        let receipt = pending[0].0.clone();
+        let retired = home
+            .path()
+            .join("agents/native-removals/retiring")
+            .join(ID)
+            .join("session");
+        if committed {
+            fs::create_dir_all(retired.parent().unwrap()).unwrap();
+            kuvo_store::sqlite::detach_agent_session(&folder, &retired).unwrap();
+        }
+        let restarted = SessionStore::new(home.path().join("agents/sessions"));
+        restarted.retry_native_removals().await.unwrap();
+        assert_eq!(file.exists(), !committed);
+        assert_eq!(folder.exists(), !committed);
+        assert!(!receipt.exists() && !retired.exists());
+    }
+}
+
+#[tokio::test]
+async fn saved_files_prepared_before_a_move_stay_with_the_moved_session() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    let file = rollout(home.path(), "work", FIRST);
+    let folder = store.folder(ID).unwrap();
+    super::super::native_delete::prepare(&store.root, &folder, ID).unwrap();
+    let restarted = SessionStore::new(home.path().join("agents/sessions"));
+    assert!(restarted.retire_moved(ID).await.unwrap());
+    restarted.retry_native_removals().await.unwrap();
+    assert!(file.exists());
+}
+
+#[tokio::test]
+async fn saved_files_wait_for_a_managed_home_to_be_a_directory_again() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    let file = rollout(home.path(), "work", FIRST);
+    let account = home.path().join("agents/codex/accounts/work");
+    fs::rename(&account, account.with_extension("aside")).unwrap();
+    put(&account, "unavailable");
+    assert!(store.delete(ID).await.unwrap());
+    fs::remove_file(&account).unwrap();
+    fs::rename(account.with_extension("aside"), &account).unwrap();
+    store.retry_native_removals().await.unwrap();
+    assert!(!file.exists());
+}
+
+#[tokio::test]
+async fn saved_files_of_a_newer_session_survive_an_older_box_trying_to_delete_it() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    let file = rollout(home.path(), "work", FIRST);
+    let header = store.folder(ID).unwrap().join("session.json");
+    let future = json!({"formatVersion":2, "id":ID}).to_string();
+    put(&header, &future);
+    assert!(store.delete_with_native(ID, async { panic!("unsupported session") }).await.is_err());
+    store.retry_native_removals().await.unwrap();
+    assert_eq!(fs::read_to_string(header).unwrap(), future);
+    assert!(record(home.path(), ID).exists() && file.exists());
+}
+
+#[tokio::test]
+async fn saved_files_with_an_unreadable_identity_stay_but_the_conversation_can_go() {
+    for bad in ["session.json", "agent.json"] {
+        let (home, store) = box_home();
+        create(&store, ID).await;
+        fresh(&store, ID, WORK, FIRST).await;
+        let file = rollout(home.path(), "work", FIRST);
+        let folder = store.folder(ID).unwrap();
+        put(&folder.join(bad), "{");
+        assert!(store.delete_with_native(ID, async { panic!("unknown native owner") }).await.unwrap());
+        store.retry_native_removals().await.unwrap();
+        assert!(file.exists() && !folder.exists());
+        assert!(!store.delete(ID).await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn saved_files_are_safe_from_a_stale_receipt_after_an_account_or_session_is_reused() {
+    for stop in ["account", "session", "expired"] {
+        let (home, store) = box_home();
+        create(&store, ID).await;
+        fresh(&store, ID, WORK, FIRST).await;
+        let file = rollout(home.path(), "work", FIRST);
+        fs::remove_file(home.path().join("agents/accounts.json")).unwrap();
+        assert!(store.delete(ID).await.unwrap());
+        let receipt = fs::read_dir(home.path().join("agents/native-removals")).unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "json")).unwrap();
+        match stop {
+            "account" => accounts(home.path(), &["home"]),
+            "session" => create(&store, ID).await,
+            _ => fs::File::options().write(true).open(&receipt).unwrap()
+                .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap(),
+        }
+        store.retry_native_removals().await.unwrap();
+        assert!(!receipt.exists(), "{stop}");
+        accounts(home.path(), &["work", "home"]);
+        store.retry_native_removals().await.unwrap();
+        assert!(file.exists(), "{stop}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_files_skip_linked_directories_without_stopping_other_removals() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    let file = rollout(home.path(), "work", FIRST);
+    let sessions = home.path().join("agents/codex/accounts/work/sessions");
+    let outside = home.path().join("outside");
+    let kept = outside.join("12/02").join(file.file_name().unwrap());
+    put(&kept, "other");
+    std::os::unix::fs::symlink(&outside, sessions.join("2025")).unwrap();
+    assert!(store.delete(ID).await.unwrap());
+    assert!(!file.exists() && kept.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn saved_files_never_take_deletion_instructions_from_a_linked_record() {
+    let (home, store) = box_home();
+    create(&store, ID).await;
+    fresh(&store, ID, WORK, FIRST).await;
+    let file = rollout(home.path(), "work", FIRST);
+    let target = home.path().join("outside.json");
+    let agent = record(home.path(), ID);
+    fs::rename(&agent, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &agent).unwrap();
+    assert!(store.delete(ID).await.unwrap());
+    assert!(target.exists() && file.exists());
+}

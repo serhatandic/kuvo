@@ -10,11 +10,16 @@ const HOUR: f64 = 3_600_000.0;
 
 /// The middle of the pinned face at `place` (from 0), and of the first row under one row of faces.
 fn face(place: usize) -> Point<Pixels> {
-    point(px(50. + 89.5 * (place % 3) as f32), px(130. + 108. * (place / 3) as f32))
+    point(px(51. + 88. * (place % 3) as f32), px(125. + 88. * (place / 3) as f32))
+}
+
+/// The same in a somewhat wider sidebar (`pins-names*`).
+fn wider_face(place: usize) -> Point<Pixels> {
+    point(px(57. + 100. * place as f32), px(130.))
 }
 
 fn row(place: usize) -> Point<Pixels> {
-    point(px(160.), px(232. + 58. * place as f32))
+    point(px(160.), px(222. + 58. * place as f32))
 }
 
 pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
@@ -44,6 +49,14 @@ pub fn stand_in(stand_in: &StandIn, slug: &str, now: f64) {
         return;
     }
     busy();
+    if slug.starts_with("pins-names") {
+        stand_in.with_chief(true);
+        stand_in.add_bot("bot_foreman", "Build Foreman", json!({ "color": "orange", "shape": "round", "face": "bright" }));
+        stand_in.add_bot("bot_site", "Site Manager", json!({ "color": "violet", "shape": "bloom", "face": "calm" }));
+        stand_in.set_bot_now("bot_foreman", json!({ "working": 1, "asking": 0, "state": "working", "since": now - 90_000. }));
+        pin(&["bot_chief", "bot_foreman", "bot_site"]);
+        return;
+    }
     match slug.trim_start_matches("pins-") {
         "one" => pin(&["bot_mira"]),
         "two" | "dragging" | "row-menu" => pin(&["bot_mira", "bot_inbox"]),
@@ -97,6 +110,8 @@ pub fn then(slug: &str, any: AnyWindowHandle, cx: &mut HeadlessAppContext) -> an
     let steps = match slug.trim_start_matches("pins-") {
         "pointer" | "unheard" => vec![to(face(0), None)],
         "selected" => vec![down(face(0), MouseButton::Left), up(face(0), MouseButton::Left)],
+        "names" => vec![down(wider_face(1), MouseButton::Left), up(wider_face(1), MouseButton::Left), to(wider_face(0), None)],
+        "names-row" => vec![down(row(0), MouseButton::Left), up(row(0), MouseButton::Left)],
         "row-menu" => vec![down(row(0), MouseButton::Right), up(row(0), MouseButton::Right)],
         "face-menu" => vec![down(face(1), MouseButton::Right), up(face(1), MouseButton::Right)],
         "alone-dragging" => {
@@ -120,6 +135,10 @@ pub fn then(slug: &str, any: AnyWindowHandle, cx: &mut HeadlessAppContext) -> an
             window.refresh();
         })?;
         cx.run_until_parked();
+    }
+    if slug == "pins-names" {
+        // (Before its tooltip comes over the names.)
+        return Ok(());
     }
     cx.advance_clock(std::time::Duration::from_millis(600));
     cx.run_until_parked();

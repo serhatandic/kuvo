@@ -80,6 +80,8 @@ mod every_account;
 mod first_minutes;
 #[path = "shots/sign_in_waits.rs"]
 mod sign_in_waits;
+#[path = "shots/sandbox_ends.rs"]
+mod sandbox_ends;
 #[path = "shots/everywhere.rs"]
 mod everywhere;
 #[path = "shots/updates.rs"]
@@ -2274,6 +2276,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "settings-a-unreached", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(machine) },
     Screen { slug: "settings-a-search-yours", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(search_yours) },
     Screen { slug: "settings-a-search-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(search_computer) },
+    Screen { slug: "settings-a-search-apart", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(search_apart) },
     Screen { slug: "settings-a-stale", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(stale) },
     Screen { slug: "settings-a-kinds", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(kinds) },
     Screen { slug: "settings-a-first-run", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: Some(usage) },
@@ -2532,6 +2535,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "pins-selected", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-smallest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-widest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-names", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-names-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-pointer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-row-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-face-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
@@ -5229,6 +5234,14 @@ fn search_computer(w: &mut Workspace, window: &mut Window, cx: &mut Context<Work
     field.update(cx, |field, cx| field.set_text("sign", cx));
     window.focus(&field.focus_handle(cx), cx);
 }
+/// What's found on some computers, with a sandbox on standby, one that's offline and one
+/// this app doesn't reach.
+fn search_apart(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let view = settings(w, "yours/general", window, cx);
+    let field = view.read(cx).search_field().clone();
+    field.update(cx, |field, cx| field.set_text("recent kuvo", cx));
+    window.focus(&field.focus_handle(cx), cx);
+}
 /// A switch flipped after another app changed it: the box turns it down, and says what's there.
 fn stale(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "Browser", window, cx);
@@ -7250,6 +7263,7 @@ fn main() -> anyhow::Result<()> {
                 change(Change::TextSize(text_size), cx);
                 let width = match screen.slug {
                     "sidebar-wide" | "p1-cloud-wide" | "pins-alone-wide" | "pins-widest" => 420.,
+                    "pins-names" | "pins-names-row" => 315.,
                     "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" | "pins-alone-smallest" | "pins-smallest" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)
@@ -8281,6 +8295,12 @@ fn main() -> anyhow::Result<()> {
                 }
             },
             _ if screen.slug.starts_with("r5065-") => stand_in.cloud(r5065_cloud(screen.slug)),
+            "settings-a-search-apart" => {
+                use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+                let sandbox = Sandbox::new("Sandbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z")
+                    .saying(serde_json::json!({ "standby": { "words": "Standby · wakes automatically" } }), serde_json::json!({ "reach": "away", "title": "Available" }));
+                stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+            },
             _ if screen.slug.starts_with("storage-") => {
                 let state = storage_state(screen.slug);
                 for (section, page) in kuvo::stand_in::settings::described_pages(state) {
@@ -10161,6 +10181,7 @@ fn main() -> anyhow::Result<()> {
     let _ = std::fs::remove_dir_all(sent_files_dir());
     first_minutes::shots(&mut cx, &only, &out)?;
     sign_in_waits::shots(&mut cx, &only, &out)?;
+    sandbox_ends::shots(&mut cx, &only, &out)?;
     home_shots(&mut cx, &only, &out)?;
     computer_page_shots(&mut cx, &only, &out)?;
     everywhere::shots(&mut cx, &only, &out)?;
@@ -10295,7 +10316,8 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // (And #772's: a computer that can't be used, older or out of reach, as the window shows it.)
     for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-older", "update-own-waiting", "update-own-running", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
         "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep", "state-long-name", "state-settings-behind", "state-settings-updating", "state-settings-prepared", "state-settings-older", "state-settings-page",
-        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "restart-held", "restart-held-full", "fleet-phase-5-app-older", "fleet-phase-5-app-ready", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
+        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "restart-held", "restart-held-full", "fleet-phase-5-app-older", "fleet-phase-5-app-ready", "went-back", "went-back-panel", "went-back-group", "went-back-queue",
+        "app-unheard", "app-behind", "app-looking", "app-preparing", "app-ready", "app-held", "app-failed", "app-back", "app-cannot", "app-own-behind", "app-own-preparing", "app-failed-computer-first", "app-ready-computer-first", "app-settings-preparing", "app-settings-ready", "app-settings-held", "app-settings-failed", "app-settings-back", "app-settings-cannot"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -10339,6 +10361,38 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 });
             } else if let Some(fleet) = slug.strip_prefix("fleet-") {
                 stand_in.fleet_sample(fleet.ends_with("failed"), fleet == "header-done", NOW);
+            }
+            // The open app a version behind computers that are up to date (or still at it), as its own update goes.
+            if let Some(state) = slug.strip_prefix("app-") {
+                let (newest, older) = ("0.8.0-beta.106", "0.8.0-beta.105");
+                stand_in.fleet_release(if state.ends_with("computer-first") { 0 } else { 5 }, newest, older);
+                let updater = if state.starts_with("own-") { kuvo::updates::stand_in::StandIn::new(older, Some(NOW)) } else { kuvo::updates::stand_in::StandIn::installed(older, Some(NOW)) };
+                {
+                    use kuvo_box::update_menu::AppStep;
+                    let mut facts = updater.facts.borrow_mut();
+                    match state.trim_start_matches("settings-").trim_start_matches("own-").trim_end_matches("-computer-first") {
+                        "unheard" => facts.step = AppStep::Unheard,
+                        "looking" => facts.step = AppStep::Looking,
+                        "preparing" => (facts.step, facts.busy, facts.can_check) = (AppStep::Preparing, true, false),
+                        "ready" => facts.ready = Some(newest.into()),
+                        "held" => (facts.ready, facts.held) = (Some(newest.into()), Some("This Mac’s disk is full, so the update couldn’t go in. Free up some space, then choose Restart to Update.".into())),
+                        "failed" => facts.notice = Some("There isn’t enough space on this disk for Kuvo’s new version: 412 MB more are needed. It goes on by itself once there is.".into()),
+                        "back" => facts.back = Some((newest.into(), format!("Kuvo {newest} didn’t open, so you’re back on beta.105."))),
+                        "cannot" => (facts.can, facts.can_check) = (kuvo::updates::Can::Not(kuvo::updates::NOT_THIS_BUILD.into()), false),
+                        _ => {}
+                    }
+                    if state == "settings-cannot" {
+                        facts.can = kuvo::updates::Can::Not("Kuvo’s updater is missing from the app. Download Kuvo again to get updates.".into());
+                    }
+                }
+                cx.update(|cx| {
+                    kuvo::updates::Updates::install(std::rc::Rc::new(updater), None, cx);
+                    cx.set_global(kuvo::reopen::Restarts { go: std::rc::Rc::new(|_, _| Ok(())) });
+                    // (What it says once over the page was read and closed.)
+                    if state.ends_with("back") {
+                        kuvo::yours::change(kuvo::yours::Change::WentBackSeen(newest.into()), cx);
+                    }
+                });
             }
             // How each computer's update stands, and this Mac's own Kuvo stopped (2026-12-21): one
             // computer, Studio, behind an app that has the newest.
@@ -10509,6 +10563,8 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                     }
                     match slug {
                         "fleet-header-updating" | "fleet-header-failed" => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
+                        _ if slug.starts_with("app-settings-") => home.workspace().clone().update(cx, |workspace, cx| workspace.show_setting("yours/updates", window, cx)),
+                        _ if slug.starts_with("app-") => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
                         _ if slug.starts_with("fleet-phase-") => home.workspace().clone().update(cx, |workspace, cx| workspace.toggle_fleet_card(cx)),
                         "state-no-answer" => {
                             mac.set_down(true);
@@ -10572,7 +10628,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 })?;
                 cx.run_until_parked();
             }
-            if restarts || slug == "quit-note" || slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || state.is_some() || slug.starts_with("usage-note") {
+            if restarts || slug == "quit-note" || slug.starts_with("fleet-header-") || slug.starts_with("fleet-phase-") || slug.starts_with("app-") || state.is_some() || slug.starts_with("usage-note") {
                 // (The notifier's card, its entry motion run to its end.)
                 cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
                 cx.run_until_parked();
