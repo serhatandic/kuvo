@@ -232,14 +232,14 @@ pub fn boxes(home: &std::path::Path, root: &str, nearest: Option<std::sync::Arc<
     // How the link to your other computers fares (each connection lost, and why), for a report:
     // `link.log` beside them, never on screen.
     kuvo_box::link::log::to_file(folder_of(home, root).join(LINK_LOG));
-    kuvo_box::link::log::note(format!("Kuvo {} started", option_env!("KUVO_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))));
+    kuvo_box::link::log::note(format!("Kuvo {} started", crate::updates::version()));
     kuvo_box::boxes::Boxes::new(kuvo_box::boxes::Options {
         nearest,
         keeper,
         dial,
         name: kuvo_box::boxes::device_name(),
         // (The bundle's version where it was built into one: scripts/build-desktop-app.sh.)
-        app: option_env!("KUVO_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).to_owned(),
+        app: crate::updates::version().to_owned(),
         kept: Some(folder_of(home, root).join("boxes.json")),
         timing: Default::default(),
     })

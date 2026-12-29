@@ -9,20 +9,16 @@ use kuvo_box::accounts::SIGN_IN_WAITS;
 use kuvo_box::models::Needs;
 use kuvo_box::queue::Action;
 
-/// How long after a sign-in its conversation is read again, while it's still said to wait for it.
-const SETTLES: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(8)];
-
 pub(super) struct Bar {
     /// The computer it's for, by its key (none: the window's own).
     on: Option<String>,
     view: Entity<SignInBar>,
-    settling: Option<Task<()>>,
     _asks: Subscription,
 }
 
 impl Composer {
     /// The computer it runs on, by its key (none: the window's own), and its name in a sentence.
-    fn runs_there(&self) -> (Option<String>, SharedString) {
+    pub(super) fn runs_there(&self) -> (Option<String>, SharedString) {
         let named = |name: Option<String>| name.map_or(HERE_IN_WORDS.into(), SharedString::from);
         match &self.target {
             Target::Session { .. } | Target::New(StartIn::Side(_)) => (self.session_on.clone(), named(self.session_on_name.clone())),
@@ -37,7 +33,7 @@ impl Composer {
             return None;
         }
         let (_, place) = self.runs_there();
-        let says = |needs: &Needs, waits| Needed { key: Some(sign_ins::key(needs.side == Side::Agents, &needs.account.id)), words: needs.words_on(&place).into(), waits, resumes: None };
+        let says = |needs: &Needs, waits| Needed { key: Some(sign_ins::key(needs.side == Side::Agents, &needs.account.id)), words: needs.words_on(&place).into(), note: None, waits, resumes: None };
         match &self.target {
             Target::GroupChat { .. } => None,
             Target::Session { .. } => {
@@ -97,52 +93,37 @@ impl Composer {
         let sign_ins = sign_ins::on(on.as_deref(), &place, self.client.clone(), self.live, cx);
         let view = cx.new(|cx| SignInBar::new(needed, sign_ins, cx));
         let asks = cx.subscribe(&view, |this: &mut Self, _, asks: &Asks, cx| match asks {
-            Asks::AnotherPlan => {
-                let goes_on = match &this.target {
-                    Target::Session { id, .. } => Some(id.clone()),
-                    _ => {
-                        this.before_another = this.models.offered.as_ref().map(|offered| offered.models.iter().map(|model| model.provider_id.clone()).collect());
-                        None
-                    }
-                };
-                cx.emit(ComposerEvent::Plans(PlansAsked { on: this.runs_there().0, adds: false, goes_on }));
-            }
+            Asks::AnotherPlan => this.asks_for_plans(cx),
             Asks::Resume => cx.emit(ComposerEvent::Resume),
-            Asks::SignedIn => this.signed_in_there(cx),
-            Asks::AnotherSignedIn => this.read_what_runs(cx),
+            // (Its box says that this goes on, at once or in a moment.)
+            Asks::SignedIn | Asks::AnotherSignedIn => this.read_what_runs(cx),
         });
-        self.sign_in_bar = Some(Bar { on, view: view.clone(), settling: None, _asks: asks });
+        self.sign_in_bar = Some(Bar { on, view: view.clone(), _asks: asks });
         Some(view)
     }
 
-    /// Its account was signed in to: its box says that this goes on, at once or in a moment.
-    fn signed_in_there(&mut self, cx: &mut Context<Self>) {
-        self.read_what_runs(cx);
-        let settling = cx.spawn(async move |this, cx| {
-            for wait in SETTLES {
-                cx.background_executor().timer(wait).await;
-                let waits = this.update(cx, |this, cx| {
-                    let waits = this.needed().is_some();
-                    if waits {
-                        this.read_what_runs(cx);
-                    }
-                    waits
-                });
-                if !waits.unwrap_or(false) {
-                    return;
-                }
+    /// The list of plans there, for this.
+    fn asks_for_plans(&mut self, cx: &mut Context<Self>) {
+        let goes_on = match &self.target {
+            Target::Session { id, .. } => Some(id.clone()),
+            _ => {
+                self.before_another = self.models.offered.as_ref().map(|offered| offered.models.iter().map(|model| model.provider_id.clone()).collect());
+                None
             }
-            // (Still said to wait: as before, with its Sign In.)
-            cx.background_executor().timer(SETTLES[0]).await;
-            this.update(cx, |this, cx| {
-                if let Some(bar) = &this.sign_in_bar {
-                    bar.view.update(cx, |bar, cx| bar.still_needed(cx));
-                }
-            })
-            .ok();
-        });
-        if let Some(bar) = &mut self.sign_in_bar {
-            bar.settling = Some(settling);
+        };
+        cx.emit(ComposerEvent::Plans(PlansAsked { on: self.runs_there().0, adds: false, goes_on }));
+    }
+
+    /// Where the models its picker shows are signed in to.
+    pub(super) fn picker_signs_in(&self, cx: &mut Context<Self>) -> crate::model_picker::SignsIn {
+        let (on, place) = self.runs_there();
+        let (reads, asks) = (cx.entity().downgrade(), cx.entity().downgrade());
+        crate::model_picker::SignsIn {
+            on,
+            place,
+            live: self.live,
+            read: Some(Rc::new(move |cx| drop(reads.update(cx, |this, cx| this.read_what_runs(cx))))),
+            plans: Rc::new(move |cx| drop(asks.update(cx, |this, cx| this.asks_for_plans(cx)))),
         }
     }
 
@@ -167,7 +148,7 @@ impl Composer {
 
 /// Nobody uses any agent there, or on another computer.
 fn nobody(place: &str) -> Needed {
-    Needed { key: None, words: format!("No agent is signed in on {place} yet.").into(), waits: false, resumes: None }
+    Needed { key: None, words: format!("No agent is signed in on {place} yet.").into(), note: None, waits: false, resumes: None }
 }
 
 /// COMPAT(2027-06-27): a box from before `sign-in.waits` says what's missing and of which account,
@@ -187,5 +168,5 @@ fn from_an_older_box(state: &ModelState, place: &str) -> Option<Needed> {
         "install" => format!("{name} isn’t installed on {place} yet."),
         _ => return None,
     };
-    Some(Needed { key: Some(sign_ins::key(kuvo_ui::icon::is_agent_provider(&account.id), &account.id)), words: words.into(), waits: false, resumes: None })
+    Some(Needed { key: Some(sign_ins::key(kuvo_ui::icon::is_agent_provider(&account.id), &account.id)), words: words.into(), note: None, waits: false, resumes: None })
 }

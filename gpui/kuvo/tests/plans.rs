@@ -5,7 +5,7 @@
 
 use gpui::{Bounds, Entity, Focusable, KeyUpEvent, Keystroke, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
-use kuvo::computers::{ComputersView, Shown};
+use kuvo::computers::{ComputersEvent, ComputersView, Shown};
 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
@@ -111,14 +111,13 @@ fn renting_a_sandbox_signs_in_only_when_buying_and_waits_for_checkout(cx: &mut T
     assert_eq!(opened(&page, cx).as_deref(), Some("https://checkout.example/hold_1"));
     assert_eq!(sheet(&page, cx), Some("paying"));
     assert!(shown(cx, "plans-paying-Finish checkout in your browser") && shown(cx, "checkout-order") && shown(cx, "plans-paying-spinner"));
-    // Paid, as the box says: back among your computers.
+    // Paid, as the box says: waited for here till they're among your computers.
     stand_in.checkout_becomes("paid");
     check_payment(&page, cx);
     assert!(shown(cx, "checkout-confirmed"));
-    cx.executor().advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
-    assert_eq!(sheet(&page, cx), None);
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
+    pass(cx, 1);
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Settings);
 }
 
@@ -211,11 +210,119 @@ fn checkout_reopens_the_same_order_then_shows_payment_before_moving_on(cx: &mut 
     stand_in.checkout_becomes("paid");
     check_payment(&page, cx);
     checkout_screen(cx, "Payment received", false, false);
-    cx.executor().advance_clock(std::time::Duration::from_secs(1));
-    cx.run_until_parked();
-    assert_eq!(sheet(&page, cx), None);
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
+    pass(cx, 1);
+    checkout_screen(cx, "Payment received", false, false);
     assert!(stand_in.cloud_now().unwrap().released.is_empty());
+}
+
+/// Rents `names` (none are in the setup yet) on the stand-in's account, and the list is read again.
+fn come(stand_in: &StandIn, page: &Entity<ComputersView>, names: &[&str], cx: &mut VisualTestContext) {
+    spot(stand_in, |cloud| cloud.sandboxes.extend(names.iter().map(|name| Sandbox::new(name, "pro", "monthly", "starting", "2027-01-14T00:00:00.000Z"))));
+    page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+    cx.run_until_parked();
+}
+
+fn page_shown(page: &Entity<ComputersView>, cx: &VisualTestContext) -> Shown {
+    page.read_with(cx, |page, _| page.shown().clone())
+}
+
+/// Paid, and never This Mac: the payment stays on screen till the first of the new sandboxes is
+/// among your computers, and then its page opens (of several bought, the first).
+#[gpui::test]
+fn after_paying_the_first_new_sandboxs_page_opens(cx: &mut TestAppContext) {
+    let (stand_in, _, page, cx) = paying_beside(cx, vec![Sandbox::new("Sandbox", "pro", "monthly", "ready", "2027-01-14T00:00:00.000Z")]);
+    stand_in.checkout_becomes("paid");
+    check_payment(&page, cx);
+    pass(cx, 9);
+    checkout_screen(cx, "Payment received", false, false);
+    assert!(shown(cx, "plans-arriving") && !shown(cx, "plans-paying-cancel"));
+    assert_eq!(page_shown(&page, cx), Shown::Plans(None));
+    come(&stand_in, &page, &["Sandbox 2", "Sandbox 3"], cx);
+    assert_eq!(page_shown(&page, cx), Shown::Computer("sandbox:sb_Sandbox 2".into()));
+    assert_eq!(sheet(&page, cx), None);
+}
+
+/// Listed before the payment was even seen here: its page all the same.
+#[gpui::test]
+fn a_sandbox_listed_before_its_payment_is_seen_opens_too(cx: &mut TestAppContext) {
+    let (stand_in, _, page, cx) = paying_beside(cx, Vec::new());
+    come(&stand_in, &page, &["Sandbox"], cx);
+    assert_eq!(page_shown(&page, cx), Shown::Plans(None), "nothing's said to be paid yet");
+    stand_in.checkout_becomes("paid");
+    check_payment(&page, cx);
+    pass(cx, 1);
+    assert_eq!(page_shown(&page, cx), Shown::Computer("sandbox:sb_Sandbox".into()));
+}
+
+/// Longer than it takes as a rule: that's said, and it can be left. Its page then opens for nobody.
+#[gpui::test]
+fn a_sandbox_that_takes_long_can_be_left(cx: &mut TestAppContext) {
+    let (stand_in, _, page, cx) = paying_beside(cx, Vec::new());
+    stand_in.checkout_becomes("paid");
+    check_payment(&page, cx);
+    pass(cx, 1);
+    cx.simulate_keystrokes("escape");
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    pass(cx, 31);
+    assert!(shown(cx, "checkout-says-This takes longer than usual. You don’t have to wait."));
+    click(cx, "plans-paying-cancel");
+    assert_eq!(sheet(&page, cx), None);
+    come(&stand_in, &page, &["Sandbox"], cx);
+    assert_eq!(page_shown(&page, cx), Shown::Plans(None));
+}
+
+/// Whoever went elsewhere, before or after paying, stays there, and Plans doesn't wait any more.
+#[gpui::test]
+fn whoever_went_elsewhere_isnt_pulled_to_the_new_sandbox(cx: &mut TestAppContext) {
+    let away = |workspace: &Entity<Workspace>, topic: bool, cx: &mut VisualTestContext| match topic {
+        true => {
+            workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/general", window, cx));
+            cx.run_until_parked();
+        }
+        false => show(workspace, "computer:key_studio", cx),
+    };
+    for (before, topic) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (stand_in, workspace, page, cx) = paying_beside(cx, Vec::new());
+        stand_in.checkout_becomes("paid");
+        if before { away(&workspace, topic, cx); }
+        check_payment(&page, cx);
+        pass(cx, 1);
+        if !before { away(&workspace, topic, cx); }
+        let place = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).selected().map(str::to_owned)));
+        let stays = place(cx);
+        come(&stand_in, &page, &["Sandbox"], cx);
+        assert_eq!(place(cx), stays, "left before paying: {before}, for a topic: {topic}");
+        show(&workspace, "plans", cx);
+        assert_eq!((page_shown(&page, cx), sheet(&page, cx)), (Shown::Plans(None), None));
+    }
+}
+
+/// An ended sandbox brought back is the same one: its page opens once it runs again.
+#[gpui::test]
+fn a_sandbox_brought_back_opens_once_it_runs(cx: &mut TestAppContext) {
+    let ended = Sandbox::new("Sandbox", "pro", "monthly", "ended", "2027-01-14T00:00:00.000Z");
+    let (stand_in, _, page, cx) = paying_beside(cx, vec![ended]);
+    stand_in.checkout_becomes("paid");
+    check_payment(&page, cx);
+    pass(cx, 1);
+    assert_eq!(page_shown(&page, cx), Shown::Plans(None));
+    spot(&stand_in, |cloud| cloud.sandboxes.clear());
+    come(&stand_in, &page, &["Sandbox"], cx);
+    assert_eq!(page_shown(&page, cx), Shown::Computer("sandbox:sb_Sandbox".into()));
+}
+
+/// A plan that was given has no payment: it's waited for the same way, and nothing claims one.
+#[gpui::test]
+fn a_granted_sandbox_is_waited_for_without_a_payment(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { granted: Some("starter"), ..Cloud::signed_in(Vec::new(), Licence::None) });
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    show(&workspace, "plans", cx);
+    click(cx, "plans-buy-starter");
+    assert!(shown(cx, "plans-paying-No payment needed") && shown(cx, "plans-arriving"));
+    assert!(!shown(cx, "plans-paying-Payment received"));
+    come(&stand_in, &page, &["Sandbox"], cx);
+    assert_eq!(page_shown(&page, cx), Shown::Computer("sandbox:sb_Sandbox".into()));
 }
 
 #[gpui::test]
@@ -697,6 +804,53 @@ fn overview_groups_a_failed_renewal_with_the_plan(cx: &mut TestAppContext) {
     assert!(shown(cx, "notice-sandbox-renewal_failed-action") && shown(cx, "sandbox-change-plan"));
 }
 
+/// A sandbox whose plan ended is that plan alone, from the moment it ends and whichever of its tabs
+/// was open: no tabs, no switch for work from elsewhere, nothing of a server's, its files said to be
+/// saved, then exported. Brought back, the tab picked before is there again.
+#[gpui::test]
+fn an_ended_sandboxs_page_is_its_plan_alone(cx: &mut TestAppContext) {
+    // (One with a computer behind it: its tabs are that one's.)
+    let cloud = |state, reach: &str, said: serde_json::Value| {
+        let mut sandbox = Sandbox::new("devbox", "pro", "monthly", state, "2027-01-02T00:00:00.000Z").saying(said, serde_json::json!({ "reach": reach, "atWork": [], "working": 0, "actions": [] }));
+        sandbox.key = Some("key_devbox".into());
+        Cloud::signed_in(vec![sandbox], Licence::Included)
+    };
+    let running = || cloud("ready", "connected", serde_json::json!({}));
+    let ended = |said: serde_json::Value| cloud("ended", "away", said);
+    let saving = serde_json::json!({ "planOnly": true, "savingFiles": true, "line": { "words": "Ended · Saving files…", "tone": "quiet" },
+        "banner": { "title": "Plan ended for Sandbox", "exportNote": "Kuvo is saving your files for export.", "deletesAt": "", "fileName": "" } });
+    let ready = serde_json::json!({ "planOnly": true, "line": { "words": "Ended · 3 days to export", "tone": "quiet" },
+        "banner": { "title": "Plan ended — Sandbox deletes on 18 December 2026 (3 days left)", "deletesAt": "2026-12-18T09:00:00.000Z", "fileName": "Sandbox-export-2026-12-15.tar", "exportLabel": "Export Data", "resubscribeLabel": "Resubscribe" } });
+    let mut before = ready.clone();
+    before.as_object_mut().unwrap().remove("planOnly");
+    let stand_in = StandIn::at(Replies::Never, NOW).with_projects();
+    stand_in.cloud(running());
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    for tab in ["overview", "projects", "advanced"] {
+        let place = format!("box/key_devbox/{tab}");
+        workspace.update_in(cx, |workspace, window, cx| workspace.show_setting(&place, window, cx));
+        cx.run_until_parked();
+        assert!(shown(cx, "settings-tab-overview") && shown(cx, "settings-tab-advanced"), "{tab}: it runs");
+        // (The last: a computer from before it said so.)
+        for (said, saves) in [(&saving, true), (&ready, false), (&before, false)] {
+            stand_in.cloud(ended(said.clone()));
+            page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+            cx.run_until_parked();
+            assert!(shown(cx, "sandbox-ended") && shown(cx, "computer-head-name"), "{tab}: {said}");
+            assert!(!shown(cx, "settings-tab-overview") && !shown(cx, "settings-tab-advanced"), "{tab}: {said}");
+            assert_eq!((shown(cx, "sandbox-saving"), shown(cx, "sandbox-export"), shown(cx, "sandbox-resubscribe")), (saves, !saves, !saves), "{tab}: {said}");
+            assert!(!shown(cx, "computer-menu") && !shown(cx, "settings-away"), "{tab}: {said}");
+            assert!(!shown(cx, "row-other-computers"), "{tab}: {said}");
+        }
+        stand_in.cloud(running());
+        page.update(cx, |_, cx| cx.emit(ComputersEvent::ReadAgain));
+        cx.run_until_parked();
+        assert!(!shown(cx, "sandbox-ended") && shown(cx, "settings-tab-overview"), "{tab}: it's back");
+        let at = workspace.read_with(cx, |workspace, cx| workspace.area_view(Area::Settings).and_then(|view| view.read(cx).selected().map(str::to_owned)));
+        assert_eq!(at, Some(place));
+    }
+}
+
 /// A granted plan draws no button whose only behaviour is an error: no Change Plan, only its one
 /// plain line. It's cancelled as a paid one is, from its page.
 #[gpui::test]
@@ -733,8 +887,9 @@ fn a_granted_plan_is_taken_at_once_with_nothing_to_pay(cx: &mut TestAppContext) 
     click(cx, "plans-buy-starter");
     assert_eq!(stand_in.cloud_now().unwrap().holds, vec!["starter".to_owned()]);
     assert_eq!(opened(&page, cx), None, "nothing to pay: no checkout in the browser");
-    assert_eq!(sheet(&page, cx), None, "never \"Finish paying\"");
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
+    assert!(shown(cx, "plans-paying-No payment needed") && shown(cx, "plans-arriving"), "never \"Finish paying\"");
+    come(&stand_in, &page, &["Sandbox"], cx);
+    assert_eq!(page_shown(&page, cx), Shown::Computer("sandbox:sb_Sandbox".into()));
 }
 
 /// Ended on a grant while sales are paused, its plan isn't on sale again, but Resubscribe (offered
@@ -759,7 +914,7 @@ fn resubscribe_on_a_grant_goes_on_while_sales_are_paused(cx: &mut TestAppContext
     let now = stand_in.cloud_now().unwrap();
     assert_eq!((now.holds, now.resubscribed), (vec!["pro".to_owned()], vec!["sb_Sandbox".to_owned()]), "brought back, not stopped at \"not on sale\"");
     assert_eq!(opened(&page, cx), None);
-    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::This);
+    assert_eq!((page_shown(&page, cx), sheet(&page, cx)), (Shown::Plans(None), Some("paying")), "waited for till it runs");
 }
 
 /// On standby a sandbox is available, never away: no "away" on its row, its page says so quietly.
@@ -1445,7 +1600,7 @@ fn a_smaller_plan_can_always_be_picked_and_a_bigger_one_needs_room(cx: &mut Test
     show(cx, rented());
     assert!(shown(cx, "plans-switch-starter") && shown(cx, "plans-switch-max"));
     assert!(shown(cx, "plans-summary-Pick its new plan. It keeps its sessions, bots and files."));
-    assert!(shown(cx, "plans-change-licence-Small doesn’t include the work licence: the one with this plan ends when it changes."), "Small doesn't include the licence that comes with Medium");
+    assert!(shown(cx, "plans-change-licence-If you switch to Small, your plan’s work licence ends on 28 December 2026."), "Small doesn't include the licence that comes with Medium");
 
     // The last room went after the page was read.
     stand_in.cloud(Cloud { sold_out: Some("max"), ..rented() });
@@ -1465,6 +1620,17 @@ fn a_smaller_plan_can_always_be_picked_and_a_bigger_one_needs_room(cx: &mut Test
 }
 
 /// Medium being paid for, its spot as `reservation` says.
+/// Checkout under way for one Medium, on an account that rents `sandboxes`.
+fn paying_beside<'a>(cx: &'a mut TestAppContext, sandboxes: Vec<Sandbox>) -> (StandIn, Entity<Workspace>, Entity<ComputersView>, &'a mut VisualTestContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(sandboxes, Licence::None));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    show(&workspace, "plans", cx);
+    click(cx, "plans-buy-pro");
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    (stand_in, workspace, page, cx)
+}
+
 fn paying<'a>(cx: &'a mut TestAppContext, reservation: Option<(&'static str, Option<u32>, bool)>) -> (StandIn, Entity<ComputersView>, &'a mut VisualTestContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud { reservation, ..Cloud::signed_in(Vec::new(), Licence::None) });

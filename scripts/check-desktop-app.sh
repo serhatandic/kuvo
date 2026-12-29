@@ -3,7 +3,8 @@
 # signed whole, and carries what the app sets a Mac up from, each where the app and the box's
 # installer look for it and as they check it.
 #   scripts/check-desktop-app.sh <Kuvo.app>
-#       Info.plist reads, and names its ID, version and program; the signature holds for the
+#       Info.plist reads, and names its ID, version and program, and Kuvo's own (run.kuvo.code) has that
+#       version written into its program, with its commit (scripts/stamp-programs.py); the signature holds for the
 #       bundle and everything in it (codesign --verify --deep --strict); kuvo-keys is there, signed
 #       as the app; the box's release is whole: boxes.json's signature is its key's, its version
 #       the app's, its pack the one it names (SHA-256), every file in the pack what the pack's
@@ -45,6 +46,10 @@ EXECUTABLE=$(info CFBundleExecutable) || fail "its Info.plist names no program."
 test -x "$APP/Contents/MacOS/$EXECUTABLE" || fail "its program ($EXECUTABLE) isn't in it."
 icon=$(info CFBundleIconFile) || fail "its Info.plist names no icon."
 test -s "$APP/Contents/Resources/$icon.icns" || fail "its icon ($icon.icns) isn't in it."
+# Kuvo itself says its version and commit from what was written into its program, not from here.
+if [ "$ID" = run.kuvo.code ]; then
+    python3 -I scripts/stamp-programs.py check - "$VERSION" "$APP/Contents/MacOS/$EXECUTABLE" || fail "its program isn't stamped as $VERSION."
+fi
 
 codesign --verify --deep --strict "$APP" || fail "its signature doesn't hold."
 signed() { codesign -d --verbose=2 "$1" 2>&1; }

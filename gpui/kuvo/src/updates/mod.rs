@@ -95,9 +95,9 @@ impl Facts {
     }
 }
 
-/// This app's version, as the bundle's build stamped it (`KUVO_APP_VERSION`).
+/// This app's version: its release's ([`kuvo_box::this_app`]), or a developer's build's own.
 pub fn version() -> &'static str {
-    option_env!("KUVO_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+    kuvo_box::this_app::version().unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
 /// A beta: a version tried out before everyone gets it ("0.8.0-beta.2").

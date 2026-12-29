@@ -122,6 +122,18 @@ impl Needs {
     }
 }
 
+impl NeedsAccount {
+    /// Its name beside its agent's: "Work" of "Claude Code · Work".
+    pub fn short(&self) -> &str {
+        self.short_name.as_deref().filter(|short| !short.is_empty()).unwrap_or(&self.name)
+    }
+
+    /// Its agent's (or its provider's) own name, without the account's.
+    pub fn program(&self) -> &str {
+        self.name.strip_suffix(self.short()).map(|name| name.trim_end_matches([' ', '·'])).filter(|name| !name.is_empty()).unwrap_or(&self.name)
+    }
+}
+
 /// An agent you use on another computer that isn't signed in here, with its models' names
 /// (`models.offered.toSignIn`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -405,16 +417,34 @@ impl SignInLists {
 }
 
 impl Offered {
-    /// Those to sign in to as `before` had them: this answer wasn't asked for them.
+    /// Those to sign in to as `before` had them, less those signed in to since: this answer wasn't
+    /// asked for them.
     pub fn keep_sign_ins_of(&mut self, before: &Offered) {
         if before.with_sign_ins && !self.with_sign_ins {
-            (self.to_sign_in, self.sign_ins_revision, self.with_sign_ins) = (before.to_sign_in.clone(), before.sign_ins_revision.clone(), true);
+            let to_sign_in = before.to_sign_in.iter().filter(|to| !self.runs_on(&to.needs.account.id)).cloned().collect();
+            (self.to_sign_in, self.sign_ins_revision, self.with_sign_ins) = (to_sign_in, before.sign_ins_revision.clone(), true);
         }
+    }
+
+    /// Whether models of the account `id` run here, beyond the free ones that need none.
+    fn runs_on(&self, id: &str) -> bool {
+        self.models.iter().any(|model| !model.free && model.provider_id == id)
+    }
+
+    /// Whether an account that ran in `before` is neither among those that run now nor among those
+    /// to sign in to: its sign-in ended, and what it needs is to be asked for.
+    pub fn lost_one_of(&self, before: &Offered) -> bool {
+        self.is_whole() && before.models.iter().any(|model| !model.free && !self.runs_on(&model.provider_id) && !self.to_sign_in.iter().any(|to| to.needs.account.id == model.provider_id))
     }
 
     /// Every model to pick: those that run here, then those that wait for a sign-in first.
     pub fn pickable(&self) -> impl Iterator<Item = &OfferedModel> {
-        self.models.iter().chain(self.to_sign_in.iter().flat_map(|to| &to.models).filter(|model| !self.models.iter().any(|runs| runs.is(&model.reference()))))
+        self.models.iter().chain(self.waiting().map(|(_, model)| model))
+    }
+
+    /// The models that wait for a sign-in first, each with the place of its own in `to_sign_in`.
+    pub fn waiting(&self) -> impl Iterator<Item = (usize, &OfferedModel)> {
+        self.to_sign_in.iter().enumerate().flat_map(|(at, to)| to.models.iter().map(move |model| (at, model))).filter(|(_, model)| !self.models.iter().any(|runs| runs.is(&model.reference())))
     }
 
     /// The sign-in `model` waits for here, where it's one of an agent not signed in.
@@ -766,6 +796,36 @@ mod tests {
         assert_eq!(said.starting, Some(None));
         let unsaid: Offered = serde_json::from_value(json!({ "models": [], "known": { "engine": false, "agents": true } })).unwrap();
         assert_eq!(unsaid.starting, None);
+    }
+
+    #[test]
+    fn an_account_to_sign_in_to_is_named_with_and_without_its_agent() {
+        let named = |name: &str, short: Option<&str>| {
+            let account = NeedsAccount { id: "x".into(), name: name.into(), short_name: short.map(Into::into), label: None };
+            (account.program().to_owned(), account.short().to_owned())
+        };
+        assert_eq!(named("Claude Code · Work", Some("Work")), ("Claude Code".into(), "Work".into()));
+        assert_eq!(named("Codex", Some("Codex")), ("Codex".into(), "Codex".into()));
+        assert_eq!(named("Codex", None), ("Codex".into(), "Codex".into()));
+    }
+
+    /// Read again without them, those to sign in to stay, but for one signed in to meanwhile.
+    #[test]
+    fn an_account_signed_in_to_is_no_longer_one_to_sign_in_to() {
+        let model = |provider: &str, free: bool| json!({ "providerID": provider, "id": "m", "name": "M", "side": "agents", "efforts": [], "aliases": [], "free": free });
+        let waits = |provider: &str| json!({ "needs": { "first": "signIn", "why": "never", "account": { "id": provider, "name": provider }, "side": "agents", "words": "" }, "models": [model(provider, false)] });
+        let known = json!({ "engine": true, "agents": true });
+        let read = |models: Value, waits: Value| serde_json::from_value::<Offered>(json!({ "models": models, "toSignIn": waits, "known": known })).unwrap();
+        let mut before = read(json!([model("grok", false)]), json!([waits("codex"), waits("zen")]));
+        before.with_sign_ins = true;
+        let ids = |offered: &Offered| offered.to_sign_in.iter().map(|to| to.needs.account.id.clone()).collect::<Vec<_>>();
+        let mut after = read(json!([model("grok", false), model("codex", false), model("zen", true)]), json!([]));
+        assert!(!after.lost_one_of(&before));
+        after.keep_sign_ins_of(&before);
+        assert_eq!(ids(&after), ["zen"], "its free models run without it");
+        // One signed out meanwhile is to be asked for.
+        assert!(read(json!([]), json!([])).lost_one_of(&before));
+        assert!(!read(json!([]), json!([waits("grok")])).lost_one_of(&before));
     }
 
     #[test]

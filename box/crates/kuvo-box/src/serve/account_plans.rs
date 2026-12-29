@@ -1291,6 +1291,9 @@ impl Account {
             || kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value, LENIENT).is_err() {
             return Answer::unavailable();
         }
+        if status == 200 && (path == "subscriptions" || changes_subscription(&call.method, &call.path)) {
+            self.say_enrolled(&scope, path == "subscriptions", &mut value);
+        }
         if status == 200 && changes_subscription(&call.method, &call.path) {
             let mut cache = self.cache(&scope);
             self.remember_plan_change(&mut cache, &value);
@@ -1305,6 +1308,47 @@ impl Account {
             *self.enroll_soon.lock().expect("enroll timer") = Some(Instant::now() + Duration::from_secs(30 * 60));
         }
         Answer { status, value }
+    }
+
+    /// What only the computer that lets them in knows of the rented computers in a subscriptions
+    /// answer, said into it for every computer that asks: each one's name, given here the first time
+    /// it's seen ("Sandbox", then "Sandbox 2"…, past every computer's name and every name given
+    /// before), and the key it was invited with, which the service itself says only once it joined.
+    /// `whole`: the answer lists all of them, so a name is free again once its rental is gone (its
+    /// plan ended and its data window passed).
+    fn say_enrolled(&self, scope: &Option<String>, whole: bool, value: &mut Value) {
+        if !self.rental_enrollment_enabled() { return; }
+        let rows = if whole { rentals_from(value) } else { rentals_of_subscription(value) };
+        let Some(rows) = rows else { return };
+        // Compare the full timestamp with the export deadline.
+        let now = jiff::Timestamp::now();
+        let view = self.peers.view();
+        let enrolled = self.update_enrolled(scope, |enrolled| {
+            let kept = (enrolled.names.len(), enrolled.keys.len());
+            if whole {
+                let listed = |id: &String| rows.iter().any(|rental| rental.id == *id && (rental.state != RentalState::Ended || rental.saving_files == Some(true)
+                    || matches!(&rental.export_until, Some(kuvo_protocol::json::Nullable::Value(until)) if until.parse::<jiff::Timestamp>().is_ok_and(|until| until > now))));
+                enrolled.names.retain(|id, _| listed(id));
+                enrolled.keys.retain(|id, _| listed(id));
+            }
+            let mut news = kept != (enrolled.names.len(), enrolled.keys.len());
+            for rental in rows.iter().filter(|rental| rental.state != RentalState::Ended) {
+                if enrolled.names.contains_key(&rental.id) { continue; }
+                let name = super::rental_shown::new_name(view.roster.members.iter().map(|member| member.name.as_str()).chain(enrolled.names.values().map(String::as_str)));
+                enrolled.names.insert(rental.id.clone(), name);
+                news = true;
+            }
+            news
+        });
+        let Some(enrolled) = enrolled else { return };
+        each_sandbox(value, |sandbox| {
+            let Some(id) = sandbox["id"].as_str().map(str::to_owned) else { return };
+            for (field, known) in [("name", &enrolled.names), ("computerKey", &enrolled.keys)] {
+                if sandbox[field].is_null() && let Some(known) = known.get(&id) {
+                    sandbox[field] = json!(known);
+                }
+            }
+        });
     }
 
     async fn rental_call(&self, scope: &str, id: &str, tail: &str, body: Option<Value>) -> Option<Value> {
@@ -1417,25 +1461,8 @@ impl Account {
                 if !(soon || pending || full) { continue; }
                 if full { last_full = Some(Instant::now()); }
                 let Some(rows) = account.known_rentals() else { continue };
-                // Each new one is named here before it joins: "Sandbox", then "Sandbox 2"…, past
-                // every computer's name and every name given before.
-                // (A name is free again once its rental is gone: its plan ended and its data window passed.)
-                // Compare the full timestamp with the export deadline.
-                let now = jiff::Timestamp::now();
-                let named = account.update_enrolled(&scoped, |enrolled| {
-                    let unnamed: Vec<_> = rows.iter().filter(|rental| rental.state != RentalState::Ended && !enrolled.names.contains_key(&rental.id)).map(|rental| rental.id.clone()).collect();
-                    let kept = enrolled.names.len();
-                    enrolled.names.retain(|id, _| rows.iter().any(|rental| rental.id == *id && (rental.state != RentalState::Ended || rental.saving_files == Some(true)
-                        || matches!(&rental.export_until, Some(kuvo_protocol::json::Nullable::Value(until)) if until.parse::<jiff::Timestamp>().is_ok_and(|until| until > now)))));
-                    let news = !unnamed.is_empty() || enrolled.names.len() != kept;
-                    let view = account.peers.view();
-                    for id in unnamed {
-                        let name = super::rental_shown::new_name(view.roster.members.iter().map(|member| member.name.as_str()).chain(enrolled.names.values().map(String::as_str)));
-                        enrolled.names.insert(id, name);
-                    }
-                    news
-                });
-                let Some(enrolled) = named else { continue };
+                // (Each was named as the account's answer was read: `say_enrolled`.)
+                let Some(enrolled) = account.update_enrolled(&scoped, |_| false) else { continue };
                 for rental in rows {
                     if !full && state(&rental).as_deref() != Some("starting") { continue; }
                     let id = rental.id;
@@ -1463,7 +1490,11 @@ impl Account {
                         // Paid isn't enough: only a place a checkout here opened, saved as taken
                         // before the offer exists.
                         let mut place = false;
-                        let saved = account.update_enrolled(&scoped, |enrolled| { place = enrolled.take_place(hold, &encode(&key), now); place });
+                        let saved = account.update_enrolled(&scoped, |enrolled| {
+                            place = enrolled.take_place(hold, &encode(&key), now);
+                            if place { enrolled.keys.insert(id.clone(), encode(&key)); }
+                            place
+                        });
                         if saved.is_none() || !place { continue; }
                         let name = enrolled.names.get(&id).cloned();
                         if let Ok((invitation, expiry)) = setup.rental_offer(key, &scope, name).await {
@@ -1493,6 +1524,12 @@ impl Account {
     /// What a client draws of each rented computer, said here (`rental_shown`).
     fn said(&self, mut rows: Vec<Rental>) -> Vec<Rental> {
         let view = self.peers.view();
+        for rental in &mut rows {
+            // (Known since it was invited: a computer's key only once it's in the setup here.)
+            if matches!(&rental.computer_key, Some(kuvo_protocol::json::Nullable::Value(key)) if listed_name(&view.roster, key).is_none()) {
+                rental.computer_key = Some(kuvo_protocol::json::Nullable::Null(kuvo_protocol::json::Null));
+            }
+        }
         let scope = (self.setup)();
         let given = self.enrolled(&scope).names;
         let exports_here = self.export_offer(scope.as_deref());
@@ -1576,18 +1613,17 @@ impl Account {
                 {
                     sandbox["name"] = json!(name);
                 }
+                // (As in the list of computers: `said`.)
+                if sandbox["computerKey"].as_str().is_some_and(|key| listed_name(&view.roster, key).is_none()) {
+                    sandbox["computerKey"] = Value::Null;
+                }
                 if granted {
                     let plan = sandbox["plan"].as_str().unwrap_or_default();
                     let name = super::rental_shown::plan_name(availability.as_ref(), plan);
                     sandbox["grant"] = json!(super::rental_shown::grant(name.as_deref()));
                 }
             };
-            if let Some(sandbox) = subscription.get_mut("sandbox").filter(|s| s.is_object()) {
-                describe(sandbox);
-            }
-            if let Some(listed) = subscription.get_mut("sandboxes").and_then(Value::as_array_mut) {
-                listed.iter_mut().for_each(describe);
-            }
+            sandboxes_of(subscription).for_each(describe);
         };
         match value["subscriptions"].as_array_mut() {
             Some(subscriptions) => subscriptions.iter_mut().for_each(&mut say),
@@ -1796,6 +1832,25 @@ fn listed_name(roster: &kuvo_peers::directory::Roster, key: &str) -> Option<Stri
     let key = kuvo_wire::keys::decode_exact::<32>(key)?;
     if roster.here == Some(key) { Some(roster.name.clone()) }
     else { roster.member(&key).map(|member| member.name.clone()) }
+}
+
+/// Every sandbox a subscription's answer says, its first (`sandbox`) also in the list of all.
+fn sandboxes_of(subscription: &mut Value) -> impl Iterator<Item = &mut Value> {
+    subscription.as_object_mut().into_iter().flatten().filter(|(field, _)| matches!(field.as_str(), "sandbox" | "sandboxes"))
+        .flat_map(|(_, said)| match said {
+            Value::Array(listed) => listed.iter_mut().collect(),
+            one => vec![one],
+        })
+        .filter(|sandbox| sandbox.is_object())
+}
+
+/// The same for all of them, in a list of subscriptions or one.
+fn each_sandbox(answer: &mut Value, mut say: impl FnMut(&mut Value)) {
+    if answer["subscriptions"].is_array() {
+        answer["subscriptions"].as_array_mut().into_iter().flatten().flat_map(sandboxes_of).for_each(say);
+    } else {
+        sandboxes_of(answer).for_each(&mut say);
+    }
 }
 
 fn rentals_from(answer: &Value) -> Option<Vec<Rental>> {

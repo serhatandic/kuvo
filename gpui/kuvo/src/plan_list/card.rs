@@ -115,7 +115,8 @@ impl PlanList {
             if !self.asked.insert(key.clone()) || self.card.is_some() {
                 continue;
             }
-            let maker = keyed.makers.iter().find(|maker| maker.ways.iter().any(|way| way.key == key));
+            // (Beside one account there's no chip of its maker to open from.)
+            let maker = keyed.makers.iter().find(|maker| !self.of_one && maker.ways.iter().any(|way| way.key == key));
             let card = match maker {
                 Some(maker) => Card { beside: maker_name(&maker.id), of: Of::Maker { id: maker.id.clone(), way: key } },
                 None => Card::account(&key),

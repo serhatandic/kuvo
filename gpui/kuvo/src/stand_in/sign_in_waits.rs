@@ -43,6 +43,8 @@ pub const CLAUDE: Agent = Agent { id: "claude-code", name: "Claude Code", agent:
 pub const CLAUDE_AT_WORK: Agent = Agent { id: "claude-code@w0rk1a2b", name: "Claude Code · Work", ended: true, ..CLAUDE };
 pub const CODEX: Agent = Agent { id: "codex-cli", name: "Codex", models: &[("gpt-6.2-sol", "GPT-6.2-Sol")], ..CLAUDE };
 pub const OPENROUTER: Agent = Agent { id: "openrouter", name: "OpenRouter", agent: false, first: "key", models: &[("deepseek-r2", "DeepSeek R2")], ..CLAUDE };
+/// A maker's plan with several ways in, each an account of its own.
+pub const ALIBABA: Agent = Agent { id: "alibaba-coding-plan", name: "Alibaba Coding Plan", models: &[("qwen4-coder", "Qwen4 Coder")], ..OPENROUTER };
 
 impl Agent {
     /// What's needed, as a box says it: with `sent`, something waits for it.
@@ -58,7 +60,7 @@ impl Agent {
     }
 
     fn account(&self) -> Value {
-        json!({ "id": self.id, "name": self.name, "shortName": self.name })
+        json!({ "id": self.id, "name": self.name, "shortName": self.name.split_once(" · ").map_or(self.name, |(_, own)| own) })
     }
 
     fn side(&self) -> &'static str {
@@ -166,21 +168,37 @@ impl State {
         }
     }
 
+    /// The agents signed in to since are among those that run.
+    pub(super) fn list_signed_in(&self, said: &mut Value) {
+        for agent in self.sign_in_waits.agents.iter().filter(|agent| self.is_in(agent)) {
+            let Some(models) = said["models"].as_array_mut().filter(|models| models.iter().all(|model| model["providerID"] != agent.id)) else { continue };
+            models.extend(agent.listed());
+            let mut provider = json!({ "id": agent.id, "name": agent.name });
+            if agent.agent {
+                let (program, short) = agent.name.split_once(" · ").unwrap_or((agent.name, agent.name));
+                provider["account"] = json!({ "agent": agent.id.split(['-', '@']).next(), "id": agent.id.split_once('@').map_or("default", |(_, id)| id), "agentName": program, "name": agent.name, "shortName": short });
+            }
+            match said["providers"].as_array_mut() {
+                Some(providers) => providers.push(provider),
+                None => said["providers"] = json!([provider]),
+            }
+            if said["starting"].is_null() {
+                said["starting"] = agent.first_model();
+            }
+        }
+    }
+
     /// What's offered for new ones: those that wait for a sign-in too, where it's asked for;
     /// the list `known` names isn't sent again.
     pub(super) fn offer_to_sign_in(&self, said: &mut Value, known: Option<&str>) {
         if !self.sign_in_waits.on {
             return;
         }
-        let (ready, out): (Vec<&Agent>, Vec<&Agent>) = self.sign_in_waits.agents.iter().partition(|agent| self.is_in(agent));
-        for agent in &ready {
-            if let Some(models) = said["models"].as_array_mut() {
-                models.extend(agent.listed());
-            }
+        // (Your stars are said with none signed in too.)
+        if said["starred"].is_null() && !self.no_stars {
+            said["starred"] = json!(self.starred);
         }
-        if let Some(first) = ready.first().filter(|_| said["starting"].is_null()) {
-            said["starting"] = first.first_model();
-        }
+        let out: Vec<&Agent> = self.sign_in_waits.agents.iter().filter(|agent| !self.is_in(agent)).collect();
         let list: Value = out.iter().map(|agent| json!({ "needs": agent.needs(false), "models": agent.listed() })).collect();
         let revision = format!("{:016x}", list.to_string().bytes().fold(0u64, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into())));
         if known == Some(revision.as_str()) {
