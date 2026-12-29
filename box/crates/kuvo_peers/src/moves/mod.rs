@@ -216,7 +216,7 @@ impl Journal {
     }
 
     fn needs_release(&self) -> bool {
-        (self.extra.contains_key("trip") || self.extra.contains_key("turns"))
+        (self.extra.contains_key("trip") || self.extra.contains_key("turns") || self.extra.contains_key("toolDestination"))
             && !self.extra.contains_key("released")
     }
 
@@ -231,8 +231,8 @@ impl Journal {
     }
 
     fn freezes(&self) -> bool {
-        self.step.as_deref() != Some("check")
-            && self.extra.get("phase").and_then(Value::as_str) != Some("copying")
+        self.extra.contains_key("toolDestination") || (self.step.as_deref() != Some("check")
+            && self.extra.get("phase").and_then(Value::as_str) != Some("copying"))
     }
 
     fn roots(&self) -> io::Result<Vec<String>> {

@@ -11,7 +11,7 @@ use std::{
 use http::{Method, StatusCode};
 use kuvo_os::process::ProcessIdentity;
 use kuvo_server::Refusal;
-use kuvo_store::{files, format::{ObjectFormat, read_move_journal}};
+use kuvo_store::{files, format::ObjectFormat, move_fence::{held as journal_held, Admission}};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -112,7 +112,7 @@ pub(crate) async fn action_state(engine: &Engine, session: &str) -> Result<Actio
     let target = session.to_owned();
     let disk = tokio::task::spawn_blocking(move || {
         Ok::<_, io::Error>((
-            journal_held(&run, &target, None, false)?,
+            journal_held(&run, &target, Admission::Prompt { activating: None, queue_hold: false })?,
             recent_departure(&run, &target)?,
         ))
     })
@@ -177,21 +177,6 @@ impl Drop for PromptWrite {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
-}
-
-#[derive(Deserialize)]
-struct Fence {
-    phase: Option<String>,
-    id: String,
-    thing: String,
-    role: String,
-    stage: Option<String>,
-    sessions: Vec<String>,
-    step: Option<String>,
-    failed: Option<String>,
-    activation: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "queueSettled")]
-    queue_settled: bool,
 }
 
 #[derive(Deserialize)]
@@ -277,54 +262,8 @@ fn frozen(
     activating: Option<&str>,
     queue_hold: bool,
 ) -> io::Result<bool> {
-    Ok(journal_held(run, session, activating, queue_hold)?
+    Ok(journal_held(run, session, Admission::Prompt { activating, queue_hold })?
         || recent_departure(run, session)?.is_some())
-}
-
-fn journal_held(
-    run: &Path,
-    session: &str,
-    activating: Option<&str>,
-    queue_hold: bool,
-) -> io::Result<bool> {
-    let root = run.join("moves");
-    for entry in entries(&root)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if !name
-            .to_str()
-            .and_then(|name| name.strip_prefix("mov_")?.strip_suffix(".json"))
-            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric()))
-        {
-            continue;
-        }
-        let Some(stored) = read_move_journal(&entry.path()).map_err(io::Error::other)? else {
-            continue;
-        };
-        let row: Fence = serde_json::from_value(stored.fields.into())?;
-        if !matches!(row.role.as_str(), "from" | "to") {
-            return Err(io::Error::other("An ownership record could not be read"));
-        }
-        if row.step.as_deref() == Some("check")
-            || row.phase.as_deref() == Some("copying")
-            || row.failed.as_deref().is_some_and(|text| !text.is_empty())
-        {
-            continue;
-        }
-        let member = row.sessions.iter().any(|id| id == session);
-        let own_activation = activating == Some(row.id.as_str())
-            && row.role == "to"
-            && row.activation.is_some()
-            && member;
-        let settling = queue_hold
-            && row.role == "from"
-            && row.stage.as_deref() == Some("holding")
-            && !row.queue_settled;
-        if !own_activation && !settling && (row.thing == session || member) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn recent_departure(run: &Path, session: &str) -> io::Result<Option<String>> {

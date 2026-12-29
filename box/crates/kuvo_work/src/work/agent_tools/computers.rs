@@ -620,11 +620,18 @@ impl Work {
             });
         }
         if let Some(count) = payload["companions"]["count"].as_u64() {
-            view.rows.push(Row {
-                id: "companions".into(), title: if count == 1 { "Also take its session".into() } else { format!("Also take its {count} sessions") },
-                picked: Some(payload["take"] == true),
-                words: Some(companions_words(&payload["companions"]).trim().into()), ..Row::default()
-            });
+            let staying = payload["companions"]["stayingCount"].as_u64().unwrap_or_default();
+            if let Some(message) = view.changes[0].now.as_mut() {
+                message.push_str(&staying_words(&payload["companions"]));
+            }
+            if staying < count {
+                view.rows.push(Row {
+                    id: "companions".into(),
+                    title: kuvo_protocol::bot_words::take_sessions(count as usize, staying as usize),
+                    picked: Some(payload["take"] == true),
+                    words: Some(COMPANIONS.into()), ..Row::default()
+                });
+            }
             for option in payload["companions"]["settings"].as_array().into_iter().flatten() {
                 if let (Some(id), Some(files)) = (option["id"].as_str(), option["files"].as_array()) {
                     let files = files.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
@@ -702,8 +709,14 @@ impl Work {
     }
 }
 
+const COMPANIONS: &str = "Its sessions go first, with their project files. Local settings stay here unless selected.";
+
 fn companions_words(plan: &Value) -> String {
-    let mut text = String::from(" Its sessions go first, with their project files. Local settings stay here unless selected.");
+    format!(" {COMPANIONS}{}", staying_words(plan))
+}
+
+fn staying_words(plan: &Value) -> String {
+    let mut text = String::new();
     let mut shown = 0;
     for left in plan["staying"].as_array().into_iter().flatten() {
         if let (Some(name), Some(why)) = (left["title"].as_str(), left["why"].as_str()) {
@@ -745,12 +758,27 @@ impl ProposalKind for Moves {
                 }
                 chosen["take"] = answer.picked.iter().any(|id| id == "companions").into();
                 let settings: Vec<_> = answer.picked.iter().filter_map(|id| id.strip_prefix("settings_")).collect();
-                if !settings.is_empty() {
-                    if chosen["take"] != true { return Err(bad("Select the bot’s sessions to include their settings.")); }
+                if !settings.is_empty() && chosen["take"] != true {
+                    return Err(bad("Select the bot’s sessions to include their settings."));
+                }
+                // The proposal can outlive a failed start. Replace the entire
+                // selection, including an explicitly empty settings choice.
+                if settings.is_empty() {
+                    chosen.as_object_mut().expect("move proposal").remove("takeSettings");
+                } else {
                     chosen["takeSettings"] = json!(settings);
                 }
                 chosen["with"] = json!(answer.picked.iter().filter(|id| id.as_str() != root && session_id(id)).collect::<Vec<_>>());
                 chosen["env"] = answer.picked.iter().any(|id| id == "env").into();
+                if payload["with"].is_array() && chosen != *payload {
+                    // Only an identical retry can follow the previous receipt.
+                    let mut bytes = [0; 12];
+                    getrandom::fill(&mut bytes).map_err(|_| bad(STARTING))?;
+                    chosen["ticket"] = format!("mov_{}", hex::encode(bytes)).into();
+                    for field in ["move", "since", "unconfirmed"] {
+                        chosen.as_object_mut().expect("move proposal").remove(field);
+                    }
+                }
                 answer.keep.payload(chosen.clone())?;
             }
             let payload = &chosen;

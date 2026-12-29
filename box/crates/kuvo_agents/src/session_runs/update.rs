@@ -705,10 +705,12 @@ impl Service {
     /// Only promote queued inputs when this line chooses what goes next. Where
     /// the resident owns selection, its startup scan drains the saved queue.
     async fn keep_line(&self, session: &str, handing: BTreeSet<String>) {
+        // An unreadable decision cannot give the waiting line back to us.
+        let moving = self.store.move_holds_line(session).await.unwrap_or(true);
         let kept = self
             .store
             .edit_line(session, move |line| {
-                let (mut kept, in_turn) = (false, line.in_turn());
+                let (mut kept, in_turn) = (false, moving || line.in_turn());
                 for input in &mut line.inputs {
                     if in_turn && input.delivery == crate::inbox::Delivery::Queue
                         || input.steer_receipt.is_some()

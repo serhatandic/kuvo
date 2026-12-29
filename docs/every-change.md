@@ -11,6 +11,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Long pastes, attachments and messages sent offline reach a sleeping sandbox even after a failed start or a restart. Messages from one agent to another keep their order during retries.
 - Looking for the session that asked a question leaves sleeping sandboxes asleep.
 
+- If you change your mind about taking local settings when retrying a move, Kuvo follows your latest choice. A bot’s move question counts only the sessions that can go and explains which ones stay.
+- A move requested in chat keeps waiting messages behind the current job, even if the computer restarts while copying project files.
+- If you save a file in a bot’s folder while it’s being copied, Kuvo checks the folder before switching computers. Later edits to the original are kept in the trash when the bot moves back.
 - Previewing a chat or bot move leaves its sandbox asleep.
 
 - You can choose whether to take a bot’s sessions along before its sandbox wakes. During the move, Kuvo shows which session is moving, for example “Website header”, 2 of 3.
