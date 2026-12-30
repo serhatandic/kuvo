@@ -10,7 +10,7 @@ use gpui::{
 };
 use kuvo_box::work_queue::{Item, ItemChange};
 use kuvo_ui::{ColumnAlign, ColumnRowHeight, column as cell, pressable_column_row_of,
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Icon, IconName, IconSize, ScrollsSideways as _, StyledType, TypeSize,
     button::{Button, ButtonSize},
     menu::{Menu, MenuEntry, PopoverMenu, Tooltip},
     small::{Chip, FilterChip, Switch, spinner},
@@ -565,9 +565,12 @@ impl QueueView {
             };
             chips.push(self.chip(&target, Field::Labels, mark, words, !labels.is_empty(), facts.set, false, facts.why.as_ref(), in_sheet, cx));
         }
-        div().id("item-property-chips").debug_selector(|| "item-chips".into()).flex()
-            .when(in_sheet, |d| d.w_full().overflow_x_scroll().items_center().gap(space::S2))
-            .when(!in_sheet, |d| d.flex_col().items_start().gap(space::S1)).children(chips).into_any_element()
+        let row = div().id("item-property-chips").debug_selector(|| "item-chips".into()).flex().children(chips);
+        if in_sheet {
+            row.w_full().items_center().gap(space::S2).sideways().with_wheel().into_any_element()
+        } else {
+            row.flex_col().items_start().gap(space::S1).into_any_element()
+        }
     }
 
     pub(super) fn item_description(&mut self, text: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -656,7 +659,8 @@ impl QueueView {
             self.chips_scroll.scroll_to_item(on_at);
         }
         // One row, never wrapped: sideways, with the wheel or the trackpad, when it's wider than the list.
-        div().id("queue-chips").debug_selector(|| "queue-chips".into()).w_full().min_w_0().flex().flex_nowrap().items_center().gap(GAP_PILLS).overflow_x_scroll().track_scroll(&self.chips_scroll).children(chips).into_any_element()
+        div().id("queue-chips").debug_selector(|| "queue-chips".into()).w_full().min_w_0().flex().flex_nowrap().items_center().gap(GAP_PILLS).children(chips)
+            .sideways().track_scroll(&self.chips_scroll).with_wheel().into_any_element()
     }
 
     /// The line over the list, only while something narrows it: how many it lists, as the box

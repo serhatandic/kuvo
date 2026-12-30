@@ -9,13 +9,14 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use gpui::{
     AnyElement, App, ElementId, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, StrikethroughStyle, Styled, TextRun, Window, div, prelude::FluentBuilder as _, px,
+    SharedString, StrikethroughStyle, Styled, TextRun, Window, div, prelude::FluentBuilder as _, px,
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use crate::{
     code_block::CodeBlock,
     selection::{ItemOverlay, Lead, Path, SelectableText, SelectionState, Unit, UnitId},
+    sideways::ScrollsSideways as _,
     icon::{Icon, IconName},
     theme::{ActiveTheme, Colors, MEDIUM, MONO_FONT, REGULAR, StyledType, TextRole, TypeSize, UI_FONT, radius, space},
 };
@@ -1040,8 +1041,9 @@ fn block(d: &Draw, path: &mut Vec<u32>, block: &Block, level: TextLevel, first: 
             }
             // Each column keeps a readable width; past the room there is, the table scrolls
             // sideways. The columns share any extra room.
-            div().id((element_id(id, path), "scroll")).w_full().min_w_0().overflow_x_scroll().restrict_scroll_to_axis()
+            div().id((element_id(id, path), "scroll")).w_full().min_w_0()
                 .child(table.w_full().min_w(px(columns as f32 * TABLE_COLUMN)))
+                .sideways()
                 .into_any_element()
         }
     }

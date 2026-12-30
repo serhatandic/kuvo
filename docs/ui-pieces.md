@@ -110,6 +110,7 @@ Give the appearing item a stable ID. Apply entry motion to its inner card so the
 
 ## Scrolling
 
+- `.sideways()` (`ScrollsSideways`): what scrolls sideways where something around it scrolls up and down: code, tables, a row of tabs. Use it instead of gpui's `overflow_x_scroll`. A trackpad gesture then moves only one of the two, the way it began. `.with_wheel()` lets a plain mouse wheel move it too.
 - `ScrollFade`: a fade over an edge that's cut short.
 
 ## States

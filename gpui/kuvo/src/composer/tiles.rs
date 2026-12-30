@@ -17,7 +17,7 @@ use kuvo_box::BoxClient;
 use kuvo_box::attachments::{Carried, How, Tile, TileKind};
 use crate::pictures::{Looks, Read};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Icon, IconName, IconSize, ScrollsSideways as _, StyledType, TypeSize,
     theme::{MONO_FONT, radius, space},
 };
 
@@ -235,10 +235,11 @@ pub fn strip<V: 'static>(
                         .debug_selector(|| "attachment-tiles".into())
                         .flex_1()
                         .min_w_0()
-                        .overflow_x_scroll()
                         .flex()
                         .gap(space::S2)
-                        .children(tiles),
+                        .children(tiles)
+                        .sideways()
+                        .with_wheel(),
                 )
                 .when(width > size.width, |row| {
                     row.child(div().flex_none().flex().items_center().h(px(PREVIEW)).child(

@@ -30,7 +30,7 @@ use gpui::{
 use kuvo_box::BoxClient;
 
 use crate::yours::PanelTab;
-use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TypeSize, theme::{radius, space}};
+use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, ScrollsSideways as _, StyledType, TextField, TypeSize, theme::{radius, space}};
 
 pub use branches::BranchesView;
 pub use changes::ChangesView;
@@ -1502,14 +1502,15 @@ impl SidePanel {
                 // in view.)
                 div()
                     .id("panel-tabs")
-                    .track_scroll(&self.tab_scroll)
                     .flex()
                     .flex_shrink_1()
                     .min_w_0()
                     .items_center()
                     .gap(px(2.))
-                    .overflow_x_scroll()
-                    .children(tabs),
+                    .children(tabs)
+                    .sideways()
+                    .track_scroll(&self.tab_scroll)
+                    .with_wheel(),
             )
             .when(!fresh, |d| {
                 d.child(
