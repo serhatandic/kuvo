@@ -23,6 +23,7 @@ const inbox = (style = "") => `<!doctype html><meta charset=utf-8><title>Inbox</
   header{height:40px;background:#dde}td{padding:8px;white-space:nowrap}table{width:100%}${style}</style>
   <header><input aria-label=Search style="position:absolute;left:12px;top:8px;width:200px"><button style="position:absolute;right:12px;top:8px;width:90px">Compose</button></header><table>${rows}</table>
   <script>const say = () => document.title = [document.querySelector("button").dataset.pressed || "", document.querySelector("input").value, Math.round(scrollY)].join("|");
+  document.querySelector("button").onmouseenter = () => { if (document.querySelector("input").value === "plan") document.title = "Over Compose"; };
   document.querySelector("button").onclick = e => { e.target.dataset.pressed = Math.round(innerWidth - e.clientX); say(); }; oninput = say; onscroll = say;</script>`;
 const pages = {
   "/inbox": inbox(),
@@ -123,6 +124,8 @@ test("a page wider than its place is fitted there, and what's done in it lands",
 
     // The agent's: by number, and its picture shows the page whole.
     const compose = indexOf(said(await mcp.call("browser_snapshot")), /Compose/);
+    said(await mcp.call("browser_hover", { index: compose }));
+    await title("Over Compose");
     said(await mcp.call("browser_click", { index: compose }));
     await title("1000|plan|0");
     const shot = (await mcp.call("browser_screenshot")).content.find(part => part.type === "image");

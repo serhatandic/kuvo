@@ -1,5 +1,5 @@
 //! Chrome takes physical pixels at startup and logical pixels through DevTools.
-use super::super::view::Size;
+use super::super::view::{Shown, Size};
 use super::Pipe;
 use kuvo_os::display::{self, Display};
 use serde_json::json;
@@ -7,6 +7,20 @@ use std::io;
 
 const FRAME: u32 = 100;
 const SCALE: u32 = 2;
+
+impl Shown {
+    // Chrome's surface uses the launch density. A denser display needs a
+    // larger surface. A less dense one gets a smaller JPEG from the cast.
+    fn surface_ratio(self) -> f64 {
+        (self.asked.scale / f64::from(SCALE)).max(1.)
+    }
+
+    /// Chrome composites and hit-tests in surface coordinates. Its emulated
+    /// devicePixelRatio alone changes neither when the surface is fixed.
+    pub(in crate::browser::manager) fn surface_scale(self) -> f64 {
+        self.surface_ratio() * f64::from(self.percent) / 100.
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Desktop(Display);
@@ -80,14 +94,14 @@ impl Pipe {
         Ok(())
     }
 
-    /// A page `page` big in its own pixels, on a surface `size` big on the display: the same, but
-    /// for its zoom.
+    /// Lay out the page in CSS pixels and fit it to the viewer's surface.
     pub(in crate::browser::manager) async fn set_viewport(
         &self,
         session: &str,
-        size: Size,
-        page: Size,
+        shown: Shown,
     ) -> io::Result<()> {
+        let size = shown.asked;
+        let page = shown.page();
         let d = self.desktop.fit(size);
         // Chrome clamps a narrow native window to its minimum width and can
         // resize the surface again after the metrics override. Grow the window
@@ -109,16 +123,14 @@ impl Pipe {
                 )
                 .await;
         }
-        // The screencast cannot exceed the surface at Chrome's launch scale.
-        // Keep the CSS viewport unchanged on displays denser than that.
-        let ratio = (size.scale / f64::from(SCALE)).max(1.);
+        let ratio = shown.surface_ratio();
         let surface = json!({
             "width": (f64::from(size.width) * ratio).ceil() as u32,
             "height": (f64::from(size.height) * ratio).ceil() as u32,
         });
-        let sized = self.call("Emulation.setVisibleSize", surface, Some(session)).await.is_ok();
+        self.call("Emulation.setVisibleSize", surface, Some(session)).await?;
         self.call("Emulation.setDeviceMetricsOverride",json!({
-            "dontSetVisibleSize": sized,
+            "dontSetVisibleSize":true,"scale":shown.surface_scale(),
             "width":page.width,"height":page.height,"deviceScaleFactor":page.scale,"mobile":false,
             "screenWidth":d.width,"screenHeight":d.height,
         }),Some(session)).await?;

@@ -2949,7 +2949,7 @@ closes the socket.
   `{method: "Kuvo.frame", params}`, then the JPEG. Through the relay, a frame over 60,000 bytes is
   dropped, never split, and the next one is smaller (`Kuvo.viewQuality`). A viewer has at most two
   unacknowledged frames. Local HTTP viewers get up to 60 fps at display scale (up to 4× and
-  7680 × 4320 pixels). Remote viewers get up to 15 fps, starting at display scale. Oversize
+  7680 × 4320 pixels). Remote viewers get up to 15 fps, starting at display scale at 100%. Oversize
   pictures lose JPEG quality first, then resolution, without changing the page's viewport.
 - The latest local view or input sets the page's size, display scale and zoom. Other viewers fit
   that viewport. With only remote viewers the latest view or input sets it. An agent uses the
@@ -2963,8 +2963,9 @@ closes the socket.
   25% to 500%, for the page's site on this computer. A chosen zoom is kept and wins over fitting; `fit`
   takes it back. `Kuvo.viewport` then carries `percent` and whether it was `chosen`: `width` and `height`
   are the page's own CSS pixels and `scale` counts the zoom in, so a picture stays as large as its place
-  and coordinates stay the page's. Through the relay, a page under 100% starts at a lower JPEG quality,
-  so it takes no more bytes than at 100%.
+  and coordinates stay the page's. A viewer maps input using the viewport that preceded the displayed
+  frame, even when the next viewport has arrived. To limit relay traffic, a zoomed page starts at
+  lower JPEG quality. Above 100% the cast also uses fewer pixels for the enlarged content.
 - Passkeys are unsupported: an explicit passkey request sends `Kuvo.passkeyAsked {targetId, host}`
   once per page and site. `Kuvo.hello.params.passkeys` carries the outstanding target-to-host map;
   `Kuvo.passkeyCleared {targetId}` removes the notice when the tab closes or leaves the site.

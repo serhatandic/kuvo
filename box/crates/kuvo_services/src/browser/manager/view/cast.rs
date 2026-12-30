@@ -15,7 +15,7 @@ impl Drop for Capture {
 }
 
 impl Living {
-    pub(super) fn class(self: &Arc<Self>, key: &ViewKey) -> Arc<Capture> {
+    pub(super) fn class(self: &Arc<Self>, key: &ViewKey, after_resize: bool) -> Arc<Capture> {
         let mut classes = self.captures.lock().unwrap_or_else(|e| e.into_inner());
         classes.retain(|_, class| class.strong_count() > 0);
         if let Some(class) = classes.get(key).and_then(Weak::upgrade) {
@@ -47,7 +47,7 @@ impl Living {
                 };
                 tokio::select! {
                     _=stop.cancelled()=>{},
-                    _=stream(&pipe,session,&key,&send)=>{},
+                    _=stream(&pipe,session,&key,&send,after_resize)=>{},
                 }
                 let _ = pipe
                     .call("Target.detachFromTarget", json!({"sessionId":session}), None)
@@ -67,7 +67,23 @@ async fn stream(
     session: &str,
     key: &ViewKey,
     send: &watch::Sender<Option<Arc<Picture>>>,
+    after_resize: bool,
 ) -> io::Result<()> {
+    if after_resize {
+        // The metrics reply precedes paint. Starting a cast then can copy the
+        // previous surface under the new viewport and send it over the relay.
+        // Let Chrome paint between frame callbacks. This waits on the capture
+        // task only, and a frozen page must not prevent its picture being seen.
+        let _ = pipe.call_for(
+            "Runtime.evaluate",
+            json!({
+                "expression":"new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))",
+                "awaitPromise":true,
+            }),
+            Some(session),
+            Duration::from_millis(500),
+        ).await;
+    }
     let mut frames = pipe.frames(session).await?;
     let width = (key.width * key.scale + 50) / 100;
     let height = (key.height * key.scale + 50) / 100;

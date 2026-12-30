@@ -3220,6 +3220,7 @@ dependencies = [
  "base64",
  "getrandom 0.3.4",
  "image",
+ "jpeg-decoder",
  "kuvo_box",
  "kuvo_os",
  "kuvo_protocol",

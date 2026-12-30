@@ -655,12 +655,27 @@ fn a_click_lands_where_it_points_at_any_zoom(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let area = cx.debug_bounds("browser-page").unwrap();
     let mut said = 0;
-    for (percent, middle) in [(60, (500., 333.5)), (100, (300., 200.)), (150, (200., 133.5))] {
+    let mut drawn = (500., 333.5);
+    for (percent, middle) in [(100, (300., 200.)), (150, (200., 133.5)), (60, (500., 333.5))] {
+        // A last frame of the previous zoom can arrive in the same batch as the change.
+        if percent == 150 {
+            frame(&stand_in, 101, 1200, 800);
+        }
         zoomed(&stand_in, percent, true);
+        cx.run_until_parked();
+        // The percentage arrived ahead of its JPEG. The old picture is still on screen.
+        cx.simulate_click(area.center(), Modifiers::default());
+        let (_, x, y) = mouse(&stand_in)[said].clone();
+        assert_eq!((x, y), drawn, "while waiting for the picture at {percent}%");
+        said = mouse(&stand_in).len();
+        // Above 100% the relay can send fewer pixels than the panel displays.
+        let (width, height) = if percent > 100 { (450, 300) } else { (1200, 800) };
+        frame(&stand_in, percent.into(), width, height);
         cx.run_until_parked();
         cx.simulate_click(area.center(), Modifiers::default());
         let (_, x, y) = mouse(&stand_in)[said].clone();
         assert_eq!((x, y), middle, "the page's middle at {percent}%");
+        drawn = middle;
         said = mouse(&stand_in).len();
         // The wheel moves the page as far as it moved on screen.
         cx.simulate_event(ScrollEvent { position: area.center(), delta: ScrollDelta::Pixels(point(px(0.), px(-60.))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, source: ScrollSource::Pointer });

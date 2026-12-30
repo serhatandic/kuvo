@@ -64,8 +64,8 @@ pub(in crate::browser::manager) struct PageZoom {
 /// How a page is shown: the size its viewer asked for, at the page's zoom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::browser::manager) struct Shown {
-    pub(super) asked: Size,
-    pub(super) percent: u32,
+    pub(in crate::browser::manager) asked: Size,
+    pub(in crate::browser::manager) percent: u32,
     pub(super) chosen: bool,
 }
 impl Shown {
@@ -81,7 +81,7 @@ impl Shown {
         }
     }
     /// The page's own size: what it's laid out at, and its pixels on the display for each of its own.
-    pub(super) fn page(&self) -> Size {
+    pub(in crate::browser::manager) fn page(&self) -> Size {
         let own = |size: u32| (size * 100 / self.percent).max(1);
         Size {
             width: own(self.asked.width),
@@ -147,7 +147,7 @@ impl Living {
         self.match_site(target).await?;
         let (site, chosen, pages) = {
             let mut tabs = self.tabs.lock().await;
-            let asked = tabs.viewer_sizes.values().find(|v| v.target == target).map(|v| v.size).unwrap_or_default();
+            let asked = tabs.viewer_size(target).unwrap_or_default();
             let now = Shown::of(asked, tabs.zooms.get(target)).percent;
             let chosen = match to {
                 "in" => Some(zoom::step(now, true)),

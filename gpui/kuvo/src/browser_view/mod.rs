@@ -82,6 +82,8 @@ pub(crate) struct Picture {
     /// Its own pixels, as its header says them.
     pub width: u32,
     pub height: u32,
+    /// The page area in this picture, even while the next zoom's JPEG is on its way.
+    css_size: (f64, f64),
     pub image: Arc<RenderImage>,
     /// Made for this view, as large as it was asked for (not another viewer's size, or an agent's).
     ours: bool,
@@ -576,44 +578,28 @@ impl BrowserView {
                 while let Some(more) = connection.try_next() {
                     batch.extend(more);
                 }
-                let mut frames = Vec::new();
-                let mut said = Vec::new();
-                let mut ended = None;
-                for message in batch {
-                    match message {
-                        ViewMessage::Frame(frame) => frames.push(frame),
-                        ViewMessage::Ended(why) => {
-                            ended = Some(why);
-                            break;
-                        }
-                        other => said.push(other),
-                    }
-                }
-                let newest = frames.pop();
-                for frame in frames {
-                    let _ = connection.send(&Command::FrameDropped { frame_id: frame.frame_id, reason: Dropped::Backpressure });
-                }
+                // Finish the batch (including any error it reports) before closing.
+                let ended = if matches!(batch.last(), Some(ViewMessage::Ended(_))) { batch.pop() } else { None };
                 // Release the coalesced move and wheel as soon as their replies
                 // arrive, even when the same batch includes a large JPEG.
-                if !said.is_empty() && this.update(cx, |this, cx| {
-                    if this.opening == opening {
-                        this.take(said, cx);
-                    }
-                }).is_err() {
+                let Ok(newest) = this.update(cx, |this, cx| {
+                    if this.opening != opening || batch.is_empty() { return None; }
+                    this.take(batch, cx)
+                }) else {
                     return;
-                }
-                if let Some(frame) = newest {
+                };
+                if let Some((frame, css_size)) = newest {
                     let decoded = cx.background_executor().spawn(async move { decode(frame) }).await;
                     if this.update(cx, |this, cx| {
                         if this.opening == opening {
-                            this.took_picture(decoded);
+                            this.took_picture(decoded, css_size);
                             cx.notify();
                         }
                     }).is_err() {
                         return;
                     }
                 }
-                if let Some(why) = ended {
+                if let Some(ViewMessage::Ended(why)) = ended {
                     let _ = this.update(cx, |this, cx| {
                         if this.opening == opening {
                             this.ended(why, cx);
@@ -631,11 +617,22 @@ impl BrowserView {
         }));
     }
 
-    fn take(&mut self, said: Vec<ViewMessage>, cx: &mut Context<Self>) {
+    fn take(&mut self, said: Vec<ViewMessage>, cx: &mut Context<Self>) -> Option<(Frame, (f64, f64))> {
+        let mut newest = None;
+        let mut only_frames = true;
         let before = (self.title(), self.loading(), self.state.clone());
         let mut preview_failed = None;
         for message in said {
+            only_frames &= matches!(message, ViewMessage::Frame(_));
             match message {
+                ViewMessage::Frame(frame) => {
+                    // A later viewport can be in this same batch. Pair the picture with
+                    // its own CSS dimensions before handling any more messages.
+                    let css_size = self.css_size(&frame);
+                    if let Some((older, _)) = newest.replace((frame, css_size)) {
+                        self.dropped(older.frame_id, Dropped::Backpressure);
+                    }
+                }
                 ViewMessage::Pages(pages) => self.took_pages(pages, cx),
                 ViewMessage::Viewport(viewport) => {
                     self.viewports.insert(viewport.target_id.clone(), viewport);
@@ -648,7 +645,7 @@ impl BrowserView {
                             self.finish_close();
                             self.close();
                         }
-                        return;
+                        return None;
                     }
                     if let Some(panel) = &mut self.panel && panel.creating == Some(id) {
                         panel.creating = None;
@@ -698,9 +695,10 @@ impl BrowserView {
                     self.for_ask.take_if(|asked| gone(asked));
                     self.passkeys.receive(&method, &params);
                 }
-                ViewMessage::Ended(_) | ViewMessage::Frame(_) | ViewMessage::External { .. } => {}
+                ViewMessage::Ended(_) | ViewMessage::External { .. } => {}
             }
         }
+        if only_frames { return newest; }
         self.send_initial_address(cx);
         self.show_named(cx);
         if let Some(path) = preview_failed {
@@ -715,6 +713,7 @@ impl BrowserView {
             cx.emit(BrowserEvent::Changed);
         }
         cx.notify();
+        newest
     }
 
     fn took_pages(&mut self, pages: Pages, cx: &Context<Self>) {
@@ -756,7 +755,7 @@ impl BrowserView {
         self.forget_other_pages_picture();
     }
 
-    fn took_picture(&mut self, decoded: Decoded) {
+    fn took_picture(&mut self, decoded: Decoded, css_size: (f64, f64)) {
         let Decoded { frame, image } = decoded;
         let showing = self.page().map(|page| page.target_id.as_str()) == Some(frame.target_id.as_str());
         let (true, true, Some(image)) = (self.shown, showing, image) else {
@@ -764,7 +763,7 @@ impl BrowserView {
             return;
         };
         let ours = self.asked.iter().any(|(width, height)| (width - frame.width as f32).abs() <= NEAR && (height - frame.height as f32).abs() <= NEAR);
-        let picture = Picture { target_id: frame.target_id, frame_id: frame.frame_id, width: frame.width, height: frame.height, image, ours };
+        let picture = Picture { target_id: frame.target_id, frame_id: frame.frame_id, width: frame.width, height: frame.height, css_size, image, ours };
         if let Some(older) = self.picture.replace(picture) {
             self.retire(older, Dropped::Backpressure);
         }
@@ -1207,13 +1206,13 @@ impl BrowserView {
         } else if !(0.0..=1.0).contains(&across) || !(0.0..=1.0).contains(&down) {
             return None;
         }
-        let (css_width, css_height) = self.css_size(picture);
+        let (css_width, css_height) = picture.css_size;
         Some((hundredths(across as f64 * css_width), hundredths(down as f64 * css_height)))
     }
 
     /// The page's CSS viewport, which its pictures show whole: as its box last said, else the size
     /// asked for where the picture has its shape, else the browser's usual width.
-    fn css_size(&self, picture: &Picture) -> (f64, f64) {
+    fn css_size(&self, picture: &Frame) -> (f64, f64) {
         if let Some(viewport) = self.viewports.get(&picture.target_id).filter(|viewport| viewport.width > 0. && viewport.height > 0.) {
             return (viewport.width, viewport.height);
         }
@@ -1272,7 +1271,7 @@ impl BrowserView {
         let (Some(picture), Some(area)) = (self.shown_picture(), self.area) else { return };
         // Moved as far in the page as on screen.
         let rect = self.placed(picture, area);
-        let ratio = self.css_size(picture).0 / f32::from(rect.size.width).max(1.) as f64;
+        let ratio = picture.css_size.0 / f32::from(rect.size.width).max(1.) as f64;
         let delta = event.delta.pixel_delta(px(40.));
         let (delta_x, delta_y) = (-f32::from(delta.x) as f64 * ratio, -f32::from(delta.y) as f64 * ratio);
         let wheel = match self.next_wheel.take() {
