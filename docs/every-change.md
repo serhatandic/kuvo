@@ -38,6 +38,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A sandbox’s page no longer says it has an older Kuvo while it sleeps, wakes or updates by itself, only when its update failed or needs you.
 - The line under a chat has a new look: a few calm words with a soft light over them, closer to the last message. Point at it to see why the agent works and for how long.
 - In a group chat the line says who works: “Ren is reading files”, or “Ren and Wren are working” with their faces.
+- A bot can be a ball of yarn too, wound of thick twisted strands. Pick it under the avatar’s pencil on the bot’s page, or by clicking the face in New Bot. A computer with an earlier version shows such a bot flat.
 - A bot's face in its chat acts what happens: it nods as your message lands, tilts its head when it needs you, shakes it when several steps in a row fail, smiles when it's done and listens as you write. Point at it and it looks back. With Reduce Motion it stays still.
 - In the sidebar a bot's face acts each of these once: a tilt when it needs you, a smile when it's done, a hop with a full turn after more than five minutes, a worried look after an error until you've seen it.
 - Bots' faces in the sidebar take much less processor time: as one blinks or glances only the faces are drawn again, not the whole window. They look and move as before.
