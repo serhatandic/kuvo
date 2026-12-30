@@ -1039,24 +1039,53 @@ fn a_peers_project_says_its_id_only_where_its_computer_does() {
 /// structural changes interleaved with edits that can take the short path.
 #[test]
 fn five_computers_agree_with_a_fresh_sidebar_after_each_edit() {
+    for observer in 0..5 {
+        check_sidebar_edits(observer);
+    }
+}
+
+/// Count every ordinary session once, even beyond the first six. Pinned
+/// is a shortcut. Use the ungrouped list so bot and child rows count too.
+fn check_membership(line: &SidebarLine, observer: usize, step: usize) {
+    let mut ids = Vec::new();
+    let chats = line.chats.as_ref().unwrap();
+    let pages = line.projects.iter().map(|(key, page)| {
+        (key.as_str(), page.shown.as_deref().unwrap(), page.total.as_ref().unwrap())
+    }).chain([("chats", chats.shown.as_slice(), &chats.total)]);
+    for (key, shown, total) in pages {
+        let all = page(&line.sessions, key, 5000, 0);
+        assert_eq!(total, &all.total, "computer {observer}, step {step}, {key}");
+        assert_eq!(shown, &all.sessions[..all.sessions.len().min(FIRST_SHOWN)], "computer {observer}, step {step}, {key}");
+        ids.extend_from_slice(shown);
+        ids.extend_from_slice(&all.sessions[shown.len()..]);
+    }
+    ids.sort();
+    let expected: Vec<_> = line.sessions.iter().filter(|(_, row)| in_projects(row) || in_chats(row))
+        .map(|(id, _)| id.clone()).collect();
+    assert_eq!(ids, expected, "computer {observer}, step {step}");
+}
+
+fn check_sidebar_edits(observer: usize) {
     use kuvo_wire::keys::encode;
     let run = tempfile::tempdir().unwrap();
-    let members = (2..=5).map(|n| Member {
+    let here_key = [observer as u8 + 1; 32];
+    let members = (1..=5).filter(|n| *n != here_key[0]).map(|n| Member {
         id: None, key: [n; 32], address: Some([n; 16]), name: format!("Lab {n}"), kind: ComputerKind::Machine,
     }).collect();
-    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members };
+    let roster = Roster { here: Some(here_key), main: Some([1; 32]), name: "Here".into(), members };
     let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
     let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
     let mut view = (*reader.view()).clone();
     view.queue_waiting = Some(Arc::new(QueueWaiting::default()));
     let mut local = LocalList { epoch: "here".into(), seq: 1, needs_you: Some(vec![]), ..Default::default() };
     local.projects.insert("/work/app".into(), project("App here", 0));
-    let mut peers = [2, 3, 4, 5].map(|_| Arc::new(ListCopy::new(NOW, NOW, Lists {
+    let mut peers = [1, 2, 3, 4, 5].map(|_| Arc::new(ListCopy::new(NOW, NOW, Lists {
         sessions: vec![], projects: vec![Project { directory: "/work/app".into(), facts: project("App", 0) }],
         waiting: vec![], queues: vec![], catalog: Catalog::default(),
         agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
     })));
-    let mut present = [true; 4];
+    let mut present = [true; 5];
+    let mut complete = MergedList::default();
     let mut followers = [Beside::All, Beside::BotsApart, Beside::Under]
         .map(|listed| (MergedList::new(listed), BTreeMap::new()));
     // A reproducible order, including ties in the ranking and several
@@ -1110,7 +1139,7 @@ fn five_computers_agree_with_a_fresh_sidebar_after_each_edit() {
             for i in 0..5 {
                 if old != Some(i) && i != owner { continue; }
                 let keep = !remove && i == owner;
-                if i == 0 {
+                if i == observer {
                     local.seq += 1;
                     if keep {
                         local.sessions.insert(id.clone(), here("chat", &id, row.clone()));
@@ -1118,7 +1147,7 @@ fn five_computers_agree_with_a_fresh_sidebar_after_each_edit() {
                         local.sessions.remove(&id);
                     }
                 } else {
-                    let copy = Arc::make_mut(&mut peers[i - 1]);
+                    let copy = Arc::make_mut(&mut peers[i]);
                     copy.at += 1;
                     let list = &mut copy.value.sessions;
                     match list.binary_search_by(|session| session.id.cmp(&id)) {
@@ -1131,10 +1160,20 @@ fn five_computers_agree_with_a_fresh_sidebar_after_each_edit() {
             }
             if !remove { rows.insert(id, (owner, row)); }
         }
+        // The engine cuts its local page before the merge knows which
+        // sessions are here on a visit. All five have this same folder.
+        let members = local.sessions.iter().filter(|(_, row)| in_projects(&row.facts))
+            .map(|(id, row)| (id, &row.facts)).collect();
+        set_project_page("/work/app", local.projects.get_mut("/work/app").unwrap(), members);
         view.local = Arc::new(Local { list: Some(local.clone()), ..(*view.local).clone() });
         for (i, peer) in peers.iter().enumerate() {
-            let key = [2 + i as u8; 32];
-            if present[i] { view.lists.insert(key, peer.clone()); } else { view.lists.remove(&key); }
+            if i != observer { view.lists.insert([1 + i as u8; 32], peer.clone()); }
+        }
+        complete.next(&view, NOW);
+        check_membership(complete.line().unwrap(), observer, step);
+        // Also compare all three variants with copies missing and returning.
+        for (i, available) in present.iter().enumerate() {
+            if !available { view.lists.remove(&[1 + i as u8; 32]); }
         }
         for (followed, told) in &mut followers {
             let next = followed.next(&view, NOW);

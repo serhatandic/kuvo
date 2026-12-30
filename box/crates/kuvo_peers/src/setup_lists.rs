@@ -1734,14 +1734,13 @@ impl Resident {
                         &mut self.activity_parts,
                     ));
                 }
-                if let Some(moving) = payload.remove("moving") {
-                    let taken = Arc::make_mut(&mut self.view.move_notices).take(&self.run, &self.view.roster, key, moving, now);
-                    if keep_field("moves", taken) == Some(false) {
-                        missing.push("moving");
-                    }
-                } else if let Some(digest) = payload.get("movingAt").and_then(Value::as_str)
-                    && keep_field("move confirmation", self.view.move_notices.confirm(&self.run, &key, digest, now)) == Some(false)
-                {
+                let moves = if let Some(moving) = payload.remove("moving") {
+                    Some(Arc::make_mut(&mut self.view.move_notices).take(&self.run, &self.view.roster, key, moving, now))
+                } else {
+                    payload.get("movingAt").and_then(Value::as_str)
+                        .map(|digest| self.view.move_notices.confirm(&self.run, &key, digest, now))
+                };
+                if let Some(result) = moves && keep_field("moves", result) != Some(true) {
                     missing.push("moving");
                 }
                 let full_directory = (payload.get("ask").and_then(Value::as_str) == Some("agentsFull"))
@@ -2423,6 +2422,25 @@ mod announced_tests {
         view.served = ["account.plans"].into();
         Arc::make_mut(&mut view.roster).main = view.roster.here;
         assert_eq!(view.search_holder(), Some([5; 32]));
+    }
+
+    #[test]
+    fn a_move_that_cannot_be_kept_is_asked_for_at_once() {
+        let run = tempfile::tempdir().unwrap();
+        let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
+        let file = run.path().join("moves/elsewhere.json");
+        fs::create_dir_all(&file).unwrap();
+        let mail = || relay::Event::Mail {
+            from: [8; 16], key: [7; 32], envelope: envelope(json!({"moving":{"moves":[]}})),
+        };
+        let first = resident.receive(mail(), 12).unwrap();
+        let repeat = resident.receive(mail(), 13).unwrap();
+        let (_, reply) = first.reply.expect("request a fresh copy after the failed write");
+        assert_eq!(reply.0["missing"], json!(["moving"]));
+        assert!(repeat.reply.is_none(), "one repair at a time");
+        fs::remove_dir(&file).unwrap();
+        assert!(resident.receive(mail(), 14).unwrap().reply.is_none());
+        assert!(file.is_file());
     }
 
     #[test]

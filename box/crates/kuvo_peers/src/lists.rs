@@ -1210,11 +1210,19 @@ impl View {
         if local_list.is_none() && self.lists.is_empty() && pending_computers.is_empty() {
             return None;
         }
+        let mut peers = merged::PeerParts::default();
         let mut sessions: BTreeMap<_, _> = local_list
             .iter()
             .flat_map(|list| list.sessions.iter())
             .chain(self.still_left(now))
-            .map(|(id, row)| (id.clone(), local_session(row, &local)))
+            .map(|(id, row)| {
+                // The engine counted a visitor on the host's unprefixed
+                // page. Recut that page too, even if it will now be empty.
+                if row.facts.home.is_some() && let Some(key) = &row.facts.project {
+                    peers.visiting.entry(key.clone()).or_default();
+                }
+                (id.clone(), local_session(row, &local))
+            })
             .collect();
         let mut projects: BTreeMap<_, _> = local_list
             .iter()
@@ -1227,7 +1235,6 @@ impl View {
             .collect();
         let mut archived_groups = archived(&sessions, &projects);
         let local_archived = archived_groups.clone();
-        let mut peers = merged::PeerParts::default();
         let mut needs: BTreeMap<_, _> = local_list
             .map(|list| {
                 list.needs_you.clone().unwrap_or_else(|| {
@@ -1303,6 +1310,8 @@ impl View {
                     peers.visiting.entry(key.clone()).or_default();
                 }
             }
+        }
+        if !peers.visiting.is_empty() {
             for (id, facts) in &sessions {
                 peers.track(id, facts, true);
             }

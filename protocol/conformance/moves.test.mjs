@@ -6381,7 +6381,9 @@ test("all three sidebars keep both project sessions on a round trip", { timeout:
         Object.assign(rows, value.sessions);
         const page = value.projects?.[key];
         if (!page || !rows[stay] || rows[travel]?.computer?.id !== owner || rows[travel].away) continue;
-        return { project: rows[travel].project === key, shown: [...page.shown].sort(), total: page.total };
+        const copies = [...Object.values(value.projects), value.chats]
+          .flatMap(list => list?.shown ?? []).filter(id => id === travel).length;
+        return { project: rows[travel].project === key, shown: [...page.shown].sort(), total: page.total, copies };
       }
     };
   }));
@@ -6392,7 +6394,7 @@ test("all three sidebars keep both project sessions on a round trip", { timeout:
   await tripLeg(b, records[1], travel, main, true);
   const returned = await read(main.key);
   for (const [phase, pages] of Object.entries({ initial, visiting, returned })) t.diagnostic(phase + " " + JSON.stringify(pages));
-  const both = sidebars.map(() => ({ project: true, shown: [stay, travel], total: 2 }));
+  const both = sidebars.map(() => ({ project: true, shown: [stay, travel], total: 2, copies: 1 }));
   assert.deepEqual(initial, both);
   assert.deepEqual(visiting, both);
   assert.deepEqual(returned, both);

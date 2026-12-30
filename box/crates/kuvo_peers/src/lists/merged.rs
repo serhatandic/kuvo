@@ -23,7 +23,7 @@ pub(super) struct Made {
 #[derive(Default)]
 pub(super) struct PeerParts {
     pub(super) projects: BTreeMap<String, ProjectFacts>,
-    /// Members of local projects with at least one session running elsewhere.
+    /// Merged members of local pages affected by incoming or outgoing visits.
     pub(super) visiting: BTreeMap<String, BTreeSet<String>>,
     pub(super) archived: Vec<ArchivedGroup>,
     pub(super) needs: Vec<NeedsYou>,
