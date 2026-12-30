@@ -2194,7 +2194,7 @@ impl Service {
             return Box::pin(self.run_command(state, command)).await;
         };
         let session = session.to_owned();
-        if state.conversations.get(&session).is_some_and(|c| c.recovery_failed)
+        if state.conversations.get(&session).is_some_and(|c| c.recovery_failed && !c.retired)
             && matches!(&command, Command::Line(_) | Command::MoveProject { .. } | Command::Revert { .. } | Command::EditResend { .. })
             && !matches!(&command, Command::Line(line::Request::ArchiveIdle { .. }))
             && let Ok(Some(header)) = self.store.read(&session).await
@@ -3265,8 +3265,8 @@ impl Service {
                     });
                     Box::pin(self.handle_now(state, Command::Wake { session: session.clone() })).await;
                 } else if self.store.edit_pending(&session) {
-                    // A failed rollback isn't safe to continue from.
-                    state.conversation(&session).retired = true;
+                    // Block new work until recovery succeeds, but keep confirmed deletion available.
+                    state.conversation(&session).recovery_failed = true;
                 }
             }
             operation => {

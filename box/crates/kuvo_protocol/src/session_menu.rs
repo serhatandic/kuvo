@@ -8,7 +8,21 @@ use serde_json::{Value, json};
 pub struct Work {
     pub turn: Option<String>,
     pub user: Option<String>,
-    pub line: Vec<(String, u32)>,
+    pub line: Vec<Pending>,
+}
+
+#[derive(PartialEq, serde::Serialize)]
+pub struct Pending {
+    pub id: String,
+    pub revision: u32,
+    pub compaction: bool,
+}
+
+impl Work {
+    /// A summary request must invalidate a stale confirmation too, but isn't a new message.
+    pub fn messages(&self) -> impl Iterator<Item = &str> {
+        self.line.iter().filter(|item| !item.compaction).map(|item| item.id.as_str())
+    }
 }
 
 pub struct Read {
@@ -29,6 +43,32 @@ pub struct Standing {
 }
 
 pub const UNDO: &str = "This can’t be undone.";
+
+pub const DELETE_CHANGED: &str = "This session changed since you opened Delete.";
+
+/// Explain a fresh Delete question from the two readings we already have.
+/// A later activity time alone doesn't say whether someone wrote a message.
+pub fn delete_change(before: Option<&Value>, after: Option<&Value>, kept: bool) -> Option<&'static str> {
+    let (before, after) = (before?, after?);
+    let old = &before["confirm"];
+    let new = &after["confirm"];
+    Some(if let (Some(was), Some(now)) = (before["sides"].as_object(), after["sides"].as_object())
+        && now.keys().any(|id| !was.contains_key(id))
+    {
+        "A side chat was added."
+    } else if after["waiting"].as_u64().unwrap_or_default() > before["waiting"].as_u64().unwrap_or_default() {
+        // A standby list doesn't say what was already waiting.
+        if kept { "A message is waiting." } else { "A message was added." }
+    } else if old["title"] != new["title"] {
+        "This session was renamed."
+    } else if !kept && old["named"] != new["named"] {
+        "The worktree changed."
+    } else if before["used"].is_number() && after.get("used") == Some(&Value::Null) {
+        if kept { "This session is at work." } else { "Work started on this session." }
+    } else {
+        DELETE_CHANGED
+    })
+}
 
 pub fn delete_title(title: &str) -> String {
     let name = if title.is_empty() { "New Session" } else { title };

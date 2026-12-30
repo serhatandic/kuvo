@@ -429,6 +429,7 @@ for (const situation of ["running", "streaming", "stuck", "started since", "queu
       assert.equal(reply.status, 409, reply.text);
       const fresh = await menu();
       assert.ok(fresh.work);
+      if (situation.startsWith("queued")) assert.equal(fresh.waiting, 1);
       assert.notDeepEqual(fresh, seen);
       reply = await remove(fresh);
     }

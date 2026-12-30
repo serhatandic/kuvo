@@ -347,6 +347,7 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
 struct MenuRead {
     sessions: BTreeMap<String, Read>,
     queues: BTreeMap<String, String>,
+    waiting: usize,
 }
 
 impl MenuRead {
@@ -355,14 +356,18 @@ impl MenuRead {
         rows.insert(main.id.clone(), (main.time.created.unwrap_or_default(), main.used().unwrap_or_default(), main.title.clone()));
         let mut queues = BTreeMap::new();
         let mut sessions = BTreeMap::new();
+        let mut waiting = 0;
         for (id, (created, used, title)) in rows {
             let work = source.menu_work(&id).await.map_err(|error| undeleted(&error))?;
-            if let Some(queue) = engine.queues.get(&id).await.map_err(|error| undeleted(&error))?.menu_messages() {
+            let queue = engine.queues.get(&id).await.map_err(|error| undeleted(&error))?;
+            // A message being handed over can appear in both lines.
+            waiting += queue.kept_ids().chain(work.messages()).collect::<BTreeSet<_>>().len();
+            if let Some(queue) = queue.menu_messages() {
                 queues.insert(id.clone(), queue);
             }
             sessions.insert(id, Read { created, used, title, work });
         }
-        Ok(Self { sessions, queues })
+        Ok(Self { sessions, queues, waiting })
     }
 
     fn seen(&self, id: &str, confirm: &confirmation::Confirmation) -> Value {
@@ -380,6 +385,9 @@ impl MenuRead {
             }
         }
         let mut seen = json!({"confirm":confirm, "created":main.created, "used":used(main), "sides":sides});
+        if self.waiting > 0 {
+            seen["waiting"] = json!(self.waiting);
+        }
         if !work.is_empty() || !self.queues.is_empty() {
             seen["work"] = json!(kuvo_wire::keys::encode(&kuvo_wire::json::digest(&json!([work, self.queues]))));
         }

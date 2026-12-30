@@ -2380,6 +2380,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "session-menu-title-menu", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_title_menu) },
     Screen { slug: "session-menu-rename", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_rename) },
     Screen { slug: "session-menu-delete-worktree", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_delete_worktree) },
+    Screen { slug: "session-menu-delete-changed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_delete_worktree) },
     Screen { slug: "session-menu-pinned", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_pinned) },
     Screen { slug: "archived-none", width: 1280., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "archived-line", width: 1280., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -9566,6 +9567,18 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            if screen.slug == "session-menu-delete-changed" {
+                stand_in.add_side_chat("ses_dark", "ses_late", "Notes", false, vec![], NOW);
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let Some(kuvo::session_menu::ActivePopover::Delete { view, .. }) = &workspace.read(cx).session_menu().active_popover else {
+                        panic!("expected Delete");
+                    };
+                    let view = view.clone();
+                    view.update(cx, |view, cx| view.confirm_delete(window, cx));
+                })?;
+                cx.run_until_parked();
+            }
             if let Some(state) = screen.slug.strip_prefix("proposal-") {
                 match state {
                     "bot-failed" | "bot-failed-narrow" => agents.refuse_proposal(409, "studio-mini has no space left, so the bot couldn’t be made.", None),

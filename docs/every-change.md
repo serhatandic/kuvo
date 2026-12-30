@@ -39,7 +39,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A chat on another computer reads just the Work Queue items its messages name. Mentioning them again within a minute uses the same reading.
 - Leaving a sandbox’s Settings open lets it sleep at the usual time. Changing a setting starts the idle time over.
 - While another computer is away, Storage keeps showing the last complete reading if the next one was still measuring files or putting away worktrees.
-- Deleting a conversation from its menu asks again if new work arrived after you opened the menu.
+- If a session changes while Delete is open, Kuvo tells you what changed when it can and asks again before deleting.
+- You can still delete a session if Edit and Resend failed and Kuvo couldn’t undo the edit.
 - Insights waits for a busy index before it counts conversations, so a brief overlap no longer interrupts the scan.
 - A sandbox can join through a main computer still on an older version. You can use your account while that computer answers.
 - A sandbox that started on an older image can finish joining even if its last setup message went missing and its provider reported a failure.

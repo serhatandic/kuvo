@@ -97,6 +97,7 @@ struct Script {
     turns: Vec<(String, String)>,
     continuity: bool,
     closed: Vec<String>,
+    break_edit: Option<PathBuf>,
     instructions: Vec<String>,
     models: Option<Vec<kuvo_agents::catalog::Model>>,
     judgment: Option<String>,
@@ -147,6 +148,7 @@ fn script() -> Shared {
         turns: Vec::new(),
         continuity: false,
         closed: Vec::new(),
+        break_edit: None,
         instructions: Vec::new(),
         models: None,
         judgment: None,
@@ -286,7 +288,11 @@ impl Agent for StandAgent {
     }
 
     fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
-        self.0.lock().unwrap().closed.push(session.to_owned());
+        let mut script = self.0.lock().unwrap();
+        script.closed.push(session.to_owned());
+        if let Some(journal) = script.break_edit.take() {
+            std::fs::write(journal, b"{").unwrap();
+        }
         Box::pin(async { Ok(()) })
     }
 
@@ -2827,6 +2833,53 @@ async fn a_prompt_admitted_after_the_archive_decision_keeps_the_conversation() {
         .get("metadata").and_then(|m| m.get("kuvo.archived")), Some(&json!(true)));
     assert_eq!(case.inbox(&id).await.len(), 1);
     case.release(Outcome::Succeeded);
+}
+
+#[tokio::test]
+async fn a_failed_edit_rollback_blocks_work_but_allows_one_confirmed_delete() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_badRollback");
+    let message = case.send(&id, "first", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    // After preflight, make the rollback record unreadable while Edit and Resend owns the files.
+    let journal = case.root.join("agents/sessions").join(&id).join("edit-resend-v1.json");
+    case.with(|script| script.break_edit = Some(journal.clone()));
+    let input = Input::new("msg_replacement".into(), "replacement".into(), vec![], Delivery::Queue);
+    case.runs.edit_resend(id.clone(), message, input, Arc::new(|text, _| (vec![], text.into()))).await.unwrap_err();
+    assert!(journal.exists());
+    let next = Input::new("msg_after".into(), "next".into(), vec![], Delivery::Queue);
+    assert!(case.runs.prompt(id.clone(), next, None).await.is_err());
+    let reserve = || async {
+        let header = case.store.read(&id).await.unwrap().unwrap().into_fields();
+        let read = kuvo_protocol::session_menu::Read {
+            created: 1,
+            used: header["time"]["activity"].as_u64().unwrap(),
+            title: header.get("title").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            work: case.runs.menu_work(&id).await.unwrap(),
+        };
+        case.runs.reserve_menu_delete(id.clone(), [(id.clone(), read)].into(), Box::new(|_| {})).await.unwrap()
+    };
+    assert!(reserve().await, "a failed rollback is not a deletion");
+    assert!(!reserve().await, "a second delete must wait");
+    assert!(case.runs.delete(id.clone()).await.unwrap());
+    assert!(case.store.read(&id).await.unwrap().is_none());
+    assert_eq!(case.runs(), ["first"]);
+}
+
+#[tokio::test]
+async fn a_menu_delete_checks_compaction_without_calling_it_a_message() {
+    let case = Case::new().await;
+    let id = case.create("ses_compact");
+    let before = case.runs.menu_work(&id).await.unwrap();
+    case.store.edit_line(&id, |line| {
+        let mut command = Input::new("msg_compact".into(), String::new(), vec![], Delivery::Steer);
+        command.other.insert("compact".into(), true.into());
+        line.inputs.push(command);
+        ((), true)
+    }).await.unwrap();
+    let after = case.runs.menu_work(&id).await.unwrap();
+    assert!(before != after);
+    assert_eq!(after.messages().count(), 0);
 }
 
 #[tokio::test]

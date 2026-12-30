@@ -421,8 +421,24 @@ fn new_activity_during_wake_asks_again_before_deleting(cx: &mut TestAppContext) 
     wakes(cx, &here);
     assert_eq!(deletions(&owner), 0);
     assert!(shown(cx, "confirm-delete-popover"));
+    assert!(shown(cx, "delete-change-This session changed since you opened Delete."));
     click(cx, "delete-go");
     assert_eq!(owner.seen_at("DELETE", "kuvo/sessions/ses_invoices")[0].body.as_ref().unwrap()["seen"]["used"], 1234);
+}
+
+#[gpui::test]
+fn delete_on_wake_knows_a_message_waits_but_not_when_it_arrived(cx: &mut TestAppContext) {
+    let (here, owner) = sleeping();
+    owner.set_queue("ses_invoices", vec![json!({
+        "id":"msg_earlier", "words":"Earlier", "files":[], "on":"box", "delivery":"queue", "held":true
+    })]);
+    let (_workspace, cx) = open(cx, here.clone());
+    ask_to_delete(cx);
+    click(cx, "delete-go");
+    wakes(cx, &here);
+    assert_eq!(deletions(&owner), 0);
+    assert!(!shown(cx, "delete-change-A message was added."));
+    assert!(shown(cx, "delete-change-A message is waiting."));
 }
 
 /// A session that moved there may have the only copy of its files on that computer: nothing is

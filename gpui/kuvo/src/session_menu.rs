@@ -771,6 +771,7 @@ pub struct ConfirmDeletePopover {
     /// The session's title, for what's said of it once this is closed.
     name: String,
     confirm: Confirm,
+    change: Option<&'static str>,
     client: BoxClient,
     live: bool,
     focus: FocusHandle,
@@ -805,6 +806,7 @@ impl ConfirmDeletePopover {
             session: target.session,
             name,
             confirm,
+            change: None,
             client: target.client,
             live: target.live,
             focus,
@@ -965,6 +967,9 @@ impl ConfirmDeletePopover {
         match ended {
             Ended::Asks(confirm) => {
                 self.error = None;
+                self.change = kuvo_protocol::session_menu::delete_change(
+                    self.confirm.seen.as_ref(), confirm.seen.as_ref(), self.confirm.kept,
+                );
                 self.confirm = confirm;
             }
             Ended::Failed(why) => self.error = Some(why),
@@ -1014,7 +1019,16 @@ impl Render for ConfirmDeletePopover {
                     .gap(space::S2)
                     .text_ui(TypeSize::Small)
                     .text_color(c.text_muted)
-                    .children(self.confirm.message.split("\n\n").map(|part| div().child(part.to_owned()))),
+                    .children(self.confirm.message.split("\n\n").map(|part| div().child(part.to_owned())))
+                    // Keep the warning visible and the buttons still, even if the change wraps.
+                    .children(self.confirm.seen.as_ref().map(|_| {
+                        let line = || div().col_start(1).row_start(1);
+                        div().grid().grid_cols(1)
+                            .child(line().invisible().child(kuvo_protocol::session_menu::DELETE_CHANGED))
+                            .children(self.change.map(|words| {
+                                line().debug_selector(move || format!("delete-change-{words}")).text_color(c.text).child(words)
+                            }))
+                    })),
             )
             .children(self.error.as_ref().map(|error| kuvo_ui::Notice::said("delete-error", kuvo_ui::Tone::Error, error.clone())))
             .child(

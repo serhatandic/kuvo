@@ -155,6 +155,13 @@ for (const old of [false, true]) test("menu delete wakes " + (old ? "an older ow
       assert.ok(bytes < 256);
       assert.equal((await guest.ask("POST", route + "/rename", { title: "On guest" })).status, 200);
       assert.equal((await remove(live)).status, 409);
+      assert.equal((await guest.ask("POST", route + "/stop", {})).status, 200);
+      assert.equal((await guest.ask("POST", route + "/send", { id: "msg_later", words: "Later", delivery: "queue" })).status, 200);
+      const queued = await menu();
+      assert.equal(queued.waiting, 1);
+      const queuedBytes = Buffer.byteLength(JSON.stringify({ seen: queued }));
+      t.diagnostic(`With a waiting message the Delete body takes ${queuedBytes} bytes`);
+      assert.ok(queuedBytes < 256);
     }
     assert.equal((await remove(await menu())).status, 200);
     assert.equal(leases.wakes, 1);

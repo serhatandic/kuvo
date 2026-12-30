@@ -265,7 +265,11 @@ impl SessionStore {
     pub async fn menu_work(&self, id: &str, turn: Option<String>) -> io::Result<kuvo_protocol::session_menu::Work> {
         let user = if turn.is_some() { self.latest_input(id).await? } else { None };
         let line = self.read_line(id, |line| {
-            line.inputs.into_iter().map(|item| (item.id, item.revision)).collect()
+            line.inputs.into_iter().map(|item| kuvo_protocol::session_menu::Pending {
+                compaction: item.is_compaction(),
+                id: item.id,
+                revision: item.revision,
+            }).collect()
         }).await?.unwrap_or_default();
         Ok(kuvo_protocol::session_menu::Work { turn, user, line })
     }
