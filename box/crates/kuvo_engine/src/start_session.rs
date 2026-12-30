@@ -163,7 +163,7 @@ async fn create_as(
     remote: Option<&RemoteLead>,
     local: Option<&ParentLead>,
     steps: Option<&dyn StartSteps>,
-    group_chat: Option<(&str, &str)>,
+    group_chat: Option<(&str, &str, &kuvo_protocol::group_chats::GroupChatRef)>,
     person: bool,
 ) -> Result<Value, Refusal> {
     let string = |field| {
@@ -573,7 +573,9 @@ async fn create_as(
     if let Some(under) = under.as_ref().filter(|under| **under != folder) {
         notes["filed"] = json!({ "folder": folder, "project": under });
     }
-    if let Some((_, receipt)) = group_chat {
+    if let Some((_, receipt, origin)) = group_chat {
+        // A later invitation to another chat doesn't give that chat the right to list it.
+        notes["groupChatOrigin"] = json!(origin);
         notes["groupChatAdmission"] = json!(receipt);
         // It works for the bot that brought it, which hears what it asks. What it finishes, the
         // chat says.
@@ -676,7 +678,7 @@ async fn create_as(
         }
         None => None,
     };
-    let result = create_reserved(engine, agents.as_ref(), body, group_chat.map(|(id, _)| id)).await;
+    let result = create_reserved(engine, agents.as_ref(), body, group_chat.map(|(id, ..)| id)).await;
     let made = match result {
         Ok(info) if info["id"].as_str().is_some_and(sessions::valid_id) => info,
         result => {
@@ -1216,7 +1218,7 @@ impl Engine {
                 (None, None)
             }
         };
-        let started = create_as(self, given.as_object_mut().unwrap(), remote, local, None, Some((id, &receipt)), false).await?;
+        let started = create_as(self, given.as_object_mut().unwrap(), remote, local, None, Some((id, &receipt, &invitation.group_chat)), false).await?;
         if started["session"] != *id {
             return Err(bad("The reserved conversation couldn't be confirmed."));
         }

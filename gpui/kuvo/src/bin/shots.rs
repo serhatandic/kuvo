@@ -1859,8 +1859,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell1201-notices", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell1201_notices) },
     Screen { slug: "bell1202-agents", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell1202_agents) },
     Screen { slug: "bell1202-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell1202_updating) },
-    // #5344: an agent's update waiting on devbox, named with its computer; Mark All as Read in the
-    // Projects header's menu and Mark as Read in a project's; a refused send, folded and whole.
+    // #5344: an agent's update waiting on devbox, named with its computer; Mark Everything as Read in the
+    // Chats header's menu and Mark Project as Read in a project's; a refused send, folded and whole.
     Screen { slug: "bell5382-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell5382_kept) },
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell5534_states) },
     // A bot's Vault request in the bell, as its computer words it, and the bell once it's answered.
@@ -1919,16 +1919,16 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "sidebar5606-subagent-at-work", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(subs_signup) },
     Screen { slug: "sidebar5606-subagent-holding-command", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(subs_signup) },
     Screen { slug: "bell5344-update-named", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell5344_update_named) },
-    Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "projects-menu-read-all", width: 1280., height: 1600., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // Another computer's project has its menu too, Remove Project in it (#5451).
-    Screen { slug: "project-menu-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "project-menu-elsewhere", width: 1280., height: 1600., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // Another computer's project has its + too, beside its ••• (#5789): two named alike.
     Screen { slug: "project-plus-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-summary", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_send_a", 2)], walks: 0, attach: &[], panel: None },
     Screen { slug: "send-unconfirmed-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(open_unconfirmed_send) },
-    Screen { slug: "projects-header-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "projects-header-hover", width: 1280., height: 1600., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "remove-project-elsewhere-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     // The rings, each filled with what's left, and a ring's card open beside it.
@@ -10189,7 +10189,7 @@ fn main() -> anyhow::Result<()> {
                     "tooltip-bot-mark" => "bot-bot_mira-mark",
                     "market-page-skill-up-hover" => "window-up",
                     "tooltip-computer-dot" => "computer-dot-key_studio",
-                    "projects-menu-read-all" | "projects-header-hover" => "header-projects",
+                    "projects-menu-read-all" | "projects-header-hover" => "header-chats",
                     "project-menu-read" => "project-Website",
                     "project-menu-elsewhere" => "project-Billing",
                     _ => "project-Kuvo",

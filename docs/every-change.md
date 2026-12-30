@@ -6,6 +6,8 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- In the sidebar, choose Mark Project as Read for one project or Mark Everything as Read across your computers. The Chats menu also offers Mark Everything as Read.
+- When you delete a group chat, sessions started for it appear with the chat’s name, like “Astra · Website launch”. Sessions you renamed or invited keep their titles.
 - Taking a session to a computer that just restarted waits for it to be ready to receive the project. If it disconnects during the check, Kuvo tells you right away and the session stays here.
 - Kuvo suggests what you might ask next even after the agent has fully answered your request.
 - Swiping sideways on a trackpad over code, a table, a command's output or a diff no longer moves the chat up and down with it, and scrolling the chat no longer nudges them sideways.
@@ -184,7 +186,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - With thousands of conversations, Kuvo uses less processor time to keep an older computer’s list up to date.
 - When an update check finishes, Kuvo no longer briefly shows the previous check’s result.
 - Find in a chat stays where it is while you type, as long as the match is in view. A match elsewhere shows at once, without the chat jumping to another place first, and stays in view while the agent writes on. Escape takes you back to where you were, also from a very long message.
-- What you ask of a sleeping sandbox works, as if it were awake: move a bot or session off it, remove a project, archive or delete a session, open a file, start a terminal. It wakes only once you confirm: the button says “Waking Sandbox…”, and Kuvo goes on by itself. If the sandbox then has something to add, such as changes that would be lost, Kuvo asks once more. If it can’t be woken, Kuvo says so and offers Try Again. Opening the app, a page, a menu or a question never wakes it, and neither does Mark All as Read: its conversations count as read here at once, and the sandbox hears of it the next time it’s awake. Its group chats stay unread. Only a list of models Kuvo never read from it wakes it when opened. Insights keeps the last usage the sandbox sent before it slept.
+- What you ask of a sleeping sandbox works, as if it were awake: move a bot or session off it, remove a project, archive or delete a session, open a file, start a terminal. It wakes only once you confirm: the button says “Waking Sandbox…”, and Kuvo goes on by itself. If the sandbox then has something to add, such as changes that would be lost, Kuvo asks once more. If it can’t be woken, Kuvo says so and offers Try Again. Opening the app, a page, a menu or a question never wakes it, and neither does Mark Everything as Read: its conversations count as read here at once, and the sandbox hears of it the next time it’s awake. Its group chats stay unread. Only a list of models Kuvo never read from it wakes it when opened. Insights keeps the last usage the sandbox sent before it slept.
 - Opening a conversation or a bot’s chat that this computer has never read wakes its sandbox once and shows it by itself, also right after Kuvo starts. Changing a bot’s name, avatar, job line or personality never wakes it, even in the moment it falls asleep: the change arrives when it’s next awake. Its avatar and personality can now be picked while it sleeps. The bot’s page no longer says that saving a change wakes it.
 - A terminal, file or anything else you open beside the chat while its sandbox wakes says so once, waits and opens by itself, instead of showing an error. It’s an error only if the sandbox couldn’t be woken, with Try Again. What was open there last time waits for Open, so starting Kuvo doesn’t wake a sandbox.
 - Kuvo shows a sandbox with a cloud everywhere you pick a computer, also in “Runs on”.
@@ -303,7 +305,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Removing Kuvo works again on a Mac where it stopped at “Operation not permitted”. If a removal can’t go on, Kuvo says in plain words what stays, starts again, and goes on from there when you choose Remove again.
 - A conversation stays still when Copy and Quote appear or disappear, even with a suggestion that wraps across several lines.
 - While Kuvo updates, your computers keep their places and last known versions, pinned bots stay put and a conversation says once when its computer is switching.
-- On a Windows computer, a chat in a project no longer says "Couldn't check this project". Outputs of a project and Mark All as Read for a project work there too. Settings also finds an MCP server's program there when its command is a full path.
+- On a Windows computer, a chat in a project no longer says "Couldn't check this project". Outputs of a project and Mark Project as Read work there too. Settings also finds an MCP server's program there when its command is a full path.
 - An agent’s first message can get through while a computer starts or wakes up. Kuvo reconnects its tools as the disk becomes ready and no longer rereads whole programs in the background.
 - Opening the model picker during a background check no longer starts Codex twice to read its version.
 - In the terminal, Option on Mac and AltGr on Windows now type symbols such as `~` on a Turkish keyboard and `@` on a German one.
@@ -1215,7 +1217,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - Edit a bot’s Job and each Memory file right in their tabs, even on another computer. “Takes work from” appears only in Work. Multi-line fields scroll to their edge before the page moves.
 - On a bot's page, Add Bot… lists each bot with its face, and no longer adds a cut-off “computer · job” line: a computer name shows after the name only when two bots in the list share it.
-- Try Again now appears beside errors in Accounts and other settings, Marketplace, group chats, the Work Queue and the Move menu. A bot’s page also fills in missing sections when a computer reconnects. If Mark All as Read fails on some computers, Try Again asks just those computers.
+- Try Again now appears beside errors in Accounts and other settings, Marketplace, group chats, the Work Queue and the Move menu. A bot’s page also fills in missing sections when a computer reconnects. If Mark Everything as Read fails on some computers, Try Again asks just those computers.
 - Everything that folds open now has its chevron at its end (⌄, then ⌃ once open), its title flush left: the Vault's integration tokens, the computer page's Details, Breakdown, Advanced, Other ways to sign in, the import and export sheets, bots already in Kuvo, and the pill that folded questions become.
 - A sandbox that can't be made no longer says “Getting ready…” forever: its page and its row say it couldn’t be made and that Kuvo has been told. One that's getting ready for longer than setup ever takes says it's taking longer than expected.
 - A paid sandbox that can't be made is refunded by itself: its plan ends at once, and once the payment is back, its page and its row say so.
@@ -1830,7 +1832,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A coding agent can be removed from a computer, from its ••• menu in Accounts: every account of it is signed out there, the program Kuvo installed for it is removed (one you installed yourself stays, and the sheet says where), and it's listed under Add a Coding Agent until you add it back. Its conversations stay, to read; one opened offers adding it back.
 - A coding agent can be removed from a computer, from its ••• menu in Accounts: every account of it is signed out there, the program Kuvo installed for it is removed (one you installed yourself stays, and the sheet says so in one short line), and it's listed under Add a Coding Agent until you add it back. Its conversations stay, to read; one opened offers adding it back.
 - A message an agent sent whose delivery couldn't be confirmed says so, in a quiet line under it once it's opened.
-- Mark All as Read reaches every computer that isn't away, including one with only group chats or whose conversations are still loading.
+- Mark Everything as Read reaches every computer that isn't away, including one with only group chats or whose conversations are still loading.
 - Projects on a Windows computer can be removed and marked as read from another computer.
 - The Projects header's ••• can only be pressed while it shows, under the pointer.
 - Remove Project for a project on another computer opens at once, saying it's waiting for that computer, then fills in its words.
@@ -2039,9 +2041,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - New sign-ins to web integrations identify the app as Kuvo and provide its icon to the consent page.
 
 - What’s New is shown once per release across your computers, rather than once on each computer.
-- The Sessions rail follows unread conversations you can open, including subagents hidden under a project. Press it to open a hidden unread conversation; Mark All as Read says if it couldn’t finish.
+- The Sessions rail follows unread conversations you can open, including subagents hidden under a project. Press it to open a hidden unread conversation; Mark Everything as Read says if it couldn’t finish.
 
-- Mark All as Read and opening older conversations work on computers that haven’t caught up with the app’s update; if a computer refuses, Kuvo gives a plain explanation.
+- Mark Everything as Read and opening older conversations work on computers that haven’t caught up with the app’s update; if a computer refuses, Kuvo gives a plain explanation.
 - Codex conversations no longer start failing commands after a long day of sessions: quiet ones now let go of their files and helper processes, and the computer allows far more open files. These improvements take effect after an update as soon as ongoing Codex work finishes, without interrupting it.
 - Usage readings keep the newest valid reading when an account is signed in more than once, explain why a reading failed, and show Antigravity again wherever its usage is readable.
 - Kuvo writes less to disk while agents work, without losing the usage they report.
@@ -2142,7 +2144,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A computer whose other computers talk a lot stays quieter: what's open in the app, and Kuvo's own work behind it, no longer looks again at your other computers for each message between them, only when something there changed.
 - Read marks for OpenCode's older subagents are kept and sent to your other computers; the computer can also mark all unread conversations read in one project or everywhere.
 - Coding agent update notices name their computer and wait until seen, even if Kuvo was closed.
-- Mark All as Read: the ••• on the sidebar's Projects header (or a right-click on it) marks every conversation read on each of your computers, and a project's ••• has Mark as Read for just that project. A computer that didn't answer is named.
+- Open the Chats menu with ••• or a right-click to use Mark Everything as Read on all your computers. A project’s ••• also offers Mark Project as Read. Kuvo names any computer that didn’t answer.
 - An agent's update waiting on one of your computers shows in the bell even if it came before Kuvo opened, once, named with its computer, and that computer stops keeping it once you've seen it.
 - A message an agent tried to send with a mistake in it (so nothing was sent) no longer shows as a red "Not delivered" with the tool's raw text: it's one quiet line among its steps. "Not delivered" is only for a message that was sent and didn't arrive, in Kuvo's own words.
 - Remove Project's confirm has Also delete the source folder, which moves the project's folder to the Trash as it's removed (on Linux, to Kuvo's trash folder); where that can't be done now (an agent still working there, say), it says why.

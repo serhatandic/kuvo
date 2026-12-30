@@ -394,7 +394,7 @@ impl Voice for GroupChatVoice {
         })
     }
 
-    fn forget(&self, group_chat: GroupChatRef, member: MemberId) -> Pending<'_, ()> {
+    fn forget(&self, group_chat: GroupChatRef, member: MemberId, parting: Parting) -> Pending<'_, ()> {
         Box::pin(async move {
             let session = self.work.group_chat_conversation(&member).await?;
             let source = self.engine.agent_source().ok_or(GroupChatError::Unsupported)?;
@@ -406,7 +406,11 @@ impl Voice for GroupChatVoice {
                     .map_err(|_| GroupChatError::Unavailable("Its conversation is moving.".into()))?;
                 source.set_instruction(&session, &told_as(&session, &group_chat), None).await?;
             }
-            self.engine.outlives_group_chat(&session).await.map_err(|_| unavailable("Its conversation can’t be changed now."))
+            if let Parting::Deleted(title) = parting {
+                self.engine.outlives_group_chat(&session, &group_chat, title.as_ref()).await
+                    .map_err(|_| unavailable("Its conversation can’t be changed now."))?;
+            }
+            Ok(())
         })
     }
 }

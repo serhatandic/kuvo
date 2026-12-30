@@ -293,6 +293,10 @@ running this once with `renew` and once with `pass`.
 - **What changes together goes together.** A turn that begins changes its session, its bot, what's
   at work and the announcement one after another. They wait a quarter of a second for each other and
   go as one message (`publish.rs`, `GATHERS`). A group chat's changes wait the same way (`news.rs`).
+- Deleting a group chat sends the same `forget` message to each remote member. Only a session
+  started for the chat gets its two names in that message. “Astra” and “Website launch” add 51 JSON
+  bytes, even after 3,000 messages (`only_the_two_names_go_with_a_new_members_parting_until_it_arrives`).
+  Nothing extra goes at rest.
 - **A part that was cut off asks only after long.** A computer that comes back within half an hour goes on
   with its part of a group chat and asks nobody. After longer it asks once whether the part is still its
   own, and the leader's computer says once that it isn't: under 400 bytes each and an answer
