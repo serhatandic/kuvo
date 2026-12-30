@@ -1078,9 +1078,28 @@ fn check_sidebar_edits(observer: usize) {
     let mut view = (*reader.view()).clone();
     view.queue_waiting = Some(Arc::new(QueueWaiting::default()));
     let mut local = LocalList { epoch: "here".into(), seq: 1, needs_you: Some(vec![]), ..Default::default() };
-    local.projects.insert("/work/app".into(), project("App here", 0));
-    let mut peers = [1, 2, 3, 4, 5].map(|_| Arc::new(ListCopy::new(NOW, NOW, Lists {
-        sessions: vec![], projects: vec![Project { directory: "/work/app".into(), facts: project("App", 0) }],
+    // Three computers added the same path independently. The other two
+    // only host visits and must never acquire a project of their own.
+    let directory = "/work/app";
+    let added = [0, 2, 4];
+    let project_names = |present: &[bool; 5]| added.into_iter()
+        .filter(|&i| i == observer || present[i])
+        .map(|i| {
+            let key = if i == observer { directory.to_owned() }
+                else { format!("{}:{directory}", encode(&[i as u8 + 1; 32])) };
+            (key, format!("App {i}"))
+        }).collect::<BTreeMap<_, _>>();
+    let names = |line: &SidebarLine| line.projects.iter()
+        .map(|(key, page)| (key.clone(), page.name.clone().unwrap_or_default()))
+        .collect::<BTreeMap<_, _>>();
+    let all_projects = project_names(&[true; 5]);
+    if added.contains(&observer) {
+        local.projects.insert(directory.into(), project(&format!("App {observer}"), 0));
+    }
+    let mut peers = [0, 1, 2, 3, 4].map(|i| Arc::new(ListCopy::new(NOW, NOW, Lists {
+        sessions: vec![], projects: if added.contains(&i) {
+            vec![Project { directory: directory.into(), facts: project(&format!("App {i}"), 0) }]
+        } else { vec![] },
         waiting: vec![], queues: vec![], catalog: Catalog::default(),
         agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
     })));
@@ -1108,8 +1127,13 @@ fn check_sidebar_edits(observer: usize) {
             let old = before.as_ref().map(|(owner, _)| *owner);
             let (mut owner, mut row) = before.unwrap_or_else(|| {
                 let mut row = json!({"title":id});
-                if n % 3 == 0 { row["kind"] = json!("project"); row["project"] = json!("/work/app"); }
-                (pick(5), row)
+                if n % 3 == 0 {
+                    row["kind"] = json!("project");
+                    row["project"] = json!(directory);
+                    (added[pick(added.len())], row)
+                } else {
+                    (pick(5), row)
+                }
             });
             let toggle = |row: &mut Value, name: &str, value: Value| {
                 if row.as_object_mut().unwrap().remove(name).is_none() { row[name] = value; }
@@ -1160,23 +1184,26 @@ fn check_sidebar_edits(observer: usize) {
             }
             if !remove { rows.insert(id, (owner, row)); }
         }
-        // The engine cuts its local page before the merge knows which
-        // sessions are here on a visit. All five have this same folder.
-        let members = local.sessions.iter().filter(|(_, row)| in_projects(&row.facts))
-            .map(|(id, row)| (id, &row.facts)).collect();
-        set_project_page("/work/app", local.projects.get_mut("/work/app").unwrap(), members);
+        if let Some(page) = local.projects.get_mut(directory) {
+            let members = local.sessions.iter().filter(|(_, row)| in_projects(&row.facts) && row.facts.home.is_none())
+                .map(|(id, row)| (id, &row.facts)).collect();
+            set_project_page(directory, page, members);
+        }
         view.local = Arc::new(Local { list: Some(local.clone()), ..(*view.local).clone() });
         for (i, peer) in peers.iter().enumerate() {
             if i != observer { view.lists.insert([1 + i as u8; 32], peer.clone()); }
         }
         complete.next(&view, NOW);
+        assert_eq!(names(complete.line().unwrap()), all_projects, "computer {observer}, step {step}");
         check_membership(complete.line().unwrap(), observer, step);
         // Also compare all three variants with copies missing and returning.
         for (i, available) in present.iter().enumerate() {
             if !available { view.lists.remove(&[1 + i as u8; 32]); }
         }
+        let expected = project_names(&present);
         for (followed, told) in &mut followers {
             let next = followed.next(&view, NOW);
+            assert_eq!(names(followed.line().unwrap()), expected, "computer {observer}, step {step}");
             take(told, followed, next);
             let mut fresh = MergedList::new(followed.listed);
             fresh.next(&view, NOW);
