@@ -363,7 +363,7 @@ fn with_one_computer_adding_an_account_opens_the_plans(cx: &mut TestAppContext) 
     assert_eq!(settings(&workspace, cx).read_with(cx, |view, _| view.needs("accounts").map(str::to_owned)), None);
     click(cx, "row-add-account-add-account");
     let opening = workspace.read_with(cx, |workspace, _| workspace.opening().cloned()).expect("there's nothing to choose first");
-    assert_eq!(opening.read_with(cx, |opening, _| opening.title().to_string()), "Add an account on This Mac.");
+    assert_eq!(opening.read_with(cx, |opening, _| opening.title().to_string()), format!("Add an account on {}.", kuvo::launch::HERE));
 }
 
 /// What was refused of an account is said of it only while it's the one it was refused of.

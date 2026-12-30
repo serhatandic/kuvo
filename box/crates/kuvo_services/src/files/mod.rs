@@ -12,6 +12,7 @@ pub(crate) mod order;
 mod pdf;
 mod picture;
 mod preview;
+mod remote;
 mod sheet;
 mod suggested;
 
@@ -45,6 +46,7 @@ use preview::{Kind, Preview, kind_of, preview_of, reference};
 pub const FEATURES: &[&str] = &[
     "file",
     "file.info",
+    kuvo_pictures::FEATURE,
     "file.preview",
     "file.text",
     "folders",
@@ -100,7 +102,7 @@ pub fn register_files(registry: &mut Registry, places: &Places) {
     let here = places.clone();
     registry.register::<get_kuvo_file::Spec, _, _>(Access::Any, move |call| {
         let (places, query) = (here.clone(), Query::of(&call.request.path));
-        async move { blocking(move || bytes(&places, &query)).await.map(Download::reply) }
+        remote::file(places, query)
     });
 }
 
@@ -372,7 +374,8 @@ async fn preview_picture(
         .of(&file, opened, kind, size)
         .await
         .ok_or_else(|| Refusal::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "This file has no preview."))?;
-    Ok(RouteReply::bytes::<200>(picture.mime, picture.bytes))
+    let tile = previews.sends_original() && query.get("picture") == Some("tile");
+    remote::preview(picture, tile.then_some(size), query.get("known").map(str::to_owned)).await
 }
 
 /// A preview's width or height: a whole number of pixels from 16 to 1024.

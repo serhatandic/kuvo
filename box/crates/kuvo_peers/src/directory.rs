@@ -1186,7 +1186,7 @@ mod tests {
             json!(Look::of(&look).unwrap())
         };
         // (One a newer version has goes on too: a computer between the two loses nothing.)
-        for word in ["plush", "glass"] {
+        for word in ["plush", "yarn", "glass"] {
             assert_eq!(of(json!(word)), json!({ "color": "sky", "shape": "gem", "face": "wink", "material": word }));
         }
         for none in [json!("flat"), json!(null), json!(7), json!("Not a word")] {

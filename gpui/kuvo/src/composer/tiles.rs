@@ -17,7 +17,7 @@ use kuvo_box::BoxClient;
 use kuvo_box::attachments::{Carried, How, Tile, TileKind};
 use crate::pictures::{Looks, Read};
 use kuvo_ui::{
-    ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize,
+    ActiveTheme, Icon, IconName, IconSize, ScrollsSideways as _, StyledType, TypeSize,
     theme::{MONO_FONT, radius, space},
 };
 
@@ -235,10 +235,11 @@ pub fn strip<V: 'static>(
                         .debug_selector(|| "attachment-tiles".into())
                         .flex_1()
                         .min_w_0()
-                        .overflow_x_scroll()
                         .flex()
                         .gap(space::S2)
-                        .children(tiles),
+                        .children(tiles)
+                        .sideways()
+                        .with_wheel(),
                 )
                 .when(width > size.width, |row| {
                     row.child(div().flex_none().flex().items_center().h(px(PREVIEW)).child(
@@ -267,7 +268,7 @@ fn open_pictures(gallery: &[PathBuf], at: usize, client: &BoxClient, return_focu
                 local_path: Some(path.clone()),
                 read: crate::pictures::Read::Reading,
                 wakes: None,
-                loader: Some(Arc::new(move || crate::pictures::read(&load_client, &kuvo_box::pictures::Source::Local(load_path.clone())))),
+                loader: Some(Arc::new(move |_| crate::pictures::read(&load_client, &kuvo_box::pictures::Source::Local(load_path.clone())))),
             }
         })
         .collect();
@@ -486,10 +487,10 @@ pub fn sent_row(ix: usize, carried: &[Carried], looks: &Looks, cx: &App) -> Opti
                         face.trouble = Some(("Not found".into(), "This picture is no longer there.".into()));
                         None
                     }
-                    Some(Read::Shown { thumb, image, .. }) => {
+                    Some(read @ (Read::Shown { thumb, .. } | Read::Preview { thumb, .. })) => {
                         face.picture = Some(thumb.clone());
                         let label = Path::new(&each.name).extension().map(|extension| extension.to_string_lossy().to_uppercase());
-                        face.said = Some(Tile { name: each.name.clone(), size: image.bytes().len() as u64, kind: TileKind::Picture, kind_label: label, ..Tile::default() });
+                        face.said = Some(Tile { name: each.name.clone(), size: read.file_size().unwrap_or_default(), kind: TileKind::Picture, kind_label: label, ..Tile::default() });
                         Some(Box::new(move |_, window, cx| open(&id, window, cx)))
                     }
                     // (One that couldn't be read says so; a click reads it again where that may help.)

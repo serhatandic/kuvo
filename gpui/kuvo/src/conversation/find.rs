@@ -77,6 +77,18 @@ impl Search {
         self.dirty = true;
     }
 
+    /// What `row` says changed with its revision the same: a command's output came.
+    pub(super) fn row_changed(&mut self, row: &str) {
+        self.rows.remove(row);
+        self.dirty = true;
+    }
+
+    /// The same, for every row.
+    pub(super) fn rows_changed(&mut self) {
+        self.rows.clear();
+        self.dirty = true;
+    }
+
     /// The messages known to have matches, newest first, the matches in those newer than them, and
     /// how many there are in all.
     fn places(&self) -> (Vec<&Place>, usize, usize) {
@@ -286,14 +298,18 @@ impl ConversationView {
 
     /// Brings `spot` into view with the next frame drawn, which measures its line before it's placed:
     /// no frame shows anything in between. A match (`find`) stays there while messages come.
-    fn reveal_spot(&mut self, mut spot: Spot, find: bool) {
+    fn reveal_spot(&mut self, mut spot: Spot, find: bool, cx: &mut Context<Self>) {
         let Some(ix) = self.entries.iter().position(|entry| entry.key() == spot.unit.row.as_ref()) else { return };
         if find {
             let folds = entries::search_folds(&self.entries[ix], Some(&spot.unit.path));
-            for fold in folds {
-                if self.open.insert(fold.clone()) {
-                    self.fold_changed(&fold);
+            let opened: Vec<Fold> = folds.into_iter().filter(|fold| self.open.insert(fold.clone())).collect();
+            if !opened.is_empty() {
+                self.follow_outputs(cx);
+                for fold in &opened {
+                    self.fold_changed(fold);
                 }
+                self.find_pictures();
+                self.read_pictures(cx);
             }
             self.selection.activate_match(spot.clone());
             // (Where a line wraps is also the end of the one before: inside its first character.)
@@ -311,7 +327,7 @@ impl ConversationView {
             && matches!(key, "left" | "right" | "up" | "down")
             && let Some(head) = self.selection.extend(key, &self.units())
         {
-            self.reveal_spot(head, false);
+            self.reveal_spot(head, false, cx);
             cx.stop_propagation();
             cx.notify();
         } else {
@@ -328,10 +344,8 @@ impl ConversationView {
             let shown: HashSet<&str> = self.entries.iter().map(Entry::key).collect();
             search.rows.retain(|row, _| shown.contains(row.as_ref()));
             for (entry, &revision) in self.entries.iter().zip(&self.revisions) {
-                // (A bot's line while it works opens nothing: what it did is found once it's done.)
-                if self.bot.is_some() && matches!(entry, Entry::Working(_)) { continue; }
                 let row = SharedString::from(entry.key().to_owned());
-                if !search.rows.get(&row).is_some_and(|cached| cached.revision == revision) || matches!(entry, Entry::Outgoing { .. } | Entry::Working(_) | Entry::Count(_)) {
+                if !search.rows.get(&row).is_some_and(|cached| cached.revision == revision) || matches!(entry, Entry::Outgoing { .. }) {
                     let opened = entries::search_folds(entry, None);
                     let text = entries::units(entry, &opened, search.items.as_deref()).into_iter()
                         .map(|unit| (entries::message_at(entry, &unit.path).to_owned().into(), UnitId::new(row.clone(), &unit.path), unit.text)).collect();
@@ -482,7 +496,7 @@ impl ConversationView {
         }
         if let Some(spot) = spot {
             (search.show, search.went) = (false, true);
-            self.reveal_spot(spot, true);
+            self.reveal_spot(spot, true, cx);
             self.list.note_place();
         } else if self.going.is_none() || self.list.pending_reveal().is_none_or(|(row, _)| row != message) {
             search.went = true;

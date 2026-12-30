@@ -3,7 +3,8 @@
 //! process's output, the subagents, a side chat, a terminal, a page); `+` opens the New tab page.
 //! It opens and closes (⌘⌥0, the title bar's button, or its own ×), keeps each conversation's
 //! width and selected tab, and is resized by its edge; in a window too narrow for it
-//! beside the conversation, it slides over the conversation instead.
+//! beside the conversation, it slides over the conversation instead. Expanded (⌘⌥↩, or its button
+//! beside the ×), it fills the window.
 //!
 //! Which tabs are open is the window's; what each shows it reads from the box, and changes through
 //! the box's routes.
@@ -30,7 +31,8 @@ use gpui::{
 use kuvo_box::BoxClient;
 
 use crate::yours::PanelTab;
-use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TypeSize, theme::{radius, space}};
+use kuvo_ui::menu::{ContextMenuArea, Menu, MenuEntry};
+use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, ScrollsSideways as _, StyledType, TextField, TypeSize, theme::{radius, space}};
 
 pub use branches::BranchesView;
 pub use changes::ChangesView;
@@ -97,6 +99,8 @@ pub enum Arrival {
 pub enum PanelEvent {
     /// Its × was pressed.
     Close,
+    /// Its button to fill the window, or to go back to its place, was pressed.
+    Fill,
     /// Open this session's conversation in the window (a subagent's, to talk to it).
     OpenSession(String),
     /// A side chat's model's Sign In (or Install, Add Key): your accounts.
@@ -185,6 +189,11 @@ pub struct SidePanel {
     key: Option<String>,
     visible: bool,
     shown: bool,
+    /// It fills the window: what the conversation behind it has to say meanwhile, and how wide what's
+    /// in it is laid out while its edge moves.
+    filled: bool,
+    behind: Option<crate::dots::Dot>,
+    room: Option<Pixels>,
     /// The last tab number given.
     next: u64,
     /// How far the strip's tabs are scrolled.
@@ -225,6 +234,9 @@ impl SidePanel {
             key: None,
             visible: true,
             shown: false,
+            filled: false,
+            behind: None,
+            room: None,
             next: 0,
             tab_scroll: gpui::ScrollHandle::new(),
             commands: HashMap::new(),
@@ -1016,6 +1028,62 @@ impl SidePanel {
         }
     }
 
+    /// Closes every tab but the one numbered `id`, which shows.
+    pub fn close_others(&mut self, id: u64, cx: &mut Context<Self>) {
+        // (Shown first: closing those beside it then opens none of them.)
+        self.select(id, cx);
+        self.close_each(|tab| tab.id != id, cx);
+    }
+
+    /// Closes every tab: the New tab page is left.
+    pub fn close_all(&mut self, cx: &mut Context<Self>) {
+        let Some(active) = self.active().map(|tab| tab.id) else { return };
+        self.close_each(|tab| tab.id != active, cx);
+        self.close(active, cx);
+    }
+
+    fn close_each(&mut self, which: impl Fn(&Tab) -> bool, cx: &mut Context<Self>) {
+        let ids: Vec<u64> = self.current().map(|conversation| conversation.strip.tabs().iter().filter(|tab| which(tab)).map(|tab| tab.id).collect()).unwrap_or_default();
+        for id in ids {
+            self.close(id, cx);
+        }
+    }
+
+    /// The window says how it's drawn (`workspace::fill`).
+    pub(crate) fn set_filled(&mut self, filled: bool, behind: Option<crate::dots::Dot>, room: Option<Pixels>, cx: &mut Context<Self>) {
+        if (self.filled, self.behind, self.room) != (filled, behind, room) {
+            (self.filled, self.behind, self.room) = (filled, behind, room);
+            cx.notify();
+        }
+    }
+
+    /// Where the keyboard goes as the panel takes the window: the tab's own place for it, where it
+    /// has one.
+    pub(crate) fn keyboard(&self, cx: &App) -> FocusHandle {
+        let view = self.current().and_then(|conversation| conversation.views.get(&conversation.strip.active().id));
+        match view {
+            Some(View::Terminal(view)) => view.focus_handle(cx),
+            Some(View::Browser(view)) => view.focus_handle(cx),
+            _ => self.focus.clone(),
+        }
+    }
+
+    /// What a right click on a tab offers.
+    fn tab_menu(this: &gpui::WeakEntity<Self>, id: u64, alone: bool, cx: &mut App) -> Entity<Menu> {
+        let entry = |words: &'static str, close: fn(&mut Self, u64, &mut Context<Self>)| {
+            let this = this.clone();
+            MenuEntry::new(words).on_select(move |_, cx| {
+                this.update(cx, |this, cx| close(this, id, cx)).ok();
+            })
+        };
+        let entries = [
+            entry("Close", Self::close),
+            entry("Close Others", Self::close_others).disabled(alone),
+            entry("Close All", |this, _, cx| this.close_all(cx)),
+        ];
+        cx.new(|cx| entries.into_iter().fold(Menu::new(cx), Menu::entry))
+    }
+
     /// Closes the tab numbered `id`, and what it had open.
     pub fn close(&mut self, id: u64, cx: &mut Context<Self>) {
         let next = &mut self.next;
@@ -1400,13 +1468,16 @@ impl SidePanel {
         let fresh = strip.is_fresh();
         let active = strip.active().id;
         let on_new = strip.active().kind == Kind::New;
+        let this = cx.entity().downgrade();
+        let alone = strip.tabs().iter().filter(|tab| tab.kind != Kind::New).count() < 2;
         // (The New tab page is where `+` goes, not a tab of its own.)
         let tabs = strip.tabs().iter().filter(|tab| tab.kind != Kind::New).map(|tab| {
             let selected = tab.id == active;
             let id = tab.id;
             let closes = !fresh;
             let group = SharedString::from(format!("panel-tab-{id}"));
-            div()
+            let accent = c.accent;
+            let drawn = div()
                 .id(SharedString::from(format!("panel-tab-{id}")))
                 .debug_selector(move || format!("panel-tab-{id}"))
                 .group(group.clone())
@@ -1426,6 +1497,8 @@ impl SidePanel {
                 .max_w(px(TAB_WIDEST))
                 .when(selected, |d| d.bg(pill).border_color(pill_edge))
                 .when(!selected, |d| d.hover(|s| s.bg(c.hover)))
+                .tab_index(0)
+                .focus_visible(move |s| s.border_color(accent))
                 .on_click(cx.listener(move |this, _, _, cx| this.select(id, cx)))
                 .on_mouse_down(gpui::MouseButton::Middle, cx.listener(move |this, _, _, cx| {
                     if closes {
@@ -1469,7 +1542,10 @@ impl SidePanel {
                             }))
                             .child(Icon::new(IconName::Close).size(IconSize::Indicator).color(c.text_faint)),
                     )
-                })
+                });
+            let this = this.clone();
+            let menu = ContextMenuArea::new(SharedString::from(format!("panel-tab-menu-{id}")), drawn, move |_, cx| Self::tab_menu(&this, id, alone, cx));
+            crate::shot_points::capture(if selected { "panel-tab-showing".into() } else { format!("panel-tab-{id}") }, div().flex_none().child(menu))
         });
         let button = |id: &'static str, icon: IconName, size: IconSize, tip: &'static str| {
             div()
@@ -1502,14 +1578,15 @@ impl SidePanel {
                 // in view.)
                 div()
                     .id("panel-tabs")
-                    .track_scroll(&self.tab_scroll)
                     .flex()
                     .flex_shrink_1()
                     .min_w_0()
                     .items_center()
                     .gap(px(2.))
-                    .overflow_x_scroll()
-                    .children(tabs),
+                    .children(tabs)
+                    .sideways()
+                    .track_scroll(&self.tab_scroll)
+                    .with_wheel(),
             )
             .when(!fresh, |d| {
                 d.child(
@@ -1533,8 +1610,26 @@ impl SidePanel {
                 )
             })
             .child(div().flex_1())
+            .child(crate::shot_points::capture("panel-fill".into(), div().flex_none().child(self.fill_button(cx))))
             .child(button("panel-close", IconName::Close, IconSize::XSmall, "Close Panel").on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Close))))
             .into_any_element()
+    }
+
+    /// Fills the window with the panel, or takes it back to its place. What the conversation behind it
+    /// has to say meanwhile is on it, as what waits in a hidden sidebar is on its button.
+    fn fill_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (icon, words) = if self.filled { (IconName::CollapseEditor, "Shrink Panel") } else { (IconName::ExpandEditor, "Expand Panel") };
+        let words = match self.behind {
+            Some(crate::dots::Dot::NeedsYou) => "Shrink Panel, the conversation is waiting on you",
+            Some(_) => "Shrink Panel, the conversation has a new reply",
+            None => words,
+        };
+        Button::icon_only("panel-fill", icon, words)
+            .size(ButtonSize::Small)
+            .icon_size(IconSize::XSmall)
+            .tooltip_keys("⌥⌘↩")
+            .when_some(self.behind, |button, dot| button.dot(dot.color(cx)))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(PanelEvent::Fill)))
     }
 
     fn body(&self, conversation: &Conversation, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -1691,7 +1786,11 @@ impl Render for SidePanel {
             .text_ui(TypeSize::Small)
             .text_color(c.text)
             .child(strip)
-            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
+            // (While its edge moves, what's in it is laid out once, at its widest.)
+            .child(div().flex_1().min_h_0().overflow_hidden().child(div().flex().flex_col().h_full().map(|d| match self.room {
+                Some(room) => d.w(room),
+                None => d.w_full(),
+            }).child(body)))
     }
 }
 

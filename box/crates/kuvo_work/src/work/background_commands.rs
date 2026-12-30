@@ -95,6 +95,10 @@ struct Record {
 
 struct Running {
     finished: watch::Receiver<State>,
+    turn: Option<String>,
+    sibling_ended: bool,
+    // Concurrent exits in this conversation reach its inbox in order.
+    delivery: Arc<tokio::sync::Mutex<()>>,
     session: String,
     cancel: CancellationToken,
     suppress: Arc<AtomicBool>,
@@ -215,6 +219,7 @@ impl BackgroundCommands {
                 "Kuvo couldn’t ask about this command: the coding agents aren’t running.".into(),
             );
         };
+        let turn = source.current_turn(session).await.ok().flatten();
         match source
             .approve_command(
                 session,
@@ -308,22 +313,28 @@ impl BackgroundCommands {
             cancel: cancel_child.clone(),
             done: done_rx.clone(),
         });
-        {
+        let delivery = {
             let mut running = self
                 .inner
                 .running
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let delivery = running.values().find(|other| other.session == session)
+                .map(|other| other.delivery.clone()).unwrap_or_default();
             running.insert(
                 id.clone(),
                 Running {
                     finished: done_rx,
+                    turn,
+                    sibling_ended: false,
+                    delivery: delivery.clone(),
                     session: session.to_owned(),
                     cancel: cancel_child.clone(),
                     suppress: suppress.clone(),
                 },
             );
-        }
+            delivery
+        };
         if let Some(background) = self.inner.background.get() {
             background.restore(
                 kuvo_agents::background::Command {
@@ -360,7 +371,7 @@ impl BackgroundCommands {
             record.exit = exit;
             record.state = if stopped { State::Stopped } else { State::Done };
             commands
-                .finish(engine, record, record_path, suppress, done)
+                .finish(engine, record, record_path, delivery, suppress, done)
                 .await;
         });
         Ok(Started { id, log })
@@ -371,6 +382,7 @@ impl BackgroundCommands {
         engine: Engine,
         mut record: Record,
         record_path: PathBuf,
+        delivery: Arc<tokio::sync::Mutex<()>>,
         suppress: Arc<AtomicBool>,
         done: watch::Sender<State>,
     ) {
@@ -388,6 +400,7 @@ impl BackgroundCommands {
             record.woken = true;
         }
         let _ = write_record(&record_path, &record);
+        let _turn = delivery.lock().await;
         done.send_replace(record.state);
         if !record.woken {
             let woke = self.wake(&engine, &record).await;
@@ -604,6 +617,35 @@ impl BackgroundCommands {
         woke
     }
 
+    // Only live commands can still finish together. The inbox owns the wait once
+    // admitted. Recovery and retries of a missed admission need no new window.
+    fn wake_at(&self, record: &Record) -> u64 {
+        let ended = record.started.saturating_add(record.duration_ms.unwrap_or(0));
+        let mut running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(this) = running.get(&record.id) else { return ended };
+        let turn = this.turn.clone();
+        let sibling_ended = this.sibling_ended;
+        let mut another = false;
+        let mut sibling = false;
+        for other in running.values_mut() {
+            if other.session != record.session || *other.finished.borrow() != State::Running {
+                continue;
+            }
+            another = true;
+            if turn.is_some() && other.turn == turn {
+                other.sibling_ended = true;
+                sibling = true;
+            }
+        }
+        if record.exit != Some(0) || (sibling_ended && !another) {
+            ended
+        } else if sibling {
+            ended.saturating_add(kuvo_agents::background::COMMAND_WAIT_MS)
+        } else {
+            kuvo_engine::routine_at()
+        }
+    }
+
     async fn wake_now(&self, engine: &Engine, record: &Record) -> bool {
         let Some(wake) = engine.agents_wake_engine() else {
             return false;
@@ -617,7 +659,7 @@ impl BackgroundCommands {
             _ => (finished_message(record), "Background command ended"),
         };
         match wake
-            .deliver_routine(&record.session, &occurrence(&record.id), &message, Some(summary))
+            .deliver_command(&record.session, &occurrence(&record.id), &message, summary, self.wake_at(record))
             .await
         {
             Ok(_) => true,
@@ -852,7 +894,8 @@ mod group_chat_tests {
         write_record(&path, &command).unwrap();
         let (done, finished) = watch::channel(State::Running);
         commands.inner.running.lock().unwrap().insert(event.into(), Running {
-            session: command.session.clone(), finished, cancel: CancellationToken::new(),
+            session: command.session.clone(), finished, turn: None, sibling_ended: false,
+            delivery: Default::default(), cancel: CancellationToken::new(),
             suppress: Arc::new(AtomicBool::new(false)),
         });
         assert!(commands.group_chat_running("ses_builder", event));

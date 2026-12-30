@@ -328,6 +328,17 @@ impl Via {
 }
 
 impl Transport for Via {
+    fn local_home(&self) -> Option<PathBuf> {
+        self.current().ok()?.0.local_home()
+    }
+
+    fn picture_copies(&self) -> Option<kuvo_pictures::Copies> {
+        let key = self.target.as_ref()?;
+        let peer = kuvo_wire::keys::decode_exact::<32>(key)?;
+        let home = self.boxes.upgrade()?.nearest.as_ref()?.transport().local_home()?;
+        Some(kuvo_pictures::Copies::at(&home.join("run/peers").join(kuvo_wire::keys::encode(&peer))))
+    }
+
     fn asleep(&self) -> bool {
         self.woken_by().is_some_and(|(boxes, target)| boxes.sleeps(target))
     }
@@ -474,6 +485,10 @@ impl OwnerPeer {
 }
 
 impl Transport for OwnerPeer {
+    fn picture_copies(&self) -> Option<kuvo_pictures::Copies> {
+        self.current()?.picture_copies()
+    }
+
     fn asleep(&self) -> bool {
         self.current().is_some_and(|peer| peer.asleep())
     }

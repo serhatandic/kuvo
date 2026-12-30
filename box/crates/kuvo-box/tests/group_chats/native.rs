@@ -171,6 +171,11 @@ impl AgentSessionSource for Agent {
             Ok(self.store.read(id).await?.map(|s| s.into_fields()))
         })
     }
+    fn update<'a>(&'a self, id: &'a str, patch: kuvo_engine::AgentSessionPatch) -> AgentCall<'a, Option<Map<String, Value>>> {
+        Box::pin(self.store.update(id, SessionPatch {
+            title: patch.title, permissions: patch.permissions, metadata: patch.metadata,
+        }))
+    }
     fn create(&self, n: kuvo_engine::NewAgentSession) -> AgentCall<'_, Map<String, Value>> {
         Box::pin(async move {
             let id = n.id.clone();
@@ -1629,6 +1634,49 @@ async fn a_new_member_may_do_what_its_leader_may_and_brings_it_what_it_asks() {
     }
 }
 
+/// Neither new member needs to have spoken, or seen the chat's last name.
+#[tokio::test]
+async fn sessions_started_for_a_deleted_group_chat_keep_its_last_name() {
+    for renamed in [false, true] {
+        timeout(LIMIT, async {
+            let (a, b, relay) = machines().await;
+            let r = a.open("Compare them", json!([
+                fresh("Studio", "codex-cli/sol"), fresh("Atlas", "claude-code/second"),
+                {"session":NEON}
+            ])).await;
+            a.joined(&r).await;
+            let ids = sessions(&a.saved(&r));
+            let title = async |m: &Machine, id: &str| m.agent.session(id).await.unwrap().unwrap()["title"].clone();
+            assert_eq!(title(&a, &ids[0]).await, "On Studio");
+            assert_eq!(title(&b, &ids[1]).await, "On Atlas");
+            let invited = title(&b, NEON).await;
+            if renamed {
+                b.agent.store.update(&ids[1], SessionPatch { title: Some("My notes".into()), ..Default::default() }).await.unwrap().unwrap();
+            }
+            for action in ["rename", "delete"] {
+                let mut body = json!({"operation":action,"groupChat":r});
+                if action == "rename" {
+                    body["name"] = json!("Website launch");
+                }
+                request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/{action}", r.id), Some(body), 200).await;
+            }
+            while a.saved(&r).partings.iter().any(|d| d.status == DeliveryStatus::Pending) {
+                soon().await;
+            }
+            assert_eq!(title(&a, &ids[0]).await, "On Studio · Website launch");
+            assert_eq!(title(&b, &ids[1]).await, if renamed { "My notes" } else { "On Atlas · Website launch" });
+            assert_eq!(title(&b, NEON).await, invited);
+            assert!(b.marks(NEON).await["groupChatGone"].is_null());
+            for machine in [&a, &b] {
+                while !holding(&machine.home.path().join("group_chats"), &["Website launch"]).is_empty() {
+                    soon().await;
+                }
+            }
+            relay.abort();
+        }).await.unwrap();
+    }
+}
+
 /// A session that never began isn't one that was deleted.
 #[tokio::test]
 async fn a_new_member_that_could_not_start_says_why_on_its_row() {
@@ -2418,7 +2466,7 @@ async fn started_and_gone() -> (tempfile::TempDir, tempfile::TempDir, GroupChatR
     chat.revision += 1;
     chat.results[0].tasks[0].status = TaskStatus::Pending;
     let task = chat.results[0].tasks[0].clone();
-    chat.outbox.push(Delivery { id: format!("user_{}", task.id), effect: Effect::Task(task.id.clone()), status: DeliveryStatus::Pending, reason: None });
+    chat.outbox.push(Delivery { id: format!("user_{}", task.id), effect: Effect::Task(task.id.clone()), title: None, status: DeliveryStatus::Pending, reason: None });
     let part = GroupChatAssignment {
         group_chat: r.clone(), leader: "bot_ivy".into(), result: chat.results[0].result.id.clone(), task: task.id,
         conversation: NEON.into(), assignment: task.assignment, asked: vec![],

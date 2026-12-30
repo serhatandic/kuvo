@@ -1,6 +1,6 @@
-//! The picture on Kuvo's GitHub page, made up: a small shop that posts house plants, run by one
-//! person with bots on a Mac, a Windows PC and a Linux server. A customer's fern froze on its way,
-//! and the bot that leads the shop's code settles with its person what the shop does about it.
+//! The picture on Kuvo's GitHub page, made up: a small software team's day, run by one
+//! person with bots on a Mac, a Windows PC and a Linux server. People want to import their contacts,
+//! and the bot that leads the release settles with its person what a broken row does to an import.
 
 use serde_json::{Value, json};
 
@@ -10,44 +10,45 @@ use super::{HOME, HOUR, MINUTE, StandIn};
 /// The bot whose chat it is, and its conversation.
 pub const LEAD: (&str, &str) = ("bot_shop", "ses_shop");
 /// What the box suggests writing next.
-pub const NEXT: &str = "which orders this week are going somewhere cold?";
-/// This Mac's folder for the shop, and its other project; then the server's.
-const SHOP: &str = "plant-shop";
-const LETTER: &str = "newsletter";
+pub const NEXT: &str = "what does the report say when every row is fine?";
+/// This Mac's folder for the app, and its other project; then the server's.
+const APP: &str = "app";
+const WEBSITE: &str = "website";
+const API: &str = "api";
 const SERVER: (&str, &str) = ("key_linux_server", "linux-server");
 const WINDOWS: (&str, &str) = ("key_windows_pc", "windows-pc");
 
 /// Each bot: its id, name, look, computer (none: this Mac) and what it said last.
 const BOTS: [(&str, &str, [&str; 3], Option<&str>, &str); 9] = [
-    ("bot_planner", "Planner", ["indigo", "round", "bright"], None, "Everything for Monday is planned."),
-    (LEAD.0, "Shop Lead", ["amber", "round", "bright"], None, "Good, that’s being built now."),
-    ("bot_night", "Night Watch", ["violet", "bloom", "sleepy"], Some(SERVER.1), "A quiet night. Nothing broke."),
-    ("bot_tester", "Checkout Tester", ["sky", "squircle", "curious"], Some(WINDOWS.1), "Bought a cactus five times. It works."),
-    ("bot_support", "Support", ["mint", "pebble", "happy"], Some(SERVER.1), "The fern’s owner has her refund."),
-    ("bot_growth", "Newsletter", ["coral", "dome", "bright"], None, "Friday’s letter is ready to read."),
-    ("bot_books", "Bookkeeper", ["lime", "gem", "calm"], None, "November adds up, to the cent."),
+    ("bot_planner", "Planner", ["indigo", "round", "bright"], None, "The next two weeks are planned."),
+    (LEAD.0, "Release Lead", ["amber", "round", "bright"], None, "Good, that’s being built now."),
+    ("bot_night", "Build Watch", ["violet", "bloom", "sleepy"], Some(SERVER.1), "A quiet night. Main stayed green."),
+    ("bot_tester", "Test Keeper", ["sky", "squircle", "curious"], Some(WINDOWS.1), "The sync test passed 500 times."),
+    ("bot_support", "Reviewer", ["mint", "pebble", "happy"], Some(SERVER.1), "#482 is good, with one small note."),
+    ("bot_growth", "Crash Reports", ["coral", "dome", "bright"], None, "No new crash since Tuesday."),
+    ("bot_books", "Docs Keeper", ["lime", "gem", "calm"], None, "The docs match the code again."),
     ("bot_server", "Server Keeper", ["orange", "loaf", "calm"], Some(SERVER.1), "Backups done, and one tried out."),
-    ("bot_photos", "Photo Desk", ["pink", "capsule", "happy"], Some(WINDOWS.1), "All 48 plants have a new picture."),
+    ("bot_photos", "Package Keeper", ["pink", "capsule", "happy"], Some(WINDOWS.1), "12 packages updated, 1 left out."),
 ];
 
-const ASKED: &str = "a customer’s fern arrived frozen. can we stop that before the cold week?";
-const ITEM: (u64, &str) = (214, "Never post a plant into frost");
-const FIRST: &str = "**Hold the plant and say so (Recommended).** The order goes through, the plant waits for the first mild day, and one mail says why: “It’s freezing where you live, so your fern is staying warm with us until Thursday.” Pots and soil still leave today.";
+const ASKED: &str = "people want to import their contacts. can that go out on friday?";
+const ITEM: (u64, &str) = (214, "Import 50,000 contacts");
+const FIRST: &str = "**Skip the row and say so (Recommended).** Everyone else comes over, and a report lists each row it left out and why: “Row 1,731 has no email address.” You correct those in the file and import it again, and nobody comes in twice.";
 
 fn answer() -> String {
     format!(
-        "Yes, and poor fern. It’s on the list now: #{}.\n\n\
-        **What happened:** the parcel spent a night in a van at −6 °C. The shop checks the weather where we pack, never where the plant is going.\n\n\
-        **The fix:** it looks at the forecast for the customer’s address before anything living leaves. What should it do when that says frost?\n\n\
+        "Yes, with one change. It’s on the list now: #{}.\n\n\
+        **What happens today:** the whole file goes up in one request. With 50,000 contacts that takes 48 seconds, and the server gives up after 30.\n\n\
+        **The fix:** the server takes the file and works through it in the background, 500 rows at a time. What should it do when a row is broken?\n\n\
         1. {FIRST}\n\
-        2. **Offer a heat pack at checkout:** quicker to build, but below −5 °C a heat pack only makes it a slower goodbye.",
+        2. **Stop and undo everything:** quicker to build, but then one empty cell in 50,000 rows means that nobody comes over.",
         ITEM.0
     )
 }
 
 fn yes() -> String {
     let quote = kuvo_box::quoting::Quote::new(format!("1. {}", FIRST.replace("**", "")));
-    kuvo_box::quoting::message(&[quote], "yes, and keep that mail exactly like this")
+    kuvo_box::quoting::message(&[quote], "yes, and keep that message exactly like this")
 }
 
 /// The conversation, oldest first, its last turn still at work.
@@ -55,15 +56,15 @@ pub fn conversation(now: f64) -> Vec<Value> {
     let yours = |id: &str, at: f64, words: &str| json!({ "type": "user", "id": id, "time": { "created": at }, "text": words, "metadata": { "kuvo": { "person": true, "parts": { "words": words } } } });
     let step = |id: &str, name: &str, input: Value| json!({ "type": "tool", "id": id, "name": name, "state": { "status": "completed", "input": input, "content": [text("ok")] } });
     vec![
-        turn("msg_r_a0", now - 40. * MINUTE, Some(now - 39. * MINUTE), vec![text("31 orders came in overnight, and all of them are packed.")]),
+        turn("msg_r_a0", now - 40. * MINUTE, Some(now - 39. * MINUTE), vec![text("Last night’s build is green, and all 2,318 tests passed.")]),
         idle("msg_r_i0", now - 39. * MINUTE),
         yours("msg_r_u1", now - 6. * MINUTE, ASKED),
         turn("msg_r_a1", now - 5. * MINUTE, Some(now - 4.5 * MINUTE), vec![text(&answer())]),
         idle("msg_r_i1", now - 4.5 * MINUTE),
         yours("msg_r_u2", now - 2. * MINUTE, &yes()),
         turn("msg_r_a2", now - 1.5 * MINUTE, None, vec![
-            text("Good, that’s being built now. Checkout Tester orders a fern to a very cold village before it goes live."),
-            step("call_r1", "shell", json!({ "command": "npm test -- shipping" })),
+            text("Good, that’s being built now. Test Keeper imports 50,000 rows, 40 of them broken, before it goes out."),
+            step("call_r1", "shell", json!({ "command": "npm test -- import" })),
         ]),
     ]
 }
@@ -90,7 +91,7 @@ impl StandIn {
             state.running.clear();
             state.models.clear();
             state.model_states.clear();
-            for (name, title, ago) in [(SHOP, "Winter page", 2.), (LETTER, "Friday’s letter", 3.)] {
+            for (name, title, ago) in [(APP, "Import in the background", 2.), (WEBSITE, "Link previews", 3.)] {
                 state.projects.insert(folder(name), json!({ "name": name, "updated": now - ago * HOUR }));
                 state.sessions.insert(format!("ses_{name}"), session_facts(&folder(name), title, now - (ago + 1.) * HOUR, now - ago * HOUR, false, None));
             }
@@ -98,9 +99,9 @@ impl StandIn {
             state.bots.bots = BOTS.iter().map(|(id, name, [color, shape, face], ..)| {
                 let short = id.trim_start_matches("bot_");
                 json!({
-                    "id": id, "session": format!("ses_{short}"), "name": name, "look": { "color": color, "shape": shape, "face": face },
+                    "id": id, "session": format!("ses_{short}"), "name": name, "look": { "color": color, "shape": shape, "face": face, "material": "plush" },
                     "job": "", "jobDetails": "", "paused": false, "watching": 0, "agents": false, "model": { "providerID": "claude-code", "id": "opus" },
-                    "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "project": folder(SHOP), "created": made,
+                    "folder": format!("{HOME}/.kuvo-code/bots/{short}"), "project": folder(APP), "created": made,
                     "now": { "working": 0, "asking": 0, "state": "idle", "since": now - 3. * HOUR },
                 })
             }).collect();
@@ -112,8 +113,8 @@ impl StandIn {
         {
             let mut there = server.state();
             there.made = Some(now);
-            there.projects.insert("/srv/plant-shop".into(), json!({ "name": SHOP, "updated": now - HOUR }));
-            there.sessions.insert("ses_prices".into(), session_facts("/srv/plant-shop", "Prices with tax", now - 3. * HOUR, now - HOUR, false, None));
+            there.projects.insert("/srv/api".into(), json!({ "name": API, "updated": now - HOUR }));
+            there.sessions.insert("ses_prices".into(), session_facts("/srv/api", "Webhooks out of order", now - 3. * HOUR, now - HOUR, false, None));
         }
         self.state().peers.clear();
         self.add_peer(SERVER.0, server);
@@ -139,30 +140,30 @@ impl StandIn {
     }
 
     fn readme_group_chats(&self, now: f64) {
-        let row = |leader: &str, other: Value, agents: Value, said: &str, hours: f64| json!({ "leader": leader, "otherMembers": [other], "sessionProviders": agents, "activity": said, "state": "resting", "timeWords": format!("{}d", (hours / 24.) as u32), "activityAt": now - hours * HOUR, "createdAt": now - hours * HOUR, "unread": false, "waitsForYou": 0 });
+        let row = |leader: &str, other: &str, said: &str, hours: f64| json!({ "leader": leader, "otherMembers": [{ "bot": other }], "sessionProviders": {}, "activity": said, "state": "resting", "timeWords": format!("{}d", (hours / 24.) as u32), "activityAt": now - hours * HOUR, "createdAt": now - hours * HOUR, "unread": false, "waitsForYou": 0 });
         self.list_group_chats(&[
-            ("chat_shipping", "Free shipping?", row(LEAD.0, json!({ "session": "ses_onyx" }), json!({ "ses_onyx": "codex" }), "Shop Lead: Yes, from €40.", 26.)),
-            ("chat_search", "Search that forgives typos", row("bot_support", json!({ "session": "ses_neon" }), json!({ "ses_neon": "antigravity" }), "Support: “Monstera” has 11 spellings.", 28.)),
-            ("chat_winter", "Winter sale", row("bot_growth", json!({ "bot": "bot_books" }), json!({}), "Bookkeeper: 15% still leaves us a profit.", 74.)),
+            ("chat_shipping", "Events out of order", row(LEAD.0, "bot_tester", "Release Lead: By event number.", 26.)),
+            ("chat_search", "Leak in the PDF worker", row("bot_support", "bot_server", "Reviewer: It never closes a page.", 28.)),
+            ("chat_winter", "Upload limit", row("bot_growth", "bot_books", "Docs Keeper: 25 MB is in the docs now.", 74.)),
         ]);
         self.state().live_group_chat = None;
     }
 
     /// What the lead has going: three sessions on three agents, and what's behind it.
     fn readme_work(&self, now: f64) {
-        let sessions = [("Check the forecast before posting", "codex-cli", 6.), ("The “staying warm” mail", "claude-code", 9.), ("A winter page for the shop", "antigravity", 124.)];
+        let sessions = [("Import in the background", "codex-cli", 1.), ("A report of skipped rows", "claude-code", 1.), ("Friday’s release notes", "grok-cli", 124.)];
         let rows: Vec<Value> = sessions.iter().enumerate().map(|(ix, (title, agent, minutes))| json!({ "session": format!("ses_r{ix}"), "title": title, "state": "working", "since": now - minutes * MINUTE, "provider": agent })).collect();
         self.set_bot_work(LEAD.0, (0..21).map(|ix| json!({
-            "session": format!("ses_done{ix}"), "title": "Prices with tax", "state": "finished", "folder": format!("{HOME}/Projects/{SHOP}"), "startedBy": LEAD.0, "depth": 1, "acknowledged": true,
+            "session": format!("ses_done{ix}"), "title": "Read files from other apps", "state": "finished", "folder": format!("{HOME}/Projects/{APP}"), "startedBy": LEAD.0, "depth": 1, "acknowledged": true,
             "provider": "codex-cli", "started": now - (ix as f64 + 6.) * HOUR, "tokens": 0, "ended": now - (ix as f64 + 5.) * HOUR,
         })).collect());
         let command = |id: &str, title: &str, line: &str, minutes: f64| json!({ "id": id, "title": title, "command": line, "started": now - minutes * MINUTE });
         self.set_background(LEAD.1, json!({
-            "commands": [command("sh_r1", "Run the shop", "npm run dev", 22.), command("sh_r2", "Watch the parcels", "npm run parcels", 4.)],
+            "commands": [command("sh_r1", "Run the app", "npm run dev", 22.), command("sh_r2", "Run the worker", "npm run worker", 4.)],
             "subagents": [], "activity": { "asking": 0, "working": rows.len(), "sessions": rows },
         }), &[]);
         self.set_subagents_done(LEAD.1, (0..8).map(|ix| json!({
-            "session": format!("ses_sub{ix}"), "title": "Read the shipping rules", "started": now - (ix as f64 + 2.) * HOUR, "ended": now - (ix as f64 + 1.) * HOUR, "state": "finished", "provider": "claude-code",
+            "session": format!("ses_sub{ix}"), "title": "Read the import code", "started": now - (ix as f64 + 2.) * HOUR, "ended": now - (ix as f64 + 1.) * HOUR, "state": "finished", "provider": "claude-code",
         })).collect());
         let wake = |id: &str, minutes: f64, every: Option<&str>, summary: &str| {
             let mut wake = json!({ "id": id, "due": (now + minutes * MINUTE) / 1000., "summary": summary, "cancelKey": id });
@@ -171,7 +172,7 @@ impl StandIn {
             }
             wake
         };
-        self.set_bot_wakes(LEAD.0, vec![wake("w1", 15., None, "Look at the frost map"), wake("w2", 1140., Some("1d"), "Morning summary")], vec![json!({ "letters": "c1", "next": (now + 40. * MINUTE) / 1000., "every": "1h", "summary": "Watch failed payments" })]);
+        self.set_bot_wakes(LEAD.0, vec![wake("w1", 15., None, "Look at the build"), wake("w2", 1140., Some("1d"), "Morning summary")], vec![json!({ "letters": "c1", "next": (now + 40. * MINUTE) / 1000., "every": "1h", "summary": "Watch failed jobs" })]);
         self.set_context(LEAD.1, json!({ "used": 148_000, "window": 1_000_000, "summarizeAt": 400_000 }));
     }
 }

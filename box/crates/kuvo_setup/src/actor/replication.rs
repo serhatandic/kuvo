@@ -1289,6 +1289,9 @@ impl Owner {
     /// signed values a peer understands, or before the relay reports the
     /// main away. Revisit the comparison when either fact changes.
     pub(super) async fn peers_changed(&mut self) -> Result<(), Error> {
+        if self.link.setup().is_ok_and(|setup| setup.role == Role::Primary) {
+            self.finish_started_rentals().await?;
+        }
         // The main may have changed app access on its first lease, before
         // it could tell which signed settings each member understands.
         // Resume that publication once, through the usual inventory checks.

@@ -1,5 +1,14 @@
 {
   "about": "0.8.0's appcast.xml and boxes.json, as published on v0.8.0: every release after it carries these very bytes under those names (scripts/release-lanes.mjs). Pinned once 0.8.0 is published (scripts/release.sh publish 0.8.0 writes the pins); until then no release after 0.8.0 is published.",
   "version": "0.8.0",
-  "files": null
+  "files": {
+    "appcast.xml": {
+      "sha256": "ab805eeedb354fecbe24dc1f3d191abf67d699cff0c339a23a2b39aa46f39364",
+      "size": 948
+    },
+    "boxes.json": {
+      "sha256": "2ebdc557a28c8b6875fd7cb825af27025fb079d93e1ed5d3a906cc6cd8cdda74",
+      "size": 7987
+    }
+  }
 }

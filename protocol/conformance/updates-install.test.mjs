@@ -16,7 +16,7 @@ import { headers, holderRecords, result, seedSession, settingsEngine, startClaud
 import { agentsOn } from "./acp.mjs";
 import { digest, encode, engineFeed, envelope as signEnvelope, keypair, linuxInstallMedia, releaseProgram, target } from "./install-media.mjs";
 import { onWsl, windowsSide, wslSession } from "./wsl-side.mjs";
-import { envelope, keeperTrialMs, privateWindowsHome, box } from "./updates-fixture.mjs";
+import { envelope, keeperTrialMs, keeperTools, privateWindowsHome, box } from "./updates-fixture.mjs";
 
 function seedReleasedMachine(root, tag, fixture) {
   const account = path.join(root, `${tag}-released-machine`);
@@ -2149,11 +2149,14 @@ esac
     // installed bridge so its profile is there when the companion starts.
     const agents = agentsOn(home, env);
     Object.assign(env, agents.env, { PATH: tools + ":" + agents.env.PATH, KUVO_SANDBOX: "off" });
+    keeperTools(tools, env);
 
     // The OS's launcher is stood in, not the release updater. It starts the
     // installed keeper and replaces its foreground service whenever the
     // keeper selects another release, with no user/app update request.
     const shell = path.join(home, "bin/kuvo-start");
+    const previous = path.join(run, "previous");
+    const selected = () => fs.readFileSync(path.join(home, "bin/box-version"), "utf8").trim() === version;
     const judge = launch("/bin/sh", [shell, "keep"], { ...env, KUVO_HOME: home }, home);
     let running, restarting, restartError, stopped = false, agentBridge, settings;
     const startService = () => {
@@ -2162,23 +2165,27 @@ esac
       child.child.stdin.write(encode({ password: "test-helper", renews: true }) + "\n");
       restarting = child.exited.then(async () => {
         if (stopped || !publish) return;
-        await until(() => stopped || fs.readFileSync(path.join(home, "bin/box-version"), "utf8").trim() === version,
+        await until(() => stopped || selected(),
           "the keeper selects the new release before the Helper restarts it", 120000);
-        if (!stopped) startService();
+        if (stopped) return;
+        // The bridge has exited and Rust hasn't started. Selection alone must not end the trial.
+        const saved = fs.readFileSync(previous, "utf8").trim();
+        assert.equal(fs.readFileSync(path.join(home, saved, "box-version"), "utf8").trim(), bridge.manifest.version);
+        startService();
       }).catch(error => { restartError ??= error; });
     };
     const log = () => judge.log() + ["serve.log", "update.json", "fleet-cannot.json", "fleet-ready.json", "update-start.log", "update-cannot-reason"]
       .map(name => { const file = path.join(run, name); return fs.existsSync(file) ? "\n" + name + ": " + fs.readFileSync(file, "utf8").slice(-5000) : ""; }).join("");
-    const healthy = wanted => until(async () => {
+    const bridgeReady = () => until(async () => {
       try {
-        if (fs.readFileSync(path.join(home, "bin/box-version"), "utf8").trim() !== wanted) return false;
         const record = readJSON(path.join(run, "serve.json"));
+        if (record.pid !== running.child.pid) return false;
         return (await request(record, "GET", "kuvo/info", undefined, {}, 1500)).status === 200 && record;
       } catch { return false; }
     }, log, 120000);
     try {
       startService();
-      const old = await healthy(bridge.manifest.version);
+      const old = await bridgeReady();
       const oldSetup = (await request(old, "GET", "kuvo/setup")).json;
       const added = await request(old, "POST", "kuvo/work-queue/items", { title: "Repaired work", operation: "repaired-work" }, headers);
       assert.equal(added.status, 200, added.text);
@@ -2247,9 +2254,20 @@ esac
       assert.ok(files.some(([, bytes]) => bytes.includes(item)), "the bridge saved the item on disk");
       const switching = performance.now();
       publish = true; for (const res of pending) res.end(signed);
-      const current = await healthy(version);
-      await until(() => !fs.existsSync(path.join(run, "previous")), log, keeperTrialMs);
+      await until(selected, log, 120000);
+      await until(() => {
+        if (restartError) throw restartError;
+        return !fs.existsSync(previous);
+      }, log, keeperTrialMs);
+      // At confirmation the new resident must already be there. Never wait for a later start to pass.
+      assert.ok(selected() && !fs.existsSync(path.join(run, "update-cannot")), log());
+      const current = readJSON(path.join(run, "serve.json"));
       assert.notEqual(current.pid, old.pid);
+      assert.equal(current.pid, running.child.pid);
+      const info = await request(current, "GET", "kuvo/info");
+      assert.equal(info.status, 200, info.text);
+      assert.ok(current.generation);
+      assert.equal(info.json.serverGeneration, current.generation);
       const list = await queueReady((method, route) => request(current, method, route, undefined, headers), "kuvo/work-queue?owner=all");
       assert.deepEqual(list.json.items, []);
       const missing = await request(current, "GET", route, undefined, headers);

@@ -54,6 +54,14 @@
       "params": {
         "targetId": null
       }
+    },
+    {
+      "id": 5,
+      "method": "Kuvo.zoom",
+      "params": {
+        "targetId": "P",
+        "to": "out"
+      }
     }
   ],
   "facts": [
@@ -85,6 +93,19 @@
         "height": 800,
         "scale": 1,
         "by": "agent"
+      }
+    },
+    {
+      "method": "Kuvo.viewport",
+      "params": {
+        "targetId": "P",
+        "width": 1000,
+        "height": 1266,
+        "scale": 1.2,
+        "zoom": 1,
+        "by": "viewer",
+        "percent": 60,
+        "chosen": false
       }
     },
     {

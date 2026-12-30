@@ -754,7 +754,11 @@ impl Placements {
         };
         let at = root(&self.home, &id)?;
         let folder = folder.to_owned();
+        let home = self.home.clone();
         blocking(move || {
+            if keep_copy(&home, &at, &folder).unwrap_or(true) {
+                return Ok(None);
+            }
             let stage = tempfile::Builder::new().prefix("trip-").tempdir_in(&at)?;
             let before = Point::at(&at, &origin)?.snapshot(&at, false)?;
             let after = capture(&folder, stage.path(), &Disk::default())?;
@@ -850,9 +854,13 @@ impl Placements {
             }) {
                 continue;
             }
-            let _guard = try_file_lock(&at.join(".transfer"))?;
-            retire_copy(&self.home, &id, &old)?;
-            let _ = self.tell_source(&id, &old);
+            let places = self.clone();
+            blocking(move || {
+                let _guard = try_file_lock(&at.join(".transfer"))?;
+                retire_copy(&places.home, &id, &old)?;
+                let _ = places.tell_source(&id, &old);
+                Ok(())
+            }).await?;
         }
         Ok(())
     }
@@ -861,10 +869,61 @@ impl Placements {
     }
 }
 
+// Include detached HEAD and every ref, including tags and the stash. Exclude
+// history known at home or on a remote. Home can fast-forward only the
+// original branch, and only when that is the checkout coming back.
+fn has_local_commits(folder: &Path, base: &Trees) -> io::Result<bool> {
+    let git = Git::at(folder);
+    let head = base.head.as_deref().ok_or_else(damaged)?;
+    git::check_oid(head)?;
+    let mut args = vec!["rev-list", "-1", "HEAD", "--all"];
+    // Only the newest stash is a ref. Earlier entries can still be local
+    // even when the newest is shared.
+    let stashes = git.text(&["stash", "list", "--format=%H"])?;
+    for stash in stashes.lines() {
+        git::check_oid(stash)?;
+        args.push(stash);
+    }
+    args.extend(["--not", "--remotes", head]);
+    let tip;
+    if let Some(original) = &base.branch
+        && git.optional(&["symbolic-ref", "-q", "HEAD"])?.as_ref() == Some(original)
+    {
+        tip = git.text(&["rev-parse", "--verify", "HEAD"])?;
+        if tip != head && git.ancestor(head, &tip)? {
+            args.push(&tip);
+        }
+    }
+    args.push("--");
+    Ok(!git.run(&args)?.is_empty())
+}
+
+fn keep_copy(home: &Path, at: &Path, folder: &Path) -> io::Result<bool> {
+    let git = folder.join(".git");
+    let Some(base) = read::<Snapshot>(&at.join("base.json"))?.git else {
+        return git.try_exists();
+    };
+    if !fs::symlink_metadata(&git)?.is_dir() {
+        return Ok(true);
+    }
+    let linked = git.join("worktrees");
+    Ok(linked.try_exists()? && fs::read_dir(linked)?.next().is_some()
+        || kuvo_services::git::Worktrees::needs_project(home, folder)
+        || has_local_commits(folder, &base)?)
+}
+
 fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
     let at = root(home, id)?;
     if old.source || old.home || old.folder != at.join("work") {
         return Err(damaged());
+    }
+    // The identity includes .git. If either check is inconclusive, leave
+    // the folder alone without scheduling retries or holding up the move.
+    if old.folder.try_exists()?
+        && (!same_folder(&old.folder, &old.identity).unwrap_or(false)
+            || keep_copy(home, &at, &old.folder).unwrap_or(true))
+    {
+        return Ok(());
     }
     let path = at.join("retired");
     let time = if let Some(bytes) = files::read(&path)? {

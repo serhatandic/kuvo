@@ -18,6 +18,13 @@ import { notifyWaitlist } from "./waitlist.ts";
 
 export type PauseKind = "admin" | "disputes";
 
+// Older schemas allow machine alarms in pauses too. Only global reasons
+// stop a licence. It needs no capacity, provider or machine funds.
+const GLOBAL_PAUSE = "kind IN ('admin','disputes')";
+export function licencePaused(deps: Deps): boolean {
+  return !!deps.db.get(`SELECT 1 FROM pauses WHERE ended_at IS NULL AND ${GLOBAL_PAUSE}`);
+}
+
 export interface PauseView {
   id: string;
   kind: PauseKind;
@@ -115,7 +122,7 @@ export async function checkFailureRun(deps: Deps): Promise<boolean> {
   const since = Math.max(deps.clock.now() - FAILURE_RUN_WINDOW, last.ended ?? 0);
   const failed = deps.db.all<{ sandbox_id: string; account_id: string; provider: string; failure: string; detail: string | null; failed_at: number }>(
     `SELECT r.sandbox_id, s.account_id, r.provider, r.failure, r.failure_detail AS detail, r.failed_at FROM rentals r
-     JOIN sandboxes s ON s.id = r.sandbox_id
+     JOIN sandboxes s ON s.id = r.sandbox_id JOIN store_subscriptions b ON b.id=s.subscription_id
      WHERE r.failure IS NOT NULL AND r.refund IS NOT NULL AND r.failed_at > ?1 ORDER BY r.failed_at`, since);
   if (new Set(failed.map((f) => f.account_id)).size < FAILURE_RUN_ACCOUNTS) return false;
   const reason = `Paid sandboxes couldn't be made for ${FAILURE_RUN_ACCOUNTS} different accounts within a day. Find out why, then end this pause`;
@@ -147,10 +154,10 @@ export async function endPause(deps: Deps, pauseId: string): Promise<void> {
   notifyWaitlist(deps);
 }
 
-export function listPauses(deps: Deps, limit = 50): PauseView[] {
+export function listPauses(deps: Deps, limit = 50, sale: "rentals" | "licence" = "rentals"): PauseView[] {
   return deps.db
     .all<{ id: string; kind: PauseKind; reason: string; started_at: number; ended_at: number | null }>(
-      `SELECT id, kind, reason, started_at, ended_at FROM pauses
+      `SELECT id, kind, reason, started_at, ended_at FROM pauses ${sale === "licence" ? `WHERE ${GLOBAL_PAUSE}` : ""}
        ORDER BY ended_at IS NOT NULL, started_at DESC LIMIT ?1`,
       limit,
     )

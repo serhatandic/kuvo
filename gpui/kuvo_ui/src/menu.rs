@@ -103,6 +103,7 @@ pub struct MenuEntry {
     loading: bool,
     muted: bool,
     destructive: bool,
+    stays: bool,
     handler: Option<Handler>,
     submenu: Option<Vec<MenuItem>>,
 }
@@ -123,6 +124,7 @@ impl MenuEntry {
             loading: false,
             muted: false,
             destructive: false,
+            stays: false,
             handler: None,
             submenu: None,
         }
@@ -201,6 +203,12 @@ impl MenuEntry {
     /// Drawn in the danger colour: deleting, stopping, signing out.
     pub fn destructive(mut self) -> Self {
         self.destructive = true;
+        self
+    }
+
+    /// Leaves the menu open: a step that's often taken again (zooming in).
+    pub fn stays(mut self) -> Self {
+        self.stays = true;
         self
     }
 
@@ -361,7 +369,12 @@ impl Menu {
         self._source = Some(cx.observe(source, move |menu, source, cx| {
             let next = state(source.read(cx));
             if shown != next {
+                // (The same rows again: the one that's highlighted stays so.)
+                let (rows, at) = (menu.items.len(), (menu.selected, menu.selected_by_pointer));
                 menu.set_items(items(&next), cx);
+                if menu.items.len() == rows {
+                    (menu.selected, menu.selected_by_pointer) = at;
+                }
                 shown = next;
             }
         }));
@@ -468,7 +481,9 @@ impl Menu {
             MenuItem::Entry(entry) => entry.handler.clone(),
             _ => None,
         };
-        self.close(cx);
+        if !matches!(&self.items[ix], MenuItem::Entry(entry) if entry.stays) {
+            self.close(cx);
+        }
         if let Some(handler) = handler {
             handler(window, cx);
         }
@@ -574,7 +589,8 @@ impl Render for Menu {
                         })
                         .when(has_leading, |d| {
                             let leading: Option<AnyElement> = if entry.checked && !check_at_end {
-                                Some(Icon::new(IconName::Check).size(IconSize::Nav).color(check_color).into_any_element())
+                                let selector = check_selector.clone();
+                                Some(div().debug_selector(move || selector).child(Icon::new(IconName::Check).size(IconSize::Nav).color(check_color)).into_any_element())
                             } else if let Some(draw) = &entry.leading {
                                 Some(draw())
                             } else if let Some(swatch) = entry.swatch {

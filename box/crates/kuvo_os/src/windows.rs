@@ -438,6 +438,11 @@ impl Security {
     }
 }
 
+pub(crate) fn different_file_owner(pid: u32, path: &Path) -> io::Result<bool> {
+    let file = crate::files::open_plain(path)?;
+    Ok(!Security::of(&file)?.owned_here(&user_sid_of(pid)?))
+}
+
 fn verify_acl(folder: &File, sid: &str) -> io::Result<bool> {
     let security = Security::of(folder)?;
     Ok(security.owner == sid

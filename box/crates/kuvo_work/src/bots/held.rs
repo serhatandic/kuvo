@@ -1092,7 +1092,7 @@ impl Bots {
                 Err(_) => break,
             };
             match event.as_ref() {
-                RelayEvent::Unreachable(address) | RelayEvent::Gone { address, .. } => {
+                RelayEvent::Unreachable { address, .. } | RelayEvent::Gone { address, .. } => {
                     waiting.retain(|_, peer| peer != address);
                 }
                 RelayEvent::Disconnected(_) => return None,

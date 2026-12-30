@@ -362,6 +362,8 @@ pub struct Transcript {
     live: bool,
     session: String,
     entries: Rc<Vec<Entry>>,
+    /// What's under each of them.
+    nexts: Vec<entries::Next>,
     read: Load<()>,
     open: HashSet<Fold>,
     outputs: crate::conversation::command_output::Outputs,
@@ -374,7 +376,7 @@ pub struct Transcript {
 
 impl Transcript {
     pub fn new(client: BoxClient, live: bool, session: String, _cx: &mut Context<Self>) -> Transcript {
-        Transcript { client, live, session, entries: Rc::default(), read: Load::Loading, open: HashSet::new(), outputs: Default::default(), scroll: gpui::ScrollHandle::new(), selection: SelectionState::new(), on_screen: false, _follow: None, _task: None }
+        Transcript { client, live, session, entries: Rc::default(), nexts: Vec::new(), read: Load::Loading, open: HashSet::new(), outputs: Default::default(), scroll: gpui::ScrollHandle::new(), selection: SelectionState::new(), on_screen: false, _follow: None, _task: None }
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -435,6 +437,8 @@ impl Transcript {
         match update {
             ConversationUpdate::Conversation(conversation) => {
                 let (entries, _) = entries::entries(conversation);
+                let nothing = HashSet::new();
+                self.nexts = entries::session_rows(&entries, |ix| entries::shows_line(&entries[ix], &nothing, false, false));
                 self.entries = Rc::new(entries);
                 self.follow_outputs(cx);
                 self.read = Load::Ready(());
@@ -474,7 +478,8 @@ impl Transcript {
             })
             .ok();
         };
-        let around = Around::none();
+        let mut around = Around::none();
+        around.next = self.nexts.get(ix).copied().unwrap_or_default();
         entries::render(ix, entry, &self.open, toggle, div().into_any_element(), &around, &self.selection, &crate::pictures::Looks::none(), None, cx)
     }
 }
