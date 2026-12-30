@@ -194,6 +194,27 @@ enum Lookup<'a> {
     },
 }
 
+// Only pending purchases have a retry. Reuse the enrollment tick and
+// let a new main take over immediately, even during a long outage.
+#[derive(Default)]
+struct MainRetry {
+    epoch: Option<u64>,
+    pause: Duration,
+    next: Option<Instant>,
+}
+
+impl MainRetry {
+    fn waiting(&mut self, epoch: Option<u64>, now: Instant) -> bool {
+        if self.epoch != epoch { *self = Self { epoch, ..Self::default() }; }
+        self.next.is_some_and(|next| now < next)
+    }
+
+    fn failed(&mut self, now: Instant) {
+        self.pause = (self.pause * 2).clamp(Duration::from_secs(10), Duration::from_secs(300));
+        self.next = Some(now + self.pause);
+    }
+}
+
 #[derive(Default)]
 struct RentalCache {
     scope: Option<String>,
@@ -1935,20 +1956,27 @@ impl Account {
 
     // A forwarded setup request can outlive both the session and its
     // holder. Do not stall unrelated account operations while it waits.
-    async fn close_offer<'a>(
-        &'a self, guard: tokio::sync::MutexGuard<'a, ()>, setup: &kuvo_setup::SetupHandle,
-        scope: &str, key: ComputerKey, unbound: bool,
-    ) -> Option<(tokio::sync::MutexGuard<'a, ()>, bool)> {
+    async fn ask_setup<'a, T>(
+        &'a self, guard: tokio::sync::MutexGuard<'a, ()>, scope: &str, retry: &mut MainRetry,
+        request: impl std::future::Future<Output = Result<T, kuvo_setup::Error>>,
+    ) -> Option<(tokio::sync::MutexGuard<'a, ()>, T)> {
         let scoped = Some(scope.to_owned());
         let session = || serde_json::from_slice::<Session>(&std::fs::read(self.session_path(&scoped)).ok()?).ok();
         let before = session()?;
+        let epoch = (self.epoch)();
         drop(guard);
-        let cancelled = setup.cancel_rental_offer(key, scope, unbound).await.ok()?;
+        let Ok(answer) = request.await else {
+            retry.failed(Instant::now());
+            return None;
+        };
+        *retry = MainRetry::default();
         let guard = self.gate.lock().await;
-        if (self.setup)() != scoped || self.owner() != self.peers.view().roster.here || session()? != before {
+        if (self.setup)() != scoped || (self.epoch)() != epoch
+            || self.owner() != self.peers.view().roster.here || session()? != before
+        {
             return None;
         }
-        Some((guard, cancelled))
+        Some((guard, answer))
     }
 
     /// The main's existing installer flow is the authority for enrollment. The account service
@@ -1963,6 +1991,7 @@ impl Account {
             let mut inspected = None;
             let mut handover_asked: Option<Instant> = None;
             let mut offers = std::collections::BTreeMap::new();
+            let mut retries = std::collections::BTreeMap::<String, MainRetry>::new();
             loop {
                 timer.tick().await;
                 let Some(scope) = (account.setup)() else { continue };
@@ -2008,7 +2037,10 @@ impl Account {
                         .map(|r| r.id.clone()).collect::<Vec<_>>()
                 };
                 offers.retain(|id, _| pending.contains(id));
+                retries.retain(|id, _| pending.contains(id));
                 'rental: for id in pending {
+                    let retry = retries.entry(id.clone()).or_default();
+                    if retry.waiting((account.epoch)(), Instant::now()) { continue; }
                     let mut guard = account.gate.lock().await;
                     let Some(view) = account.rental_request(&scope, &id, "", None).await else { continue };
                     let now = kuvo_store::now_ms_u64();
@@ -2050,7 +2082,8 @@ impl Account {
                         // before disappearing with the only local binding.
                         // Only the main can verify that no guest got in.
                         if !invited && !enrolled.open(hold, now) { continue; }
-                        let Some((relocked, true)) = account.close_offer(guard, &setup, &scope, key, !invited).await else { continue };
+                        let cancel = setup.cancel_rental_offer(key, &scope, !invited);
+                        let Some((relocked, true)) = account.ask_setup(guard, &scope, retry, cancel).await else { continue };
                         guard = relocked;
                         if invited {
                             let mut cancelled = None;
@@ -2073,7 +2106,8 @@ impl Account {
                         // before the offer exists.
                         for expired in enrolled.expired(hold, &public, now) {
                             let Some(old) = kuvo_wire::keys::decode_exact::<32>(&expired) else { continue };
-                            let Some((relocked, cancelled)) = account.close_offer(guard, &setup, &scope, old, false).await else { continue 'rental };
+                            let cancel = setup.cancel_rental_offer(old, &scope, false);
+                            let Some((relocked, cancelled)) = account.ask_setup(guard, &scope, retry, cancel).await else { continue 'rental };
                             guard = relocked;
                             if !cancelled { continue; }
                             account.update_enrolled(&scoped, |here| here.release_expired(hold, &expired, now));
@@ -2088,7 +2122,15 @@ impl Account {
                     }
                     let name = enrolled.names.get(&id).cloned();
                     let Some(place) = account.enrolled(&scoped).place(hold, &public) else { continue };
-                    if let Ok((invitation, expiry)) = setup.rental_offer(key, &scope, name, place).await {
+                    let offer = setup.rental_offer(key, &scope, name, place.clone());
+                    if let Some((_guard, (invitation, expiry))) = account.ask_setup(guard, &scope, retry, offer).await {
+                        // A delivery, erasure or activation could have used
+                        // the place while the main was answering.
+                        let current = account.enrolled(&scoped);
+                        if epoch != (account.epoch)() || current.erased.contains_key(&id)
+                            || !current.invited_for(hold, &id, &public)
+                            || current.place(hold, &public).as_ref() != Some(&place)
+                        { continue; }
                         let mut body = json!({
                             "setupId":scope, "computerKey":public, "invitation":invitation, "invitationUntil":expiry
                         });
@@ -2100,7 +2142,6 @@ impl Account {
                             }
                         }
                     }
-                    drop(guard);
                 }
             }
         });
@@ -2740,6 +2781,19 @@ mod tests {
     use super::{Answer, Call, awaiting_removal, endpoint, forwarded, refresh_after, rental_from_subscription, rentals_from};
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn an_unavailable_main_is_asked_less_and_less_until_the_term_changes() {
+        let mut retry = super::MainRetry::default();
+        let mut now = std::time::Instant::now();
+        for seconds in [10, 20, 40, 80, 160, 300, 300] {
+            assert!(!retry.waiting(Some(5), now));
+            retry.failed(now);
+            now += Duration::from_secs(seconds);
+            assert!(retry.waiting(Some(5), now - Duration::from_millis(1)));
+        }
+        assert!(!retry.waiting(Some(6), now - Duration::from_secs(100)));
+    }
 
     #[test]
     fn handing_over_an_account_only_carries_current_rentals() {

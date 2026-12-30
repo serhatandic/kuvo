@@ -181,6 +181,9 @@ case in `account-traffic.test.mjs` measured 427 bytes for the original
 encrypted activation and 494 on resumption, including relay headers.
 The rental installer's `waitsForActivation` field adds 26 bytes. A
 forwarded rental offer including the one-place tag takes 386 bytes.
+Only a 404 from the current main adds a compatibility request. With
+the same tag and key the encrypted `POST code` retry measured 403 bytes
+including the relay header. Neither request includes any purchase history.
 The signed guest history adds 55 JSON bytes for the tag and 19 more
 only for retirement before activation. The temporary installer recovery
 adds 14 bytes. The existing rental read adds the `Kuvo-Rental-Cancel`

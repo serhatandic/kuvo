@@ -1017,9 +1017,15 @@ the unpadded base64url SHA-256 of `kuvo rental place v1`, a zero byte, the
 UTF-8 hold ID and its zero-based array index as an eight-byte big-endian
 integer. The setup's scoped `POST rentalOffer` carries the invitation hash,
 guest key and tag in `invite`, `key` and `place`. The local invitation saves
-`approved.rental {key, place}`. A previous main refuses this request and
-a previous reader of the approval grants no access. A transferred checkout
-needs an updated main to issue an invitation.
+`approved.rental {key, place}`. An earlier reader of this approval grants
+no access. Only an authenticated 404 from the same main in the same term
+permits one retry with its earlier `POST code` format. That request carries
+the same invitation hash, the same key as `approved`, empty `credentials`
+and the optional `place`. The holder checks the signed history first.
+An older main checks the approved key but cannot record the place tag.
+A main that updates before the retry arrives checks the tag at both issue
+and admission. Refusal and silence authorize no change of format.
+Only pending work retries, with increasing pauses up to five minutes.
 
 Admission adds `rental` (the tag) to the guest's existing signed
 `computerHistory.slots` entry. A second invitation for the same place
@@ -1033,6 +1039,14 @@ entry with `rental: true`. Activation removes that entry. Retirement with it
 still present adds `unactivated: true` to the historical slot in the same
 write, including on manual removal. Only this mark frees a retired slot.
 All fields are optional. Missing evidence keeps the place spent.
+
+An older image can start without waiting for its activation reply. For an
+admitted rental with a matching installer recovery and no `rental: true`
+in that recovery, a fresh authenticated `rental.guest` announcement from
+the enrolled computer proves it started. The main closes the recovery
+just as for activation. Neither a saved directory nor a broker heartbeat
+can do so. The account holder sees the member and its recovery together
+in one signed `SetupShared` document.
 
 A rental installer saves one optional `installerClaim.sealedRecovery` in the
 setup database. It uses the installer credential seal with the local boot

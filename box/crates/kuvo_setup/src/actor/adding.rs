@@ -18,7 +18,7 @@ use crate::{
 
 // A delivery receipt can be lost and its destination permanently removed.
 // An admission, unlike a receipt, survives both events in the signed history.
-fn spent(roster: &Membership, place: &str, key: &str) -> bool {
+pub(super) fn spent(roster: &Membership, place: &str, key: &str) -> bool {
     roster.extra.get("computerHistory").and_then(|history| history["slots"].as_array())
         .is_some_and(|slots| slots.iter().any(|slot| {
             slot["rental"] == place && slot["key"] != key && slot["unactivated"] != true
@@ -215,10 +215,54 @@ impl Owner {
         )))
     }
 
+    // Older images could start the resident after sending activation
+    // without waiting for its reply. A fresh authenticated announcement
+    // from that very member proves it got the roster. A broker heartbeat,
+    // an installer packet and a directory loaded from disk do not.
+    pub(super) async fn finish_started_rentals(&mut self) -> Result<(), Error> {
+        let Some(rows) = self.link.value(SharedKind::OwnershipRecovery)
+            .and_then(|value| value.get("installer recovery")).and_then(Value::as_object)
+            .filter(|rows| !rows.is_empty()) else { return Ok(()) };
+        let Some(peers) = self.handle.heard.get() else { return Ok(()) };
+        let view = peers.view();
+        let started = |key: &str| view.confirmed_announcement(key)
+            .is_some_and(|said| said.supports(kuvo_peers::manage::RENTAL_GUEST_FEATURE));
+        if !rows.iter().any(|(key, row)| row["rental"] != true && started(key))
+            || self.can_write().is_err() { return Ok(()); }
+
+        let mut roster = self.roster()?;
+        let Some(slots) = roster.extra.get("computerHistory").and_then(|history| history["slots"].as_array())
+            else { return Ok(()) };
+        let mut recoveries = installer::recoveries(&self.link, &roster);
+        let mut activated = Vec::new();
+        for slot in slots {
+            let Some(key) = slot["key"].as_str() else { continue };
+            if slot["rental"].is_string() && started(key)
+                && recoveries.get(key).is_some_and(|entry| entry["rental"] != true)
+                && let Some(entry) = recoveries.shift_remove(key)
+            {
+                activated.push(entry["invite"].as_str().ok_or(Error::Conflict)?.to_owned());
+            }
+        }
+        if activated.is_empty() { return Ok(()); }
+        let mut next = self.link.clone();
+        for id in activated {
+            // A successor can have the signed recovery without the invitation.
+            if next.installer_invites.contains_key(&id) { invite_activated(&mut next, &id)?; }
+        }
+        installer::keep_recoveries(&mut next, &mut roster, recoveries)?;
+        next.put(self.own()?, SharedKind::MembershipAndAccess,
+            serde_json::to_value(roster).expect("membership serializes"), None, None)?;
+        self.commit(next).await?;
+        self.publish(false).await
+    }
+
     /// Serialized with receive_installer. Even a confirmed request already
     /// in the mailbox must find its approval here before it can join.
     pub(super) async fn cancel_rental_offer(&mut self, key: &str, unbound: bool) -> Result<Response, Error> {
         self.can_write()?;
+        // The guest could have announced itself before we held the lease.
+        self.finish_started_rentals().await?;
         let mut roster = self.roster()?;
         let mut next = self.link.clone();
         let mut retired = false;
