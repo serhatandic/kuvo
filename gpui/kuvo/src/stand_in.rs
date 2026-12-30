@@ -56,6 +56,7 @@ pub mod usage_rows;
 pub mod work_bars;
 mod worded;
 
+#[expect(dead_code, reason = "The stand-in shares the queue’s wording but never runs commands or serves older clients.")]
 #[path = "../../../box/crates/kuvo_engine/src/queue/actions.rs"]
 mod waiting;
 
@@ -4766,7 +4767,14 @@ impl State {
             can_move: facts["kind"] == json!("chat") && !self.held_sessions.contains_key(session) && !self.agent_sessions.contains(session),
         };
         let actions = kuvo_protocol::session_menu::actions(standing, self.delete_confirm_for(session, facts));
-        let mut body = json!({ "session": session, "actions": actions });
+        let sides: serde_json::Map<_, _> = self.sessions.iter()
+            .filter(|(_, row)| row["sideOf"].as_str() == Some(session))
+            .map(|(id, _)| (id.clone(), Value::Null)).collect();
+        let mut seen = json!({"used": facts["updated"], "sides": sides});
+        if let Some(queue) = self.queues.get(session).filter(|queue| !queue.is_empty()) {
+            seen["waiting"] = json!(queue.len());
+        }
+        let mut body = json!({ "session": session, "actions": actions, "seen": seen });
         if let Some(held) = self.held_sessions.get(session) {
             body["held"] = json!(held);
         }
@@ -6371,6 +6379,11 @@ impl StandIn {
                 let session = (*session).to_owned();
                 if let Some(held) = state.held_sessions.get(&session).cloned() {
                     return answer(409, json!({ "message": held }));
+                }
+                if let Some(seen) = body.get("seen")
+                    && state.session_actions_response(&session).1["seen"] != *seen
+                {
+                    return answer(409, json!({ "message": "It changed since you read it." }));
                 }
                 if let Some(facts) = state.sessions.get(&session) {
                     if State::is_subagent(facts) {

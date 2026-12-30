@@ -17,6 +17,7 @@ use crate::{
     turn_runtime::RunningTurn,
     turn_sink::ResidentSink,
 };
+use kuvo_protocol::session_menu;
 use kuvo_os::timer_fires::{self, Timer};
 use serde_json::Value;
 use std::{
@@ -117,6 +118,12 @@ enum Command {
     Retire {
         session: String,
         reply: Reply<(Option<Live>, bool)>,
+    },
+    RetireMenu {
+        session: String,
+        read: BTreeMap<String, session_menu::Read>,
+        decided: Decided,
+        reply: Reply<bool>,
     },
     /// `Retire`, for `session` and its side chats `sides` together, only if nothing of theirs
     /// goes on or waits, `sides` are all it has, and each was last changed when it says
@@ -267,6 +274,7 @@ impl Command {
             | Self::StartFailed { session } => Some((session, Needs::Free)),
             Self::LookAgain { session } => Some((session.as_deref()?, Needs::Free)),
             Self::MoveProject { session, .. }
+            | Self::RetireMenu { session, .. }
             | Self::Retire { session, .. }
             | Self::Release { session }
             | Self::Revert { session, .. } => Some((session, Needs::Turn)),
@@ -292,6 +300,10 @@ impl Command {
                 None
             }
             Self::EditResend { reply, .. } => {
+                let _ = reply.send(Err(why()));
+                None
+            }
+            Self::RetireMenu { reply, .. } => {
                 let _ = reply.send(Err(why()));
                 None
             }
@@ -1796,6 +1808,18 @@ impl SessionRuns {
         Box::pin(self.delete_retired(session, false)).await
     }
 
+    pub async fn menu_work(&self, id: &str) -> io::Result<session_menu::Work> {
+        let turn = self.current_turn(id.to_owned()).await?;
+        self.store.menu_work(id, turn).await
+    }
+
+    /// Once reserved, call ordinary deletion on each, side chats first.
+    /// This keeps the same bounded stop even for an agent that won't finish.
+    pub async fn reserve_menu_delete(&self, session: String, read: BTreeMap<String, session_menu::Read>,
+        decided: Decided) -> io::Result<bool> {
+        self.call(|reply| Command::RetireMenu { session, read, decided, reply }).await
+    }
+
     /// Delete a conversation and its side chats only if nothing of theirs goes on or waits
     /// (`held`: those at work outside this actor), `sides` are all it has, and each was last
     /// changed when it says (`updated`: the conversation). Decided for all of them where messages
@@ -2170,7 +2194,7 @@ impl Service {
             return Box::pin(self.run_command(state, command)).await;
         };
         let session = session.to_owned();
-        if state.conversations.get(&session).is_some_and(|c| c.recovery_failed)
+        if state.conversations.get(&session).is_some_and(|c| c.recovery_failed && !c.retired)
             && matches!(&command, Command::Line(_) | Command::MoveProject { .. } | Command::Revert { .. } | Command::EditResend { .. })
             && !matches!(&command, Command::Line(line::Request::ArchiveIdle { .. }))
             && let Ok(Some(header)) = self.store.read(&session).await
@@ -2348,6 +2372,27 @@ impl Service {
         }
     }
 
+    async fn retire_menu(&self, state: &mut State, session: &str,
+        read: &BTreeMap<String, session_menu::Read>) -> io::Result<bool> {
+        let mut all = self.store.side_ids(session).await?;
+        all.insert(session.to_owned());
+        if state.closing || !all.iter().eq(read.keys()) {
+            return Ok(false);
+        }
+        for (id, seen) in read {
+            let conversation = state.conversations.get(id);
+            let turn = conversation.and_then(|c| c.doing.turn()).map(str::to_owned);
+            if conversation.is_some_and(|c| c.retired) || !self.store.as_seen(id, seen, turn).await? {
+                return Ok(false);
+            }
+        }
+        for id in read.keys() {
+            state.disarm_idle(id);
+            state.conversation(id).retired = true;
+        }
+        Ok(true)
+    }
+
     /// `session` and its side chats retired together, if `sides` are all it has, none of them is
     /// at work and each is as it was when it was last changed then.
     async fn retire_idle(
@@ -2361,13 +2406,7 @@ impl Service {
         if state.closing {
             return Ok(None);
         }
-        let headers = self.store.headers().await?;
-        let beside = headers
-            .iter()
-            .filter(|header| header.parent().is_none_or(str::is_empty) && header.side_of() == Some(session))
-            .map(|header| header.id())
-            .collect::<BTreeSet<_>>();
-        if beside != sides.keys().map(String::as_str).collect::<BTreeSet<_>>() {
+        if !self.store.side_ids(session).await?.iter().eq(sides.keys()) {
             return Ok(None);
         }
         let all = || std::iter::once((session, updated)).chain(sides.iter().map(|(id, updated)| (id.as_str(), *updated)));
@@ -2695,6 +2734,11 @@ impl Service {
                 conversation.retired = true;
                 conversation.waiting = None;
                 let _ = reply.send(Ok((conversation.doing.live().cloned(), recovering)));
+            }
+            Command::RetireMenu { session, read, decided, reply } => {
+                let go = self.retire_menu(state, &session, &read).await;
+                decided(matches!(go, Ok(true)));
+                let _ = reply.send(go);
             }
             Command::RetireIdle { session, updated, sides, held, decided, reply } => {
                 let retired = self.retire_idle(state, &session, updated, &sides, &held).await;
@@ -3221,8 +3265,8 @@ impl Service {
                     });
                     Box::pin(self.handle_now(state, Command::Wake { session: session.clone() })).await;
                 } else if self.store.edit_pending(&session) {
-                    // A failed rollback isn't safe to continue from.
-                    state.conversation(&session).retired = true;
+                    // Block new work until recovery succeeds, but keep confirmed deletion available.
+                    state.conversation(&session).recovery_failed = true;
                 }
             }
             operation => {

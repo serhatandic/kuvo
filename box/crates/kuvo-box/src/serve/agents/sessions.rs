@@ -255,6 +255,10 @@ impl Inventory {
 
     async fn remove(&self, id: &str, moved: bool) -> io::Result<bool> {
         self.taken(id).await?;
+        self.remove_taken(id, moved).await
+    }
+
+    async fn remove_taken(&self, id: &str, moved: bool) -> io::Result<bool> {
         let directory = self.store.read(id).await.ok().flatten()
             .and_then(|header| header.directory().map(str::to_owned));
         let deleted = match &self.running {
@@ -820,6 +824,47 @@ impl AgentSessionSource for Inventory {
 
     fn delete<'a>(&'a self, id: &'a str) -> AgentCall<'a, bool> {
         Box::pin(self.remove(id, false))
+    }
+
+    fn menu_work<'a>(&'a self, id: &'a str) -> AgentCall<'a, kuvo_protocol::session_menu::Work> {
+        Box::pin(async move {
+            match &self.running {
+                Some(runs) => runs.menu_work(id).await,
+                None => self.store.menu_work(id, None).await,
+            }
+        })
+    }
+
+    fn delete_menu<'a>(&'a self, id: &'a str, read: BTreeMap<String, kuvo_protocol::session_menu::Read>,
+        decided: AgentDecided) -> AgentCall<'a, Option<BTreeSet<String>>> {
+        Box::pin(async move {
+            let sides: Vec<_> = read.keys().filter(|key| key.as_str() != id).cloned().collect();
+            if let Some(runs) = &self.running {
+                if !runs.reserve_menu_delete(id.to_owned(), read, decided).await? {
+                    return Ok(None);
+                }
+            } else {
+                // Without the agent service the engine already holds the
+                // conversations and their queues. Check the saved input too.
+                if !read.contains_key(id) || !self.store.side_ids(id).await?.iter().eq(&sides) {
+                    return Ok(None);
+                }
+                for (one, seen) in read {
+                    if !self.store.as_seen(&one, &seen, None).await? { return Ok(None); }
+                }
+                decided(true);
+            }
+            let mut gone = BTreeSet::new();
+            for side in sides {
+                match self.remove_taken(&side, false).await {
+                    Ok(true) => { gone.insert(side); }
+                    Ok(false) => {}
+                    Err(error) => eprintln!("Kuvo could not delete side chat {side} with its conversation: {error}"),
+                }
+            }
+            if self.remove_taken(id, false).await? { gone.insert(id.to_owned()); }
+            Ok(Some(gone))
+        })
     }
 
     fn delete_idle<'a>(&'a self, id: &'a str, updated: Option<u64>, sides: BTreeMap<String, Option<u64>>,
@@ -1931,6 +1976,22 @@ mod tests {
     use kuvo_agents::{permissions::ConfigLocation, session::QuestionAsk};
     use kuvo_store::home::Home;
     use std::{collections::HashMap, time::Duration};
+
+    #[tokio::test]
+    async fn a_menu_delete_still_works_when_the_agent_service_could_not_start() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = scratch.path().to_owned();
+        let store = SessionStore::new(home.join("agents/sessions"));
+        let id = "ses_noRuntime";
+        let header = serde_json::json!({"id":id, "time":{"created":1,"updated":1}, "location":{"directory":home}});
+        store.create(header.as_object().unwrap().clone()).await.unwrap();
+        let inventory = Inventory { store, running: None, home, agents: None, opencode: None, events: Default::default() };
+        let work = inventory.menu_work(id).await.unwrap();
+        let read = kuvo_protocol::session_menu::Read { created: 1, used: 1, title: String::new(), work };
+        let gone = inventory.delete_menu(id, [(id.to_owned(), read)].into(), Box::new(|go| assert!(go))).await.unwrap();
+        assert_eq!(gone, Some([id.to_owned()].into()));
+        assert!(inventory.store.read(id).await.unwrap().is_none());
+    }
 
     #[tokio::test]
     async fn an_answered_question_tells_the_engines_event_feed() {

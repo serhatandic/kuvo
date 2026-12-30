@@ -3792,7 +3792,7 @@ impl Service {
     pub(super) async fn advance(&self, state: &mut State, session: &str, ended: Option<bool>) {
         let Ok(_rental) = self.admit_turn() else { return; };
         let closing = state.closing;
-        if state.conversations.get(session).is_some_and(|c| c.recovering.is_some()) {
+        if state.conversations.get(session).is_some_and(|c| c.recovering.is_some() || c.recovery_failed) {
             return;
         }
         // Check late acceptances before collecting history for the next prompt.

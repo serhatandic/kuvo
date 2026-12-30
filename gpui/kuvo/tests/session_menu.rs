@@ -487,6 +487,44 @@ fn delete_confirm_shows_worktree_warning_refusals_and_returns_to_landing(cx: &mu
 }
 
 #[gpui::test]
+fn a_menu_delete_refused_for_new_activity_asks_again_with_the_new_reading(cx: &mut TestAppContext) {
+    let here = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, here.clone());
+    workspace.update_in(cx, |w, window, cx| {
+        w.open_read_at_once("ses_dark", window, cx);
+    });
+    session_shortcut(&workspace, cx, "secondary-shift-backspace");
+    let changed = "delete-change-This session changed since you opened Delete.";
+    assert!(bounds(cx, changed).is_none());
+    here.set_facts("ses_dark", |row| row["updated"] = serde_json::json!(1234));
+    click(cx, "delete-go");
+    assert!(bounds(cx, "confirm-delete-popover").is_some());
+    assert!(bounds(cx, "delete-error").is_none());
+    assert!(bounds(cx, changed).is_some(), "a fresh confirmation must visibly explain why it was refused");
+
+    here.set_queue("ses_dark", vec![serde_json::json!({
+        "id":"msg_later", "words":"Later", "files":[], "on":"box", "delivery":"queue", "held":true
+    })]);
+    click(cx, "delete-go");
+    assert!(bounds(cx, "delete-change-A message was added.").is_some());
+    assert!(bounds(cx, changed).is_none());
+    let button = bounds(cx, "delete-go").unwrap();
+
+    here.add_side_chat("ses_dark", "ses_late", "Notes", false, vec![], NOW);
+    click(cx, "delete-go");
+    assert!(bounds(cx, "delete-change-A side chat was added.").is_some());
+    assert!(bounds(cx, "delete-change-A message was added.").is_none());
+    assert!(bounds(cx, "delete-confirm-message").is_some());
+    assert_eq!(bounds(cx, "delete-go"), Some(button));
+    assert_eq!(here.seen_at("DELETE", "kuvo/sessions/ses_dark").len(), 3);
+    click(cx, "delete-go");
+    let deletes = here.seen_at("DELETE", "kuvo/sessions/ses_dark");
+    assert_eq!(deletes.len(), 4);
+    assert_eq!(deletes[3].body.as_ref().unwrap()["seen"]["used"], 1234);
+    assert!(bounds(cx, "session-project-ses_dark").is_none());
+}
+
+#[gpui::test]
 fn delete_never_deletes_without_confirm_popover(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let no_confirm = CustomActionsBox {

@@ -647,7 +647,7 @@ impl SidePanel {
     /// The conversation in view's computer is on its way: what it's woken for only waits.
     fn is_coming(&self, cx: &App) -> bool {
         self.waking.as_ref().is_some_and(|(waking, ..)| waking.read(cx).is_coming())
-            || matches!(&self.opening, Some((key, Opening::Waking(_))) if *key == self.key)
+            || matches!(&self.opening, Some((key, Opening::Waking { .. })) if *key == self.key)
     }
 
     /// Its views that show what they have meanwhile, told: that it wakes is said once, over them.
@@ -693,7 +693,7 @@ impl SidePanel {
             async move |this, cx| {
                 let up = client.wake().await;
                 this.update(cx, |this, cx| {
-                    if !matches!(&this.opening, Some((at, Opening::Waking(_))) if *at == key) {
+                    if !matches!(&this.opening, Some((at, Opening::Waking { .. })) if *at == key) {
                         return;
                     }
                     let there = this.key == key;
@@ -716,7 +716,7 @@ impl SidePanel {
                 .ok();
             }
         });
-        self.opening = Some((key, Opening::Waking(task)));
+        self.opening = Some((key, Opening::Waking { _task: task }));
         self.tell_waking(cx);
         cx.notify();
     }
@@ -1681,7 +1681,7 @@ impl SidePanel {
         let computer = self.computer();
         let wake = cx.listener(|this: &mut SidePanel, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<SidePanel>| this.wake_for_tab(cx));
         match self.opening.as_ref().filter(|(key, _)| *key == self.key) {
-            Some((_, Opening::Waking(_))) => Some(kuvo_ui::small::LoadingLabel::new(WAKE, format!("Waking {}…", computer.describe())).fill().into_any_element()),
+            Some((_, Opening::Waking { .. })) => Some(kuvo_ui::small::LoadingLabel::new(WAKE, format!("Waking {}…", computer.describe())).fill().into_any_element()),
             _ if !computer.asleep() => None,
             Some((_, Opening::Failed(why))) => Some(kuvo_ui::CouldntLoad::new(WAKE, why.trim_end_matches('.').to_owned()).on_retry(wake).quiet().into_any_element()),
             None => Some(kuvo_ui::CouldntLoad::new("panel-asleep", format!("{} Is on Standby", computer.describe())).then(then).on_retry(wake).retry_label("Open").quiet().into_any_element()),
@@ -1730,7 +1730,7 @@ impl Stood {
 
 /// A computer being woken for a tab opened on it.
 enum Opening {
-    Waking(gpui::Task<()>),
+    Waking { _task: gpui::Task<()> },
     Failed(String),
 }
 
