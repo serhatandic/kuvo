@@ -143,9 +143,9 @@ function rentalList(deps: Deps, page: number): string {
     ${previous || next ? `<div class="line">${previous}${next}</div>` : ""}</section>`;
 }
 
-/** What pauses every sale, whichever switch it's shown under. */
-function pauseLines(deps: Deps): string[] {
-  return listPauses(deps).filter(pause => pause.endedAt === null)
+/** Only show the pauses that stop this sale. */
+function pauseLines(deps: Deps, sale: "rentals" | "licence"): string[] {
+  return listPauses(deps, 50, sale).filter(pause => pause.endedAt === null)
     .map(pause => `<p>Sales paused at ${utc(Date.parse(pause.startedAt))} UTC. ${escape(pause.reason)}</p>`);
 }
 
@@ -153,7 +153,7 @@ function pauseLines(deps: Deps): string[] {
 function licence(deps: Deps, owner: Signedin, hidden: string): string {
   const on = salesOpen(deps, "licence", owner.accountId);
   const problem = openingProblem(deps, "licence");
-  const pauses = pauseLines(deps);
+  const pauses = pauseLines(deps, "licence");
   const hint = problem ?? (deps.config.creem.mode === "test" ? "Payments are in test mode. Only the owner can use checkout."
     : "Licences already bought keep working when this is off.");
   return `<section class="summary switch"><div><h2>The work licence is ${on ? "on sale" : "not on sale"}${on && pauses.length ? ", but sales are paused" : ""}</h2>
@@ -168,7 +168,7 @@ function rentals(deps: Deps, owner: Signedin, hidden: string, page: number): str
   const providerPauses = listProviderPauses(deps).filter(pause =>
     pause.endedAt === null && pause.kind !== "failures" && deps.providers.pauseApplies(deps.db, pause));
   const problem = openingProblem(deps, "rentals");
-  const pauses = pauseLines(deps);
+  const pauses = pauseLines(deps, "rentals");
   const hint = problem ?? (deps.config.creem.mode === "test" ? "Payments are in test mode. Only the owner can use checkout."
     : run ? "" : "Existing rentals keep running when paid sales are off.");
   const state = on
