@@ -435,9 +435,9 @@ fn owner_marker_identifies_the_live_process_even_if_the_clock_changes() {
     let identity = ProcessIdentity::read(pid).unwrap().unwrap();
     assert_eq!(files::read_json::<ProcessIdentity>(&marker).unwrap(), Some(identity));
     // A pre-upgrade holder wrote only the name. Neither form expires by age.
-    for old in [false, true] {
-        if old {
-            fs::write(&marker, b"").unwrap();
+    for replacement in [None, Some(&b""[..]), Some(&[0; 96])] {
+        if let Some(bytes) = replacement {
+            fs::write(&marker, bytes).unwrap();
         }
         for time in [std::time::UNIX_EPOCH + WAIT, std::time::SystemTime::now() + WAIT] {
             File::options().write(true).open(&marker).unwrap().set_modified(time).unwrap();
@@ -447,6 +447,64 @@ fn owner_marker_identifies_the_live_process_even_if_the_clock_changes() {
     }
     owner.finish();
     OwnedLock::acquire(&path, WAIT).unwrap();
+}
+
+#[test]
+fn old_owner_with_a_damaged_marker_and_another_programs_pid() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("writer.lock");
+    #[cfg(unix)]
+    let other = {
+        let mut command = kuvo_os::process::Spawn::new("/bin/cat", Default::default());
+        command.stdin = kuvo_os::process::Stdio::Pipe;
+        command.spawn().unwrap()
+    };
+    #[cfg(unix)]
+    let pid = other.identity().pid;
+    #[cfg(windows)]
+    let pid = 4;
+    let marker = path.join(format!("owner-{pid}-0123456789abcdef"));
+    for bytes in [&[0; 96][..], b"{", br#"{"pid":42,"startIdentity":"1"}"#] {
+        fs::create_dir(&path).unwrap();
+        fs::write(&marker, bytes).unwrap();
+        let _held = OwnedLock::acquire(&path, Duration::ZERO).unwrap();
+        assert!(!marker.exists());
+    }
+    // A failure to read the marker is different from reading damaged bytes.
+    fs::create_dir_all(&marker).unwrap();
+    assert_eq!(OwnedLock::acquire(&path, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[cfg(unix)]
+#[test]
+fn old_owner_running_the_rollback_copy_keeps_its_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("writer.lock");
+    let mut command = kuvo_os::process::Spawn::new("/bin/sh", Default::default());
+    command.args = ["-c", "read line", "preserve-before-rust"].map(Into::into).into();
+    command.stdin = kuvo_os::process::Stdio::Pipe;
+    let other = command.spawn().unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(path.join(format!("owner-{}-0123456789abcdef", other.identity().pid)), "").unwrap();
+    assert_eq!(OwnedLock::acquire(&path, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[cfg(unix)]
+#[test]
+fn old_owner_running_a_replaced_runtime_keeps_its_lock() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("writer.lock");
+    // Reproduce the kernel's name on Linux, and feed that name to the same check on Mac.
+    let program = temp.path().join(if cfg!(target_os = "linux") { "node" } else { "node (deleted)" });
+    fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+    let mut owner = Probe::start_with(&program, "owner", &path);
+    assert_eq!(owner.line(), "ready");
+    #[cfg(target_os = "linux")]
+    fs::remove_file(program).unwrap();
+    let marker = fs::read_dir(&path).unwrap().next().unwrap().unwrap().path();
+    fs::write(&marker, "").unwrap();
+    assert_eq!(OwnedLock::acquire(&path, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    owner.finish();
 }
 
 #[test]
@@ -846,7 +904,11 @@ struct Probe {
 
 impl Probe {
     fn start(mode: &str, file: &std::path::Path) -> Self {
-        let mut child = Command::new(std::env::current_exe().unwrap())
+        Self::start_with(&std::env::current_exe().unwrap(), mode, file)
+    }
+
+    fn start_with(program: &std::path::Path, mode: &str, file: &std::path::Path) -> Self {
+        let mut child = Command::new(program)
             .args(["--ignored", "--exact", "storage_probe", "--nocapture"])
             .env_clear()
             .env("STORE_PROBE_MODE", mode)

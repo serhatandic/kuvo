@@ -19,6 +19,15 @@ struct Owner {
     boot: Option<String>,
 }
 
+// Choose once per process. If we have to write empty markers, another
+// thread must never mistake one of ours for a previous use of our PID.
+static THIS_OWNER: std::sync::LazyLock<Option<Owner>> = std::sync::LazyLock::new(|| {
+    Some(Owner {
+        process: ProcessIdentity::read(std::process::id()).ok()??,
+        boot: Some(process::boot_id()?.to_owned()),
+    })
+});
+
 /// Publishes a unique PID marker with the directory. Only a dead owner can
 /// be reclaimed. Dropping the guard releases only the marker it published.
 #[derive(Debug)]
@@ -55,16 +64,12 @@ impl OwnedLock {
             .prefix(&prefix)
             .tempdir_in(parent)?;
         platform::restrict_folder(pending.path())?;
-        // The directory rename is the one publication. A short write or a
-        // deferred disk error leaves the old lock alone and no partial claim.
-        let owner = Owner {
-            process: ProcessIdentity::read(std::process::id())?
-                .ok_or_else(|| io::Error::other("couldn't identify the process taking the lock"))?,
-            boot: process::boot_id().map(str::to_owned),
-        };
+        // Finish writing before the directory rename. After a power cut
+        // even a lost payload still has the older, usable marker name.
         let draft = files::NewPayload::create(&pending, &marker)?;
-        draft.file().write_all(&serde_json::to_vec(&owner)?)?;
-        draft.file().sync_data()?;
+        if let Some(owner) = THIS_OWNER.as_ref() {
+            draft.file().write_all(&serde_json::to_vec(owner)?)?;
+        }
         drop(draft);
         if rehome_pid {
             files::write_new(
@@ -132,23 +137,24 @@ fn reap(path: &Path, rehome_pid: bool) -> io::Result<bool> {
     Ok(empty && fs::remove_dir(path).is_ok())
 }
 
-fn read_owner(marker: &Path) -> io::Result<Option<Owner>> {
+fn read_owner(marker: &Path, pid: u32) -> io::Result<Option<Owner>> {
     let file = platform::open_plain(marker)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > 1024 {
+    if !file.metadata()?.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    if meta.len() == 0 {
+    let mut bytes = Vec::new();
+    file.take(1025).read_to_end(&mut bytes)?;
+    if bytes.len() > 1024 {
         return Ok(None);
     }
-    serde_json::from_reader(file.take(1025)).map(Some).map_err(io::Error::other)
+    Ok(serde_json::from_slice::<Owner>(&bytes).ok().filter(|owner| {
+        owner.process.pid == pid && !owner.process.start_identity.is_empty()
+    }))
 }
 
 fn owner_gone(marker: &Path, pid: u32, pending: bool) -> bool {
-    let saved = read_owner(marker);
-    if let Ok(Some(owner)) = &saved
-        && owner.process.pid == pid
-    {
+    let Ok(saved) = read_owner(marker, pid) else { return false };
+    if let Some(owner) = saved {
         if let (Some(saved), Some(now)) = (owner.boot.as_deref(), process::boot_id())
             && saved != now
         {
@@ -157,38 +163,58 @@ fn owner_gone(marker: &Path, pid: u32, pending: bool) -> bool {
         return match owner.process.state() {
             ProcessState::Stale => true,
             ProcessState::Live => false,
-            ProcessState::Unknown => cannot_own(pid),
+            ProcessState::Unknown => cannot_own(marker, pid),
         };
+    }
+    if pid == std::process::id() {
+        return !pending && THIS_OWNER.is_some();
     }
     match ProcessIdentity::read(pid) {
         Ok(None) => true,
-        Err(_) => cannot_own(pid),
-        Ok(Some(current)) if matches!(saved, Ok(None)) => {
-            // A pending file may still be empty while we write it. This
-            // program never publishes an empty one, even to another thread.
-            if pid == std::process::id() {
-                return !pending;
-            }
-            process::of_another_account(pid) || legacy_gone(marker, &current)
+        Err(_) => cannot_own(marker, pid),
+        Ok(Some(current)) => {
+            process::different_file_owner(pid, marker) || legacy_gone(marker, &current)
         }
-        _ => false,
     }
 }
 
-fn cannot_own(pid: u32) -> bool {
+/// When the OS won't identify a process, only independent evidence can
+/// rule it out as the writer of a lock or a keeper's resident record.
+pub fn cannot_own(marker: &Path, pid: u32) -> bool {
     #[cfg(windows)]
     if let Ok(Some(program)) = process::listed_program(pid)
-        && !program.is_empty() && !program.to_string_lossy().to_ascii_lowercase().contains("kuvo")
+        && let Some(name) = Path::new(&program).file_stem()
     {
-        return true;
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        if !name.is_empty() && !name.contains("kuvo")
+            && !matches!(name.as_str(), "bun" | "node" | "opencode")
+        {
+            return true;
+        }
     }
-    process::of_another_account(pid)
+    process::different_file_owner(pid, marker)
 }
 
 // COMPAT(2027-03-11): older writers left only the PID. An mtime can
 // predate both boot and process after a clock change. Check the program
 // before acting, even on a marker that appears to be from a previous boot.
 fn legacy_gone(marker: &Path, current: &ProcessIdentity) -> bool {
+    let line = match current.command_line() {
+        Ok(None) => return true,
+        Err(_) => return cannot_own(marker, current.pid),
+        Ok(Some(line)) => line,
+    };
+    // Only the resident, the bridge and the installers/removers take this
+    // lock. The keeper, updater, app and Helper can all reuse its number.
+    let resident_role = |verb: &str| {
+        matches!(verb, "serve" | "bridge" | "join" | "wipe-member" | "remove-kuvo"
+            | "remove-app" | "removal-ended" | "app-deleted")
+            || verb.starts_with("install") || verb.starts_with("uninstall")
+    };
+    if marker.parent().and_then(Path::file_name).is_some_and(|name| name == ".client-owner") {
+        return !line.names("kuvo-link")
+            && !line.args().get(1).and_then(|arg| arg.to_str()).is_some_and(resident_role);
+    }
     let program = match current.executable_path() {
         Ok(None) => return true,
         Err(_) => return false,
@@ -199,24 +225,16 @@ fn legacy_gone(marker: &Path, current: &ProcessIdentity) -> bool {
     if name.contains("kuvo") || std::env::current_exe().is_ok_and(|ours| ours == program) {
         return false;
     }
-    let line = match current.command_line() {
-        Ok(None) => return true,
-        Err(_) => return false,
-        Ok(Some(line)) => line,
-    };
     // Installers can rename the executable. The released bridge also ran
     // scripts under a runtime, which may itself have a different name.
     let mut args = line.args().iter().filter_map(|arg| arg.to_str());
-    if args.any(|arg| matches!(arg, "serve" | "keep" | "repair" | "wipe-member" | "rehome"
-        | "remove-kuvo" | "remove-app" | "removal-ended" | "app-deleted" | "box" | "wake")
-        || arg.starts_with("install") || arg.starts_with("uninstall")
+    if args.any(|arg| resident_role(arg)
+        || matches!(arg, "keep" | "repair" | "rehome" | "box" | "wake" | "preserve-before-rust")
         || Path::new(arg).file_name().is_some_and(|file| file.to_string_lossy().starts_with("kuvo-")))
     {
         return false;
     }
-    if matches!(name.as_str(), "node" | "bun" | "opencode")
-        && !marker.parent().and_then(Path::file_name).is_some_and(|name| name == ".client-owner")
-    {
+    if matches!(name.trim_end_matches(" (deleted)"), "node" | "bun" | "opencode") {
         // Scripted writers of other locks can be in the middle of a
         // write. Require evidence their number was reused as well.
         let Some(written) = marker.metadata().ok().and_then(|m| m.modified().ok()) else { return false };
@@ -586,6 +604,17 @@ impl Drop for Turn {
     fn drop(&mut self) {
         self.0.tickets.lock().unwrap_or_else(std::sync::PoisonError::into_inner).advance();
         self.0.next.notify_all();
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn old_owner_is_compared_with_the_marker_writer_even_for_a_different_caller() {
+    // Use only the metadata of a root-owned file to stand in for a root
+    // marker. PID 1 runs as root on the host. No elevated test needed.
+    let file = Path::new("/bin/sh").canonicalize().unwrap();
+    if process::of_another_account(1) && platform::owner(&file.metadata().unwrap()) == Some(0) {
+        assert!(!cannot_own(&file, 1));
     }
 }
 

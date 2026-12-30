@@ -653,10 +653,17 @@ pub(super) fn boot_id() -> Option<String> {
     (result == 0 && len > 1).then(|| String::from_utf8_lossy(&id[..len - 1]).into_owned())
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn users(pid: u32) -> Option<(u32, u32)> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let mut ids = status.lines().find_map(|line| line.strip_prefix("Uid:"))?.split_whitespace();
+    Some((ids.next()?.parse().ok()?, ids.next()?.parse().ok()?))
+}
+
 #[cfg(target_os = "macos")]
-pub(super) fn of_another_account(pid: u32) -> bool {
-    mac_record(pid).ok().flatten().is_some_and(|info|
-        info.user != rustix::process::geteuid().as_raw() && info.real_user != rustix::process::getuid().as_raw())
+pub(super) fn users(pid: u32) -> Option<(u32, u32)> {
+    let record = mac_record(pid).ok()??;
+    Some((record.real_user, record.user))
 }
 
 #[cfg(target_os = "linux")]
