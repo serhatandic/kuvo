@@ -979,7 +979,7 @@ test('a sandbox that gave main back to the Mac takes it again when a scheduled r
     const folder=path.join(guest.home,'bots',bot), workspace=path.join(folder,'workspace');
     fs.mkdirSync(workspace,{recursive:true});
     guest.agents.seed(lead,{directory:workspace,title:'Night bot'});
-    write(path.join(folder,'bot.json'),JSON.stringify({kuvo:1,id:bot,name:'Night bot',model:{providerID:'grok-cli',id:'acp-test'},created:'2026-10-22T08:00:00Z'}));
+    write(path.join(folder,'bot.json'),JSON.stringify({kuvo:1,id:bot,name:'Night bot',model:{providerID:providers.agy,id:'acp-test'},created:'2026-10-22T08:00:00Z'}));
     for(const [file,value] of [['directory',workspace],['session',lead],['via','bridge'],['MEMORY.md','']]) write(path.join(folder,file),value);
     write(path.join(guest.home,'setup-takeover.json'),'{"alwaysOn":true}');
   });
@@ -1007,24 +1007,25 @@ test('a sandbox that gave main back to the Mac takes it again when a scheduled r
 
     // The run wakes it: the Mac's lease has lapsed, so it takes main. (The run adds an item to the
     // Work Queue, and goes on until the scenario lets it.)
-    const args={title:'Overnight build failed',working:true}, gate='night-run-done';
+    const args={title:'Overnight build failed',working:true}, gate='night-run-add';
     guest.agents.script(note,[
       {update:{sessionUpdate:'tool_call',toolCallId:'call_night',kind:'other',title:'mcp__kuvo__queue_add',status:'in_progress',rawInput:args}},
       {until:gate},
+      {mcp:{name:'queue_add',arguments:args}},
       {update:{sessionUpdate:'tool_call_update',toolCallId:'call_night',status:'completed'}},
     ]);
-    const heard=()=>guest.agents.prompts().filter(text=>text.includes(note)).length;
-    await until(()=>heard()>=1,'the scheduled run reached the bot',300000,500);
+    const prompt=await until(()=>guest.agents.sent('session/prompt').find(message=>
+      message.params.prompt.some(part=>part.text?.includes(note))),'the scheduled run reached the bot',300000,500);
     let seen;
     await until(async()=>(seen=await role(guest),lease()?.holder===key&&seen==='primary'),()=>`the woken sandbox took main: ${JSON.stringify({lease:lease()?.holder,key,mac:mainKey,running:!!guest.running(),role:seen,state:machine.state})}`,60000,300);
 
-    // Its Work Queue write lands at once, with its number: nothing waits for the Mac.
-    const asked2=Date.now();
-    const tool=await guest.ask('POST','kuvo/work-queue/tools',{name:'queue_add',arguments:args,session:lead,operation:'night-bot-adds'});
+    // Have the scheduled turn make its own call through the tool server. Hearing
+    // the prompt doesn't mean the resident has seen the running step yet.
     guest.agents.go(gate);
-    assert.equal(tool.status,200,tool.text);
-    assert.equal(tool.json.isError,false,tool.text);
-    assert.ok(Date.now()-asked2<10000,'not held');
+    const tool=await until(()=>guest.agents.heard().find(line=>line.mcp?.name==='queue_add')?.mcp,
+      'the scheduled turn received its Work Queue answer while the Mac was away',10000);
+    assert.equal(tool.session,prompt.params.sessionId);
+    assert.equal(tool.isError,false,tool.text);
     const listed=(await guest.ask('GET','kuvo/work-queue?owner=all&glance=1')).json?.items?.find(item=>item.title==='Overnight build failed');
     assert.ok(Number.isInteger(listed?.number),JSON.stringify(listed));
   } finally { await provider?.stop(); await pair.cleanup(); }
