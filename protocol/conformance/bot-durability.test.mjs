@@ -560,7 +560,7 @@ test("what a bot is made of is kept beside its look, through edits by an app tha
   assert.deepEqual(await listed(),plain);
   assert.equal((await ask("GET",`kuvo/bots/${id}/page`,undefined,headers)).status,200);
   assert.deepEqual([readJSON(file).look,"material" in readJSON(file)],[plain,false]);
-  assert.deepEqual((await ask("GET","kuvo/bots/templates")).json.looks.materials,["flat","plush","sticker","matrix"]);
+  assert.deepEqual((await ask("GET","kuvo/bots/templates")).json.looks.materials,["flat","plush","sticker","matrix","yarn"]);
   // `look` itself keeps the three parts a version before materials reads and writes.
   assert.deepEqual(await patch({...plain,material:"plush"}),{...plain,material:"plush"});
   assert.deepEqual([readJSON(file).look,readJSON(file).material],[plain,"plush"]);

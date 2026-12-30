@@ -125,6 +125,10 @@ test("another computer sees what a bot is made of and changes it, now or once an
   const studio = await computer("Studio", other);
   const lab = await computer("Lab");
   bot(studio, "bot_far1", "Far");
+  // (Studio's own words are from before this material: it keeps and tells it all the same.)
+  const before = JSON.parse(words);
+  before.looks.materials = before.looks.materials.filter(each => each !== "yarn");
+  write(path.join(studio.home, "bin", "bot-words.json"), JSON.stringify(before));
   const file = path.join(studio.home, "bots", "bot_far1", "bot.json");
   const plain = { color: "sky", shape: "gem", face: "wink" };
   const studioBox = studio.start();
@@ -141,11 +145,11 @@ test("another computer sees what a bot is made of and changes it, now or once an
   await until(async () => (await far())?.look, "Lab never listed Studio's bot.", 90000, 500);
   assert.deepEqual((await far()).look, plain);
   const takes = (await studioAsk("GET", "kuvo/info")).json.features.includes("bots.material");
-  const made = await ask("PATCH", "kuvo/bots/bot_far1", { look: { ...plain, material: "plush" } });
+  const made = await ask("PATCH", "kuvo/bots/bot_far1", { look: { ...plain, material: "yarn" } });
   assert.ok([200, 202].includes(made.status), made.text);
-  assert.deepEqual((await until(async () => { const now = await far(); return now.look.material && now; }, "The material never showed.", 60000, 250)).look, { ...plain, material: "plush" });
+  assert.deepEqual((await until(async () => { const now = await far(); return now.look.material && now; }, "The material never showed.", 60000, 250)).look, { ...plain, material: "yarn" });
   if (takes) {
-    await until(() => readJSON(file).material === "plush", "Studio never kept the material.", 60000, 250);
+    await until(() => readJSON(file).material === "yarn", "Studio never kept the material.", 60000, 250);
     await until(async () => (await listed(ask)).held.length === 0, "Lab still held the change.", 60000, 250);
   } else {
     // (An older one would drop it without a word: the change waits for its update, and says so.)
@@ -158,7 +162,7 @@ test("another computer sees what a bot is made of and changes it, now or once an
     const old = await studioAsk("PATCH", "kuvo/bots/bot_far1", { look: { ...plain, color: "coral" } }, { "x-kuvo-from": "app" });
     assert.equal(old.status, 200, old.text);
     await until(async () => (await far()).look.color === "coral", "Lab never heard the new colour.", 60000, 250);
-    assert.equal((await far()).look.material, "plush");
+    assert.equal((await far()).look.material, "yarn");
   }
 });
 
