@@ -6,6 +6,13 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- Help points to Settings › Vault for saved sign-ins and names the Sign Out and Remove… menus in Marketplace.
+- After seven days, Kuvo clears a retired project copy once it can verify the work made it home. Copies in use or with files left behind stay safe.
+- Going back while waiting to join your computers withdraws the request and ends the other computer’s approval prompt.
+- When you uncover Kuvo after several minutes, an open Marketplace service checks again instead of staying on Checking.
+- When Git refuses an SSH key, bringing a project to another computer waits for access instead of failing with the last line of Git’s advice.
+- Kuvo leaves the Git index untouched when checking files for changes.
+- Add a Computer now points to Join It on first launch and Join Your Computers… in Settings.
 - Opening a session no longer fails when another part of Kuvo lets go of it at that very moment.
 - If Kuvo stops just after a project arrives from another computer, it can resume with the files already there, even if the original has changed.
 - Starting another session in a project while its computer is away keeps showing which computer Kuvo is waiting for. The copy can finish even if cleanup is running when the computer returns.

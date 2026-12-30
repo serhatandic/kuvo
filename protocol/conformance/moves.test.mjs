@@ -6465,7 +6465,7 @@ function atTrip(place,id) {
   return readJSON(path.join(agentFolder(place), id, "session.json")).location.directory;
 }
 
-async function gitVisit(t) {
+async function gitVisit(t, ignored = true) {
   const { computer, relay } = await conformanceBench(t, { agents: true, presenceEvents: true });
   const here = await computer("trip-home"), there = await computer("trip-away");
   const { main, member } = seedPeerSetup(here.home, relay.url);
@@ -6487,9 +6487,11 @@ async function gitVisit(t) {
   const [source, target] = await Promise.all([from.ready(), to.ready()]);
   const trip = await tripLeg(here, source, id, member);
   const copy = atTrip(there, id);
-  write(path.join(copy, "node_modules/lib/index.js"), "installed");
-  write(path.join(copy, "build/generated/main.js"), "compiled");
-  write(path.join(copy, "private notes/draft.txt"), "only here");
+  if (ignored) {
+    write(path.join(copy, "node_modules/lib/index.js"), "installed");
+    write(path.join(copy, "build/generated/main.js"), "compiled");
+    write(path.join(copy, "private notes/draft.txt"), "only here");
+  }
   return { id, main, member, here, there, source, target, trip, copy, directory, git, to };
 }
 
@@ -6565,11 +6567,34 @@ test("a Git trip names new ignored work in the delete warning and leaves generat
   const gone = await request(target, "DELETE", route, undefined, desktop);
   assert.equal(gone.status, 200, gone.text);
   await until(() => !fs.existsSync(copy), "The copy wasn't retired");
+  const retired = await ageRetiredTrip(there, to, trip);
+  assert.equal(fs.readFileSync(path.join(retired, "work/journal.local"), "utf8"), "only here too");
+});
+
+for (const extra of [null, "private notes/draft.txt", ".git/hooks/pre-commit"]) {
+  test(`a returned Git trip expires after a week unless it has local work (extra=${extra})`, { timeout: 90000 }, async t => {
+    const { id, main, there, source, target, copy, directory, trip, to } = await gitVisit(t, false);
+    if (extra) write(path.join(copy, extra), "only here");
+    write(path.join(copy, "build/tracked"), "returned");
+    await tripLeg(there, target, id, main, true);
+    assert.equal((await openTrip(source, id, "landing")).state, "landed");
+    assert.equal(fs.readFileSync(path.join(directory, "build/tracked"), "utf8"), "returned");
+    const retired = await ageRetiredTrip(there, to, trip);
+    if (extra) {
+      assert.equal(fs.readFileSync(path.join(retired, "work", extra), "utf8"), "only here");
+    } else {
+      assert.ok(!fs.existsSync(retired), "The returned copy stayed in the trash");
+    }
+  });
+}
+
+async function ageRetiredTrip(there, to, trip) {
   const trash = path.join(there.home, "trash");
-  const kept = fs.readdirSync(trash).find(n => n.endsWith("-trip-" + trip));
   // Age the retired copy past the Undo week. Startup reclaims the comparison data.
   const at = path.join(there.home, "run/trips", trip);
   await until(() => fs.existsSync(path.join(at, "closed")), "Home didn't acknowledge retirement");
+  const kept = fs.readdirSync(trash).find(n => n.endsWith("-trip-" + trip));
+  assert.ok(kept && fs.existsSync(path.join(trash, kept, "work")));
   await to.stop();
   const old = Math.floor(Date.now() / 1000) - 8 * 86400;
   const aged = old * 1000 + "-trip-" + trip;
@@ -6578,8 +6603,8 @@ test("a Git trip names new ignored work in the delete warning and leaves generat
   write(path.join(at, "retired"), String(old));
   await there.start().ready();
   await until(() => !fs.existsSync(at + ".json"), "The retired trip's comparison data stayed");
-  assert.equal(fs.readFileSync(path.join(trash, aged, "work/journal.local"), "utf8"), "only here too");
-});
+  return path.join(trash, aged);
+}
 
 test("a Git trip refuses an oversized new file in build and keeps the session there", {
   timeout: 90000, skip: process.platform === "win32" && "Needs sparse files without allocating 4 GiB"

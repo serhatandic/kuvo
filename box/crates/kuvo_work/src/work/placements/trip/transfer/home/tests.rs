@@ -626,3 +626,42 @@ fn lost_incoming_content_releases_even_with_intact_snapshots() -> io::Result<()>
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn returned_work_expires_only_when_idle_and_unchanged() -> io::Result<()> {
+    for extra in [None, Some("build/note"), Some(".env"), Some("page")] {
+        let t = Trip::new(false)?;
+        let home = t.temp.path();
+        let mut row = record(&t.at)?;
+        row.home = false;
+        row.folder = t.at.join("work");
+        fs::rename(&t.folder, &row.folder)?;
+        write(&t.at.with_extension("json"), &row)?;
+        let engine = kuvo_engine::Engine::new(home.to_owned(), Default::default()).unwrap();
+        let folders = engine.folders().clone();
+        t.places.attach_engine(engine);
+        let sent = capture(&row.folder, &t.at.join("base"), &Disk::default())?;
+        write(&returned(&t.at, "mov_done"), &sent)?;
+        write(&t.at.join("visitor"), &Point::Returned("mov_done".into()))?;
+        files::write_new(&t.at.join("retired"), b"123")?;
+        retire_copy(home, BACK, &row)?;
+        let dir = home.join("trash/123000-trip-mov_back/work");
+        files::write_new(&t.at.join("closed"), &[])?;
+        assert!(!t.places.expire_trip(BACK, &row, WEEK + 122)?);
+        let busy = folders.enter(&dir).await?;
+        assert!(!t.places.expire_trip(BACK, &row, WEEK + 123)?);
+        assert!(dir.is_dir());
+        drop(busy);
+        if let Some(name) = extra {
+            fs::create_dir_all(dir.join(name).parent().unwrap())?;
+            fs::write(dir.join(name), "only here")?;
+        }
+        assert!(t.places.expire_trip(BACK, &row, WEEK + 123)?);
+        if let Some(name) = extra {
+            assert_eq!(fs::read(dir.join(name))?, b"only here");
+        } else {
+            assert!(!dir.exists());
+        }
+    }
+    Ok(())
+}

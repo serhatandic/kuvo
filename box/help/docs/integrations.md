@@ -1,14 +1,18 @@
 ---
 title: Integrations
 description: Connect apps, add MCP servers and skills, and let agents browse in each computer's own browser.
-updated: 2026-12-27
+updated: 2026-12-29
 ---
 
 ## Apps
 
 Open **Marketplace › Browse** (⌃8) to connect the services you use, like your code host, issue tracker, mail or calendar. Pick one and click **Connect**. Once it's connected, your agents and bots can use it as tools. **Marketplace › Yours** has everything you added, and what needs you to sign in comes first.
 
-Click an integration to see its sign-in, its address and which computers have it. If its sign-in has expired, choose **Reconnect** where offered. **Try It** opens a session with a draft message. **Remove…** is in the **…** menu there.
+Click an integration to see its sign-in, its address and which computers have it. If its sign-in has expired, choose **Reconnect** where offered. **Try It** opens a session with a draft message.
+
+To sign out on one computer, open **…** beside that computer and choose **Sign Out**. If there’s no list of computers, look for **Sign Out** in the integration’s **…** menu. Some integrations don’t offer sign-out.
+
+To remove the integration, choose **Remove…** in the integration’s **…** menu. If Kuvo asks where to remove it, choose **This computer only** or **All computers**.
 
 You can also ask any agent: “Connect Linear” or “Remove Notion”. It shows you a card in the chat, and nothing is added or removed before you say yes. **Connect** and **Sign In** on that card open Marketplace, where you sign in. The agent never sees your sign-in or key.
 
@@ -46,4 +50,4 @@ When a page needs you to sign in, the agent asks you in the conversation. Type t
 
 Kuvo can save the sign-in in your [Vault](/docs/vault/). Leave **Only for Signing In** on to keep the password out of commands. Agents can read API keys you allow them to use in commands.
 
-**Settings › Vault** lists what's saved. Once something is saved, you can also choose there whether Kuvo offers to save sign-ins, and see the sites you told it never to offer for. The browser's **Search engine** is in **Settings › General**.
+**Settings › Vault** lists what's saved. Once you’ve saved an item, you can turn **Offer to save sign-ins** on or off there. If you chose **Never** for any sites, you can see them there too. The browser's **Search engine** is in **Settings › General**.

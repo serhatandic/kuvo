@@ -929,7 +929,8 @@ fn keep_copy(home: &Path, at: &Path, folder: &Path) -> io::Result<bool> {
         || has_local_commits(folder, &base)?)
 }
 
-fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
+/// Moves the visiting copy to the trash and says where it is. None: it stays where it was.
+fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<Option<PathBuf>> {
     let at = root(home, id)?;
     if old.source || old.home || old.folder != at.join("work") {
         return Err(damaged());
@@ -940,7 +941,7 @@ fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
         && (!same_folder(&old.folder, &old.identity).unwrap_or(false)
             || keep_copy(home, &at, &old.folder).unwrap_or(true))
     {
-        return Ok(());
+        return Ok(None);
     }
     let path = at.join("retired");
     let time = if let Some(bytes) = files::read(&path)? {
@@ -959,13 +960,14 @@ fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
     ));
     let target = to.join("work");
     if !old.folder.try_exists()? {
-        return Ok(());
+        return Ok(Some(target));
     }
     if !same_folder(&old.folder, &old.identity)? || target.try_exists()? {
         return Err(damaged());
     }
     files::create_private_dirs(&to)?;
-    files::replace_synced(&old.folder, &target)
+    files::replace_synced(&old.folder, &target)?;
+    Ok(Some(target))
 }
 #[cfg(test)]
 mod tests;

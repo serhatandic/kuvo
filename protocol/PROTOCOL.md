@@ -699,7 +699,8 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   display a code without a ticket, even from an older computer. Keep the ticket private to
   the issuing view. The 12-symbol code expires after 15 minutes. The first request spends it.
   Replace it with the computer name, system, source address and number to compare in the
-  other app or terminal. Send the exact request ID with a decision. Approval first tells the main which
+  other app or terminal. While showing a request, include its ID as `request` in `poll`.
+  A 409 ends the offer. Send the exact request ID with a decision. Approval first tells the main which
   key was approved, and only then releases the encrypted invitation to that applicant. After a
   503 the choice stays and can be sent again. (If only the relay's answer was lost, the computer may
   be joining already.) Show joined once the returned key appears in the roster.
@@ -718,6 +719,8 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   Only `ready` enables entry. Send `{action:"request",code}` on explicit submit. An
   `invalid` code can be edited. After `denied` or `expired`, ask for a fresh code.
   A `reset` action dismisses a finished result. It never cancels a pending decision.
+  Back sends `withdraw` to stop a pending request and spend its code. Once enrollment
+  starts it runs to completion. Closing the app leaves a pending request alone.
   Show the number while `waiting`. Neither `approved` nor a timeout confirms a join.
   Only `joined` confirms membership and activation.
   What it had of its own as instructions for every session goes to the main after that, as an `act` in

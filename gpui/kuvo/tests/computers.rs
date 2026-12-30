@@ -980,3 +980,16 @@ fn desktop_join_denied_expired_and_blocked(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
 }
+
+#[gpui::test]
+fn a_withdrawn_request_stops_offering_allow(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (_, page, cx) = open(cx, stand_in.clone());
+    click(cx, "settings-add-machine");
+    stand_in.request_setup_approval("Workshop");
+    after(&page, 2., cx);
+    assert!(shown(cx, "add-allow"));
+    stand_in.request_waits(true);
+    after(&page, 8., cx);
+    assert!(!shown(cx, "add-allow"));
+}

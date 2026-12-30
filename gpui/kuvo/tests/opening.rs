@@ -1704,3 +1704,17 @@ fn two_jobs_in_a_project_each_follow_their_own_session(cx: &mut TestAppContext) 
     starts("ses_two", NOW + 2., true, cx);
     assert_eq!(stands(cx), ["Done", "At work"]);
 }
+
+#[gpui::test]
+fn back_withdraws_a_join_while_the_other_computer_is_deciding(cx: &mut TestAppContext) {
+    let stand_in = new_computer(Scenario::Nothing);
+    let (opening, cx) = plans(cx, &stand_in);
+    typed(&opening, cx);
+    press(cx, "enter");
+    answered(&opening, &stand_in, "waiting", cx);
+    press(cx, "escape");
+    run_for(cx, 0.6);
+    assert_eq!(step(&opening, cx), Step::Plans);
+    assert!(stand_in.seen_at("POST", "kuvo/computers/join").iter()
+        .any(|seen| seen.body.as_ref().is_some_and(|body| body["action"] == "withdraw")));
+}

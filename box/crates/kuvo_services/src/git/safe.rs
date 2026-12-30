@@ -31,7 +31,7 @@ pub const EVERY: [&str; 6] = [
 ];
 
 /// And what the box runs by itself: [`EVERY`] first, then these.
-pub const OWN: [&str; 18] = [
+pub const OWN: [&str; 20] = [
     "-c",
     "core.fsmonitor=false",
     "-c",
@@ -50,6 +50,9 @@ pub const OWN: [&str; 18] = [
     "credential.helper=",
     "-c",
     "core.askPass=",
+    // Unlike status, diff can refresh the index even with GIT_OPTIONAL_LOCKS=0.
+    "-c",
+    "diff.autoRefreshIndex=false",
 ];
 
 /// Never asking anything: set on every git the box runs, these included.

@@ -342,8 +342,17 @@ impl MarketplaceView {
         self.covered = covered;
         if covered {
             self.follows = None;
+            self.sheet_again = None;
         } else if self.visible {
             self.read_now(cx);
+            // Resume only a page the box was still checking. Its previous
+            // retry window may have ended while this window was hidden.
+            if let Some(Sheet::App(sheet)) = &self.sheet
+                && let Some(ms) = sheet.details.ready().and_then(|details| details.read_again_in)
+            {
+                self.sheet_settle = None;
+                self.schedule_app_read(Duration::ZERO, ms, cx);
+            }
         }
     }
 
@@ -1141,6 +1150,10 @@ impl MarketplaceView {
             self.sheet_settle = None;
             return;
         };
+        if self.covered {
+            self.sheet_again = None;
+            return;
+        }
         let pending = self.sheet_item().map(settling_rows).unwrap_or_default();
         let wait = if pending.is_empty() {
             self.sheet_settle = None;
@@ -1160,13 +1173,19 @@ impl MarketplaceView {
             self.sheet_settle = Some(Settle { pending, delay: (first * 2).min(SETTLE_MOST), waited: first });
             first
         };
+        self.schedule_app_read(wait, ms, cx);
+    }
+
+    fn schedule_app_read(&mut self, wait: Duration, ms: u64, cx: &mut Context<Self>) {
         let Some(Sheet::App(sheet)) = &self.sheet else {
             self.sheet_again = None;
             return;
         };
         let (id, focus, client) = (sheet.id.clone(), sheet.focus.clone(), self.client.clone());
         self.sheet_again = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
             let (wanted, on) = (id.clone(), focus.clone());
             let Ok(turned) = this.read_with(cx, |this, _| this.turned) else { return };
             let read = cx.background_executor().spawn(async move { client.marketplace_app_on(&wanted, on.as_deref()) }).await;

@@ -1,5 +1,19 @@
 # What the relay is used for
 
+## While a desktop waits for setup approval
+
+No peer mail changes. The setup service uses fixed-size tokens independent of the
+number of computers or conversations. The empty 204 reply to a desktop claim saves
+19 JSON bytes. Its version adds six bytes to the claim and each of the two reads
+(display and decision), saving one byte even on immediate approval.
+The applicant now collects every four seconds
+and the issuer checks at most every six, only while showing that request.
+In twelve seconds that costs 719 bytes (3 × 145 + 2 × 142), down from 870
+(6 × 145).
+Back replaces collection with a 143-byte cancellation. The last check costs 139.
+Older applicants and command-line joins keep the old interval and need no checks.
+The setup-code test in `relay/test` counts both directions.
+
 ## The whole bill
 
 Two scripts, so a before and an after are counted the same way. Both run the relay's own code on

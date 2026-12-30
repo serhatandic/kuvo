@@ -1054,6 +1054,19 @@ fn a_computer_stuck_waiting_for_the_key_is_not_asked_every_second(cx: &mut TestA
     later(cx, 900);
     assert_eq!(reads(&stand_in), opened + 2, "the next read waits two seconds");
     assert_eq!(row(&words(&workspace, cx), "mini-key").words, "Waiting for the key");
+
+    workspace.update(cx, |workspace, cx| workspace.cover_window(true, cx));
+    // Stay hidden for longer than the sheet’s two-minute retry window.
+    for _ in 0..8 {
+        later(cx, 31_000);
+    }
+    stand_in.marketplace_waiting_for_key("stats-example-com", "mini-key", false);
+    let hidden = reads(&stand_in);
+    assert_eq!(hidden, opened + 2, "a covered window stops checking");
+    workspace.update(cx, |workspace, cx| workspace.cover_window(false, cx));
+    cx.run_until_parked();
+    assert_eq!(reads(&stand_in), hidden + 1);
+    assert_eq!(row(&words(&workspace, cx), "mini-key").words, "Connected");
 }
 
 #[gpui::test]

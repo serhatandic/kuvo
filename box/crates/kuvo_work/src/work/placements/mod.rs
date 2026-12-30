@@ -38,7 +38,7 @@ use model::{Env, FailCode, Failure, How, Kept, Placed, Placement, State, WaitRea
 use live::NotApplied;
 use source::Facts;
 
-use super::{WorkSettings, projects, projects::CloneFailure};
+use super::{WorkSettings, projects::{self, CloneFailure, refused_entry}};
 
 /// The feature of `GET kuvo/projects/startable`.
 pub const STARTABLE: &str = "projects.startable";
@@ -194,13 +194,6 @@ fn placement_id() -> String {
     let mut random = [0u8; 8];
     let _ = getrandom::fill(&mut random);
     format!("plc_{}", hex::encode(random))
-}
-
-/// A clone git refused for want of a way in (a key, a sign-in), not for anything else.
-fn refused_entry(why: &str) -> bool {
-    let why = why.to_lowercase();
-    ["permission denied", "publickey", "authentication failed", "could not read username", "terminal prompts disabled", "repository not found", "access denied", "host key verification failed"]
-        .iter().any(|said| why.contains(said))
 }
 
 /// An ignored file can change without changing Git status or HEAD.
