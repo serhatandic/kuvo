@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- Opening a session no longer fails when another part of Kuvo lets go of it at that very moment.
 - If Kuvo stops just after a project arrives from another computer, it can resume with the files already there, even if the original has changed.
 - Starting another session in a project while its computer is away keeps showing which computer Kuvo is waiting for. The copy can finish even if cleanup is running when the computer returns.
 - Once a project arrives from another computer, you can start a separate worktree there. Kuvo keeps its branch when the session ends.

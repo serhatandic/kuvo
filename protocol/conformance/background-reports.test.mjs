@@ -91,6 +91,7 @@ async function conversation(lab) {
     const answer = await ask("POST", "kuvo/agent-tools", { name, arguments: args, session, operation: `${session}-${name}-${++calls}` });
     assert.equal(answer.status, 200, answer.text);
     if (answer.json.isError && tries > 1) {
+      // The tool can refuse while the session settles, and nothing tells when: asked again.
       await new Promise(resolve => setTimeout(resolve, 500));
       return tool(session, name, args, tries - 1);
     }

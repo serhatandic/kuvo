@@ -495,6 +495,7 @@ async fn stop_background_checks_the_session_and_id_and_wakes_only_its_owner_once
     let completed = run_background(&fixture, "ses_worker", "exit 0").await;
     tokio::time::timeout(Duration::from_secs(5), async {
         while fixture.agent.prompts_for("ses_worker").len() < 3 {
+            // The third wake comes when the command has ended: looked for again until then.
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.unwrap();
@@ -524,6 +525,7 @@ async fn stop_background_by_a_bot_reaches_a_child_in_its_own_group() {
             {
                 break child;
             }
+            // The build writes its child's number once it has started: looked for again until then.
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }).await.unwrap();

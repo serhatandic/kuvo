@@ -77,6 +77,9 @@ impl OwnedLock {
                 std::process::id().to_string().as_bytes(),
             )?;
         }
+        // Its last owner can remove the lock between two steps here. As long as
+        // ours is still there to put in place, that's a lock let go: look again.
+        let vanished = |err: &io::Error| err.kind() == io::ErrorKind::NotFound && pending.path().is_dir();
         with_deadline(wait, Duration::from_millis(10), || {
             // On Windows a lock its owner is removing refuses to be opened
             // until it's gone: busy, as one held.
@@ -84,7 +87,7 @@ impl OwnedLock {
                 Ok(meta) if meta.is_dir() => match reap(path, rehome_pid) {
                     Ok(true) => {}
                     Ok(false) => return Ok(None),
-                    Err(err) if platform::directory_conflict(&err) => return Ok(None),
+                    Err(err) if platform::directory_conflict(&err) || vanished(&err) => return Ok(None),
                     Err(err) => return Err(err),
                 },
                 Ok(_) => return Ok(None),
@@ -98,7 +101,7 @@ impl OwnedLock {
                     marker: marker.clone(),
                     rehome_pid,
                 })),
-                Err(error) if platform::directory_conflict(&error) => Ok(None),
+                Err(error) if platform::directory_conflict(&error) || vanished(&error) => Ok(None),
                 Err(error) => Err(error),
             }
         })
