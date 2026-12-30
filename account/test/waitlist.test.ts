@@ -92,7 +92,7 @@ describe("the waitlist", () => {
     mailer.send = async (message) => {
       if (message.to !== "gone@example.com") return send(message);
       tries++;
-      throw new MailRefused(422, "{}");
+      throw new MailRefused(422, "refused", "Invalid address");
     };
     try {
       await setCapacity(1);

@@ -561,7 +561,7 @@ async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
         case "payment_link": {
           const account = accountRow(deps, effect.accountId);
           const link = await deps.creem.portalLink(account.creem_customer_id!).catch(() => null);
-          // (Not once it was asked to go out: Resend knows it by its key, with the words it had.)
+          // Keep the message unchanged after the first attempt so a retry can reuse its key.
           deps.db.run("UPDATE outbox SET mail = ?2, next_at = ?3 WHERE key = ?1 AND tries = 0", effect.key, JSON.stringify(paymentFailedMail(account.email, effect.plan, link)), deps.clock.now());
           break;
         }

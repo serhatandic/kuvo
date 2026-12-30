@@ -58,8 +58,10 @@ the service rejects all webhook events. The owner can still sign in to see why n
 | `ADMIN_KEY` | The admin API's bearer key. At least 32 characters |
 | `PUBLIC_BASE_URL` | Where the service is reached (`https://api.kuvo.run`); links in mail use it |
 | `ADMIN_EMAIL` | Gets alerts. Optional |
-| `FEEDBACK_TO` | One recipient for private feedback. Requires `MAILER=resend`. Unset leaves the endpoint unavailable and the draft on the sender’s computer. |
-| `MAILER`, `MAIL_FROM`, `RESEND_API_KEY` | `console` (local: prints mail) or `resend`; the sender, e.g. `Kuvo <no-reply@mail.kuvo.run>` |
+| `FEEDBACK_TO` | One recipient for private feedback. Requires `MAILER=resend` or `MAILER=ses`. Unset leaves the endpoint unavailable and the draft on the sender’s computer. |
+| `MAILER`, `MAIL_FROM` | `console` (local: prints mail), `resend` or `ses`. Keep `Kuvo <no-reply@mail.kuvo.run>` for either provider |
+| `RESEND_API_KEY` | Required for `MAILER=resend` |
+| `SES_REGION`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | Required for `MAILER=ses`. Use an AWS API access key and the region of the verified domain, e.g. `eu-north-1` |
 | `CREEM_MODE` | `test` (test-api.creem.io) or `live` (api.creem.io) |
 | `CREEM_API_KEY`, `CREEM_WEBHOOK_SECRET` | From Creem's dashboard, Developers. Use a `creem_test_` key for test mode and a live `creem_` key for live mode. The webhook secret must start with `whsec_` followed by at least 16 characters without spaces. |
 | `CREEM_PRODUCTS` | Creem's product id for each thing sold: `starter_monthly=prod_…,…,licence_yearly=prod_…` (all eight) |
@@ -70,8 +72,8 @@ the service rejects all webhook events. The owner can still sign in to see why n
 | `SPIKE_NEW_ACCOUNTS_PER_HOUR`, `SPIKE_CHECKOUTS_PER_HOUR` | Alert lines (20, 10) |
 | `SPIKE_ACCOUNTS_PER_IP_PER_DAY` | Flags an IP and its accounts (3) |
 | `DISPUTES_PAUSE_PER_DAY` | Pauses sales (3) |
-| `RELEASE_MAIL_PER_MINUTE` | How fast the [release email](#the-release-email) goes (60, at most 300: half of Resend's 10 requests a second) |
-| `RELEASE_MAIL_PER_DAY`, `RELEASE_MAIL_PER_MONTH` | It waits once this many emails went out since midnight UTC (50) or in 31 days (1500), by Resend's count of the whole account too. The defaults are half of Resend's free plan |
+| `RELEASE_MAIL_PER_MINUTE` | Pace of the [release email](#the-release-email), default 60, maximum 300. Check the provider's rate per second before raising it |
+| `RELEASE_MAIL_PER_DAY`, `RELEASE_MAIL_PER_MONTH` | Default 50 per day and 1,500 in 31 days. The day starts at midnight UTC for Resend. For SES it covers the last 24 hours |
 | `TRUST_PROXY` | `1` behind nginx: the client's address is in `X-Real-IP` |
 | `PORT`, `HOST`, `DATA_DIR` | `8791`, `0.0.0.0`, `./data` |
 | `BACKUP_AGE_RECIPIENT`, `BACKUP_DIR`, `BACKUP_KEEP` | For the backup command: the age public key, where backups go (`./backups`), how many to keep (14) |
@@ -84,6 +86,35 @@ with a three-second timeout. A 401 or 403 closes paid rentals and the licence, a
 mode, a placeholder key, and a missing or placeholder webhook secret. A placeholder product ID closes
 only what it's for. Other request failures are logged and leave the switches unchanged. After correcting
 the settings, restart the service and turn each back on in the owner panel.
+
+## Switching mail providers
+
+Once Amazon grants production access and verifies [the domain](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html)
+`kuvo.run` in `eu-north-1`, set `SES_REGION=eu-north-1`, `SES_ACCESS_KEY_ID` and `SES_SECRET_ACCESS_KEY`
+in `account/.env`. Use an IAM access key for the [SES v2 API](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html).
+Keep `RESEND_API_KEY` for switching back. Only the selected provider's settings are required.
+
+Set `MAILER=ses` and recreate the account container (`docker compose up -d --force-recreate account`
+from this folder). To switch back, set `MAILER=resend` and recreate it again. Keep the same database
+and `MAIL_FROM`. Check delivery with an owner sign-in before sending to a list. An existing release
+run keeps its progress, pauses and retry delays. Recheck the pace for the new provider.
+
+Use this [IAM policy](https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html) with the
+12-digit AWS account ID in place of `ACCOUNT_ID`. Sending needs no quota or account read access.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "ses:SendEmail",
+    "Resource": "arn:aws:ses:eu-north-1:ACCOUNT_ID:identity/kuvo.run",
+    "Condition": {
+      "StringEquals": { "ses:FromAddress": "no-reply@mail.kuvo.run", "ses:FromDisplayName": "Kuvo" }
+    }
+  }]
+}
+```
 
 ## Routes
 
@@ -288,8 +319,10 @@ Installed boxes read these answers and drop fields they don't know, so add field
   back again and again is mailed about once, and to the next in line an hour later; a signed-in join while there's room is mailed at once.
 - **Mail** (`src/outbox.ts`, `outbox`): a mail nobody waits for on screen is written down with what it
   tells of, in one transaction, and sent on a timer of its own (every 5 seconds, 10 at a time), so a
-  slow Resend holds up neither payments nor sandboxes and a crash loses none. Resend's idempotency key
-  keeps one asked again from arriving twice. What a mail says is looked at again just before it goes
+  slow sender holds up neither payments nor sandboxes. A lost answer for a sign-in retries the same
+  code once. Notices retry while useful (normally three days). With SES a second copy can arrive,
+  including for feedback. Resend deduplicates the same key for 24 hours.
+  What a mail says is looked at again just before it goes
   (`about`): nobody who renewed or paid while it waited is told that their sandbox or licence stopped.
 - **Answers** (`src/release-lists.ts`, `waitlist_answers`): after a launch-list join the website
   asks which system the person uses and whether sandboxes interest them too, both optional. The
@@ -320,23 +353,28 @@ in [the owner panel](owner-panel.md). Nothing else starts it.
   changes the email, it needs a new test, also halfway: sending pauses until then. The confirm step says how many people get it, and a press reaches nobody who
   signed up after that number was counted. They stay on the list, the panel counts them, and the
   same steps send it to them alone.
-- **Never twice.** `release_mail` notes an address, on the disk, before Resend is asked. Each
-  address has one idempotency key, which Resend remembers for
-  [24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys), so after a crash or a lost
-  answer it's asked again with the same key and nothing new is sent. With no clear answer for 23
-  hours it's never asked again, and the panel counts it as never confirmed.
-- **Failures.** An address Resend refuses is given up; the owner can have those tried
-  again. Three in a row pause everything, and so does a refused key, domain or account (401, 403).
-  No answer, a 5xx or a rate limit waits 1, 5, 15, then 30 minutes. A used-up quota waits for
-  midnight UTC.
-- **Limits.** Resend allows
+- **Never twice.** Before a send, `release_mail` records the attempt on disk. Resend remembers
+  the address's key for [24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys).
+  A crash or lost answer allows a replay with that key for 23 hours. After that, or on switching
+  to SES, open attempts become unconfirmed. SES has no such key, so we record **unconfirmed**
+  before contacting it. A crash at that point can mean one person gets no mail. A timeout,
+  [server error](https://docs.aws.amazon.com/ses/latest/dg/troubleshoot-error-messages.html)
+  or missing confirmation leaves it unconfirmed, even on a switch back. Nobody can retry it.
+- **Failures.** The owner can retry definite message refusals. Three in a row pause the run.
+  SES account, key, domain, throttling and unknown client errors keep the address eligible.
+  The run waits 1, 5, 15, then 30 minutes between attempts. Resend access errors pause the run
+  and a Resend quota error waits for midnight UTC.
+- **SES limits.** Check the [regional quotas](https://docs.aws.amazon.com/ses/latest/dg/manage-sending-quotas.html)
+  in SES. Set the pace below the approved rate and leave room for other mail in each rolling
+  24 hours. The panel counts release sends and unconfirmed attempts across providers. SES
+  doesn't return usage when accepting a message. The 31-day cap is Kuvo's own.
+- **Resend limits.** Resend allows
   [10 requests a second per team, and on the free plan 100 emails a day (UTC) and 3,000 a month](https://resend.com/docs/knowledge-base/account-quotas-and-limits),
   received ones included; paid plans have no daily limit. `RELEASE_MAIL_*` keep it to half of that
   by default, so sign-in codes keep the rest. On a paid plan, raise the day and the month, never to
   the plan's full quota, and restart: it goes on where it stopped.
-- **Sent means Resend took it.** Bounces show only in Resend's dashboard. Resend may pause an account
-  above 4% bounces or 0.08% spam reports, and sign-in codes with it: watch its Metrics page and press
-  **Pause** if they climb.
+- **Sent means the provider accepted it.** Check bounces and complaints with the provider.
+  Press **Pause** if they climb, since a provider suspension would stop sign-in codes too.
 - **Restoring a backup.** It doesn't know who got the email since. One taken while it ran comes back
   paused, and the panel warns in any case: sending from there reaches those people again.
 

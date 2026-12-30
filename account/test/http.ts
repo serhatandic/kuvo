@@ -42,6 +42,7 @@ export class TestClock implements Clock {
 }
 
 export class MailCatcher implements Mailer {
+  readonly keyLifetimeMs = 0;
   sent: Mail[] = [];
   failing = false;
   async send(mail: Mail): Promise<void> {

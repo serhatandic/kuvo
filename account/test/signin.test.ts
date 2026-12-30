@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { Mail } from "../src/mail.ts";
 import { describe, it } from "node:test";
 import { call, clock, db, freshKey, mail, MINUTE, signIn, startSignIn, useService, verify } from "./http.ts";
 
@@ -107,6 +108,21 @@ describe("signing in by email code", () => {
     assert.equal(mail.to("eve@example.com").length, 1);
     assert.equal((await startSignIn("other@example.com", { key })).json.error, "idempotency_key_reused");
     assert.equal((await call("POST", "/v1/signin/start", { body: { email: "eve@example.com" } })).json.error, "missing_idempotency_key");
+  });
+
+  it("a lost mail answer retries the same code and the same provider key", async t => {
+    const address = "lost@example.com";
+    const deliver = mail.send.bind(mail);
+    t.mock.method(mail, "send", async (message: Mail) => {
+      await deliver(message);
+      if (mail.sent.length === 1) throw new Error("answer lost");
+    });
+    const started = await startSignIn(address);
+    assert.equal(started.status, 202);
+    assert.equal(mail.sent.length, 2);
+    assert.ok(mail.sent[0]!.idempotencyKey);
+    assert.deepEqual(mail.sent[0], mail.sent[1]);
+    assert.equal((await verify(started.json.challengeId, mail.codeFor(address))).status, 200);
   });
 
   it("a code that couldn't be mailed is forgotten, so trying again sends one at once", async () => {

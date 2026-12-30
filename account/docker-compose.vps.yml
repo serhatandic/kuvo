@@ -1,7 +1,8 @@
 # The VPS: Kuvo Account behind /root/projects/edge-proxy (nginx), which ends TLS and reaches it
 # on edge-kuvoaccount as kuvoaccount-http:8791. Enabled by
 # COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml in .env. No host port is published.
-# The default network stays first for going out: mail goes to Resend and payments to Creem.
+# The default network stays first for outbound HTTPS to Resend or Amazon SES and to Creem.
+# The base service reads MAILER and the selected sender's credentials from .env.
 name: kuvo-account
 
 services:
