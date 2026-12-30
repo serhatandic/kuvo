@@ -198,7 +198,7 @@ async fn background_commands_allow_more_time_only_for_the_turn_that_started_them
     let prompts = agent.prompts();
     assert_eq!(prompts.len(), 3);
     let due = |i: usize| prompts[i]["metadata"]["kuvo"]["routineAt"].as_u64().unwrap();
-    assert_eq!(due(0), ends[0] + 600_000);
+    assert_eq!(due(0), ends[0] + 180_000);
     assert!(due(1) <= ends[1], "a failure should go at once");
     assert!(due(2) <= kuvo_agents::background::now() + 45_000, "an unrelated preview kept a result waiting");
 }

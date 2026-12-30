@@ -4,6 +4,7 @@
 use kuvo_agents::{
     account_check::{AccountStatus, CheckFailure},
     accounts::{Account, AgentKind},
+    background::COMMAND_WAIT_MS,
     catalog::Models,
     hold::{Controller, Record, TurnNote},
     inbox::{Delivery, InboxEvent, Input},
@@ -3638,21 +3639,21 @@ async fn background_commands_from_one_turn_wait_for_each_other_but_not_forever()
     let mut case = Case::new().await;
     let session = case.create("ses_server");
     case.with(|script| script.judgment = Some("WAKE".into()));
-    let first = background_result(1, kuvo_store::now_ms_u64() + 600_000);
+    let first = background_result(1, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
     case.runs.prompt(session.clone(), first.clone(), None).await.unwrap();
     tokio::time::pause();
     // The build ends two minutes after the first check, with a server still running.
     tokio::time::advance(Duration::from_secs(120)).await;
     tokio::time::resume();
-    let second = background_result(2, kuvo_store::now_ms_u64() + 600_000);
+    let second = background_result(2, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
     case.runs.prompt(session.clone(), second, None).await.unwrap();
     let pending = case.inbox(&session).await;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].metadata.as_ref().unwrap()["kuvo"]["routineAt"], first.metadata.unwrap()["kuvo"]["routineAt"]);
     assert!(case.runs().is_empty());
     tokio::time::pause();
-    // Only the remaining eight minutes on the first result, even with the later arrival.
-    tokio::time::advance(Duration::from_secs(480)).await;
+    // The second result leaves just one minute on the first result’s timer.
+    tokio::time::advance(Duration::from_secs(60)).await;
     tokio::time::resume();
     case.settled(&session, 1).await;
     let turns = case.runs();
@@ -3666,7 +3667,7 @@ async fn background_commands_from_one_turn_wait_for_each_other_but_not_forever()
 async fn background_commands_flush_on_failure_after_restart_and_acknowledge_every_replay() {
     let mut case = Case::new().await;
     let session = case.create("ses_failed_build");
-    let results = [1, 2, 3].map(|n| background_result(n, if n == 3 { 0 } else { kuvo_store::now_ms_u64() + 600_000 }));
+    let results = [1, 2, 3].map(|n| background_result(n, if n == 3 { 0 } else { kuvo_store::now_ms_u64() + COMMAND_WAIT_MS }));
     for result in &results[..2] {
         case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
     }
@@ -3694,7 +3695,7 @@ async fn background_commands_flush_on_failure_after_restart_and_acknowledge_ever
 async fn background_commands_join_work_that_starts_while_they_wait() {
     let mut case = Case::new().await;
     let session = case.create("ses_work_resumes");
-    let result = background_result(1, kuvo_store::now_ms_u64() + 600_000);
+    let result = background_result(1, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
     case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
     case.send(&session, "Continue", Delivery::Steer).await;
     case.settled(&session, 1).await;
@@ -3703,7 +3704,7 @@ async fn background_commands_join_work_that_starts_while_they_wait() {
     assert!(case.runs.confirm_prompt(session.clone(), result.id).await.unwrap());
 
     // The user's watch has its own earlier deadline. It takes the waiting result with it.
-    let waiting = background_result(2, kuvo_store::now_ms_u64() + 600_000);
+    let waiting = background_result(2, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
     case.runs.prompt(session.clone(), waiting.clone(), None).await.unwrap();
     let mut watch = routine_input("msg_watch", "Files changed");
     watch.metadata.as_mut().unwrap()["kuvo"]["wake"]["occurrence"] = json!("watch:files");
