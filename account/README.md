@@ -275,6 +275,9 @@ Installed boxes read these answers and drop fields they don't know, so add field
   checks, by reads alone, that the account key reads `/limits` and `/me` and the sandbox key lists
   sandboxes and (where boat's list of keys plainly says) has `network.write`, logging one line for
   each gap; the sandbox key's own refusals on the account's reads are expected and say nothing.
+- A paid sandbox still waiting to join after 24 hours sends one alert to the admin, even if
+  the computer that bought it never returns. It contains the sandbox ID and the time Kuvo
+  recorded the purchase. A replacement machine on that plan does not reset the clock.
 - **A rental that can't be made** (`src/rentals.ts`): every failed provider call is logged with the
   provider's HTTP status and error code (`403 api_key_action_forbidden action=network.write`),
   never its body. A refusal trying again won't change (two consecutive 401s, a 403, or a 400 or 422 that isn't a
@@ -644,8 +647,11 @@ or `limit_reached` and `503 no_ready_machine` also pause new sales, until the ad
 (grants go on regardless). A create boat refuses outright (a wrong template, no funds) makes
 nothing, so the next try starts over with a fresh claim; so does one whose answer was lost and
 that hasn't appeared an hour after its claim ran out. A machine in `error` before it joined is
-deleted and made again, at most three in a row (`FAILED_MAKES` in `src/rentals.ts`): then the
-rental couldn't be made, its owner sees so and the admin is mailed. One that had joined is never silently replaced (the log says so).
+deleted and made again, at most three in a row (`FAILED_MAKES` in `src/rentals.ts`).
+When the holder supports cancellation, the service waits for the setup to settle
+a registered key first, even when the provider says the machine is gone. After three failures the owner sees that
+the rental could not be made and the admin gets an email. If the machine already
+joined, the service records the failure and leaves the machine in place.
 
 Worth knowing about boat:
 
@@ -979,8 +985,30 @@ for plain exports and receives HTTP 426 `export_update_required` for sealed snap
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is
 made (or the hold carried its setup), seals a private installer invitation to the claimed guest key
-and passes only that opaque invitation through `bind`, then confirms the key once it sees it in
-the accepted roster. `POST .../claim` binds a short-lived (30 minutes), single-use claim to one
+and passes only that opaque invitation through `bind`, then confirms the key after activation.
+For a provisional member, a new main can repeat `bind` with `resume:true` for the exact
+setup and key, including during `checking_join`. This keeps the disk and leaves the
+join pending. While `phase` is `checking_join`, the holder confirms an outstanding
+join as usual or sends `POST .../bind {setupId, computerKey, cancelled:true}` after the
+main has invalidated the unused invitation. Only the exact pending key can be released.
+On its regular rental read a capable holder sends `Kuvo-Rental-Cancel` with the
+setup ID. Migration 0037 records support on the registered machine before returning
+the key, covering even an invitation still on the way. The service keeps that
+identity across restarts until the decision. Without this signal, a failed
+unconfirmed machine is remade as before. The older holder can wait up to 25
+hours for its reservation to expire. Deploy the account service first, then
+the guest image that requires activation, then the app. A previous installer
+can start without the activation reply, so a missing reply cannot safely be
+treated as a failed installation on that image.
+
+A holder that saw activation includes a receipt sealed to the guest key in
+`/joined`. Only a bootstrap heartbeat with `joined:false` can get that
+`activation` receipt back. This lets a guest that adopted its signed
+membership finish if the main's final reply was lost. The service clears
+the receipt on the guest's first joined heartbeat. Regular heartbeat
+replies are unchanged.
+
+`POST .../claim` binds a short-lived (30 minutes), single-use claim to one
 computer key; `POST .../heartbeat` proves that key with a monotonic nonce over the broker's shared
 secret and carries the guest's next wake deadline and whether it has drained. A newer box also
 sends `isMain` (whether it's its owner's main computer), signed as the last element of the proof's

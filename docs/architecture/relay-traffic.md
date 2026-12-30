@@ -182,6 +182,45 @@ a plan while viewing Computers on all three computers after the quiet hour took
 The holder made two list reads. Waiting for deletion after export follows the
 ordinary five-minute session check.
 
+`handing_over_an_account_only_carries_current_rentals` counts both numbered,
+encrypted frames including relay headers. Transferring just the session and
+acknowledging it costs 483 bytes. With a checkout open for 123 seconds, a
+two-digit main epoch and full-size IDs, keys and token, the costs are
+
+| Computers invited on one checkout | With session and receipt | Purchase and receipt alone | Local enrollment file | File while awaiting receipt |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 569 B | 433 B | 209 B | 308 B |
+| 1 | 687 B | 558 B | 489 B | 743 B |
+| 10 | 1,303 B | 1,176 B | 3,047 B | 4,526 B |
+
+Resolving a delivery with its original recipient after main moves again
+costs 373 bytes for both frames. The `rental.places` capability adds 16 bytes
+to a full peer announcement. Only a resumed activation with a different
+invitation repeats the 43-character recovery commitment. The activating
+case in `account-traffic.test.mjs` measured 427 bytes for the original
+encrypted activation and 494 on resumption, including relay headers.
+The rental installer's `waitsForActivation` field adds 26 bytes. A
+forwarded rental offer including the one-place tag takes 386 bytes.
+Only a 404 from the current main adds a compatibility request. With
+the same tag and key the encrypted `POST code` retry measured 403 bytes
+including the relay header. Neither request includes any purchase history.
+The signed guest history adds 55 JSON bytes for the tag and 19 more
+only for retirement before activation. The temporary installer recovery
+adds 14 bytes. The existing rental read adds the `Kuvo-Rental-Cancel`
+header (48 bytes in HTTP/1.1 with a 26-byte setup ID).
+Resuming installation adds 14 bytes to a bind. The sealed activation
+receipt is 234 bytes, adding 258 JSON bytes to the holder's `/joined`
+and to a bootstrap answer only if the installer is still waiting.
+Neither field is on resting heartbeats.
+
+Adding 4,000 past purchases, guests and erasures changes none of the
+transfer sizes. With 1,000 open checkouts a minute apart the two frames
+total 21,726 bytes. When the holder is the main, cancelling a failed
+guest's invitation is local. Otherwise `cancelling_a_rental_invitation_only_names_one_key`
+measures 308 bytes to the main and 192 back. The request takes 318
+bytes when a removed holder had the only record of the invitation.
+Neither change adds traffic at rest.
+
 A lost reply to an explicit account session read costs at most one repeat.
 The test measured 243 bytes for the second request and 270 for its reply
 and caps the pair at 750 bytes. Both attempts use one holder lookup in total.

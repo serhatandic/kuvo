@@ -68,7 +68,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Vault values, activity and pause | `vault/values/`, `activity.jsonl`, `paused.json` | Activity lines write v1. The signed pause envelope is gated on `v:2` and accepts older ones. Sealed value files have their own encryption contract. |
 | Vault list | `vault/lists/<setup>.db{,-wal,-shm}`, `vault/copy-batches-v1/` | SQLite, `user_version` 1, of the setup this computer is in. Never a value. One that can't be read is kept once as `<setup>.damaged` and asked for again. The setup's main signs what the list comes to (`vaultList` in the signed setup document); a change counts once its signature is there. See [the Vault's list](#the-vaults-list). A batch is sealed as a waiting change is, and goes once its items are kept. Drafts of writes that were stopped halfway go at the next start. |
 | SSH trust and agent sockets | `known_hosts`, local agent sockets | External. OpenSSH owns them. |
-| Sign-ins and integration credentials | managed account index and agent homes, `box/keys/`, integration key files, Mac Keychain | The accounts array has a v1 header older readers skip; ended sign-ins write v1 and refuse unsupported records before Disconnect. Provider stores and Keychain are external; key files are opaque. Private Kuvo Account sessions in `run/account/` use the folder version. The optional `recovered` flag keeps a replacement on its computer. Older readers ignore it. `*.enrolled.json` keeps a checkout's open places in the optional `checkouts`; an older version leaves the field out when it next writes, which shuts them. Its optional `keys` (rental id to the key it was invited with) can be left out too: then a sandbox's row and its computer's stand apart until the account service says it joined. The optional `erased` map records each final provider revocation by rental ID and the invited key, when known, for local removal. Losing it on downgrade means checking that rental again. A missing `digest` in `*.rentals.json` means the next holder announcement needs a read. An empty `*.rentals.<hash>.asleep-v1` beside it records confirmed sleep for one live rental in that setup, keyed by rental ID and computer key. Waking or losing the rental removes it. Older versions ignore it. |
+| Sign-ins and integration credentials | managed account index and agent homes, `box/keys/`, integration key files, Mac Keychain | The accounts array has a v1 header older readers skip; ended sign-ins write v1 and refuse unsupported records before Disconnect. Provider stores and Keychain are external; key files are opaque. Private Kuvo Account sessions in `run/account/` use the folder version. The optional `recovered` flag keeps a replacement on its computer. Older readers ignore it. Rental enrollment uses `*.places.json`, imported from `*.enrolled.json` on upgrade as described under [rental enrollment](#rental-enrollment-during-account-handover). A missing `digest` in `*.rentals.json` means the next holder announcement needs a read. An empty `*.rentals.<hash>.asleep-v1` beside it records confirmed sleep for one live rental in that setup, keyed by rental ID and computer key. Waking or losing the rental removes it. Older versions ignore it. |
 | Plan limits and usage readings | `agents/usage/` caches, `limits*.json`, `usage*.json`, call summaries | Folder. The peer exchange is v1. A count of resets has optional `read` and `knew`, and `accepted-limits-peers.json` an optional `resets_used` (account row, then computer, to its last sign of a used reset). |
 | Cursor fallback cache | `agents/usage/cursor-history` | `version:1`. An unknown version is discarded and rebuilt. |
 | Usage settings | `agents/usage/settings.json` | `kuvo:1`, gates opening and saving. Field stamps order merges. Explicit notice delivery choices travel separately in the signed `setupUsageNotices` record in `run/setup.db`. Older computers keep their existing switches. |
@@ -968,6 +968,141 @@ in peer mail.
 - An Insights detail asks the box for the conversation's current destination (accepted ownership, moves, current roster); a backup match alone does not prove a conversation was restored.
 
 ## Kuvo Account service
+
+### Rental enrollment during account handover
+
+The setup-scoped `run/account/*.places.json` uses the account folder version.
+Beta 105–107 and 0.8.0 ignore it. Their buyer keeps its own `*.enrolled.json`
+when its session moves. On upgrade, even without a session, the buyer renames
+that file to `*.import.json`, includes any new checkout IDs in one atomic write
+and removes the import. A crash repeats the import by ID. A purchase during a
+rollback leaves another legacy file for the next upgrade. Old hold IDs alone
+never open places. The original count and 30-day deadline still apply.
+Going back to 0.8.0 with an open purchase in `*.places.json` can leave the
+sandbox showing “Getting ready…” until the buyer updates again. The earlier
+app leaves the record intact. The next update can deliver it even if the
+sign-in has since moved.
+
+An open checkout keeps the public key and optional main `epoch` of each offer.
+Missing or changed epochs allow refreshing only that key. Expiry alone never
+returns a place. The setup main must close the invitation and check both the
+current roster and retired keys in the same operation. A confirmed cancellation
+uses `until: 0`. The installer keeps its existing `cancelled` mark through expiry
+so delayed requests cannot revive the invitation. Joined places stay spent.
+
+A personal computer advertises `rental.places` in the peer directory. Without
+it, only the existing sign-in can move. With it, v1 encrypted `accountTransfer`
+can carry `rentals` together with or separately from the session. Optional
+`checkoutAge` is elapsed seconds. The payload contains open checkouts, current
+names and invited public keys, and unfinished erasures. Above 48 KiB it is
+the same JSON compressed with zstd and encoded as unpadded base64url. Decoding
+is limited to 256 KiB.
+
+On disk `forward` means there is work to pass on. Before sending, the buyer
+moves its open checkouts into one `sending` record with a destination `to`
+and immutable payload `work`. Its local `turn` increases once per delivery.
+A restart, sign-out or change of main leaves that delivery intact. The
+receiver saves the purchase and its decision together before acknowledging
+the session. It retains the latest `{turn, accepted}` in `received` per sender
+in the setup. Repeats echo `accountTransferred.rentals` without applying
+the purchase again. A session receipt alone never releases places. A
+duplicate arriving after sign-out acknowledges only the purchase. The
+sender must validate any remaining session before transferring it alone.
+
+If main changes again, the sign-in can go straight to its new owner. The
+buyer sends `rentalResolve {setup, turn}` to the previous destination for the
+purchase alone. That peer replies with `rentalSettled` for the same setup and
+turn, adding `accepted`. It saves a refusal before answering if it never took
+the delivery. An acceptance makes that peer responsible for onward delivery.
+An absent or downgraded destination still owns its decision until it updates
+or the signed roster records its removal. A refusal or that removal permits
+redirection. There is no new resting timer.
+
+The checkout's `places` array keeps stable positions. Reusing an unused
+position leaves the others where they were. Each place has an opaque tag,
+the unpadded base64url SHA-256 of `kuvo rental place v1`, a zero byte, the
+UTF-8 hold ID and its zero-based array index as an eight-byte big-endian
+integer. The setup's scoped `POST rentalOffer` carries the invitation hash,
+guest key and tag in `invite`, `key` and `place`. The local invitation saves
+`approved.rental {key, place}`. An earlier reader of this approval grants
+no access. Only an authenticated 404 from the same main in the same term
+permits one retry with its earlier `POST code` format. That request carries
+the same invitation hash, the same key as `approved`, empty `credentials`
+and the optional `place`. The holder checks the signed history first.
+An older main checks the approved key but cannot record the place tag.
+A main that updates before the retry arrives checks the tag at both issue
+and admission. Refusal and silence authorize no change of format.
+Only pending work retries, with increasing pauses up to five minutes.
+
+Admission adds `rental` (the tag) to the guest's existing signed
+`computerHistory.slots` entry. A second invitation for the same place
+cannot admit another key, even after the first was removed. If the removed
+holder already admitted a guest, its successor matches every signed slot
+of that checkout before offering another. This includes ready and retired
+guests that no longer need an invitation. The successor can resume or
+confirm the same key. A new guest's
+`waitsForActivation: true` allows the setup to mark its installer recovery
+entry with `rental: true`. Activation removes that entry. Retirement with it
+still present adds `unactivated: true` to the historical slot in the same
+write, including on manual removal. Only this mark frees a retired slot.
+All fields are optional. Missing evidence keeps the place spent.
+
+An older image can start without waiting for its activation reply. For an
+admitted rental with a matching installer recovery and no `rental: true`
+in that recovery, a fresh authenticated `rental.guest` announcement from
+the enrolled computer proves it started. The main closes the recovery
+just as for activation. Neither a saved directory nor a broker heartbeat
+can do so. The account holder sees the member and its recovery together
+in one signed `SetupShared` document.
+
+A rental installer saves one optional `installerClaim.sealedRecovery` in the
+setup database. It uses the installer credential seal with the local boot
+key and context `rental:<setup>`. The secret stays local. Reissued offers
+reuse the identity and commitment without adding cancellation receipts.
+Activation removes the seal. Adopting the signed roster also retires old
+`installerCancellations` for that exact setup and boot key, leaving unrelated
+receipts alone. A new main can send membership again to the
+same provisional identity after checking its signed recovery commitment.
+An interrupted activation can repeat that commitment in the existing
+`recoveryCommitment` field. Older installers need an upgrade to resume a
+claim across a change of main.
+
+Account migration 0037 adds two integer flags defaulting to zero. The minute
+job sets `rentals.join_alerted` in the same transaction that queues one
+admin email for a paid sandbox still unjoined a day after creation. The
+message gives only the sandbox ID and creation time. This flag lasts for
+the sandbox, including across machine replacements.
+
+The second flag is `rentals.can_cancel`.
+The authenticated rental read can send `Kuvo-Rental-Cancel` with its setup ID.
+For a matching setup and registered key the service remembers support before
+answering, once per machine. A fresh attempt resets the flag. An older holder
+continues with the original expiry-based replacement. During a rollback
+with cancellation already pending, the earlier app receives no key to
+reinvite. Settlement resumes when a capable holder returns. Only a capable holder
+can leave a failed machine waiting in `checking_join`. The service expires
+`invitation_until` and preserves the key and offer until confirmation or cancellation. A holder
+away from the main uses the setup's scoped `addComputer` act with
+`DELETE rentalOffer` and the public key. If the removed destination held
+the only record of that invitation, the request adds `unbound: true`.
+Then the main can close a rental offer but never remove a current member
+or cancel an ordinary Add a Computer approval. Only a current main answering
+`cancelled: true` lets it release a place. An older main refuses this act.
+The authenticated bind accepts `cancelled: true` for that pending setup and
+key. For a provisional member, `resume: true` can refresh the encrypted
+offer for that exact identity without confirming a join or replacing a disk.
+A holder that sees the activated member adds an optional `activation`
+receipt to `/joined`. It uses the invitation envelope format with
+`{setup, activated: true}` sealed to that boot key. The service reuses
+the invitation column after `joined_at` is set and clears its expiry.
+It returns the receipt only to a still-installing guest and drops it on
+the first joined heartbeat or deletion. Earlier holders send none.
+A guest that missed the final activation reply can finish only after it
+has adopted its signed membership, with no work or credential handoff
+pending. The receipt must come from a computer in that membership.
+The same check applies to a new main resuming activation.
+
+### Account settings
 
 The server's external `account.sqlite` uses sequential SQL migrations and SQLite
 `user_version`. Migration 0023 only adds the single-row `owner_settings` table.

@@ -12,6 +12,29 @@ If the main is away, retry. Keep the computer identity on disk; one Computers ro
 with its plan (“Getting ready…” until joined). The service owns provider state; the main owns membership. Only a personal computer can hold
 the account session. Follow the [ownership and handover rules](account-plans.md).
 
+A holder supporting cancellation names its setup on the usual rental read.
+If the provider reports that claimed machine gone or broken before confirmation,
+the service keeps the identity and stops handing out its invitation. With an
+older holder, the service remakes the unconfirmed machine as before and
+the holder waits for the original reservation to expire.
+
+The updated holder sees `checking_join` on the starting rental's usual read.
+An activated member gets its outstanding `/joined` confirmation. The main
+can retire a failed provisional guest only when its installer requires
+activation and the matching recovery is still open. This is why the service
+and then the new guest image must precede the app. For a missing key the
+main checks current and former members and closes every outstanding
+invitation for the key in one turn of the installer. Only then can the holder free that place and acknowledge the
+cancellation to the broker. A machine that failed before it got an offer needs
+no place freed. A replacement goes through the usual claim and invitation.
+
+If main changes while the installer has claimed an offer, the empty guest
+can use a fresh one sealed to its same boot key for the same setup. The
+new main checks the provisional entry against the exact identity and the
+original recovery commitment before returning membership. The guest keeps
+one locally sealed secret across retries and retires it on activation.
+There is no replacement of an adopted setup or transfer of work or credentials.
+
 **Sleep and work.** The broker sets the idle window (60 minutes on boat). Idle means
 that whole time without a running turn, queued
 ready work, agent-started command or background job (including detached processes),

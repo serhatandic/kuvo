@@ -471,7 +471,7 @@ export async function createService(deps: Deps): Promise<Service> {
 
   // A buyer requests its export format explicitly. Only v2 can open sealed snapshots.
   route("GET", "/v1/rentals/:id/export", async c => json(await requireRentals().exportManifest(c.signedIn(), c.param("id"), c.url.searchParams.get("format"))));
-  route("GET", "/v1/rentals/:id", c => json(requireRentals().view(c.signedIn(), c.param("id"))));
+  route("GET", "/v1/rentals/:id", c => json(requireRentals().view(c.signedIn(), c.param("id"), c.header("kuvo-rental-cancel"))));
   route("POST", "/v1/rentals/:id/bind", async c => json(requireRentals().bind(c.signedIn(), c.param("id"), await c.body())));
   route("POST", "/v1/rentals/:id/joined", async c => json(requireRentals().confirm(c.signedIn(), c.param("id"), await c.body())));
   // Only the relay, over the private custody network: never anything that came through a proxy.

@@ -491,6 +491,17 @@ pub(super) async fn user_agent_of(client: reqwest::Client) -> Option<String> {
     server.join().unwrap()
 }
 
+/// The broker carries two kinds of mail to a boot key. The installer checks
+/// the sender of an activation against the roster it already adopted.
+fn rental_mail(input: &str, setup: &str, key: &[u8; 32]) -> Option<([u8; 32], kuvo_wire::mail::Envelope)> {
+    let mail = serde_json::from_str::<Value>(input).ok()?;
+    let from = decode_exact::<32>(mail["from"].as_str()?)?;
+    let sealed = kuvo_wire::keys::decode(mail["sealed"].as_str()?)?;
+    let (kuvo_wire::frames::Kind::Mail, 0, body) = kuvo_wire::frames::read_frame(&sealed)? else { return None };
+    let envelope = kuvo_wire::mail::Envelope::open(body, key, &from).ok()?;
+    (envelope.0.get("setup")?.as_str()? == setup).then_some((from, envelope))
+}
+
 /// Runs before the template's keeper, not while a resident holds the enrollment home lock.
 pub(crate) async fn bootstrap(
     home: &kuvo_store::home::Home,
@@ -545,13 +556,7 @@ pub(crate) async fn bootstrap(
             }
             if let Some(setup) = answer["setupId"].as_str()
                 && let Some(invitation) = saved.invitation.as_deref()
-                && let Ok(offer) = serde_json::from_str::<Value>(invitation)
-                && let Some(from) = offer["from"].as_str().and_then(decode_exact::<32>)
-                && let Some(sealed) = offer["sealed"].as_str().and_then(kuvo_wire::keys::decode)
-                && let Some((kuvo_wire::frames::Kind::Mail, 0, body)) =
-                    kuvo_wire::frames::read_frame(&sealed)
-                && let Ok(envelope) = kuvo_wire::mail::Envelope::open(body, &key, &from)
-                && envelope.0.get("setup").and_then(Value::as_str) == Some(setup)
+                && let Some((_, envelope)) = rental_mail(invitation, setup, &key)
                 && let Some(code) = envelope.0.get("code").and_then(Value::as_str)
             {
                 // The name its owner's main computer gave it ("Sandbox", "Sandbox 2"…); a main
@@ -559,7 +564,11 @@ pub(crate) async fn bootstrap(
                 let given = envelope.0.get("name").and_then(Value::as_str).map(str::trim)
                     .filter(|name| !name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control));
                 let name = match given { Some(name) => name.to_owned(), None => hostname::get()?.to_string_lossy().into_owned() };
-                if kuvo_setup::installer::join_rental(home, name, code, setup, key)
+                let witness = answer["activation"].as_str()
+                    .and_then(|receipt| rental_mail(receipt, setup, &key))
+                    .filter(|(_, receipt)| receipt.0.get("activated").and_then(Value::as_bool) == Some(true))
+                    .map(|(from, _)| from);
+                if kuvo_setup::installer::join_rental(home, name, code, setup, key, witness)
                     .await
                     .is_ok()
                 {
