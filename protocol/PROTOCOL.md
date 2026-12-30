@@ -570,8 +570,8 @@ copy on, and no clock decides anything.
 ## Your setup
 
 One **main computer** (`primary`) signs who is in the setup, and every other computer is a
-**member**. `epoch` is the main's term. It goes up by one with each change of authority and never
-goes down on any box. The setup's id is `set_` followed by 16 random bytes. The first box you set up
+**member**. `epoch` is the setup number. A new main signs one above the last number it knows.
+The number never goes down. The setup's id is `set_` followed by 16 random bytes. The first box you set up
 on its own makes epoch 1. See [membership](../docs/architecture/membership-lifecycle.md).
 
 - **Lease.** The main holds a 60-second relay lease (`POST /setup-lease`) and renews it every 40 s.
@@ -688,8 +688,16 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   trust. Two computers that didn't hear of each other can each take over as the same epoch, one after
   the other. The relay counts each turn (`relayTerm` in the certificate), so a computer on the
   earlier one takes the certificate of the later turn, from the one that holds the lease. It asks for
-  it (`wantsTip`), as the other can't tell from the epoch that it's missing. Where the earlier turn
-  had the higher epoch, the one that holds the lease signs its next certificate above it.
+  it (`wantsTip`), as the other can't tell from the epoch that it's missing. When a verified competing
+  certificate has a higher epoch, or the same epoch without an earlier turn, the fresh lease holder
+  signs above it. Epoch and relay term count independently. If the relay restarted its count,
+  the holder can give a signed renewal a `termFloor` one above the competing turn. This lets
+  earlier versions that saved the competing grant follow the new one. An earlier relay ignores
+  the field. A connection pass cannot raise the term. A former main may have reclaimed its
+  lease several times since signing its last certificate. A newer box can follow a lower
+  relay term only with a strictly higher signed setup number from another trusted computer
+  and a direct, current relay grant matching that signer and covering the certificate's term.
+  This exception cannot grant a computer authority over its own setup.
 - **Saving setup-wide changes.** The main that holds the lease commits membership, device grants,
   settings, personalities, labels and your starred models, then signs and publishes the accepted snapshot. Members verify
   it, keep it for the next main, and forward setup-wide changes to the main. When authority is stale

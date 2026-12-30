@@ -135,6 +135,14 @@ pub(crate) enum Action {
     Transfer,
 }
 
+/// Evidence for reconciling a grant with a signed setup checkpoint after
+/// the relay has restarted its count. Only the holder can raise the count.
+pub(crate) enum Recovery {
+    None,
+    Raise(u64),
+    Follow(Vec<(String, String, u64)>),
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Request<'a> {
@@ -144,6 +152,8 @@ struct Request<'a> {
     sign: &'a str,
     at: u64,
     term: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    term_floor: Option<u64>,
     bootstrap: bool,
     always_on: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -594,6 +604,34 @@ impl Client {
         term: u64,
         target: Option<&str>,
     ) -> Result<Option<(Observation, u64)>, Error> {
+        self.ask_lease(files, link, identity, action, term, target, Recovery::None).await
+    }
+
+    /// The relay restarted its count. Advance it before signing the next
+    /// checkpoint so a computer that remembers that term can follow us.
+    pub(crate) async fn renew_past(&mut self, files: &Files, link: &Link, own: &Identity, previous: u64) -> Result<(), Error> {
+        let term = self.seen.as_ref().ok_or(Error::Conflict)?.term;
+        if previous >= term {
+            if previous >= kuvo_wire::documents::MAX_SEQUENCE - 1 { return Err(Error::Conflict); }
+            let (grant, _) = self.ask_lease(files, link, own, Action::Renew, term, None, Recovery::Raise(previous + 1))
+                .await?.ok_or(Error::Conflict)?;
+            if grant.term <= previous { return Err(Error::Conflict); }
+        }
+        if !self.can_promote(own) { return Err(Error::Conflict); }
+        Ok(())
+    }
+
+    pub(crate) async fn ask_lease(
+        &mut self,
+        files: &Files,
+        link: &Link,
+        identity: &Identity,
+        action: Action,
+        term: u64,
+        target: Option<&str>,
+        recovery: Recovery,
+    ) -> Result<Option<(Observation, u64)>, Error> {
+        let term_floor = match recovery { Recovery::Raise(term) => Some(term), _ => None };
         let setup = link.setup()?;
         let relay = link
             .relay
@@ -648,7 +686,7 @@ impl Client {
             }
             _ => Some(high),
         };
-        let terms = matches!(action, Action::Renew).then(|| Terms {
+        let terms = (matches!(action, Action::Renew) && term_floor.is_none()).then(|| Terms {
             setup: setup.position.id.clone(),
             term,
             high: outgoing.unwrap_or_default(),
@@ -672,6 +710,7 @@ impl Client {
                 sign: &identity.sign,
                 at: wall(),
                 term,
+                term_floor,
                 bootstrap,
                 always_on: self.always_on,
                 target,
@@ -719,15 +758,27 @@ impl Client {
             .seen
             .as_ref()
             .filter(|saved| saved.setup == setup.position.id);
-        if saved.is_some_and(|saved| {
-            saved.term > lease.term
-                || saved.term == lease.term
-                    && (saved.expires > lease.expires || saved.since.wall > since.wall)
-        }) {
-            return Err(Error::Conflict);
+        if let Some(saved) = saved && (saved.term > lease.term || saved.term == lease.term
+            && (saved.expires > lease.expires || saved.since.wall > since.wall))
+        {
+            // A computer can have reclaimed its grant several times after
+            // signing its last checkpoint. Only follow a different, enrolled
+            // signer at a strictly higher setup number, confirmed directly
+            // by the relay. Never claim, promote or accept a word this way.
+            let follows = matches!(&recovery, Recovery::Follow(tips) if tips.iter().any(|(key, sign, term)|
+                *key == lease.holder && *sign == lease.sign && *term <= lease.term));
+            if !follows || lease.holder == identity.public || saved.since.wall > since.wall
+                || reply.remaining == 0 || reply.starts_in > 0
+            {
+                return Err(Error::Conflict);
+            }
         }
+        // Raising the relay's count leaves the holder and its reserved
+        // Work Queue numbers in place.
+        let raised = term_floor == Some(lease.term) && lease.holder == identity.public
+            && lease.sign == identity.sign && lease.term > term;
         let number_floor = saved
-            .filter(|saved| saved.term == lease.term)
+            .filter(|saved| saved.term == lease.term || raised)
             .map_or(lease.high, |saved| {
                 saved.number_floor.unwrap_or(saved.high.max(high))
             });
@@ -737,7 +788,7 @@ impl Client {
                 Action::Renew => {
                     lease.holder == identity.public
                         && saved.is_some_and(|saved| {
-                            saved.term == lease.term && lease.expires > saved.expires
+                            raised || saved.term == lease.term && lease.expires > saved.expires
                         })
                 }
                 Action::Transfer => {

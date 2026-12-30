@@ -1739,6 +1739,15 @@ impl Account {
         if tail == EXPORT_TAIL && response.status() == StatusCode::UNPROCESSABLE_ENTITY {
             return Some(json!({"error":"export_key_missing"}));
         }
+        // A refused wake can be temporary. Read this rental afresh even
+        // after revocation, which can precede erasure of the disk.
+        let response = if tail == "/wake" {
+            if response.status() != StatusCode::CONFLICT { return None; }
+            let url = self.endpoint.as_ref()?.join(&format!("/v1/rentals/{id}")).ok()?;
+            self.http.as_ref()?.get(url).bearer_auth(&session.token).send().await.ok()?
+        } else {
+            response
+        };
         let mut response = response.error_for_status().ok()?;
         if (self.setup)() != scope || self.owner() != self.peers.view().roster.here { return None; }
         let mut bytes = zeroize::Zeroizing::new(Vec::new());
@@ -1824,14 +1833,23 @@ impl Account {
                 // A sandbox took main while this computer was away and has stopped since (asleep, or
                 // its plan ended): only it has what it wrote as main, so it's woken to hand main over.
                 // (The service wakes an ended one only for that, while it's still kept.)
-                if let Some(holder) = setup.main_lapsed_elsewhere()
+                if let Some(lapsed) = setup.main_lapsed_elsewhere()
+                    && lapsed.setup == scope
                     && handover_asked.is_none_or(|at| at.elapsed() >= HANDOVER_ASKED_AGAIN)
                     && let Some(rental) = account.known_rentals().into_iter().flatten().find(|rental| {
-                        matches!(&rental.computer_key, Some(kuvo_protocol::json::Nullable::Value(key)) if *key == encode(&holder))
+                        matches!(&rental.computer_key, Some(kuvo_protocol::json::Nullable::Value(key)) if *key == lapsed.holder)
                     })
                 {
                     handover_asked = Some(Instant::now());
-                    let _ = account.rental_call(&scope, &rental.id, "/wake", Some(json!({"handover": true}))).await;
+                    let answer = account.rental_call(&scope, &rental.id, "/wake", Some(json!({"handover": true}))).await;
+                    if answer.is_some_and(|view| {
+                        view["phase"] == "deleted" && view["joined"] == true
+                            && view["setupId"] == scope && view["computerKey"] == lapsed.holder
+                    })
+                        && let Err(error) = setup.rental_erased(lapsed).await
+                    {
+                        eprintln!("Remembering the erased sandbox: {error}");
+                    }
                 }
                 if enrolled.holds.is_empty() { continue; }
                 // Removal can outlive the credential or process that received the

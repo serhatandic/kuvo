@@ -252,6 +252,10 @@ running this once with `renew` and once with `pass`.
   which connection is a main computer's; before, it knew only the address its requests came from.
   Its 60 seconds count sleep too (`kuvo_os::clock`). Tests advance a clock. They don't
   measure an actual suspend on each system.
+  After the relay loses its count, one signed renewal can name a `termFloor`. In
+  `handover.test.mjs` the four-computer request body is 955 bytes, including 14 bytes
+  before encoding for a one-digit floor. It carries no item data or history. Ordinary
+  renewals and messages between computers have no extra fields.
 - **The main's word counts.** A member that hears `lease-changed` from its main doesn't read the
   lease from the relay for a minute. It never leads by that word (`lease.rs`, `vouch`).
 - **What changed, never the whole.** Lists and the announcement go as changes. After a restart the two

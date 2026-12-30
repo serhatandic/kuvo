@@ -156,6 +156,11 @@ a fresh billing check can authorize deletion. A main computer can be held for
 handover for up to seven days after the window. Neither a refund nor an
 administrative revoke bypasses retention.
 
+When a handover wake is refused, the returning computer checks the rental again. Only a fresh
+`phase=deleted` for the same joined computer and setup lets it try to claim that expired lease.
+Revocation can precede deletion. A renewal or a change of holder invalidates the check.
+The relay must grant the claim before the returning computer signs the next setup number.
+
 `confirmRentalEnd` reads the subscription, settled transactions and outstanding
 replacement checkouts. Grants have local billing records. Canceling one unit
 requires evidence that the remaining bill covers only its siblings or has ended.

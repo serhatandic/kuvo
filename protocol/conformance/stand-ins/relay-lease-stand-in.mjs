@@ -166,8 +166,8 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         }
         return answer(200, { kept: true });
       }
-      const { setup, action, computer, sign, term, high, roster: listed, removed, alwaysOn, bootstrap, target, targetSign, operation, note } = JSON.parse(Buffer.from(data, "base64url"));
-      calls.push({ action, computer, term, bytes: body.length, ...(removed && { removed }) });
+      const { setup, action, computer, sign, term, termFloor, high, roster: listed, removed, alwaysOn, bootstrap, target, targetSign, operation, note } = JSON.parse(Buffer.from(data, "base64url"));
+      calls.push({ action, computer, term, bytes: body.length, ...(termFloor && { termFloor }), ...(removed && { removed }) });
       if (offline.has(computer) || unheard.has(action)) return response.writeHead(503).end();
       const at = now();
       let lease = leases.get(setup);
@@ -194,10 +194,13 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
       const takeoverAt = () => Math.max(graceUntil, (lease?.expires ?? 0) + (alwaysOn ? 0 : lasts));
       if (!lease && action === "claim" && bootstrap ||
           lease && action === "claim" && term === lease.term && at >= takeoverAt()) {
-        lease = { holder: computer, sign, term: (lease?.term ?? 0) + 1, starts: at, expires: at + lasts, high: Math.max(high, lease?.high ?? 0), roster, removed: gone };
+        // A non-bootstrap claim carries no roster. Like the relay it inherits
+        // the previous grant's membership, including permanent removals.
+        lease = { holder: computer, sign, term: (lease?.term ?? 0) + 1, starts: at, expires: at + lasts, high: Math.max(high, lease?.high ?? 0), roster: lease?.roster ?? roster, removed: gone };
       } else if (action === "renew" && lease?.holder === computer && term === lease.term && roster?.[computer] === sign &&
           (at < lease.expires || at < graceUntil)) {
-        lease = { ...lease, expires: Math.max(at, lease.starts) + lasts, high: Math.max(high, lease.high), roster, removed: gone };
+        const next = Number.isSafeInteger(termFloor) && termFloor < Number.MAX_SAFE_INTEGER ? Math.max(term, termFloor) : term;
+        lease = { ...lease, term: next, expires: Math.max(at, lease.starts) + lasts, high: Math.max(high, lease.high), roster, removed: gone };
       } else if (action === "transfer" && lease?.holder === computer && term === lease.term && target !== computer && roster?.[target] &&
           at >= lease.starts && at < lease.expires) {
         // The departing holder may still have a cached grant, so the new one starts when it ends.

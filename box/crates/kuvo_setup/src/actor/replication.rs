@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::{Owner, installer_pending, new_setup, put_back::{HandedBack, apart, forgets}};
+use super::{Lapsed, Owner, installer_pending, new_setup, put_back::{HandedBack, apart, forgets}};
 use crate::{
     Error, checkpoint, document,
     lease::{self, Action},
@@ -23,6 +23,16 @@ use crate::{
 };
 
 const INVENTORY_INTERVAL: Duration = Duration::from_secs(10);
+
+// Kept on the current position until a new tip replaces it, including across a
+// restart between the relay granting the claim and this computer signing its tip.
+pub(super) const ERASED: &str = "handoverErased";
+
+impl Lapsed {
+    fn observed(seen: &lease::Observation) -> Self {
+        Self { setup: seen.setup.clone(), holder: seen.holder.clone(), term: seen.term, expires: seen.expires }
+    }
+}
 
 // A report only suppresses an identical publication to its sender. It never
 // authorizes a document or advances the setup. Expire reports if a member
@@ -289,8 +299,24 @@ impl Owner {
         if observed.is_err() {
             // (No word now on who is main.)
             *self.handle.lease_holder.lock().unwrap() = None;
+            *self.handle.main_lapsed_elsewhere.lock().unwrap() = None;
         }
         observed
+    }
+
+    pub(super) async fn rental_erased(&mut self, lease: Lapsed) -> Result<(), Error> {
+        let setup = self.link.setup()?;
+        if self.handle.main_lapsed_elsewhere().as_ref() != Some(&lease)
+            || setup.position.id != lease.setup || setup.role != Role::Primary
+            || setup.extra.get(ERASED) == Some(&json!(lease))
+        {
+            return Ok(());
+        }
+        let mut next = self.link.clone();
+        next.setup.as_mut().ok_or(Error::Conflict)?.extra.insert(ERASED.into(), json!(lease));
+        self.commit(next).await?;
+        self.next = Some(Instant::now());
+        Ok(())
     }
 
     async fn read_lease(&mut self, vouched: Option<lease::Observation>) -> Result<(), Error> {
@@ -323,15 +349,24 @@ impl Owner {
         let by_word = vouched.is_some();
         let mut observation = match vouched {
             Some(lease) => Some((lease, 0)),
-            None => match self.lease.request(&self.files, &self.link, own, action, term, None).await {
-                Err(error) if lease::refused(&error) => {
-                    // (It may have been removed while it was off.)
-                    self.next = self.lease.after_refusal().map(|wait| Instant::now() + wait);
-                    self.take_left_removal().await?;
-                    return Err(error);
+            None => {
+                let tips = self.pending_tips.iter().filter_map(|doc| {
+                    let cert = checkpoint::certificate(doc).ok()?;
+                    (cert.setup.id == setup.position.id && cert.setup.epoch > setup.position.epoch
+                        && self.vouched_tip(doc, &cert).ok()?)
+                        .then(|| (cert.setup.primary, encode(&doc.origin), cert.relay_term))
+                }).collect();
+                let read = self.lease.ask_lease(&self.files, &self.link, own, action, term, None, lease::Recovery::Follow(tips));
+                match read.await {
+                    Err(error) if lease::refused(&error) => {
+                        // (It may have been removed while it was off.)
+                        self.next = self.lease.after_refusal().map(|wait| Instant::now() + wait);
+                        self.take_left_removal().await?;
+                        return Err(error);
+                    }
+                    asked => asked?,
                 }
-                asked => asked?,
-            },
+            }
         };
         if setup.role == Role::Primary {
             match observation.as_ref() {
@@ -350,10 +385,17 @@ impl Owner {
                 _ => {}
             }
         }
+        let erased = setup.extra.get(ERASED).and_then(|value| Lapsed::deserialize(value).ok())
+            .filter(|left| setup.role == Role::Primary && left.setup == setup.position.id);
+        let recovering = |seen: &lease::Observation| {
+            erased.as_ref().is_some_and(|left| *left == Lapsed::observed(seen))
+                && checkpoint::vouched(&self.link, &seen.holder, &seen.sign, &[]).unwrap_or(false)
+                && !self.went_on_without_us()
+        };
         if let Some((seen, takeover_in)) = observation.as_ref()
             && takeover_in == &0
             && lease::Client::expired(seen)
-            && (setup.role == Role::Member || seen.holder == own.public || self.led_by_removed().is_some())
+            && (setup.role == Role::Member || seen.holder == own.public || self.led_by_removed().is_some() || !by_word && recovering(seen))
             && self.link.value(SharedKind::SetupDeparture).is_none()
             && !self.link.extra.contains_key("setupMerge")
             && !(setup.role == Role::Member && self.went_on_without_us())
@@ -376,7 +418,9 @@ impl Owner {
                     .await?;
             }
         }
-        if setup.role == Role::Member
+        // A claim may have succeeded just before a restart. Finish it only
+        // on a fresh grant here, with the same single step as any takeover.
+        if (setup.role == Role::Member || !by_word && erased.is_some())
             && self.lease.can_promote(own)
             && self.link.value(SharedKind::SetupDeparture).is_none()
             && !self.link.extra.contains_key("setupMerge")
@@ -387,8 +431,7 @@ impl Owner {
 
         self.try_pending_tips().await;
         let setup = self.link.setup()?;
-        // (Still main here, but another took the lease while this one was away and its lease has
-        // lapsed: this one can't claim it, as only that one has what it wrote as main.)
+        // Ask a stopped main to hand over what it wrote while this one was away.
         let own_key = self.identity.as_ref().map(|own| own.public.as_str());
         // (Told on only for a computer the setup itself names.)
         let named = observation.as_ref()
@@ -398,8 +441,9 @@ impl Owner {
                 setup.role == Role::Primary
                     && Some(seen.holder.as_str()) != own_key
                     && lease::Client::expired(seen)
+                    && setup.extra.get(ERASED) != Some(&json!(Lapsed::observed(seen)))
             })
-            .and_then(|(seen, _)| decode_exact::<32>(&seen.holder));
+            .map(|(seen, _)| Lapsed::observed(seen));
         *self.handle.main_lapsed_elsewhere.lock().unwrap() = lapsed;
         *self.handle.lease_holder.lock().unwrap() =
             named.map(|(seen, _)| self.lease.reading(seen));
@@ -497,16 +541,29 @@ impl Owner {
         self.lead_as(next).await
     }
 
-    /// Whether another main led by a higher number in an earlier turn, while this one didn't hear of
-    /// it: whoever followed it takes this one only by a number above that. (Each turn raises the
-    /// number by one at most, so one above its turn's isn't followed. Only a setup brought over from
-    /// before the relay counted turns can have one.)
-    fn outnumbered(&self, cert: &checkpoint::Certificate) -> Result<bool, Error> {
+    /// A setup number counts signed checkpoints. A lease term counts relay
+    /// grants and can start over. Neither bounds the other. Only the holder
+    /// can pass a competing checkpoint, including one received before the grant.
+    async fn follow_or_pass(&mut self, doc: &Document, cert: &checkpoint::Certificate) -> Result<(), Error> {
         let position = &self.link.setup()?.position;
-        Ok(self.can_write().is_ok()
-            && cert.setup.primary != position.primary
-            && cert.setup.epoch > position.epoch
-            && self.lease.seen.as_ref().is_some_and(|lease| cert.relay_term < lease.term && cert.setup.epoch < lease.term))
+        if cert.setup.id != position.id || cert.setup.epoch < position.epoch {
+            return Ok(());
+        }
+        if cert.setup.epoch == position.epoch && self.link.leadership.contains_key(&position.epoch)
+            && (cert.setup.primary == position.primary || cert.relay_term < self.followed_term())
+        {
+            return Ok(());
+        }
+        if cert.setup.primary != position.primary && self.can_write().is_ok()
+            && let Some(own) = self.identity.as_ref()
+            && self.lease.can_promote(own)
+            && self.vouched_tip(doc, cert)?
+        {
+            if cert.setup.epoch >= documents::MAX_SEQUENCE - 1 { return Err(Error::Conflict); }
+            self.lease.renew_past(&self.files, &self.link, own, cert.relay_term).await?;
+            return self.lead_as(cert.setup.epoch + 1).await;
+        }
+        self.take_tip(doc.clone()).await
     }
 
     async fn lead_as(&mut self, epoch: u64) -> Result<(), Error> {
@@ -724,8 +781,9 @@ impl Owner {
     async fn try_pending_tips(&mut self) {
         let mut candidates = std::mem::take(&mut self.pending_tips);
         while let Some(doc) = candidates.pop_front() {
-            let current = self.link.setup().map_or(0, |setup| setup.position.epoch);
-            if doc.n >= current && self.take_tip(doc.clone()).await.is_err() {
+            if let Ok(cert) = checkpoint::certificate(&doc)
+                && self.follow_or_pass(&doc, &cert).await.is_err()
+            {
                 self.pending_tips.push_back(doc);
             }
         }
@@ -1141,16 +1199,7 @@ impl Owner {
             }
             Kind::Leadership => {
                 let cert = checkpoint::certificate(&doc)?;
-                if cert.setup.id != self.link.setup()?.position.id
-                    || cert.setup.epoch < self.link.setup()?.position.epoch
-                    || self.link.leadership.contains_key(&cert.setup.epoch) && !self.later_turn(&cert)?
-                {
-                    return Ok(());
-                }
-                if self.outnumbered(&cert)? {
-                    return self.lead_as(cert.setup.epoch + 1).await;
-                }
-                if self.take_tip(doc.clone()).await.is_ok() {
+                if self.follow_or_pass(&doc, &cert).await.is_ok() {
                     return Ok(());
                 }
                 self.note_later_main(from, &doc, &cert).await?;

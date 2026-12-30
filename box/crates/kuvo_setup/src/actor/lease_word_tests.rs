@@ -4,6 +4,109 @@ use super::{marketplace_replication_tests::{lease_relay, pair}, *};
 use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
 
 #[tokio::test]
+async fn erasure_of_a_rental_does_not_let_the_mac_claim_a_renewed_lease() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member) = pair(root.path()).await;
+    let (mut main, task) = main.owner(None).unwrap();
+    let holder = member.identity.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    main.link.relay = Some(format!("ws://{}", listener.local_addr().unwrap()));
+    main.lease = lease::Client::new(&main.files, &main.link, true).unwrap();
+    let (own, sign) = (main.own().unwrap().public.clone(), main.own().unwrap().sign.clone());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let relay = tokio::spawn({
+        let calls = calls.clone();
+        lease_relay(listener, move |request| {
+            let mut calls = calls.lock().unwrap();
+            calls.push(request["action"].as_str().unwrap().to_owned());
+            if calls.len() == 3 { return json!({"lease":null}); }
+            if calls.len() > 3 {
+                assert_eq!(request["bootstrap"], true);
+                return json!({"lease":{"holder":own,"sign":sign,"term":1,"expires":61000,"high":0},
+                    "remaining":60000,"takeoverIn":120000});
+            }
+            let expires = if calls.len() == 1 { 1000 } else { 2000 };
+            json!({"lease":{"holder":holder.public,"sign":holder.sign,"term":2,"expires":expires,"high":0},
+                "remaining":0,"takeoverIn":0})
+        })
+    });
+    main.tick().await.unwrap();
+    let first = main.handle.main_lapsed_elsewhere().unwrap();
+    main.rental_erased(first.clone()).await.unwrap();
+    assert!(main.can_write().is_err());
+    main.tick().await.unwrap();
+    assert!(main.handle.main_lapsed_elsewhere().is_some_and(|next| next != first));
+    main.rental_erased(first).await.unwrap();
+    assert_eq!(*calls.lock().unwrap(), ["read", "read"]);
+    assert!(main.can_write().is_err());
+    // A restart can lose both copies of the lease, while the record of erasure survived.
+    // The grant in the new relay's first term must still complete the new tip.
+    main.lease.seen = None;
+    main.tick().await.unwrap();
+    assert_eq!(main.link.setup().unwrap().position.epoch, 2);
+    assert!(main.can_write().is_ok());
+    relay.abort();
+    task.abort();
+}
+
+#[tokio::test]
+async fn the_holder_passes_a_verified_setup_number_even_after_the_relay_started_at_one() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, other) = pair(root.path()).await;
+    let (mut main, task) = main.owner(None).unwrap();
+    let former = other.identity.as_ref().unwrap();
+    let tip = |epoch, term| {
+        let mut position = other.link.setup().unwrap().position.clone();
+        position.primary = former.public.clone();
+        position.epoch = epoch;
+        checkpoint::build(&other.files, former, position, None, term, &other.link).unwrap()
+    };
+    main.lease.hold(&main.link);
+    main.lease.seen.as_mut().unwrap().term = 2;
+    main.lead_as(2).await.unwrap();
+    let previous = tip(3, 1);
+    main.take_doc(&former.public, previous.clone()).await.unwrap();
+    assert_eq!(main.link.setup().unwrap().position.epoch, 4);
+    main.take_doc(&former.public, previous).await.unwrap();
+    assert_eq!(main.link.setup().unwrap().position.epoch, 4);
+    assert_eq!(main.followed_term(), 2);
+    assert!(main.can_write().is_ok());
+    // The same rule when the certificate arrives first. Its signature
+    // alone cannot authorize a new checkpoint.
+    let grant = main.lease.seen.take();
+    main.take_doc(&former.public, tip(5, 1)).await.unwrap();
+    assert_eq!(main.link.setup().unwrap().position.epoch, 4);
+    main.lease.seen = grant;
+    main.try_pending_tips().await;
+    assert_eq!(main.link.setup().unwrap().position.epoch, 6);
+    assert!(main.pending_tips.is_empty());
+
+    // When a renewal races another write the relay answers with the old
+    // grant. Keep the evidence until the new count is actually durable.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    main.link.relay = Some(format!("ws://{}", listener.local_addr().unwrap()));
+    let (own, sign) = (main.own().unwrap().public.clone(), main.own().unwrap().sign.clone());
+    let mut term = 2;
+    let relay = tokio::spawn(lease_relay(listener, move |request| {
+        assert_eq!(request["termFloor"], 9);
+        let reply = json!({"lease":{"holder":own,"sign":sign,"term":term,"expires":61000,"high":200},
+            "remaining":60000,"takeoverIn":120000});
+        term = 9;
+        reply
+    }));
+    main.take_doc(&former.public, tip(7, 8)).await.unwrap();
+    assert_eq!(main.link.setup().unwrap().position.epoch, 6);
+    let numbers = main.lease.seen.as_ref().unwrap().number_bounds().unwrap();
+    main.try_pending_tips().await;
+    assert_eq!(main.link.setup().unwrap().position.epoch, 8);
+    assert_eq!(main.followed_term(), 9);
+    assert_eq!(main.lease.seen.as_ref().unwrap().number_bounds(), Some(numbers));
+    assert!(main.pending_tips.is_empty());
+    relay.abort();
+    task.abort();
+}
+
+#[tokio::test]
 async fn a_member_takes_its_mains_word_that_it_is_there_and_leads_only_by_the_relays() {
     let root = tempfile::tempdir().unwrap();
     let (main, member) = pair(root.path()).await;

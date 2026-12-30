@@ -8,11 +8,100 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { accountStandIn } from "./account-stand-in.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
 import { fromMac, usedInTurn } from "./used-in-turn.mjs";
 
 const CHANGED = "The main computer changed. Refresh your setup and try again.";
+
+for (const temporary of [false, true]) {
+  test(temporary ? "a temporary refusal of a handover wake leaves the sandbox a chance to return"
+      : "when the last handover wake is refused after deletion the returning Mac takes a fresh turn with its own data", {
+    timeout: 180_000,
+  }, async t => {
+    const rental = { id: "sbx_ended" };
+    const service = await accountStandIn(t, rental);
+    const { computer, relay, leases } = await bench(t);
+    const mac = await computer("Mac", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url, KUVO_TEST_RENTAL_BROKER: "1" }));
+    const guest = await computer("Sandbox");
+    const { main, member, rows } = seedPeerSetup(mac.home, relay.url, 1);
+    seedPeerSetup(guest.home, relay.url, 2);
+    const link = box => readSetup(path.join(box.home, "run/link.json"));
+    const { id } = link(mac).setup;
+    leases.seed({ id, primary: main.key, sign: main.sign }, Object.fromEntries(rows.map(row => [row.key, row.sign])), 1);
+    const before = mac.start();
+    const ask = mac.connect(await before.ready());
+    const call = async (path, body) => {
+      const answer = await ask(body ? "POST" : "GET", "kuvo/account/" + path, body, fromMac);
+      assert.ok(answer.status < 300, answer.text);
+      return answer.json;
+    };
+    const { challengeId } = await call("signin/start", { email: "person@example.invalid" });
+    await call("signin/verify", { challengeId, code: "ABCD1234" });
+    const hold = await call("holds", { plan: "starter", billing: "monthly" });
+    service.pay(hold.id);
+    service.ready(member.key);
+    await call("subscriptions");
+    await until(async () => (await ask("GET", "kuvo/computers")).json.computers.some(row => row.key === member.key && row.sandbox), "Mac knows the rental");
+    const saved = await ask("PATCH", `kuvo/computers/${main.key}`, { name: "My Mac" }, fromMac);
+    assert.equal(saved.status, 200, saved.text);
+    await before.stop();
+    leases.advance(400_000);
+    const run = guest.start();
+    await run.ready();
+    await until(() => link(guest).setup.primary === member.key, "sandbox took over", 60_000);
+    const term = leases.leaseFor(id).term;
+    const epoch = link(mac).setup.epoch;
+    await run.stop();
+    rental.holdEnded = true;
+    leases.advance(400_000);
+    let checked = false;
+    const view = { phase: temporary ? "stopping" : "deleted", setupId: id, computerKey: member.key, joined: true };
+    rental.answer = (method, url) => {
+      if (method === "GET" && url === "/v1/rentals/" + rental.id) {
+        if (rental.refused) checked = true;
+        return view;
+      }
+      if (method === "POST" && url === "/v1/rentals/" + rental.id + "/wake") {
+        rental.woke = true;
+        return { accepted: true };
+      }
+    };
+    if (temporary) {
+      // The service gives the same 409 while billing is pending, during export
+      // preparation and after the provider has only accepted an erase request.
+      for (const state of [{ phase: "stopping" }, { phase: "export" }, { phase: "deleting", revoke: true },
+        { phase: "deleted", setupId: "another" }, { phase: "deleted", computerKey: main.key }]) {
+        Object.assign(view, { setupId: id, computerKey: member.key, revoke: false }, state);
+        rental.refused = checked = false;
+        const checking = mac.start();
+        await checking.ready();
+        await until(() => checked || leases.leaseFor(id).holder !== member.key, "the refusal was never checked", 30_000);
+        await checking.stop();
+        assert.equal(leases.leaseFor(id).holder, member.key, "the rental still had its disk");
+        assert.equal(link(mac).setup.epoch, epoch);
+      }
+      rental.holdEnded = false;
+      view.computerKey = member.key;
+      view.phase = "stopped";
+      await mac.start().ready();
+      await until(() => rental.woke, "the next wake was never tried", 30_000);
+      assert.equal(leases.leaseFor(id).holder, member.key);
+      return;
+    }
+    const back = mac.connect(await mac.start().ready());
+    await until(() => rental.refused, "the account never refused the wake", 30_000);
+    await until(() => leases.leaseFor(id).holder === main.key && link(mac).setup.epoch > epoch,
+      "the Mac never reclaimed the expired lease and signed above the absent main", 30_000);
+    assert.ok(leases.leaseFor(id).term > term);
+    assert.equal(link(mac).setup.epoch, epoch + 1);
+    assert.equal(link(mac).setup.handoverErased, undefined);
+    const current = (await back("GET", "kuvo/setup")).json;
+    assert.equal(current.you.role, "primary");
+    assert.equal(current.computers.find(row => row.key === main.key).name, "My Mac");
+  });
+}
 
 test("the handover sheet reads plain words, never a raw error, when the main computer can't change", {
   timeout: 120000,
@@ -410,6 +499,26 @@ test("a third computer that takes over keeps what two added to the Work Queue th
   await spare.lists("Lab's, alone", "Attic's", "Attic's second", "Attic's third");
 });
 
+test("a computer removed after leading by a higher setup number still leaves on the relay's word", {
+  timeout: 240_000,
+}, async t => {
+  const { id, lab, spare, attic, leases } = await usedInTurn(t);
+  await lab.leads(2);
+  await spare.start();
+  await until(() => spare.follows(lab, 2), "Spare never followed Lab", 60_000, 250);
+  await spare.process.stop();
+  await lab.process.stop();
+  await spare.leads(3);
+  await spare.process.stop();
+  await attic.leads(2);
+  await attic.removes(spare, false);
+  await until(() => leases.removals.get(id)?.[spare.key], "the removal never reached the relay", 60_000);
+  await spare.start();
+  await until(() => spare.link().setup?.id !== id, "Spare never left", 60_000);
+  assert.ok(leases.leaseFor(id).removed.includes(spare.key));
+  assert.equal(leases.leaseFor(id).holder, attic.key);
+});
+
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous), on: ", which is on an earlier Kuvo" }]) {
   test(`what a main computer removed alone stays removed under the one that took over without hearing of it${on}`, {
@@ -506,6 +615,76 @@ for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous),
     assert.deepEqual(has(attic), all);
     const told = relay.delivered.slice(from).filter(mail => mail.from.equals(lab.address) && mail.to.equals(attic.address));
     t.diagnostic(`Lab to Attic: ${told.length} messages, ${told.reduce((all, mail) => all + mail.payload.length, 0)} bytes`);
+  });
+}
+
+test("two mains with the same setup number and relay term follow the fresh holder", {
+  timeout: 180_000,
+}, async t => {
+  const { id, studio, lab, spare, holder, leases } = await usedInTurn(t);
+  await lab.leads(2);
+  await lab.process.stop();
+  const { roster, high } = leases.leaseFor(id);
+  leases.seed({ id, primary: studio.key, sign: roster[studio.key] }, roster, high);
+  await spare.leads(2);
+  assert.equal(leases.leaseFor(id).term, 2);
+  await lab.start();
+  await until(() => lab.follows(spare, 3) && spare.follows(spare, 3),
+    "both still use the same turn", 45_000, 250);
+  assert.equal(holder(), spare.key);
+  await lab.writes("The two turns");
+  await spare.has("The two turns");
+});
+
+for (const [saved, older, reclaimed] of [[false, false], [true, false], [true, true], [true, false, true]]) {
+  test("after the relay starts over a rightful main passes a higher setup number" +
+      (reclaimed ? ", after two further claims" : older ? ", with an earlier Kuvo returning" : saved ? ", even with the previous lease saved" : ""), {
+    timeout: 240_000, skip: older && !previous && "Supply the last release's executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
+  }, async t => {
+    const { id, studio, lab, spare, attic, holder, leases } = await usedInTurn(t);
+    const earlier = older ? boxBinary(previous) : undefined;
+    await lab.leads(2);
+    await spare.start(earlier);
+    await until(() => spare.follows(lab, 2), "Spare never followed Lab", 60_000);
+    await spare.process.stop();
+    await lab.process.stop();
+    await spare.leads(3, earlier);
+    await spare.process.stop();
+    if (reclaimed) {
+      for (const term of [4, 5]) {
+        leases.advance(400_000);
+        await spare.start();
+        await until(() => leases.leaseFor(id).term === term &&
+          readJSON(path.join(spare.box.home, "run/setup-relay-lease.json")).term === term, "Spare didn't reclaim its lease", 30_000);
+        await spare.process.stop();
+        assert.equal(spare.link().setup.epoch, 3);
+      }
+    }
+    // Studio registers the same setup again, without the relay's old count.
+    const { roster, high } = leases.leaseFor(id);
+    leases.seed({ id, primary: studio.key, sign: roster[studio.key] }, roster, high);
+    if (!saved) fs.unlinkSync(path.join(spare.box.home, "run/setup-relay-lease.json"));
+    await attic.leads(2);
+    assert.equal(leases.leaseFor(id).term, 2);
+    await spare.start(earlier);
+    await until(() => attic.follows(attic, 4) && spare.follows(attic, 4),
+      () => `setup numbers stayed at ${attic.link().setup.epoch} and ${spare.link().setup.epoch}`, 45_000, 250);
+    assert.equal(holder(), attic.key);
+    await spare.writes("After a fresh grant");
+    await attic.has("After a fresh grant");
+    const raised = leases.calls.filter(call => call.termFloor);
+    assert.deepEqual(raised.map(call => [call.action, call.term, call.termFloor]), [["renew", 2, 4]]);
+    assert.ok(raised[0].bytes < 1200);
+    t.diagnostic(`One signed renewal to the relay for four computers, ${raised[0].bytes} bytes`);
+    if (older) {
+      await attic.process.stop();
+      await attic.start(earlier);
+      await spare.process.stop();
+      await spare.start();
+      await spare.writes("After going back");
+      await attic.has("After going back");
+      assert.equal(holder(), attic.key);
+    }
   });
 }
 

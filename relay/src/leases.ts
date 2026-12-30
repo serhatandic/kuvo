@@ -509,7 +509,13 @@ export class SetupLeases {
         updated = { ...lease, holder: computer, term: lease.term + 1, starts: now, expires: now + LEASE_MS,
           high: Math.max(lease.high, high), lastWrite: 0, relayHost };
       } else if (lease.holder === computer && at > lease.lastWrite && roster) {
-        if (action === 'renew' && (now < lease.expires || now < this.graceUntil)) updated = { ...lease, expires: Math.max(now, lease.starts) + LEASE_MS, high: Math.max(lease.high, high), roster, lastWrite: at, relayHost, ...out };
+        if (action === 'renew' && (now < lease.expires || now < this.graceUntil)) {
+          // Only the holder renewing this very grant can move the count
+          // past a term remembered from before the relay lost its record.
+          const floor = signed && counter(body.termFloor) && body.termFloor < Number.MAX_SAFE_INTEGER ? body.termFloor : 0;
+          updated = { ...lease, term: Math.max(lease.term, floor), expires: Math.max(now, lease.starts) + LEASE_MS,
+            high: Math.max(lease.high, high), roster, lastWrite: at, relayHost, ...out };
+        }
         if (action === 'transfer' && key(target) && target !== computer && lease.roster[target] && roster[target] && now >= lease.starts && now < lease.expires) {
           // The departing holder may still have a cached grant in another process.
           updated = { holder: target, term: lease.term + 1, starts: lease.expires, expires: lease.expires + LEASE_MS,

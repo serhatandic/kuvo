@@ -47,6 +47,10 @@ export async function accountStandIn(t, rental = undefined) {
     if (!authenticated || req.headers.authorization !== "Bearer " + token) return reply(401,{error:"signed_out"});
     if (route === "GET /v1/me" && req.headers["kuvo-account-holder"]) holder = req.headers["kuvo-account-holder"].split(" ")[1];
     // (A scenario's own rented computer: what the service answers about it.)
+    if (rental?.holdEnded && route === `POST /v1/rentals/${rental.id}/wake` && body.handover === true) {
+      rental.refused = true;
+      return reply(409, { error: "subscription_ended" });
+    }
     const rented = rental?.answer?.(req.method, req.url, body);
     if (rented) return reply(200, rented);
     if (rental && route === "GET /v1/rentals/sbx_export") return reply(200, rental.view());
