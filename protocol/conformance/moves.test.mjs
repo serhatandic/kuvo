@@ -5714,6 +5714,35 @@ for (const oldSource of [false, true]) for (const peer of [beta105, beta106]) te
   }
 );
 
+test("a project stays home when the chosen computer leaves during the move check", { timeout: 60000 }, async t => {
+  const { computer, relay } = await conformanceBench(t, { agents: true, presenceEvents: true });
+  const here = await computer("checking-home"), there = await computer("checking-away");
+  const { main, member } = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  const id = "ses_departure", directory = path.join(here.env.HOME, "folder");
+  write(path.join(directory, "page"), "only");
+  here.agents.seed(id, { directory });
+  const to = there.start();
+  const [source] = await Promise.all([here.start().ready(), to.ready()]);
+  await readyToMove(source, id, member);
+  // Let the question go through, but lose the reply when the destination quits.
+  t.after(relay.intercept(Buffer.from(member.address, "base64url"), Buffer.from(main.address, "base64url"), () => true));
+  const start = await request(source, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true, project: true });
+  assert.equal(start.status, 202, start.text);
+  const move = start.json.move.id;
+  const journal = path.join(here.home, "run/moves", move + ".json");
+  await until(() => readJSON(journal).checkSent, "Home never sent the check");
+  await to.stop();
+  const receipt = await until(async () => {
+    const reply = await request(source, "GET", "kuvo/moves/receipt?id=" + move);
+    return reply.json?.state === "failed" && reply.json;
+  }, () => "Still checking after the destination left: " + JSON.stringify(readJSON(journal)), 15000);
+  assert.match(receipt.message, /isn’t connected/);
+  await moveRetired(here, move, () => "A check left a move waiting for an offline computer");
+  assert.ok(hasAgentSession(here, id));
+  assert.ok(!hasAgentSession(there, id));
+});
+
 test("a project checks the chosen computer before copying and can be cancelled during the check", {timeout:60000}, async t=>{
   const {computer,relay}=await agentBench(t);
   const here=await computer("checking-home"),there=await computer("checking-away");
@@ -6437,7 +6466,7 @@ function atTrip(place,id) {
 }
 
 async function gitVisit(t) {
-  const { computer, relay } = await agentBench(t);
+  const { computer, relay } = await conformanceBench(t, { agents: true, presenceEvents: true });
   const here = await computer("trip-home"), there = await computer("trip-away");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
@@ -6476,6 +6505,10 @@ test("a branch left on a visit survives coming home and visiting again", { timeo
   assert.equal(git(directory, "branch", "--list", "side"), "");
   assert.equal(git(copy, "show", "side:build/tracked"), "only on side");
   await to.stop();
+  // Observe the departure so tripLeg waits for the new connection. The
+  // restarted computer can serve local requests before it joins the relay.
+  await until(async () => (await request(source, "GET", "kuvo/computers")).json.computers
+    .some(row => row.key === member.key && row.reach === "away"), "Home never saw the visitor disconnect");
   const record = path.join(there.home, "run/trips", trip + ".json");
   write(record, JSON.stringify({ ...readJSON(record), created: 1 }));
   const restarted = await there.start().ready();

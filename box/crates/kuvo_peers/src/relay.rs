@@ -112,13 +112,14 @@ pub enum Event {
 pub enum RelayEvent {
     Connected(Address),
     Disconnected(String),
-    Unreachable(Address),
+    Unreachable { address: Address, received: Instant },
     /// Something came from a computer that isn't trusted any more and that `RelayHandle::stay`
     /// named, at most every 30 seconds. What it said isn't read.
     Back(Address),
     Gone {
         address: Address,
         replaced: bool,
+        received: Instant,
     },
     Session(session::Event),
     Mail {
@@ -145,10 +146,11 @@ impl From<&Event> for RelayEvent {
         match event {
             Event::Connected(address) => Self::Connected(*address),
             Event::Disconnected(reason) => Self::Disconnected(reason.to_string()),
-            Event::Unreachable(address) => Self::Unreachable(*address),
+            Event::Unreachable(address) => Self::Unreachable { address: *address, received: Instant::now() },
             Event::Gone { address, replaced } => Self::Gone {
                 address: *address,
                 replaced: *replaced,
+                received: Instant::now(),
             },
             Event::Session(event) => Self::Session(event.clone()),
             Event::Mail {
