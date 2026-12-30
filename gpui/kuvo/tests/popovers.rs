@@ -124,6 +124,8 @@ fn select(view: &Entity<ConversationView>, cx: &mut VisualTestContext) {
 #[gpui::test]
 fn the_selections_card_goes_with_a_click_outside_it_and_stays_gone(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    // (Tall enough for the reply and all that came after it.)
+    cx.simulate_resize(gpui::size(px(1280.), px(1600.)));
     let view = conversation(&workspace, cx);
     // A click in the composer.
     select(&view, cx);
