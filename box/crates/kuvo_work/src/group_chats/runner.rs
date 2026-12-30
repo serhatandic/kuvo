@@ -2300,14 +2300,55 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn only_the_two_names_go_with_a_new_members_parting_until_it_arrives() {
+        let mut s = Script::new();
+        s.open(json!([{"fresh":{"title":"Astra","computer":"A","chat":true,"model":"small"}}])).await;
+        let mut chat = s.group_chat();
+        let admission = chat.members.last().unwrap().admission.clone();
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Joined, ..admission })).await;
+        chat = s.group_chat();
+        chat.revision += 1;
+        for _ in 0..3000 {
+            chat.post(MessageKind::User, None, "An earlier message".repeat(30));
+        }
+        store::Store::new(s.home.path()).save(&chat, Some(chat.revision - 1)).unwrap();
+        s.restart().await;
+        s.send(s.client("rename", json!({"operation":"rename","name":"Website launch"}))).await;
+        s.send(s.client("delete", json!({"operation":"delete"}))).await;
+        s.restart().await;
+        let deleted = s.group_chat();
+        let named: Vec<_> = deleted.partings.iter().filter(|d| d.title.is_some()).collect();
+        let [delivery] = named.as_slice() else { panic!("{named:?}") };
+        let Effect::Forget(member) = &delivery.effect else { panic!() };
+        let mail = |title| GroupChatMail {
+            kuvo: 1, delivery: service::digest(&("effect", &s.key, &delivery.id)).unwrap(),
+            body: MailKind::Forget { group_chat: s.key.clone(), member: Some(member.clone()), title },
+        };
+        let old = serde_json::to_vec(&mail(None)).unwrap();
+        assert_eq!(serde_json::from_slice::<GroupChatMail>(&old).unwrap(), mail(None));
+        assert_eq!(delivery.title, PartingTitle::new("Astra", "Website launch"));
+        let sent = serde_json::to_vec(&mail(delivery.title.clone())).unwrap();
+        assert_eq!(sent.len(), old.len() + 51);
+        assert!(sent.len() < 300);
+        s.send(Command::Delivery(Delivery { status: DeliveryStatus::Accepted, ..(*delivery).clone() })).await;
+        assert!(s.group_chat().partings.iter().all(|d| d.title.is_none()));
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn one_who_joins_as_the_chat_goes_is_let_go() {
         let s = Script::new();
-        s.open(json!([{"session":"far"}])).await;
-        let far = s.group_chat().members.iter().find(|m| m.name == "far").unwrap().admission.clone();
+        s.open(json!([{"session":"far"},{"fresh":{"title":"Astra","computer":"A","chat":true,"model":"small"}}])).await;
+        let invitation = |name: &str| s.group_chat().members.iter().find(|m| m.name == name).unwrap().admission.clone();
+        let far = invitation("far");
+        let fresh = invitation("Astra");
         s.send(s.client("delete", json!({"operation":"delete"}))).await;
         let forgets = |id: &str| s.group_chat().partings.iter().any(|d| d.effect == Effect::Forget(MemberId::Session(id.into())));
         assert!(!forgets("far"));
         s.send(Command::Admitted(AdmissionReceipt { status: Admission::Joined, ..far })).await;
         assert!(forgets("far"));
+        s.send(Command::Admitted(AdmissionReceipt { status: Admission::Joined, ..fresh })).await;
+        let chat = s.group_chat();
+        assert!(chat.starting_titles.is_empty());
+        assert!(chat.partings.iter().any(|d| d.title == PartingTitle::new("Astra", "Review")));
     }
 }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import fs from "node:fs";
@@ -17,6 +17,16 @@ const { peerTransferMs, keeperTrialMs } = readJSON(new URL("../../box/resources/
 export { keeperTrialMs };
 export const releaseReturnMs = peerTransferMs + keeperTrialMs;
 export const firstPreparationMs = 90_000;
+
+// The loopback sandbox refuses to execute setuid programs. The shell keeper
+// needs ps to identify its own resident. Give just this fixture an ordinary
+// executable, signed locally like the Helper stand-in.
+export function keeperTools(tools, env) {
+  if (process.platform !== "darwin") return;
+  const ps = path.join(tools, "ps");
+  write(ps, fs.readFileSync("/bin/ps"), { mode: 0o700 });
+  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", ps], { env, stdio: "pipe" });
+}
 
 export function privateWindowsHome(home) {
   if (process.platform !== "win32") return;

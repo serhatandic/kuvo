@@ -360,7 +360,7 @@ export function forgetAgyAuth(home) {
  * A conversation on `provider`'s agent, as the box keeps it: its header and, with `messages`, its
  * rows (`{ type: "user", text }`, `{ type: "assistant", content }`; IDs are given where missing).
  */
-export function seedAcpSession(home, id, provider, { directory = home, model = "acp-test", variant, permissions, state, title = "ACP fixture", parent, metadata, created = 1, updated = 1, messages, agent = "build", window } = {}) {
+export function seedAcpSession(home, id, provider, { directory = home, model = "acp-test", variant, permissions, state, title = "ACP fixture", parent, metadata, created = 1, updated = 1, messages, agent = "build", window, finished } = {}) {
   const folder = path.join(home, "agents/sessions", id);
   write(path.join(folder, "session.json"), JSON.stringify({
     id, title, projectID: "fixture", agent, ...(permissions && { permissions }),
@@ -368,7 +368,10 @@ export function seedAcpSession(home, id, provider, { directory = home, model = "
     location: { directory }, model: { providerID: provider, id: model, ...(variant && { variant }) },
     // (Without it, the box adds how much its model holds once it has the agent's list.)
     ...(window && { contextWindow: window }),
-    time: { created, updated }, cost: 0,
+    // A settled history has its end recorded in the header too. Without it
+    // startup repairs one interrupted header write per conversation.
+    ...finished && { outcome: "succeeded" },
+    time: { created, updated, ...finished && { idle: messages.length, viewed: updated } }, cost: 0,
     tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
   }));
   if (messages) {

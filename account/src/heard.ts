@@ -23,9 +23,9 @@ interface First { product: Product; heard: number }
 function firstPurchase(deps: Deps, who: Signedin, id: string): First | undefined {
   return deps.db.get<First>(
     `SELECT COALESCE(c.plan, 'licence') AS product, c.heard FROM checkouts c
-      JOIN subscriptions b ON b.request_id = c.request_id LEFT JOIN holds h ON h.id = c.hold_id
+      JOIN store_subscriptions b ON b.request_id = c.request_id LEFT JOIN holds h ON h.id = c.hold_id
       WHERE c.request_id = ?1 AND c.account_id = ?2 AND ${PAID} AND b.created_at > ?3 AND h.resumes IS NULL
-        AND NOT EXISTS (SELECT 1 FROM subscriptions o WHERE o.account_id = c.account_id AND o.id <> b.id
+        AND NOT EXISTS (SELECT 1 FROM store_subscriptions o WHERE o.account_id = c.account_id AND o.id <> b.id
           AND o.grant_id IS NULL AND (o.paid = 1 OR o.period_end IS NOT NULL))`,
     id, who.accountId, deps.clock.now() - HEARD_WINDOW);
 }
@@ -74,7 +74,7 @@ export interface DaySales { day: string; product: Product; sales: number }
 export function salesByDay(deps: Deps): DaySales[] {
   return deps.db.all<DaySales>(
     `SELECT strftime('%Y-%m-%d', b.created_at / 1000, 'unixepoch') AS day, COALESCE(c.plan, 'licence') AS product, COUNT(*) AS sales
-      FROM subscriptions b JOIN checkouts c ON c.request_id = b.request_id LEFT JOIN holds h ON h.id = c.hold_id
+      FROM store_subscriptions b JOIN checkouts c ON c.request_id = b.request_id LEFT JOIN holds h ON h.id = c.hold_id
       WHERE ${PAID} AND h.resumes IS NULL AND b.created_at > ?1 GROUP BY day, product ORDER BY day DESC, product`,
     deps.clock.now() - 90 * DAY);
 }

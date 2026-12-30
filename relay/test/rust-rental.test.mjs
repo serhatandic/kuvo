@@ -14,7 +14,7 @@ import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { admin, boat, call, clock, creem, DAY, db, deliver, mail, minuteJob, pay, registerMachine, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, openLine, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
-import { previousDebugBox } from '../../protocol/conformance/bench.mjs';
+import { bench, previousDebugBox } from '../../protocol/conformance/bench.mjs';
 import { thinClient } from '../../protocol/conformance/thin-client.mjs';
 import { agentsOn, providers } from '../../protocol/conformance/acp.mjs';
 import { stopFixtureHolders } from '../../protocol/conformance/claude.mjs';
@@ -75,7 +75,9 @@ test('a rented Rust computer drains only while idle, wakes for a draft and accep
   }
   try {
   await setCapacity(2);
-  const main=await computer('Main',{KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1'});
+  // The provider jumps two weeks below. Let the holder see the changed
+  // revision on its usual five-minute check within this test's deadline.
+  const main=await computer('Main',{KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1',KUVO_TEST_ACCOUNT_SPEED:'30'});
   const mainBox=main.start(), mainRecord=await mainBox.ready();
   const ask=(method,route,body)=>request(mainRecord,method,route,body,{'x-kuvo-from':'app'});
   const setup=(await ask('GET','kuvo/setup')).json.setup;
@@ -260,6 +262,80 @@ test('an app that quits while a sandbox is paid for gives its spot back, though 
   }
 });
 
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN;
+for (const older of [false, true]) test(older
+  ? 'a failed invited sandbox on the previous app is replaced and Add a Computer stays available'
+  : 'a failed invited sandbox is made again and joins without waiting out the old invitation',
+  {timeout:120000, skip:older && !previous}, async t => {
+  clock.at=Date.now();
+  const {computer,relay}=await bench(t);
+  const env={KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1',KUVO_TEST_INVITATIONS:'0'};
+  if (older) {
+    const {SetupCodes}=await import('../src/setup-code.ts');
+    const codes=new SetupCodes(()=>Date.now());
+    const server=http.createServer((request,response)=>codes.handle(request,response,'127.0.0.1'));
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    t.after(()=>server.close());
+    env.KUVO_TEST_SETUP_PORT=String(server.address().port);
+  }
+  const main=await computer('Main',older ? await previousDebugBox(previous) : undefined,()=>env);
+  const resident=main.start();
+  const ask=main.connect(await resident.ready());
+  const post=async (path,body,status)=>{
+    const answer=await ask('POST','kuvo/account/'+path,body,{'x-kuvo-from':'app'});
+    assert.equal(answer.status,status,answer.text);
+    return answer.json;
+  };
+  await setCapacity(2);
+  const email='made-again@example.com';
+  const {challengeId}=await post('signin/start',{email},202);
+  await post('signin/verify',{challengeId,code:mail.codeFor(email)},200);
+  const hold=await post('holds',{plan:'starter',billing:'monthly'},201);
+  await pay(hold.checkoutUrl);
+  await until(async()=>{await minuteJob();return boat().machines.size===1;},'first machine',30000,200);
+  const [first]=boat().machines.values();
+  const id=first.env.KUVO_RENTAL_ID;
+  const row=()=>db().get('SELECT guest_key, invitation, joined_at FROM rentals WHERE sandbox_id=?',id);
+  await registerMachine(id);
+  await until(()=>row().invitation,'invited before the failure',30000);
+  const oldKey=row().guest_key;
+  first.state='error';
+  const replacement=()=>until(async()=>{
+    await minuteJob();
+    return boat().machines.size===1 && !boat().machines.has(first.id);
+  },'one replacement',30000,500);
+  if (older) {
+    try {
+      await replacement();
+      const add=await ask('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'app'});
+      assert.equal(add.status,201,add.text);
+      assert.equal(row().invitation,null);
+      assert.equal(row().guest_key,null);
+    } finally {
+      await resident.stop();
+    }
+    return;
+  }
+  await replacement();
+  const [second]=boat().machines.values();
+  assert.equal(second.env.KUVO_RENTAL_ID,id);
+  const guest=await computer('Replacement',undefined,()=>({...second.env,KUVO_RENTAL_BROKER:serviceBase()}),{canonical:true});
+  const installer=boxCommand(boxBinary(),guest.home,guest.env,relay,['install','--rental-join']);
+  installer.child.stdin.end();
+  try {
+    await until(()=>row().guest_key && row().guest_key!==oldKey,'registered replacement');
+    await until(()=>row().invitation,'the new key gets the place while the first invitation would still be live',20000);
+    await until(()=>row().joined_at,'the replacement is confirmed',20000);
+    assert.equal((await installer.exited).code,0,installer.log());
+  } finally {
+    await installer.stop();
+  }
+  const members=(await ask('GET','kuvo/setup')).json.computers;
+  assert.equal(members.filter(m=>m.key===row().guest_key).length,1);
+  assert.ok(!members.some(m=>m.key===oldKey));
+  assert.equal(boat().machines.size,1);
+});
+
 // The account service alone can't add a computer: a checkout started on the main computer opens
 // one place for each computer it's for, and nothing else does.
 test('a checkout lets in the one computer it is for: neither another key the service names later, nor one named for a checkout an earlier version kept', {timeout:240000}, async () => {
@@ -307,7 +383,7 @@ test('a checkout lets in the one computer it is for: neither another key the ser
     const second=await rent(2);
     await box.stop();
     const folder=path.join(home,'run','account');
-    const file=path.join(folder,fs.readdirSync(folder).find(name=>name.endsWith('.enrolled.json')));
+    const file=path.join(folder,fs.readdirSync(folder).find(name=>name.endsWith('.places.json')));
     assert.ok(JSON.parse(fs.readFileSync(file,'utf8')).holds.includes(second.hold));
     fs.writeFileSync(file,JSON.stringify({holds:[first.hold,second.hold],invited:[],names:{}}));
     await registerMachine(second.id);
@@ -390,7 +466,7 @@ test('a granted rental joins as "Sandbox", stays on standby until an explicit op
     assert.deepEqual(seen,[[['Sandbox','getting ready',true]],[['Sandbox','joined',true]]]);
     const joined=await row();
     // Its checkout was for one computer: joined, it used that place up.
-    const enrolled=()=>{const folder=path.join(main.home,'run','account');return JSON.parse(fs.readFileSync(path.join(folder,fs.readdirSync(folder).find(name=>name.endsWith('.enrolled.json'))),'utf8'));};
+    const enrolled=()=>{const folder=path.join(main.home,'run','account');return JSON.parse(fs.readFileSync(path.join(folder,fs.readdirSync(folder).find(name=>name.endsWith('.places.json'))),'utf8'));};
     await until(()=>enrolled().checkouts[0].places[0]?.joined===true,'its place is used up',30000,100);
     assert.deepEqual(enrolled().checkouts.map(({count,places})=>({count,places:places.map(({key,joined})=>({key,joined}))})),[{count:1,places:[{key,joined:true}]}]);
     assert.deepEqual(joined.sandbox.grant,{title:'Small sandbox · Complimentary grant',words:'Managed outside billing, no renewal or charge.'});
@@ -640,7 +716,6 @@ function measureCustody(pair, lose = {}) {
 
 // The long run crosses the shared five-minute expiry. The short return happens
 // before it, so it must recover every receipt without sending another body.
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN;
 for (const state of ['asleep','absent','returning','older owner','older sender','restarts','refused']) {
   const duration = process.env.KUVO_TEST_CUSTODY_TEN_MINUTES ? 600_000 : 30_000;
   const mixed = state.startsWith('older');

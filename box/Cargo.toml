@@ -6,6 +6,7 @@ members = [
     "crates/kuvo_wire",
     "crates/kuvo_words",
     "crates/kuvo_os",
+    "crates/kuvo_pictures",
     "crates/kuvo_store",
     "crates/kuvo_move",
     "crates/kuvo_server",

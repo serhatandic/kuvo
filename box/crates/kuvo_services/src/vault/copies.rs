@@ -2069,7 +2069,7 @@ impl Fleet {
                     Ok(event) => {
                         match event.as_ref() {
                             RelayEvent::Disconnected(_) => self.end_activity_reads(None, false),
-                            RelayEvent::Gone { address, .. } | RelayEvent::Unreachable(address) => {
+                            RelayEvent::Gone { address, .. } | RelayEvent::Unreachable { address, .. } => {
                                 if let Some(peer) = self.peers.view().roster.at_address(*address) {
                                     self.end_activity_reads(Some(peer.key), matches!(event.as_ref(), RelayEvent::Gone { replaced: true, .. }));
                                 }

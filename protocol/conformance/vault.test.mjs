@@ -10,7 +10,7 @@ import net from "node:net";
 import path from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
-import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, readJSON, request, scratch, until, write } from "./adapter.mjs";
+import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, readJSON, request, scratch, serving, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allDone, doneRows } from "./done-store.mjs";
 import { sessionOf } from "./engine.mjs";
@@ -801,7 +801,7 @@ const helperScenario = {
   timeout: 75000,
 };
 
-function macBox(t, binary) {
+function macBox(t, binary, pairing) {
   const root = fs.realpathSync(scratch());
   const home = path.join(root, ".kuvo-code");
   const keychain = path.join(root, "vault.keychain-db");
@@ -830,12 +830,14 @@ function macBox(t, binary) {
   execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", id, bundle], quiet);
   write(path.join(home, "box/kind"), "mac\n");
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
-  write(path.join(home, "run/mac-link.json"), '{"phones":false,"relay":"ws://127.0.0.1:9"}\n');
+  const relay = pairing?.relay ?? "ws://127.0.0.1:9";
+  write(path.join(home, "run/mac-link.json"), JSON.stringify({ phones: false, relay }));
   const starter = path.join(home, "bin/kuvo-start");
   write(starter, helperFixtureKeeper(fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8")), { mode: 0o700 });
-  fs.copyFileSync(binary.file, path.join(home, "bin/kuvo-box"));
+  fs.copyFileSync(binary.file, path.join(home, "bin/kuvo-box"), fs.constants.COPYFILE_FICLONE);
   write(path.join(home, "box.json"), '{"launch":"rust"}\n');
-  write(path.join(home, "run/helper-fixture.env"), "KUVO_TEST_RELAY=ws://127.0.0.1:9\nKUVO_TEST_NO_PEERS=1\nKUVO_SANDBOX=off\n", { mode: 0o600 });
+  const setup = pairing ? `KUVO_TEST_SETUP_PORT=${pairing.port}\nKUVO_TEST_INVITATIONS=0` : "KUVO_TEST_NO_PEERS=1";
+  write(path.join(home, "run/helper-fixture.env"), `KUVO_TEST_RELAY=${relay}\n${setup}\nKUVO_SANDBOX=off\n`, { mode: 0o600 });
   // The keeper's idle loop runs as shipped, with a stand-in for its power assertion.
   const tools = path.join(root, "tools");
   write(path.join(tools, "caffeinate"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
@@ -843,12 +845,14 @@ function macBox(t, binary) {
   const recordFile = path.join(home, "run/serve.json");
   let lastPid;
   async function ready() {
-    const record = await until(() => {
+    // The listener appears before the resident finishes starting.
+    const ready = timeout => until(() => {
       if (guard.child.exitCode !== null) throw new Error("Test Helper left before starting its resident");
       if (!fs.existsSync(recordFile)) return;
       const record = readJSON(recordFile);
       if (record.pid !== lastPid && record.port && record.password) return record;
-    }, "Test Helper did not start its resident", 30000);
+    }, "Test Helper did not start its resident", timeout);
+    const record = await serving({ ready }, 30000);
     lastPid = record.pid;
     return (method, route, body, headers = header) => request(record, method, route, body, headers);
   }
@@ -865,6 +869,66 @@ function macBox(t, binary) {
   }
   return { home, start, stop: () => guard.stop(), log: () => guard.log(), restartResident };
 }
+
+test("a returning Mac keeps the identity selected by the box across denial and Helper restart", helperScenario, async t => {
+  const { SetupCodes } = await import("../../relay/src/setup-code.ts");
+  const codes = new SetupCodes(() => Date.now());
+  const server = http.createServer((req, res) => codes.handle(req, res, "127.0.0.1"));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const { computer, relay, leases } = await bench(t);
+  const studio = await computer("Studio", undefined, () => ({ KUVO_TEST_INVITATIONS: "0", KUVO_TEST_SETUP_PORT: String(port) }));
+  const main = studio.connect(await serving(studio.start()));
+  const setup = async ask => (await ask("GET", "kuvo/setup")).json;
+  const original = await setup(main);
+  const mac = macBox(t, boxBinary(), { relay: relay.url, port });
+  const link = path.join(mac.home, "run/link.json");
+  let app = await mac.start();
+  const post = async (ask, route, body) => {
+    const answer = await ask("POST", route, body, header);
+    assert.ok([200, 201].includes(answer.status), answer.text);
+    return answer.json;
+  };
+  const pair = async action => {
+    const { code, ticket } = await post(main, "kuvo/computers/add/code", { short: true });
+    await until(() => leases.leaseFor(original.setup), "Studio did not get its lease");
+    const join = body => post(app, "kuvo/computers/join", body);
+    await join({ action: "request", code });
+    const wait = async state => {
+      let last;
+      return until(async () => (last = await join({ action: "status" })).state === state && last,
+        () => JSON.stringify({ state, last }));
+    };
+    const waiting = await wait("waiting");
+    const decide = body => post(main, "kuvo/computers/add/pairing", { ticket, ...body });
+    const pending = await decide({ action: "poll" });
+    assert.equal(pending.number, waiting.number);
+    await decide({ action, request: pending.request });
+    await wait(action === "approve" ? "joined" : "denied");
+  };
+  const key = (await setup(app)).you.key;
+  await pair("approve");
+  await post(main, `kuvo/computers/${key}/unlink`, { operation: randomBytes(16).toString("base64url") });
+  await until(() => {
+    const state = readSetup(link);
+    return state.departedKey === key && state.setup?.role === "primary" && !state.localUnlink;
+  }, "The Mac did not finish unlinking");
+  await pair("deny");
+  const { keyNow, joinWork } = readSetup(link);
+  assert.notEqual(keyNow, key);
+  assert.equal(joinWork.previous, key);
+  assert.equal(readJSON(link).keyNow, keyNow);
+  assert.equal((await setup(main)).computers.length, 1);
+  await mac.stop();
+  app = await mac.start();
+  assert.equal((await setup(app)).you.key, keyNow);
+  await pair("approve");
+  const joined = await setup(app);
+  assert.equal(joined.setup, original.setup);
+  assert.equal(joined.you.key, keyNow);
+  assert.equal(readSetup(link).joinWork, undefined);
+});
 
 test("the Mac resident keeps vault values and generations in Helper's disposable Keychain", helperScenario, async t => {
   const binary = boxBinary();

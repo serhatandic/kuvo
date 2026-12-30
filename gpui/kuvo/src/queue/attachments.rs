@@ -321,7 +321,7 @@ impl QueueView {
                 let client = self.client.clone();
                 let origin = file.origin.clone();
                 let name = file.name.clone();
-                let loader: std::sync::Arc<dyn Fn() -> Read + Send + Sync> = std::sync::Arc::new(move || match &origin {
+                let loader: crate::image_viewer::Loader = std::sync::Arc::new(move |_| match &origin {
                     Origin::Draft(_, path) => pictures::read(&client, &Source::Local(path.clone())),
                     Origin::Kept(item, _) => match client.work_item_file(item, &name) {
                         Ok(bytes) => pictures::shown(bytes),

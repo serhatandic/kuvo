@@ -32,7 +32,7 @@ async function form(deps: Deps, request: Request): Promise<URLSearchParams> {
 
 export async function webSignIn(deps: Deps, request: Request, ip: string): Promise<Response> {
   const { config } = deps;
-  if (!config.ownerEmail || !config.turnstileSecret || !config.turnstileSiteKey || config.mailer !== "resend") refuse();
+  if (!config.ownerEmail || !config.turnstileSecret || !config.turnstileSiteKey || config.mailer === "console") refuse();
   spend(deps, "admin_ip", ip);
   if (request.method === "GET") return loginPage(config.turnstileSiteKey);
   const fields = await form(deps, request);

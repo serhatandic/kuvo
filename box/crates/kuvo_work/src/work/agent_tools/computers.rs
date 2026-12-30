@@ -618,7 +618,13 @@ impl Work {
             Err(why) => return Ok(View { stale: Some(why), ..view }),
         };
         let confirm = &place["confirm"];
-        view.asks = Some((confirm["title"].as_str().map_or_else(|| format!("Move “{title}” to {to}?"), str::to_owned), format!("From {from}")));
+        // (A place's own words say "this session" to someone looking at it. In another conversation that would be the one they're in.)
+        let asks = match confirm["title"].as_str() {
+            Some(_) if payload["own"] != true && confirm["label"] == "Take Along" => format!("Take “{title}” to {to}?"),
+            Some(asks) => asks.to_owned(),
+            None => format!("Move “{title}” to {to}?"),
+        };
+        view.asks = Some((asks, format!("From {from}")));
         let goes = confirm["message"].as_str().unwrap_or_default();
         // (A yes is to what they read. A turn that ends or starts meanwhile changes none of it.)
         view.base = json!([view.base, goes.replace(TURN_RUNS, ""), choices(&payload["project"])]).to_string();

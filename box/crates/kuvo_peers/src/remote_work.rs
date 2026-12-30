@@ -563,7 +563,7 @@ impl Owner {
 
     fn relevant(&self, event: &RelayEvent) -> bool {
         match event {
-            RelayEvent::Connected(_) | RelayEvent::Disconnected(_) | RelayEvent::Unreachable(_) | RelayEvent::Gone { .. } => true,
+            RelayEvent::Connected(_) | RelayEvent::Disconnected(_) | RelayEvent::Unreachable { .. } | RelayEvent::Gone { .. } => true,
             RelayEvent::Mail { key, envelope, .. } => self.away.contains(key)
                 || ["call", "rows", "delivered", "letter"].iter().any(|field| envelope.0.contains_key(*field)),
             _ => false,
@@ -694,7 +694,7 @@ impl Owner {
 
     async fn event(&mut self, view: &View, now: Millis, event: &RelayEvent) -> io::Result<()> {
         match event {
-            RelayEvent::Unreachable(address) => {
+            RelayEvent::Unreachable { address, .. } => {
                 if let Some(peer) = view.roster.at_address(*address) {
                     self.away.insert(peer.key);
                     let waiting: Vec<_> = self

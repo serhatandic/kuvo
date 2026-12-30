@@ -2,8 +2,8 @@
 //! PNG of exactly the asked size (scaled to cover it, then cropped: a picture about its middle, a
 //! PDF's first page from its top), with `sips` and Quick Look, kept in `library/previews` beside
 //! the Library's thumbnails: made once however many ask at a time, a failed making remembered,
-//! the newest 200 kept. Elsewhere a picture of a common type up to 50 MB is sent as it is, and
-//! others have none.
+//! the newest 200 kept. Elsewhere a picture of a common type up to 50 MB is sent as it is
+//! unless a paired client asks for a scaled tile. Other files have none.
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -88,6 +88,10 @@ impl Previews {
         ))
     }
 
+    pub(super) fn sends_original(&self) -> bool {
+        self.platform == ThumbnailPlatform::Other
+    }
+
     /// The picture of `file` (opened as `opened`), of `width` by `height`; none
     /// where the box can't make one.
     pub(crate) async fn of(
@@ -102,7 +106,7 @@ impl Previews {
         if !self.can(file, kind, metadata.len()) {
             return None;
         }
-        if self.platform == ThumbnailPlatform::Other {
+        if self.sends_original() {
             let mime = super::opened::mime_of(file);
             let bytes = blocking(move || {
                 let mut bytes = Vec::new();
@@ -113,11 +117,22 @@ impl Previews {
             .flatten()?;
             return Some(Picture { bytes, mime });
         }
-        drop(handle);
+        // Files edited in place can keep their size, inode and modification
+        // time. A tile must be made again when its pixels changed anyway.
+        let version = if kind == Kind::Picture && metadata.len() <= FILE_LIMIT {
+            blocking(move || {
+                use sha2::{Digest, Sha256};
+                let mut hash = Sha256::new();
+                std::io::copy(&mut handle.take(FILE_LIMIT + 1), &mut hash).ok()?;
+                Some(hex::encode(hash.finalize()))
+            }).await.flatten()?
+        } else {
+            version_of(&metadata)
+        };
         let key = digest(&format!(
             "{}\0{}\0{width}x{height}",
             file.to_string_lossy(),
-            version_of(&metadata)
+            version
         ));
         let look = || {
             let (folder, key) = (self.folder.clone(), key.clone());

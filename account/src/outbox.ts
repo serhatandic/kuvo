@@ -9,7 +9,7 @@ import { MailRefused, type Mail } from "./mail.ts";
 import { licenceStatus } from "./billing.ts";
 import { offerEnded, offerStands } from "./waitlist.ts";
 
-/** Sent this late, it still helps. (Resend remembers a key for a day: later than that, it may come twice.) */
+/** Sent this late, it still helps. An extra copy after a lost answer is better than no notice. */
 const WORTH_SENDING = 3 * DAY;
 /** How many go out in one round. */
 const PER_ROUND = 10;
@@ -33,7 +33,7 @@ function stillSo(deps: Deps, tells: Tells): boolean {
         "SELECT 1 FROM rentals WHERE sandbox_id = ?1 AND ended_at = ?2 AND erase_requested = 0 AND deleted_at IS NULL AND (?3 = 0 OR is_main = 1)", tells.sandbox, tells.ended, Number(tells.held ?? false));
     case "sandbox_ended": return !!deps.db.get("SELECT 1 FROM sandboxes WHERE id = ?1 AND state = 'ended'", tells.sandbox);
     case "licence_ended": return !licenceStatus(deps, tells.account).active;
-    case "payment_failed": return !!deps.db.get("SELECT 1 FROM subscriptions WHERE id = ?1 AND status = 'past_due'", tells.subscription);
+    case "payment_failed": return !!deps.db.get("SELECT 1 FROM store_subscriptions WHERE id = ?1 AND status = 'past_due'", tells.subscription);
   }
 }
 
@@ -52,7 +52,7 @@ export function post(deps: Deps, key: string, mail: Mail, about: { waitlist?: nu
 }
 
 /**
- * One round: sends what's due, oldest first, and stops at the first that Resend doesn't answer (the
+ * One round: sends what's due, oldest first, and stops at the first that the sender doesn't answer (the
  * others would wait for it too: they go in the next round). Returns how many it asked for.
  */
 export async function sendPost(deps: Deps): Promise<number> {
@@ -82,15 +82,15 @@ export async function sendPost(deps: Deps): Promise<number> {
       await deps.mailer.send({ ...(JSON.parse(row.mail) as Mail), idempotencyKey: row.key });
       drop(true);
     } catch (error) {
-      const refusal = error instanceof MailRefused ? error.status : null;
-      console.error(refusal === null ? "a mail couldn't be sent: no answer from the mail provider" : `a mail couldn't be sent: the mail provider answered ${refusal}`);
-      // This address or this mail, and nothing was sent. (A key, a limit or an outage passes.)
-      if (refusal !== null && refusal >= 400 && refusal < 500 && ![401, 403, 408, 409, 429].includes(refusal)) {
+      const refusal = error instanceof MailRefused ? error : null;
+      console.error(refusal === null ? "a mail couldn't be sent: no answer from the mail provider" : `a mail couldn't be sent: the mail provider answered ${refusal.status}`);
+      if (refusal?.kind === "refused") {
         row.tries++;
         drop(false);
         continue;
       }
-      db.run("UPDATE outbox SET next_at = ?2 WHERE id = ?1", row.id, clock.now() + Math.min(RETRY_MAX, MINUTE * 2 ** Math.min(row.tries, 10)));
+      const delay = Math.min(RETRY_MAX, MINUTE * 2 ** Math.min(row.tries, 10));
+      db.run("UPDATE outbox SET next_at = ?2 WHERE id = ?1", row.id, clock.now() + Math.max(delay, (refusal?.retryAfterSeconds ?? 0) * 1000));
       break;
     }
   }

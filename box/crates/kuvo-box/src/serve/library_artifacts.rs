@@ -861,7 +861,7 @@ async fn sync_peer_snapshots(
                         news.bump(None);
                         news.library_came();
                     },
-                    RelayEvent::Gone { address, replaced: true } => {
+                    RelayEvent::Gone { address, replaced: true, .. } => {
                         if let Some(member) = peers.view().roster.at_address(*address) {
                             news.bump(Some(member.key));
                             news.library_came();
@@ -869,7 +869,7 @@ async fn sync_peer_snapshots(
                             copies.requested.remove(&member.key); copies.ready.remove(&member.key);
                         }
                     }
-                    RelayEvent::Unreachable(address) | RelayEvent::Gone { address, replaced: false } => {
+                    RelayEvent::Unreachable { address, .. } | RelayEvent::Gone { address, replaced: false, .. } => {
                         if let Some(member) = peers.view().roster.at_address(*address) {
                             news.bump(Some(member.key));
                             news.library_came();

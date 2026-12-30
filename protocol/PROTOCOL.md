@@ -2016,6 +2016,16 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   doesn't keep (gone, or never its own) has none either: a client says it can't bring that one
   back. Clients bring a sent message's files back by these (↑ in the composer); files without
   `uri` are from an older box, read by their `file` and `path`.
+- **Pictures on another computer.** With `file.pictures`, `kuvo/file?uri=…&picture=chat` can
+  return a picture reduced to a 1120-pixel long side. Its content type carries
+  `kuvo-source=<sha256>.<width>.<height>.<length>` for the original. Without that parameter
+  the body is the original. Asking for `withMode=1` always selects the original.
+  `kuvo/file/preview` accepts `picture=tile` for the smaller attachment rectangle.
+  On either route `known` is the lower-case hex SHA-256 in `kuvo-source` when present,
+  otherwise the SHA-256 of the previous body (the original or a native tile). After checking the file and the request's limits, a match returns
+  200 with no bytes and `kuvo-same=1` on the current content type, including the current
+  mode when requested. Only that marker permits reuse. Older peers omit the feature or
+  the extra query fields and exchange ordinary bodies.
 - In `words`, each quoted line is `> line`, then a blank line, then the answer; pictures are
   `[Image N]`, counted from 1 in attach order. Files go to the client's own computer's box as
   `file://`, to another's as bytes. One that can't be read, or is too big (over 50 MB, or 100 MB in
@@ -2944,7 +2954,15 @@ closes the socket.
   Only that conversation can use the personal page through this view. Switching pages,
   stopping the view or disconnecting ends that access. A task tab stays private to its
   owner even when a different conversation shows it. Tool arguments cannot grant access.
-- With `browser.tab-overview`, one panel view follows the computer's selection. `Kuvo.pages`
+  Without a prior tab of its own, a conversation can use its single shared personal
+  page even when another page is active. Turn cleanup leaves viewed pages open.
+- With `browser.tab-overview`, each panel keeps its own selection. The computer's `active`
+  can change on any tool call. A panel follows its own conversation's agent and popups
+  opened by the displayed page. A different conversation’s activation never selects
+  a page here. On reconnect use the same target, or the same personal `panelTab`
+  after a browser restart. Wait for an agent’s blank tab to navigate before following
+  it. If a web page disappears or comes back empty, keep its address in memory for
+  manual reload. Pictures, the address and input use this selection. `Kuvo.pages`
   reports ordered pages with `label`, `placeholder` and `pinned`. Use `Kuvo.newPanelTab` with
   a fresh stable tab ID for each new address from the overview. `Kuvo.view` selects the page
   unless `follow: true` requests pictures without selecting. `Kuvo.preview {targetId, url}`
@@ -2955,13 +2973,23 @@ closes the socket.
   `{method: "Kuvo.frame", params}`, then the JPEG. Through the relay, a frame over 60,000 bytes is
   dropped, never split, and the next one is smaller (`Kuvo.viewQuality`). A viewer has at most two
   unacknowledged frames. Local HTTP viewers get up to 60 fps at display scale (up to 4× and
-  7680 × 4320 pixels). Remote viewers get up to 15 fps, starting at display scale. Oversize
+  7680 × 4320 pixels). Remote viewers get up to 15 fps, starting at display scale at 100%. Oversize
   pictures lose JPEG quality first, then resolution, without changing the page's viewport.
 - The latest local view or input sets the page's size, display scale and zoom. Other viewers fit
   that viewport. With only remote viewers the latest view or input sets it. An agent uses the
   same viewport and applies pending viewer changes between actions. Only an unwatched tab uses
   the agent's default size. A client asks you before it opens another app's URL. Vectors:
   `vectors/browser-view.json`.
+- With `browser.zoom`, a page is shown at its own zoom. A page that needs more room than its viewer
+  asked for is fitted: laid out at the width it needs, up to 1,400 CSS pixels and never under 48%.
+  It's measured once it has loaded, and again after its place changed and stayed so, never while an
+  agent acts in it. `Kuvo.zoom {targetId, to}` (`in`, `out`, `actual` or `fit`) chooses another, from
+  25% to 500%, for the page's site on this computer. A chosen zoom is kept and wins over fitting; `fit`
+  takes it back. `Kuvo.viewport` then carries `percent` and whether it was `chosen`: `width` and `height`
+  are the page's own CSS pixels and `scale` counts the zoom in, so a picture stays as large as its place
+  and coordinates stay the page's. A viewer maps input using the viewport that preceded the displayed
+  frame, even when the next viewport has arrived. To limit relay traffic, a zoomed page starts at
+  lower JPEG quality. Above 100% the cast also uses fewer pixels for the enlarged content.
 - Passkeys are unsupported: an explicit passkey request sends `Kuvo.passkeyAsked {targetId, host}`
   once per page and site. `Kuvo.hello.params.passkeys` carries the outstanding target-to-host map;
   `Kuvo.passkeyCleared {targetId}` removes the notice when the tab closes or leaves the site.

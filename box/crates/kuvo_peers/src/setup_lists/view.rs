@@ -811,6 +811,9 @@ impl View {
         features.push(delta::FIELDS);
         features.push(delta::CHAIN);
         features.push("line.plan-hint");
+        if self.served.contains(&"account.plans") {
+            features.push(crate::setup_lists::RENTAL_PLACES);
+        }
         features.push(AGENTS_REVISION);
         features.push(AGENTS_DELTA);
         features.push(relay::still::FEATURE);

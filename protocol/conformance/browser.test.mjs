@@ -384,7 +384,7 @@ test("real Chrome reports a desktop window before and after a viewer resizes it"
 
 // Hold one screencast start on the way to real Chrome until the fixture has seen all
 // three inputs. A viewer that serializes them behind capture hits the fixture’s one-second deadline.
-async function pictureFixture(t, animated = false) {
+async function pictureFixture(t, animated = false, refuseVisibleSize = false) {
   const fs = await import("node:fs");
   const {write, until} = await import("./adapter.mjs");
   const {computer, relay} = await bench(t);
@@ -410,7 +410,14 @@ stream.on("data", chunk => {
   const parts = (pending + chunk).split("\\0");
   pending = parts.pop();
   for (const part of parts) {
-    const {method, params} = JSON.parse(part);
+    const request = JSON.parse(part);
+    const {method, params} = request;
+    if (${refuseVisibleSize} && method === "Emulation.setVisibleSize") {
+      // Let real Chrome issue the method-not-found reply, including the session and call ID.
+      fs.appendFileSync("pictures.jsonl", JSON.stringify({method})+"\\n");
+      child.stdio[3].write(JSON.stringify({...request,method:"Emulation.missingVisibleSize"})+"\\0");
+      continue;
+    }
     if (method === "Page.startScreencast" || method === "Page.captureScreenshot" || method.startsWith("Input.")) {
       fs.appendFileSync("pictures.jsonl", JSON.stringify({method,params,at:performance.now()})+"\\n");
       if (method.startsWith("Input.")) inputs++;
@@ -480,6 +487,37 @@ test("overview returns a bounded preview only for the requested document without
   assert.ok(width > 0 && width <= 512 && height > 0 && height <= 384,JSON.stringify({width,height}));
   assert.equal((await preview(4,url+"old")).data,null);
   assert.deepEqual(calls().map(c=>c.method),["Page.captureScreenshot"]);
+});
+test("Chrome can refuse setVisibleSize and still show the page and receive input", pictureCases, async t => {
+  const {view,targetId,calls} = await pictureFixture(t, false, true);
+  let id = 1;
+  async function ask(method, params) {
+    view.send({id:++id,method,params:{targetId,...params}});
+    const answer = await view.until(m => m.id === id);
+    assert.ok(answer.result, JSON.stringify(answer.error));
+  }
+  await ask("Kuvo.view", {width:800,height:400,scale:2});
+  assert.ok(calls().some(c => c.method === "Emulation.setVisibleSize"));
+  for (const [percent,to,steps] of [[100,"actual",0],[50,"out",5],[100,"actual",1],[200,"in",5]]) {
+    for (let step = 0; step < steps; step++) await ask("Kuvo.zoom", {to});
+    let viewport;
+    for (;;) {
+      const message = await view.until(m => m.method === "Kuvo.viewport" || m.binary);
+      if (!message.binary) { viewport = message.params; continue; }
+      const {width,height,frameId} = dimensions(message.binary);
+      view.send({method:"Kuvo.frameAck",params:{frameId}});
+      if (viewport?.percent !== percent) continue;
+      assert.deepEqual([viewport.width,viewport.height], [80000/percent,40000/percent]);
+      assert.deepEqual([width,height], percent === 200 ? [800,400] : [1600,800]);
+      break;
+    }
+    // The fixed button in the fixture opens a dialog synchronously on mouseup.
+    const click = {kind:"mouse",x:370,y:30,button:"left",clickCount:1};
+    await ask("Kuvo.input", {...click,type:"mousePressed"});
+    view.send({method:"Kuvo.input",params:{targetId,...click,type:"mouseReleased"}});
+    await view.until(m => m.method === "Kuvo.dialog" && m.params.targetId === targetId);
+    await ask("Kuvo.dialogAnswer", {accept:false});
+  }
 });
 test("local browser pictures match the display on both sides of 600 points", pictureCases, async t => {
   const {view,targetId,calls} = await pictureFixture(t);
@@ -946,6 +984,50 @@ test("a cold browser view opens Chrome and restores the page after the resident 
   }
 });
 
+test("a bot keeps the viewed form across foreground changes and the end of a turn",
+  {timeout:90000,skip:!chromeBuild},async t=>{
+  const {computer}=await bench(t),fs=await import("node:fs"),{write}=await import("./adapter.mjs");
+  const box=await computer("Form");
+  const session="ses_browser",id="bot_form",folder=path.join(box.home,"bots",id);
+  write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name:"Form",job:"",created:"2026-10-01T09:00:00Z"}));
+  write(path.join(folder,"session"),session);
+  conversation(box,{id:session,title:"Form",directory:box.home});
+  fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(box.home,"browser","current"),"junction");
+  const record=await box.start().ready();
+  await box.connect(record)("GET","kuvo/info");
+  const url=await webPage(t),mcp=await browserMcp(box),tabs=await watchTabs(record);
+  try {
+    await box.agents.holdTurn(session);
+    const {targetId}=await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"form"});
+    await tabs.ask("Kuvo.view",{targetId,width:480,height:320,session});
+    await tabs.ask("Kuvo.go",{targetId,input:url+"/"});
+    await tabs.told(f=>tabs.page(f,targetId)?.title==="Browser fixture"&&!tabs.page(f,targetId).loading);
+    // Another panel selects its own tab. The form is still being shown and shared.
+    const other=await watchTabs(record);
+    try {
+      await other.ask("Kuvo.newPanelTab",{panel:"",tab:"elsewhere"});
+      const shot=await mcp.call("browser_screenshot");
+      const png=Buffer.from(shot.content.find(part=>part.type==="image").data,"base64");
+      const after=await tabs.ask("Kuvo.pages");
+      assert.equal(tabs.page(after,after.active).url,url+"/","the bot took a picture of a different page");
+      assert.equal(after.active,targetId);
+      assert.deepEqual([png.readUInt32BE(16),png.readUInt32BE(20)],[480,320]);
+      const snapshot=said(await mcp.call("browser_snapshot"));
+      const input={index:indexOf(snapshot,/Type here/),text:"draft"};
+      assert.match(said(await mcp.call("browser_type",input)),/draft/);
+      await box.agents.finishTurn(session);
+      await box.agents.holdTurn(session);
+      await other.ask("Kuvo.newPanelTab",{panel:"",tab:"third"});
+      assert.match(said(await mcp.call("browser_snapshot")),/draft/);
+      const kept=tabs.page(await tabs.ask("Kuvo.pages"),targetId);
+      assert.equal(kept.url,url+"/");
+      assert.equal(kept.session,null);
+      await box.agents.finishTurn(session);
+    } finally {await other.close();}
+  } finally {await tabs.close();await mcp.close();}
+});
+
 test("a bot reuses the viewed personal tab by ID and its own tab stays separate after disconnect",
   {timeout:90000,skip:!chromeBuild},async t=>{
   const {computer}=await bench(t),fs=await import("node:fs"),{until}=await import("./adapter.mjs");
@@ -1300,6 +1382,30 @@ test("a watched tab keeps its viewport through a click and resizes before the ne
     await tabs.ask("Kuvo.view",{});
     assert.match(said(await mcp.call("browser_snapshot")),/1280x800 @2 zoom 1/);
   }finally{await tabs.close();await mcp.close();}
+});
+
+test("a zoom chosen as a page opens survives its document arriving and a panel resize",tabCases,async t=>{
+  const {record,chrome}=await tabsBench(t);
+  const tabs=await watchTabs(record);
+  try{
+    const targetId=(await tabs.told(f=>f.active)).active;
+    const show=width=>tabs.ask("Kuvo.view",{targetId,width,height:760});
+    const zoom=to=>tabs.ask("Kuvo.zoom",{targetId,to});
+    await show(600);
+    const url=site+"/notes";
+    await chrome.step("commitOnResize",{id:targetId,url});
+    await tabs.told(f=>tabs.page(f,targetId).url===url);
+    const closer=zoom("in");
+    await tabs.told(f=>tabs.page(f,targetId).loading);
+    await tabs.told(f=>!tabs.page(f,targetId).loading);
+    await chrome.step("finishResize",{id:targetId});
+    await closer;
+    await show(660);
+    await zoom("actual");
+    const layouts=(await chrome.step("log")).filter(c=>c.method==="Emulation.setDeviceMetricsOverride");
+    assert.deepEqual(layouts.map(({params:p})=>[p.width,p.deviceScaleFactor]),
+      [[600,1],[545,1.1],[600,1.1],[660,1]]);
+  }finally{await tabs.close();}
 });
 
 test("a link followed in a page offers Back, and the page loads until its last frame stops",tabCases,async t=>{
@@ -3334,8 +3440,23 @@ async function twoBotTabs(t) {
   assert.equal(tabs.page(before,task).session,"ses_first");
   assert.equal(new URL(tabs.page(before,task).url).searchParams.get("id"),order);
   const tab = before.pages.findIndex(p=>p.targetId===task)+1;
-  return {tabs,second,task,targetId,tab,order};
+  return {tabs,box,second,task,targetId,tab,order};
 }
+
+test("turn cleanup keeps a task tab that is still on screen",tabCases,async t=>{
+  const {tabs,box,second}=await twoBotTabs(t);
+  await box.agents.holdTurn("ses_second");
+  said(await second.call("browser_new_tab",{url:site+"/watched"}));
+  const targetId=(await tabs.ask("Kuvo.pages")).active;
+  await tabs.ask("Kuvo.view",{targetId,width:480,height:320,session:"ses_second"});
+  said(await second.call("browser_new_tab",{url:site+"/background"}));
+  const background=(await tabs.ask("Kuvo.pages")).active;
+  await tabs.told(f=>tabs.page(f,background)?.url===site+"/background");
+  await box.agents.finishTurn("ses_second");
+  await tabs.told(f=>!tabs.page(f,background));
+  const after=await tabs.ask("Kuvo.pages");
+  assert.equal(tabs.page(after,targetId)?.url,site+"/watched");
+});
 
 test("listing tabs keeps another bot's order ID private", tabCases, async t => {
   const {second,order} = await twoBotTabs(t);

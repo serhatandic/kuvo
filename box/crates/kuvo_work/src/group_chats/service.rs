@@ -525,10 +525,10 @@ impl GroupChats {
             Effect::Forget(member) => {
                 let peer = self.destination(&member).await?;
                 if peer == self.here() {
-                    self.0.voice.forget(group_chat.group_chat.clone(), member).await?;
+                    self.0.voice.forget(group_chat.group_chat.clone(), member, Parting::Deleted(delivery.title.clone())).await?;
                     return self.confirm(&group_chat.group_chat, delivery).await;
                 }
-                (peer, MailKind::Forget { group_chat: group_chat.group_chat.clone(), member: Some(member) })
+                (peer, MailKind::Forget { group_chat: group_chat.group_chat.clone(), member: Some(member), title: delivery.title.clone() })
             }
             _ => return Err(GroupChatError::Unsupported),
         };

@@ -18,6 +18,9 @@ use kuvo_store::bot_note;
 use serde_json::{Map, Value, json};
 use std::{collections::{BTreeMap, BTreeSet}, io, sync::Arc};
 
+pub(crate) const REPLAY_GAP_NOTICE: &str =
+    "Part of this reply is missing because Kuvo couldn’t recover it after reconnecting.";
+
 /// Where the plan limits a turn heard go: the limits ring (5.4). `account`:
 /// the agent account the turn runs on.
 pub trait PlanLimits: Send + Sync {
@@ -1164,9 +1167,7 @@ impl Projection {
             TurnEvent::ReplayGap => {
                 let mut rows = Vec::new();
                 self.end_replay(&mut rows, Words::Partial);
-                rows.extend(self.event_rows(&TurnEvent::Notice(
-                    "Part of this reply is missing because Kuvo couldn’t recover it after reconnecting.".into()
-                )));
+                rows.extend(self.event_rows(&TurnEvent::Notice(REPLAY_GAP_NOTICE.into())));
                 rows
             }
             TurnEvent::Notice(text) => {

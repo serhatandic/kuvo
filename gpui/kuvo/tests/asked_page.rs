@@ -18,7 +18,7 @@ fn page(id: &str, url: &str) -> Value {
 }
 
 fn pages(active: &str) -> Value {
-    json!({ "active": active, "pages": [page("NEWS", "https://news.example/"), page("BANK", "https://bank.example/check"), page("SHOP", "https://shop.example/")] })
+    json!({ "active": active, "pages": [page("NEWS", "https://news.example/"), page("BANK", "https://bank.example/check"), page_of("SHOP", "https://shop.example/", Some(SESSION))] })
 }
 
 fn open<'a>(cx: &'a mut TestAppContext, asks: Vec<Value>) -> (StandIn, Entity<Workspace>, Entity<AskCard>, &'a mut VisualTestContext) {

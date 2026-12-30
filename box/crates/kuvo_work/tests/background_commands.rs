@@ -31,6 +31,7 @@ struct Agent {
     /// While set, the conversation isn't here (moved away a moment, say): each read of it counts.
     away: AtomicBool,
     misses: AtomicUsize,
+    turn: AtomicUsize,
 }
 
 impl Agent {
@@ -56,6 +57,13 @@ impl Agent {
 }
 
 impl AgentSessionSource for Agent {
+    fn current_turn<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<String>> {
+        Box::pin(async move {
+            let turn = self.turn.load(Ordering::SeqCst);
+            Ok((turn > 0).then(|| format!("msg_{turn}")))
+        })
+    }
+
     fn inventory(&self) -> AgentSessionRead<'_> {
         Box::pin(async { Ok(Vec::new()) })
     }
@@ -160,6 +168,42 @@ fn settled(home: &Path, id: &str, state: &str) -> bool {
 }
 
 #[tokio::test]
+async fn background_commands_allow_more_time_only_for_the_turn_that_started_them() {
+    let home = tempfile::tempdir().unwrap();
+    let agent = Agent::new();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(agent.clone());
+    let commands = BackgroundCommands::new(home.path());
+    commands.attach(Background::default());
+    let data = full_access_data(home.path());
+    let cancel = CancellationToken::new();
+    let run = async |command: &str| {
+        commands.run_tool(&engine, &args(command, "Check"), "ses_test", "ses_test", &data, false, &cancel)
+            .await.unwrap()
+    };
+    // The preview never exits on its own during the checks.
+    agent.turn.store(1, Ordering::SeqCst);
+    let server = run("sleep 300").await;
+    let mut ends = Vec::new();
+    for (turn, shell) in [(1, "echo built"), (1, "exit 2"), (2, "echo another")] {
+        agent.turn.store(turn, Ordering::SeqCst);
+        let check = run(shell).await;
+        until(|| settled(home.path(), &check.id, "done"), "the command never reached the queue").await;
+        let kept = record(home.path(), &check.id);
+        ends.push(kept["started"].as_u64().unwrap() + kept["durationMs"].as_u64().unwrap());
+    }
+    commands.stop_session("ses_test");
+    until(|| settled(home.path(), &server.id, "stopped"), "preview still running").await;
+    let prompts = agent.prompts();
+    assert_eq!(prompts.len(), 3);
+    let due = |i: usize| prompts[i]["metadata"]["kuvo"]["routineAt"].as_u64().unwrap();
+    assert_eq!(due(0), ends[0] + 180_000);
+    assert!(due(1) <= ends[1], "a failure should go at once");
+    assert!(due(2) <= kuvo_agents::background::now() + 45_000, "an unrelated preview kept a result waiting");
+}
+
+#[tokio::test]
 async fn a_command_started_through_the_tool_wakes_the_conversation_once_with_exit_status_and_output_tail() {
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("project");
@@ -210,7 +254,7 @@ async fn a_command_started_through_the_tool_wakes_the_conversation_once_with_exi
     let prompts = agent.prompts();
     assert_eq!(prompts.len(), 1, "{prompts:?}");
     let wake = &prompts[0]["metadata"]["kuvo"];
-    assert!(wake["routineAt"].is_u64());
+    assert!(wake["routineAt"].as_u64().unwrap() <= kuvo_agents::background::now());
     assert_eq!(wake["wake"]["occurrence"], format!("background-command:{}", started.id));
     let text = prompts[0]["text"].as_str().unwrap_or_default();
     assert!(text.starts_with("[Wake-up] "), "{text}");
@@ -369,7 +413,7 @@ async fn an_interrupted_command_after_a_restart_wakes_once_and_is_not_listed_as_
     let prompts = agent.prompts();
     assert_eq!(prompts.len(), 1, "{prompts:?}");
     let wake = &prompts[0]["metadata"]["kuvo"];
-    assert!(wake["routineAt"].is_u64());
+    assert!(wake["routineAt"].as_u64().unwrap() <= kuvo_agents::background::now());
     assert_eq!(wake["wake"]["occurrence"], "background-command:bg_interrupted");
     let text = prompts[0]["text"].as_str().unwrap_or_default();
     assert!(text.starts_with("[Wake-up] "), "{text}");

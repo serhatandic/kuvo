@@ -40,10 +40,10 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   const key = diffieHellman({ privateKey: guest.privateKey, publicKey: brokerKey }).toString("hex");
   let nonce = 0;
   let demandRevision = 0;
-  const heartbeat = async (drained: boolean, revision = 0, deadline: number | null = null, at = clock.now()) => {
+  const heartbeat = async (drained: boolean, revision = 0, deadline: number | null = null, at = clock.now(), joined = true) => {
     nonce++;
-    const proof = createHmac("sha256", key).update(JSON.stringify(["rental-heartbeat-v1", sandboxId, nonce, at, revision, deadline, drained, true, demandRevision])).digest("hex");
-    const answer = await call("POST", `${path}/heartbeat`, { body: { nonce, at, revision, deadline, drained, joined: true, demandRevision, proof } });
+    const proof = createHmac("sha256", key).update(JSON.stringify(["rental-heartbeat-v1", sandboxId, nonce, at, revision, deadline, drained, joined, demandRevision])).digest("hex");
+    const answer = await call("POST", `${path}/heartbeat`, { body: { nonce, at, revision, deadline, drained, joined, demandRevision, proof } });
     assert.equal(answer.status, 200, answer.text);
     demandRevision = answer.json.demandRevision;
     return answer.json;
@@ -51,14 +51,32 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   const log = t.mock.method(console, "error", () => {});
   // Closing new rentals leaves this claimed computer's entire lifecycle intact.
   db().run("UPDATE owner_settings SET new_rentals = 'off'");
+  const installer = () => heartbeat(false, 0, null, clock.now(), false);
+  assert.equal((await installer()).activation, undefined);
   const first = await heartbeat(false);
   await heartbeat(true);
   assert.equal(first.invitation, "opaque-encrypted-invitation");
   assert.equal(first.idleSleepSeconds, 3600, "boat's machines sleep after an idle hour");
   assert.equal((await subscription()).state, "starting");
+  // An earlier image can have started just before the provider reports a
+  // failure. Only the setup can confirm the existing guest. A heartbeat
+  // or the provider changing its mind is insufficient.
+  await call("GET",path,{token,headers:{"kuvo-rental-cancel":"setup-test"}});
+  machine.state = "error";
+  await minuteJob();
+  machine.state = "ready";
+  machine.ttlSeconds = 60;
+  await minuteJob();
+  assert.equal((await read()).phase, "checking_join");
+  assert.equal((await heartbeat(false)).mayWork, false);
+  assert.equal(machine.ttlSeconds, 60);
+  assert.equal((await own("joined", { setupId: "setup-test", computerKey, activation: "sealed-receipt" })).status, 200);
   assert.equal((await own("joined", { setupId: "setup-test", computerKey })).status, 200);
-  assert.equal((await own("joined", { setupId: "setup-test", computerKey })).status, 200);
-  await heartbeat(false);
+  assert.equal((await installer()).activation, "sealed-receipt", "an already installed guest can finish after a lost activation reply");
+  const resumed = await heartbeat(false);
+  assert.equal(resumed.mayWork, true);
+  assert.equal(resumed.activation, undefined, "no extra field in regular heartbeats");
+  assert.equal(db().get<{ invitation: string | null }>("SELECT invitation FROM rentals WHERE sandbox_id=?", sandboxId)?.invitation, null);
   await minuteJob();
   assert.equal((await read()).phase, "ready");
   assert.equal((await subscription()).state, "ready");

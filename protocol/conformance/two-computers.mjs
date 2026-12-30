@@ -26,6 +26,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { boxBinary, relayAddress, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { browserMcp, said } from "./browser-mcp.mjs";
 import { claudeEnvironment, seedSession, streams, result, toolResult, stopPids } from "./claude.mjs";
 import { standInCodex, seedCodexSession } from "./codex.mjs";
 import { seedLongConversation } from "./long-conversation.mjs";
@@ -251,6 +252,18 @@ try {
           running[on] = computers[on].start(undefined, countAnswers ? { KUVO_TEST_ANSWERS: "1" } : {});
           if (countAnswers) createInterface({ input: running[on].child.stderr }).on("line", count);
           await running[on].ready();
+        }
+      } else if (call === "agents.browser") {
+        const [session, name, input] = args;
+        const tools = await browserMcp(computers[on], session);
+        try {
+          const reply = await tools.call(name, input);
+          result = said(reply);
+          if (name === "browser_screenshot") {
+            assert.ok(reply.content.some(part => part.type === "image" && part.data));
+          }
+        } finally {
+          await tools.close();
         }
       } else if (call === "agents.archive") {
         assert.equal(running[on], null);
