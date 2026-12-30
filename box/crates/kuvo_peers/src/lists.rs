@@ -1265,6 +1265,7 @@ impl View {
         if let Some(reason) = local_list.and_then(|list| list.pull_reason.as_ref()) {
             pull_reasons.insert(local.id.clone(), reason.clone());
         }
+        let mut origins = Vec::new();
         for (lists, origin) in self.list_origins(now) {
             if let Some(reason) = &lists.pull_reason {
                 pull_reasons.insert(origin.computer.id.clone(), reason.clone());
@@ -1282,13 +1283,16 @@ impl View {
                     continue;
                 }
                 let facts = self.peer_session(row, &origin, &local);
-                sessions.insert(row.id.clone(), facts.clone());
-                remote.insert(row.id.clone(), facts);
+                if facts.archived == Some(true) {
+                    remote.insert(row.id.clone(), facts.clone());
+                }
+                sessions.insert(row.id.clone(), facts);
             }
             for row in &lists.waiting {
-                if remote
+                if sessions
                     .get(&row.session)
-                    .is_some_and(|facts| matches!(facts.kind, Kind::Chat | Kind::Project))
+                    .is_some_and(|facts| facts.computer.as_ref() == Some(&origin.computer)
+                        && matches!(facts.kind, Kind::Chat | Kind::Project))
                 {
                     let need = NeedsYou {
                         session: row.session.clone(),
@@ -1298,7 +1302,19 @@ impl View {
                     needs.insert(row.session.clone(), need);
                 }
             }
-            let remote_projects = peer_projects(remote.iter(), lists, &origin);
+            origins.push((lists, origin, remote));
+        }
+        // A visiting session can arrive before or after its home computer's
+        // list. Choose the owner of each row before cutting any project page.
+        let mut by_home = BTreeMap::<&str, Vec<_>>::new();
+        for (id, facts) in &sessions {
+            if let Some(home) = peer_project_home(facts) {
+                by_home.entry(home).or_default().push((id, facts));
+            }
+        }
+        for (lists, origin, remote) in origins {
+            let rows = by_home.remove(origin.computer.id.as_str()).unwrap_or_default();
+            let remote_projects = peer_projects(rows.into_iter(), lists, &origin);
             let remote_archived = archived(&remote, &remote_projects);
             peers.archived.extend(remote_archived.iter().cloned());
             archived_groups.extend(remote_archived);
@@ -1969,6 +1985,14 @@ fn page_of(
     }
 }
 
+fn peer_project_home(facts: &Facts) -> Option<&str> {
+    if facts.on.is_none() || !in_projects(facts) { return None; }
+    match &facts.home {
+        Some(home) => Some(&home.computer),
+        None => Some(&facts.computer.as_ref()?.id),
+    }
+}
+
 /// Take the rows by reference so an edit needs no second copy of the peer's sessions.
 fn peer_projects<'a>(
     sessions: impl Iterator<Item = (&'a String, &'a Facts)>,
@@ -1982,12 +2006,9 @@ fn peer_projects<'a>(
     }).collect();
     let mut totals = BTreeMap::<&str, (Option<Number>, usize, usize)>::new();
     let mut rows = BTreeMap::<&str, Vec<_>>::new();
-    for (id, facts) in sessions.filter(|(_, facts)| in_projects(facts)) {
+    for (id, facts) in sessions {
         let Some(project) = facts.project.as_deref() else { continue };
         rows.entry(project).or_default().push((id, facts));
-        // A visiting session belongs to its own project. Do not replace
-        // that project's name or membership with the host's.
-        if facts.home.is_some(){continue;}
         let (updated, asking, working) = totals.entry(project).or_default();
         if updated
             .as_ref()

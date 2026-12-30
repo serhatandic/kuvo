@@ -272,8 +272,8 @@ impl Kept {
                 }
                 let facts = view.peer_session(row, &origin, &self.from.local);
                 if facts.project != shown.project { return None; }
-                if in_projects(&facts) {
-                    projects.insert(origin.computer.id.clone());
+                if let Some(home) = peer_project_home(&facts) {
+                    projects.insert(home.to_owned());
                 }
                 edits.push((&row.id, facts));
             }
@@ -363,7 +363,7 @@ impl Kept {
         // only the rows this merge actually lists for that computer.
         for (lists, origin) in view.list_origins(now) {
             if projects_changed.contains(&origin.computer.id) {
-                let rows = line.sessions.iter().filter(|(_, facts)| facts.computer.as_ref() == Some(&origin.computer));
+                let rows = line.sessions.iter().filter(|(_, facts)| peer_project_home(facts) == Some(&origin.computer.id));
                 self.made.peers.projects.extend(peer_projects(rows, lists, &origin));
             }
         }

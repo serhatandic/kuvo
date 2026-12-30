@@ -1136,3 +1136,59 @@ fn five_computers_agree_with_a_fresh_sidebar_after_each_edit() {
         }
     }
 }
+
+#[test]
+fn a_visiting_session_stays_in_its_home_project_on_a_third_computer() {
+    let run = tempfile::tempdir().unwrap();
+    let member = |name: &str, key| Member { id: None, key, address: None, name: name.into(), kind: ComputerKind::Machine };
+    let home = member("A", PEER);
+    let a = home.computer().id;
+    let host = [3; 32];
+    let roster = Roster { here: Some([1; 32]), main: Some(PEER), name: "C".into(), members: vec![home, member("B", host)] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let copy = |sessions, projects| Arc::new(ListCopy::new(NOW, NOW, Lists {
+        sessions, projects, waiting: vec![], queues: vec![], catalog: Catalog::default(),
+        agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
+    }));
+    let projects = || vec![Project { directory: "/work/app".into(), facts: project("App", 2) }];
+    let stays = there("ses_here", "Here", json!({"kind":"project","project":"/work/app"}));
+    let goes = |visiting| {
+        let mut facts = json!({"kind":"project","project":"/work/app","updated":10});
+        if visiting { facts["home"] = json!({"computer":a,"name":"A","trip":"trip_1"}); }
+        there("ses_away", "Away", facts)
+    };
+    let key = format!("{a}:/work/app");
+    view.lists.insert(PEER, copy(vec![goes(false), stays.clone()], projects()));
+    let first = view.sidebar(NOW).unwrap();
+    let shown = first.projects[&key].shown.clone();
+    assert_eq!(shown.as_ref().unwrap().len(), 2);
+    view.lists.insert(PEER, copy(vec![stays], projects()));
+    view.lists.insert(host, copy(vec![goes(true)], vec![]));
+    let third = view.sidebar(NOW).unwrap();
+    assert_eq!(third.sessions["ses_away"].project.as_ref(), Some(&key));
+    assert_eq!(third.projects[&key].shown, shown);
+    assert_eq!(third.projects[&key].total, first.projects[&key].total);
+    assert_eq!(third.projects[&key].computer.as_ref().unwrap().name, "A");
+    assert_eq!(third.sessions["ses_away"].computer.as_ref().unwrap().name, "B");
+    assert_eq!(third.projects.len(), 1);
+
+    // B can be heard first, and an edit from B must still update A's page.
+    Arc::make_mut(&mut view.roster).members.reverse();
+    let mut local = LocalList { epoch: "C".into(), seq: 1, needs_you: Some(vec![]), ..Default::default() };
+    local.sessions.insert("ses_chat".into(), here("chat", "Chat", json!({})));
+    view.local = Arc::new(Local { list: Some(local), ..(*view.local).clone() });
+    let mut sidebar = MergedList::new(Beside::BotsApart);
+    sidebar.next(&view, NOW);
+    assert_eq!(sidebar.line().unwrap().projects[&key].shown, shown);
+    let change = Arc::make_mut(view.lists.get_mut(&host).unwrap());
+    change.at += 1;
+    Arc::make_mut(&mut change.value.sessions[0]).facts.asked = Some(11.into());
+    sidebar.next(&view, NOW);
+    assert_eq!(sidebar.line().unwrap().projects[&key].asking, Number::from(1));
+    assert_eq!(sidebar.wholes, 1);
+    let mut fresh = MergedList::new(Beside::BotsApart);
+    fresh.next(&view, NOW);
+    assert_eq!(sidebar.line(), fresh.line());
+}

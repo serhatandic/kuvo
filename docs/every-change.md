@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- When you move a project session to another computer, it stays in its project in the sidebar on your other computers.
 - A notification can travel with a session update and still arrive if the computer can’t save the session list.
 - Kuvo uses less processor time when another computer is busy.
 - An idle sandbox can go to sleep even after its disk moves the files Kuvo’s updater has open.
