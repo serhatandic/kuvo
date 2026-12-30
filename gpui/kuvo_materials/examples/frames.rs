@@ -1,6 +1,7 @@
 //! `frames <frames.json> <out dir> [times]`: draws each frame said there and saves its bytes (red,
 //! green, blue times opacity, opacity) as `<name>.rgba`, to hold beside another drawing of the same
-//! frames. With `times`, says how long each takes.
+//! frames. With `times`, says how long each takes. A frame that says how much of a radius its
+//! `pixel` covers is drawn as the app would; `more` are the other bodies of a symbol.
 
 use std::time::Instant;
 
@@ -19,10 +20,15 @@ fn main() {
             "plush" => Material::Plush,
             "sticker" => Material::Sticker,
             "matrix" => Material::Matrix,
+            "yarn" => Material::Yarn,
             _ => continue,
         };
-        let outline = Outline(list(&f["radii"]).try_into().unwrap());
-        let t = &f["transform"];
+        let outline = |f: &Value| Outline(list(&f["radii"]).try_into().unwrap());
+        let transform = |f: &Value| {
+            let t = &f["transform"];
+            Transform { x: n(&t["x"]), y: n(&t["y"]), sx: n(&t["scaleX"]), sy: n(&t["scaleY"]), roll: n(&t["roll"]) }
+        };
+        let whole = outline(f);
         let eyes: Vec<Eye> = f["eyes"].as_array().unwrap().iter().map(|e| Eye {
             x: n(&e["x"]), y: n(&e["y"]), width: n(&e["width"]), height: n(&e["height"]),
             basis: list(&e["matrix"]).try_into().unwrap(),
@@ -30,19 +36,23 @@ fn main() {
         }).collect();
         let (width, height) = (n(&f["width"]) as usize, n(&f["height"]) as usize);
         let figure = Figure {
-            symbol: 0.,
-            edge: 0.,
-            outline: &outline,
-            transform: Transform { x: n(&t["x"]), y: n(&t["y"]), sx: n(&t["scaleX"]), sy: n(&t["scaleY"]), roll: n(&t["roll"]) },
+            symbol: n(&f["symbol"]),
+            edge: n(&f["edge"]),
+            outline: &whole,
+            transform: transform(f),
             eyes: &eyes,
             body: list(&f["body"]).try_into().unwrap(),
             ink: list(&f["ink"]).try_into().unwrap(),
             size: n(&f["size"]),
             clock: n(&f["clock"]),
         };
-        let blank = || Picture::new(width, height, VIEW / width.min(height) as f32);
+        let pixel = f["pixel"].as_f64().map_or(VIEW / width.min(height) as f32, |pixel| pixel as f32);
+        let blank = || Picture::new(width, height, pixel);
         let mut picture = blank();
         material.draw(&mut picture, &figure);
+        for part in f["more"].as_array().into_iter().flatten() {
+            material.draw(&mut picture, &Figure { outline: &outline(part), transform: transform(part), size: n(&part["size"]), eyes: &[], ..figure });
+        }
         let name = f["name"].as_str().unwrap();
         std::fs::write(out.join(format!("{name}.rgba")), picture.premultiplied()).unwrap();
         if args.len() > 2 {
