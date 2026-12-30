@@ -23,9 +23,30 @@ pub(super) struct Made {
 #[derive(Default)]
 pub(super) struct PeerParts {
     pub(super) projects: BTreeMap<String, ProjectFacts>,
+    /// Members of local projects with at least one session running elsewhere.
+    pub(super) visiting: BTreeMap<String, BTreeSet<String>>,
     pub(super) archived: Vec<ArchivedGroup>,
     pub(super) needs: Vec<NeedsYou>,
     pub(super) pull_reasons: BTreeMap<String, String>,
+}
+
+impl PeerParts {
+    pub(super) fn track(&mut self, id: &String, facts: &Facts, present: bool) {
+        if in_projects(facts)
+            && let Some(members) = facts.project.as_ref().and_then(|key| self.visiting.get_mut(key))
+        {
+            if present { members.insert(id.clone()); } else { members.remove(id); }
+        }
+    }
+
+    pub(super) fn local_pages(&self, sessions: &BTreeMap<String, Facts>, projects: &mut BTreeMap<String, ProjectFacts>) {
+        for (key, members) in &self.visiting {
+            if let Some(project) = projects.get_mut(key) {
+                let rows = members.iter().filter_map(|id| sessions.get_key_value(id)).collect();
+                set_project_page(key, project, rows);
+            }
+        }
+    }
 }
 
 /// The merged list as one follower keeps it.
@@ -272,7 +293,7 @@ impl Kept {
                 }
                 let facts = view.peer_session(row, &origin, &self.from.local);
                 if facts.project != shown.project { return None; }
-                if let Some(home) = peer_project_home(&facts) {
+                if let Some(home) = shared_project_home(&facts) {
                     projects.insert(home.to_owned());
                 }
                 edits.push((&row.id, facts));
@@ -294,6 +315,24 @@ impl Kept {
         }
         let mut projects_changed = BTreeSet::new();
         let peer_edits = self.peer_edits(view, now, &mut projects_changed)?;
+        // A visitor hosted here contributes to its home computer's page, too.
+        for (id, row) in &changed {
+            let was = self.made.line.sessions.get(*id);
+            if was.and_then(|facts| facts.home.as_ref()) != row.facts.home.as_ref() {
+                return None;
+            }
+            if let Some(home) = &row.facts.home {
+                if was.is_none_or(|facts| in_projects(facts) != in_projects(&row.facts))
+                    || before.sessions.get(*id).is_none_or(|old| old.facts.project != row.facts.project)
+                {
+                    return None;
+                }
+                projects_changed.insert(home.computer.clone());
+            }
+        }
+        if gone.iter().any(|id| self.made.line.sessions.get(*id).is_some_and(|facts| facts.home.is_some())) {
+            return None;
+        }
         self.from.copies = copies(view);
         if changed.is_empty() && gone.is_empty() && peer_edits.is_empty()
             && list.seq == before.seq && list.projects == before.projects && list.needs_you == before.needs_you
@@ -311,11 +350,7 @@ impl Kept {
         let mut recut = self.listed != Beside::All || !gone.is_empty();
         // (Sessions whose sub-sessions may have changed with these rows.)
         let mut touched = BTreeSet::new();
-        let local_edits = changed.into_iter().map(|(id, row)| {
-            let mut facts = named_session(row.facts.clone(), row.agent());
-            facts.computer = Some(self.from.local.clone());
-            (id, facts)
-        });
+        let local_edits = changed.into_iter().map(|(id, row)| (id, local_session(row, &self.from.local)));
         for (id, mut facts) in local_edits.chain(peer_edits) {
             let was = line.sessions.get(id);
             facts.sub_sessions = was.and_then(|was| was.sub_sessions.clone());
@@ -323,6 +358,8 @@ impl Kept {
             if was == Some(&facts) {
                 continue;
             }
+            if let Some(was) = was { self.made.peers.track(id, was, false); }
+            self.made.peers.track(id, &facts, true);
             recut |= was.is_none_or(|was| {
                 in_chats(was) != in_chats(&facts) || in_pinned(was) != in_pinned(&facts)
                     || was.pinned != facts.pinned || was.updated != facts.updated
@@ -341,6 +378,7 @@ impl Kept {
         }
         for id in gone {
             if let Some(was) = line.sessions.remove(id) {
+                self.made.peers.track(id, &was, false);
                 archived_touched |= was.archived == Some(true);
                 self.unread.remove(id);
                 self.asked.remove(id);
@@ -363,7 +401,7 @@ impl Kept {
         // only the rows this merge actually lists for that computer.
         for (lists, origin) in view.list_origins(now) {
             if projects_changed.contains(&origin.computer.id) {
-                let rows = line.sessions.iter().filter(|(_, facts)| peer_project_home(facts) == Some(&origin.computer.id));
+                let rows = line.sessions.iter().filter(|(_, facts)| shared_project_home(facts) == Some(&origin.computer.id));
                 self.made.peers.projects.extend(peer_projects(rows, lists, &origin));
             }
         }
@@ -377,6 +415,7 @@ impl Kept {
                 (id.clone(), named_project(id, facts))
             })
             .collect();
+        self.made.peers.local_pages(&line.sessions, &mut projects);
         let names = |projects: &BTreeMap<String, ProjectFacts>| {
             projects.iter().map(|(id, facts)| (id.clone(), facts.name.clone())).collect::<Vec<_>>()
         };

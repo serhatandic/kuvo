@@ -1039,6 +1039,7 @@ fn a_peers_project_says_its_id_only_where_its_computer_does() {
 /// structural changes interleaved with edits that can take the short path.
 #[test]
 fn five_computers_agree_with_a_fresh_sidebar_after_each_edit() {
+    use kuvo_wire::keys::encode;
     let run = tempfile::tempdir().unwrap();
     let members = (2..=5).map(|n| Member {
         id: None, key: [n; 32], address: Some([n; 16]), name: format!("Lab {n}"), kind: ComputerKind::Machine,
@@ -1049,6 +1050,7 @@ fn five_computers_agree_with_a_fresh_sidebar_after_each_edit() {
     let mut view = (*reader.view()).clone();
     view.queue_waiting = Some(Arc::new(QueueWaiting::default()));
     let mut local = LocalList { epoch: "here".into(), seq: 1, needs_you: Some(vec![]), ..Default::default() };
+    local.projects.insert("/work/app".into(), project("App here", 0));
     let mut peers = [2, 3, 4, 5].map(|_| Arc::new(ListCopy::new(NOW, NOW, Lists {
         sessions: vec![], projects: vec![Project { directory: "/work/app".into(), facts: project("App", 0) }],
         waiting: vec![], queues: vec![], catalog: Catalog::default(),
@@ -1084,7 +1086,16 @@ fn five_computers_agree_with_a_fresh_sidebar_after_each_edit() {
                 if row.as_object_mut().unwrap().remove(name).is_none() { row[name] = value; }
             };
             match action {
-                2 => owner = (owner + 1 + pick(4)) % 5,
+                2 => {
+                    if row["kind"] == "project" && row.get("home").is_none() {
+                        let key = encode(&[owner as u8 + 1; 32]);
+                        row["home"] = json!({"computer":key,"name":"Home","trip":"trip_1"});
+                    }
+                    owner = (owner + 1 + pick(4)) % 5;
+                    if row["home"]["computer"] == encode(&[owner as u8 + 1; 32]) {
+                        row.as_object_mut().unwrap().remove("home");
+                    }
+                }
                 3 => toggle(&mut row, "archived", json!(true)),
                 4 => toggle(&mut row, "pinned", json!(true)),
                 5 => toggle(&mut row, "bot", json!("bot_check")),
@@ -1135,6 +1146,48 @@ fn five_computers_agree_with_a_fresh_sidebar_after_each_edit() {
             assert_eq!(followed.waiting_counts(&view, NOW), fresh.waiting_counts(&view, NOW), "waiting at step {step}");
         }
     }
+}
+
+#[test]
+fn a_local_project_counts_its_session_working_elsewhere() {
+    let run = tempfile::tempdir().unwrap();
+    let member = Member { id: None, key: PEER, address: None, name: "B".into(), kind: ComputerKind::Machine };
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "A".into(), members: vec![member] };
+    let home = roster.local().id;
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let key = "/work/app";
+    let mut local = LocalList { epoch: "A".into(), seq: 1, needs_you: Some(vec![]), ..Default::default() };
+    let mut page = project("App", 1);
+    page.shown = Some(vec!["ses_here".into()]);
+    local.projects.insert(key.into(), page);
+    local.sessions.insert("ses_here".into(), here("project", "Here", json!({"project":key})));
+    view.local = Arc::new(Local { list: Some(local), ..(*view.local).clone() });
+    let away = there("ses_away", "Away", json!({
+        "kind":"project", "project":key, "updated":10, "atWork":true,
+        "home":{"computer":home,"name":"A","trip":"trip_1"}
+    }));
+    view.lists.insert(PEER, Arc::new(ListCopy::new(NOW, NOW, Lists {
+        sessions: vec![away], projects: vec![], waiting: vec![], queues: vec![], catalog: Catalog::default(),
+        agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
+    })));
+    let mut sidebar = MergedList::default();
+    sidebar.next(&view, NOW);
+    let page = &sidebar.line().unwrap().projects[key];
+    assert_eq!(page.total, Some(2.into()));
+    assert_eq!(page.working, Number::from(1));
+    assert_eq!(page.updated, Some(10.into()));
+    assert!(page.on.is_none());
+    assert_eq!(page.shown.as_ref().unwrap(), &["ses_away", "ses_here"]);
+    let change = Arc::make_mut(view.lists.get_mut(&PEER).unwrap());
+    change.at += 1;
+    Arc::make_mut(&mut change.value.sessions[0]).facts.asked = Some(11.into());
+    sidebar.next(&view, NOW);
+    let page = &sidebar.line().unwrap().projects[key];
+    assert_eq!((&page.asking, &page.working), (&1.into(), &0.into()));
+    assert_eq!(sidebar.wholes, 1);
+    assert_eq!(sidebar.line(), view.sidebar(NOW).as_ref());
 }
 
 #[test]
