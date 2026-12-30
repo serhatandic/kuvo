@@ -7398,7 +7398,6 @@ async fn member_missing_a_step(steps_first: bool) {
     time::timeout(HUNG, async {
         let scratch = tempfile::tempdir().unwrap();
         let home = scratch.path().join("member");
-        let source = scratch.path().join("source");
         let log = scratch.path().join("member.log");
         let (url, _relay) = stand_in().await;
         fixture(&home, &url, 2, Some(1));
@@ -7407,11 +7406,11 @@ async fn member_missing_a_step(steps_first: bool) {
         } else {
             40
         };
-        let ids = generated_queue(&source, count, 0, 0);
-        let mut rows: Vec<_> = ids.iter().map(|id| queue::item(&source, queue::OWN, id).unwrap()).collect();
+        let (ids, rows) = generated_items(&home, count, 0, 0);
         let setup = format!("set_{}", encode(&[1; 16]));
         queue::put_state(&home, queue::state::COPY, &json!({"setup":setup,"main":encode(&public(1)),"term":1,"seq":7,"check":"AAAAAAAAAAA"}));
-        queue::put_items(&home, queue::COPY, "usr_you", &json!(rows));
+        let mut row = rows[0].clone();
+        queue::put_items(&home, queue::COPY, "usr_you", &Value::Array(rows));
         let mut main = connecting_client(&url, 1, vec![host(2)]).await;
         let (_process, member) = start_logged(&home, &log).await;
         while !matches!(main.events.recv().await.unwrap(), Event::Mail { .. }) {}
@@ -7423,12 +7422,11 @@ async fn member_missing_a_step(steps_first: bool) {
         // The check goes with the activity too, and one that's here isn't answered.
         let check = json!({"at":system_clock(),"activity":{"same":12},"workQueue":{"check":at}});
         main.sender.mail(host(2), Envelope(check.as_object().unwrap().clone())).await.unwrap();
-        rows[0]["title"] = "Received".into();
-        rows[0]["owner"] = "usr_you".into();
-        let next = check_after(at, [1, 8], &ids[0], &rows[0]);
+        row["title"] = "Received".into();
+        let next = check_after(at, [1, 8], &ids[0], &row);
         let missed = json!({"items":[[ids[0], {"title":"Received"}]],"check":next});
-        rows[0]["title"] = "Later".into();
-        let last = check_after(&next, [1, 9], &ids[0], &rows[0]);
+        row["title"] = "Later".into();
+        let last = check_after(&next, [1, 9], &ids[0], &row);
         let beyond = json!({"items":[[ids[0], {"title":"Later"}]],"check":last});
         if steps_first {
             send(&main, json!({"steps":[beyond]})).await;

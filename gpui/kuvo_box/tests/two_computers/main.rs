@@ -1846,9 +1846,8 @@ fn box_settled(home: &std::path::Path, limit: Duration) {
 #[test]
 fn bs_outputs_are_paged_on_a_and_searched_on_both_with_b_named_when_away() {
     use std::collections::HashSet;
-    // Still larger than the 6 MB multipart mail limit, with a partial last page.
-    // Each page counts the whole selection, so doubling this quadruples the work.
-    const MADE: usize = 25_001;
+    // More than 50,000 outputs, including a partial last page.
+    const MADE: usize = 50_001;
     let two = TwoComputers::start();
     let session = "ses_manyOutputsOnB";
     two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));

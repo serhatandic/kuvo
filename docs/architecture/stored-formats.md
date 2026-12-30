@@ -97,7 +97,15 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 The setup owner keeps the keys for this computer, its roster, the main computer and its signed records
 in a single SQLite transaction in `run/setup.db` (WAL, synchronous FULL). Each field has a row. Shared
 values, receipts and leadership records have a row per kind, operation and term respectively.
-The Mac Helper keeps the private keys in the Keychain.
+The Mac Helper keeps the private keys in the Keychain. When a removed Mac asks to join again,
+`phone-link/pending` holds one staged replacement in the same rotation format as `phone-link/key`.
+The committed `keyNow` selects it. The Helper promotes the selected keys on an identity request
+and deletes the pending entry. Sign-out clears both entries.
+
+After a denial the standalone setup keeps its new identity and `joinWork`, including the original
+setup and the `previous` computer key matching `departedKey`. A later request can finish with the
+same identity and carry that origin along. Acceptance clears the record. Older versions that
+do not recognize a returning computer treat the outstanding join as already in use.
 
 Schema 2 stores each distinct field of `setupChoices` in `choice` and each retained version, conflict
 or receipt in `edit`. The current value and earlier versions share unchanged fields. Ordered lists of

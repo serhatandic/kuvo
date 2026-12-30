@@ -3315,7 +3315,14 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   const link = path.join((older === "main" ? studio : lab).home, "run/link.json");
   seedEarlierSetup(link, readSetup(link));
   for (const each of [studio, lab]) rmSync(queueRoot(each), { recursive: true, force: true });
-  saveItems(queueRoot(studio), "usr_you", [own, far, shared], "own", older === "main" ? 1 : undefined);
+  // Beta 66 opens the owner's JSON file. Later releases open the first
+  // SQLite layout. Give the main its own format before it announces a copy.
+  if (older === "main" && !readFileSync(released.file).includes("run/work-queue/queue.db")) {
+    write(path.join(queueRoot(studio), "model.json"), JSON.stringify({ model: 2, at: 1 }));
+    write(path.join(queueRoot(studio), "queues/usr_you.json"), JSON.stringify({ owner: "usr_you", formatVersion: 1, items: [own, far, shared] }));
+  } else {
+    saveItems(queueRoot(studio), "usr_you", [own, far, shared], "own", older === "main" ? 1 : undefined);
+  }
   const mainRecord = await studio.start(older === "main" ? released : undefined).ready(), main = await connectQueue(studio, mainRecord);
   const member = await connectQueue(lab, await lab.start(older === "member" ? released : undefined).ready());
   const status = async (ask, row) => (await ask("GET", "kuvo/work-queue/items/" + row.id)).json?.item?.status;
