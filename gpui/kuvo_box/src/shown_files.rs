@@ -184,6 +184,33 @@ struct InfoReply {
 pub const FILE_MOST: usize = 50 * 1024 * 1024;
 
 impl BoxClient {
+    /// A clone sharing the connection, with file pictures kept for this conversation.
+    pub fn for_pictures(&self, session: Option<&str>) -> Self {
+        let mut client = self.clone();
+        if self.picture_session.as_deref() != session {
+            client.picture_session = session.map(Into::into);
+        }
+        client
+    }
+
+    /// Downloads use the same scope as the conversation that showed the file.
+    pub fn for_shown_file(&self, shown: &ShownFile) -> Self {
+        self.for_pictures(shown.session.as_deref().or(self.picture_session.as_deref()))
+    }
+
+    /// A picture for drawing at conversation size. The original is a separate request.
+    pub fn picture_preview(&self, uri: &str, max: usize) -> Result<kuvo_pictures::Picture> {
+        self.picture_request(uri, kuvo_pictures::Size::Chat, format!(
+            "kuvo/file?uri={}&max={max}", paths::query_value(uri)
+        ))
+    }
+
+    /// The viewer already knows this is a picture, even when its name has no extension.
+    pub fn picture_original(&self, uri: &str, max: usize) -> Result<Vec<u8>> {
+        let path = format!("kuvo/file?uri={}&max={max}", paths::query_value(uri));
+        Ok(self.picture_request(uri, kuvo_pictures::Size::Original, path)?.bytes)
+    }
+
     /// A file on this box's computer, by its `file://` address: its bytes, at most `max`, and MIME
     /// when the transport provides it.
     pub fn file_bytes(&self, uri: &str, max: usize) -> Result<(Vec<u8>, Option<String>)> {
@@ -208,10 +235,38 @@ impl BoxClient {
         max: usize,
         extra: &str,
     ) -> Result<(Vec<u8>, Option<String>)> {
-        let response = self.send(&Request::get(format!(
-            "kuvo/file?uri={}&max={max}{extra}",
-            paths::query_value(uri)
-        )))?;
+        let path = format!("kuvo/file?uri={}&max={max}{extra}", paths::query_value(uri));
+        if crate::pictures::is_picture_path(uri) {
+            let picture = self.picture_request(uri, kuvo_pictures::Size::Original, path)?;
+            return Ok((picture.bytes, picture.mime));
+        }
+        self.file_answer(path)
+    }
+
+    pub(crate) fn picture_request(&self, key: &str, size: kuvo_pictures::Size, mut path: String) -> Result<kuvo_pictures::Picture> {
+        // COMPAT(2027-04-01): 0.8.0 sends ordinary originals and tile pictures.
+        if !self.here() && let Some(copies) = self.transport().picture_copies()
+            && self.has_feature(kuvo_pictures::FEATURE)?
+        {
+            match size {
+                kuvo_pictures::Size::Chat => path.push_str("&picture=chat"),
+                kuvo_pictures::Size::Tile => path.push_str("&picture=tile"),
+                kuvo_pictures::Size::Original => {}
+            }
+            return copies.read(self.picture_session.as_deref(), key, size, |known| {
+                if let Some(known) = known {
+                    path.push_str("&known=");
+                    path.push_str(&known);
+                }
+                self.file_answer(path)
+            });
+        }
+        let (bytes, mime) = self.file_answer(path)?;
+        Ok(kuvo_pictures::Picture { bytes, mime, source: None })
+    }
+
+    fn file_answer(&self, path: String) -> Result<(Vec<u8>, Option<String>)> {
+        let response = self.send(&Request::get(path))?;
         if !response.is_success() {
             let refusal = Refusal::from_answer(response.status, &response.body);
             // A box that doesn't have the route also answers 404, with an empty object.

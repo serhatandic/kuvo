@@ -647,6 +647,27 @@ up to 2 hours. "A main put back from a backup" in the same file holds that.
 
 ## An open conversation on another computer
 
+`pictures_of_a_chat_travel_once_at_chat_size` opens a conversation with 2,000 earlier
+messages on a pair of local boxes. Eight synthetic 2000 × 1200 JPEGs of about 1.12 MB
+each cost 8,947,383 bytes of successful file answers each time on the old route.
+With `file.pictures` the first look takes 3,450,461 bytes for 1120 × 672 pictures.
+Reopening, reading the rows again after releasing their pixels and restarting the client
+each take zero picture bytes. Opening one original takes 1,118,553 bytes once. The test
+checks the body counts separately from the relay traffic, which includes the eight checks,
+framing and any concurrent setup messages. One run measured these relay totals in bytes.
+
+| During the eight reads | Previous owner | With file.pictures |
+| --- | ---: | ---: |
+| First look | 8,967,451 | 3,458,861 |
+| Reopen | 8,967,679 | 4,056 |
+| Scroll back | 8,967,679 | 4,056 |
+| Restart | 8,967,451 | 4,038 |
+
+The owner checks the open file by content even if its size and modification time stayed
+the same. A changed or missing file gets the current answer. The reader keeps up to 128
+copies or 128 MiB per remote computer, whichever comes first, evicting oldest writes first.
+An older peer can still ask for or return the original on each read.
+
 The ordinary setup sweep doesn't include the app's own paired connection. WorkBars followed
 the whole Activity page there, even behind another page. Each row's next minute could send
 all 60 rows. With their end times staggered about a second apart, 61 clock changes sent

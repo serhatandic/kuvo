@@ -123,6 +123,7 @@ engine.restart
 engine.start
 file
 file.info
+file.pictures
 file.preview
 file.text
 file.text.path

@@ -197,6 +197,13 @@ impl LocalServer {
 }
 
 impl Transport for LocalServer {
+    fn local_home(&self) -> Option<PathBuf> {
+        match &self.endpoint {
+            Endpoint::Recorded { folder } => Some(folder.clone()),
+            Endpoint::Fixed { .. } => None,
+        }
+    }
+
     fn send(&self, request: &Request) -> Result<Response> {
         let (head, mut body) = self.begin(request, Some(QUIET_TIMEOUT), &|_| true)?;
         let mut bytes = Vec::new();

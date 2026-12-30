@@ -382,6 +382,7 @@ pub const KEPT: &[Kept] = &[
     each("run/owned-data/.*", 4, LOCK),
     whole("run/peers/*/library-v1.json", 4 * MB, OLD),
     whole("run/peers/*/lists-v1.json", 16 * MB, COMPUTER),
+    each("run/peers/*/pictures-v1/*/*", 51 * MB, "128 pictures or 128 MB per computer, or the conversation or computer is removed"),
     whole("run/peers/*/{models-v1,notices-v1,outputs-v1}.json", 2 * MB, COMPUTER),
     whole("run/peers/*/archives-v1.json", 2 * MB, OLD),
     lines("run/peers/*/{lists-deltas-v1,notices-changes-v1,agents-told}.jsonl", 8 * MB, "It's folded into its file"),

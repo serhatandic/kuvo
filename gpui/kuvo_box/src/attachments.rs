@@ -14,7 +14,6 @@ use crate::error::{Error, Result};
 use crate::messages::UserMessage;
 use crate::parts::{Parts, Pasted};
 use crate::paths;
-use crate::transport::Request;
 
 /// A box that says previews (`kuvo/file/info?preview=1`, `kuvo/file/preview`).
 pub const PREVIEW_FEATURE: &str = "file.preview";
@@ -118,11 +117,8 @@ impl BoxClient {
         if !address.starts_with("kuvo/file/preview?") {
             return Err(Error::BadAnswer("That isn’t a preview’s address.".into()));
         }
-        let response = self.send(&Request::get(address.to_owned()))?;
-        if !response.is_success() {
-            return Err(Error::Refused(crate::error::Refusal::from_answer(response.status, &response.body)));
-        }
-        Ok((response.body, response.content_type))
+        let picture = self.picture_request(address, kuvo_pictures::Size::Tile, address.to_owned())?;
+        Ok((picture.bytes, picture.mime))
     }
 }
 

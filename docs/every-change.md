@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- Pictures in a chat on another computer now load at chat size. Opening the chat again or scrolling back reuses unchanged pictures, even after restarting Kuvo.
 - Zooming the panel’s browser now scales the whole page and keeps clicks aligned with the pointer, even on another computer.
 - Zooming a page just as it opens in the side panel now keeps the zoom you chose.
 - A page too wide for the side panel's browser is made smaller until it fits, and you can zoom any page with ⌘+, ⌘− and ⌘0 or the percentage beside its address. Kuvo remembers the zoom you choose for each site on that computer. Pages in the panel are also drawn sharper.

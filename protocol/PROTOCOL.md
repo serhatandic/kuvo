@@ -2010,6 +2010,16 @@ included (to Claude Code too, which runs none of its own commands on it). A clie
   doesn't keep (gone, or never its own) has none either: a client says it can't bring that one
   back. Clients bring a sent message's files back by these (↑ in the composer); files without
   `uri` are from an older box, read by their `file` and `path`.
+- **Pictures on another computer.** With `file.pictures`, `kuvo/file?uri=…&picture=chat` can
+  return a picture reduced to a 1120-pixel long side. Its content type carries
+  `kuvo-source=<sha256>.<width>.<height>.<length>` for the original. Without that parameter
+  the body is the original. Asking for `withMode=1` always selects the original.
+  `kuvo/file/preview` accepts `picture=tile` for the smaller attachment rectangle.
+  On either route `known` is the lower-case hex SHA-256 in `kuvo-source` when present,
+  otherwise the SHA-256 of the previous body (the original or a native tile). After checking the file and the request's limits, a match returns
+  200 with no bytes and `kuvo-same=1` on the current content type, including the current
+  mode when requested. Only that marker permits reuse. Older peers omit the feature or
+  the extra query fields and exchange ordinary bodies.
 - In `words`, each quoted line is `> line`, then a blank line, then the answer; pictures are
   `[Image N]`, counted from 1 in attach order. Files go to the client's own computer's box as
   `file://`, to another's as bytes. One that can't be read, or is too big (over 50 MB, or 100 MB in

@@ -1553,7 +1553,8 @@ impl Resident {
                         bot_names_changed = false;
                     }
                 }
-                let before = self.view.lists.get(&key).map(|copy| copy.at);
+                let previous = self.view.lists.get(&key).cloned();
+                let before = previous.as_ref().map(|copy| copy.at);
                 let accounts = self.view.lists.get(&key).and_then(|copy| copy.value.accounts.clone());
                 let received = keep_field("lists", take_copy(
                     key,
@@ -1563,6 +1564,16 @@ impl Resident {
                     &mut self.view.lists,
                     |copy| copy.keep(&copy_path(&self.run, &key, LIST_FILE)),
                 )).flatten();
+                if received.is_some_and(|at| at > 0) && received != before
+                    && let (Some(was), Some(now)) = (previous, self.view.lists.get(&key))
+                {
+                    // A complete replacement after reconnect can include deletions too.
+                    let pictures = kuvo_pictures::Copies::at(&copy_path(&self.run, &key, ""));
+                    let current: BTreeSet<_> = now.value.sessions.iter().map(|row| &row.id).collect();
+                    for old in &was.value.sessions {
+                        if !current.contains(&old.id) { pictures.forget(&old.id); }
+                    }
+                }
                 if received.is_some_and(|at| at > 0) && received != before
                     && let Err(error) = self.list_journals.clear(&self.run, key)
                 {

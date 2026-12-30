@@ -38,6 +38,9 @@ const ZOOM_STEPS: &[f32] = &[0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, 8.0]
 /// The most a picture is zoomed in to, by a pinch too.
 const ZOOM_MOST: f32 = 8.0;
 
+/// True for the active image. Its neighbours need only the filmstrip.
+pub type Loader = Arc<dyn Fn(bool) -> Read + Send + Sync>;
+
 /// A single image entry presented in the unified Stage viewer.
 #[derive(Clone)]
 pub struct ViewerItem {
@@ -54,20 +57,10 @@ pub struct ViewerItem {
     /// Current read state of this image.
     pub read: Read,
     /// Optional background loader invoked when `read` is [`Read::Reading`] or retried.
-    pub loader: Option<Arc<dyn Fn() -> Read + Send + Sync>>,
+    pub loader: Option<Loader>,
     /// The computer it's read from, woken for the one looked at where it sleeps (none: it's kept
     /// here). Those beside it wait until it's up.
     pub wakes: Option<kuvo_box::BoxClient>,
-}
-
-impl ViewerItem {
-    /// Returns the natural byte size when already decoded.
-    fn byte_size(&self) -> Option<usize> {
-        match &self.read {
-            Read::Shown { image, .. } => Some(image.bytes().len()),
-            _ => None,
-        }
-    }
 }
 
 /// Callback invoked whenever the viewer's active item changes (`Some(id)`) or closes (`None`).
@@ -297,7 +290,9 @@ impl ImageViewer {
         let Some(item) = session.items.get(index) else {
             return;
         };
-        if !matches!(item.read, Read::Reading | Read::Rereading { .. }) || session.loading.contains(&index) {
+        let needed = matches!(item.read, Read::Reading | Read::Rereading { .. })
+            || looked_at && matches!(item.read, Read::Preview { .. });
+        if !needed || session.loading.contains(&index) {
             return;
         }
         let Some(loader) = item.loader.clone() else {
@@ -309,7 +304,7 @@ impl ImageViewer {
         }
         let loader = move || match wakes.map(|client| client.up()) {
             Some(Err(error)) => Read::Failed { why: error.to_string(), again: true },
-            _ => loader(),
+            _ => loader(looked_at),
         };
         if !self.live {
             let result = loader();
@@ -337,6 +332,10 @@ impl ImageViewer {
                 }
                 if index == session.active {
                     session.zoom = default_zoom(&session.items[index].read);
+                    // The selection may have caught up with a filmstrip read.
+                    if !looked_at {
+                        this.ensure_loaded(index, true, cx);
+                    }
                 }
                 cx.notify();
             })
@@ -575,10 +574,10 @@ impl Render for ImageViewer {
         let (stage_w, stage_h) = stage_bounds(window, multi);
         let has_image = matches!(item.read, Read::Shown { .. });
         let dims_meta = match &item.read {
-            Read::Shown { width, height, .. } => {
+            Read::Shown { width, height, .. } | Read::Preview { width, height, .. } => {
                 let dims = format!("{width} \u{00d7} {height}");
-                let meta = match item.byte_size() {
-                    Some(bytes) => format!("{dims} \u{00b7} {}", kuvo_box::display_words::file_size(bytes as u64)),
+                let meta = match item.read.file_size() {
+                    Some(bytes) => format!("{dims} \u{00b7} {}", kuvo_box::display_words::file_size(bytes)),
                     None => dims,
                 };
                 Some((meta, format!("picture-dimensions-{width}x{height}")))
@@ -652,7 +651,7 @@ impl Render for ImageViewer {
 
         // Center stage body
         let stage_body: AnyElement = match &item.read {
-            Read::Shown { image, width, height, .. } => {
+            Read::Shown { image, width, height, .. } | Read::Preview { thumb: image, width, height, .. } => {
                 let tiny = is_tiny(*width, *height);
                 let (draw_w, draw_h, scrollable) =
                     displayed_size(*width, *height, session.zoom, stage_w, stage_h);
@@ -829,7 +828,7 @@ impl Render for ImageViewer {
                     let entry = &session.items[index];
                     let selected = index == active;
                     let thumb_el: AnyElement = match &entry.read {
-                        Read::Shown { thumb, .. } => {
+                        Read::Shown { thumb, .. } | Read::Preview { thumb, .. } => {
                             kuvo_ui::picture(thumb.clone(), cx).size_full().rounded(radius::SMALL - px(2.)).object_fit(ObjectFit::Cover).into_any_element()
                         }
                         _ => div()
@@ -976,7 +975,7 @@ fn effective_scale(session: &Session, window: &Window) -> f32 {
     match session.zoom {
         Zoom::Scale(s) => s,
         Zoom::Fit => match &session.items[session.active].read {
-            Read::Shown { width, height, .. } => {
+            Read::Shown { width, height, .. } | Read::Preview { width, height, .. } => {
                 let (max_w, max_h) = stage_bounds(window, session.items.len() > 1);
                 let (w, h) = pictures::fitted(*width, *height, max_w, max_h);
                 (w / (*width).max(1) as f32).min(h / (*height).max(1) as f32)
@@ -1085,6 +1084,44 @@ pub(crate) fn is_image_path(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn only_the_selected_file_is_loaded_whole_and_can_be_saved(cx: &mut gpui::TestAppContext) {
+        use std::sync::Mutex;
+        cx.update(|cx| kuvo_ui::Theme::init(kuvo_ui::Appearance::Light, cx));
+        let viewer = cx.add_window(|_, cx| ImageViewer::new(false, cx));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let preview = || Read::Preview { thumb: checkerboard_image(), width: 2400, height: 1500, size: 901_234 };
+        let items = (0..2).map(|i| {
+            let requests = requests.clone();
+            ViewerItem {
+                id: i.to_string(), name: "file.png".into(), caption: None, local_path: None,
+                source_tag: "Files".into(), wakes: None,
+                read: if i == 0 { preview() } else { Read::Reading },
+                loader: Some(Arc::new(move |whole| {
+                    requests.lock().unwrap().push((i, whole));
+                    if whole {
+                        Read::Shown { image: checkerboard_image(), thumb: checkerboard_image(), width: 2400, height: 1500 }
+                    } else {
+                        preview()
+                    }
+                })),
+            }
+        }).collect();
+        viewer.update(cx, |viewer, window, cx| {
+            viewer.open_request(OpenRequest { items, active: 0, return_focus: None, on_change: None }, window, cx);
+            assert_eq!(*requests.lock().unwrap(), [(0, true), (1, false)]);
+            let session = viewer.session.as_mut().unwrap();
+            assert!(active_image(session).is_some());
+            session.active = 1;
+            assert_eq!(session.items[1].read.file_size(), Some(901_234));
+            assert!(active_image(session).is_none());
+            session.active = 0;
+            viewer.select(1, window, cx);
+            assert_eq!(*requests.lock().unwrap(), [(0, true), (1, false), (1, true)]);
+            assert!(active_image(viewer.session.as_ref().unwrap()).is_some());
+        }).unwrap();
+    }
 
     #[test]
     fn file_uri_escapes_filename_and_preserves_existing_addresses() {

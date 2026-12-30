@@ -599,7 +599,7 @@ impl ConversationView {
             search: None,
             transcript: cx.focus_handle(),
             copied: None,
-            client: client.clone(),
+            client: client.for_pictures(Some(&session)),
             nearest: nearest.clone(),
             asked_for: false,
             live,
@@ -2804,7 +2804,7 @@ impl ConversationView {
                 if self.read_from.contains_key(id) {
                     return true;
                 }
-                if let Read::Shown { width, height, .. } | Read::Rereading { width, height } = read {
+                if let Read::Shown { width, height, .. } | Read::Preview { width, height, .. } | Read::Rereading { width, height } = read {
                     self.picture_sizes.insert(id.clone(), (*width, *height));
                 }
                 false
@@ -2827,7 +2827,7 @@ impl ConversationView {
     /// message, or from the computer the conversation runs on. Their rows are drawn again as they come.
     fn read_pictures(&mut self, cx: &mut Context<Self>) {
         self.read_sent_files(cx);
-        self.read_whole_pictures(cx);
+        self.read_flow_pictures(cx);
     }
 
     /// The pictures of messages of yours that sit on this conversation's computer.
@@ -2840,7 +2840,7 @@ impl ConversationView {
     }
 
     /// (Not those whose tiles are drawn from their box's small pictures.)
-    fn read_whole_pictures(&mut self, cx: &mut Context<Self>) {
+    fn read_flow_pictures(&mut self, cx: &mut Context<Self>) {
         let small: HashSet<String> = {
             let previews = self.composer.read(cx).previews().read(cx);
             self.sent_pictures_there().filter(|(_, path)| previews.has_small(&self.client, path)).map(|(id, _)| id).collect()
@@ -2865,7 +2865,7 @@ impl ConversationView {
                 self.pictures.insert(key.clone(), reading);
             }
             let (client, source) = (self.client.clone(), picture.source.clone());
-            let task = cx.background_executor().spawn(async move { pictures::read(&client, &source) });
+            let task = cx.background_executor().spawn(async move { pictures::preview(&client, &source) });
             let id = key.clone();
             let task = cx.spawn(async move |this, cx| {
                 let read = task.await;
@@ -2890,7 +2890,7 @@ impl ConversationView {
 
     /// Their rows drawn again with the tiles their boxes said.
     fn sent_tiles_changed(&mut self, cx: &mut Context<Self>) {
-        self.read_whole_pictures(cx);
+        self.read_flow_pictures(cx);
         for (ix, entry) in self.entries.iter().enumerate() {
             let carries = match entry {
                 Entry::Message(message) => matches!(&**message, Message::User(user) if kuvo_box::attachments::of_message(user).carried.iter().any(|each| matches!(each.how, kuvo_box::attachments::How::Path(_) | kuvo_box::attachments::How::Picture(_)))),
@@ -2995,7 +2995,7 @@ impl ConversationView {
     }
 
     /// Fetches `file_info` metadata off the UI thread for non-picture shown files not yet fetched.
-    /// (Picture shown files are fetched by `read_pictures` via `file_bytes`.)
+    /// (Picture shown files are fetched by `read_pictures` at chat size.)
     fn read_shown_files(&mut self, cx: &mut Context<Self>) {
         let pending: Vec<(String, String)> = self
             .entries
@@ -3123,8 +3123,7 @@ impl ConversationView {
                 let client = self.client.clone();
                 let source = picture.source.clone();
                 let wakes = matches!(source, kuvo_box::pictures::Source::File(_)).then(|| self.client.clone());
-                let loader: std::sync::Arc<dyn Fn() -> Read + Send + Sync> =
-                    std::sync::Arc::new(move || pictures::read(&client, &source));
+                let loader = pictures::viewer_loader(client, source);
                 crate::image_viewer::ViewerItem {
                     id: picture.id,
                     name: picture.name.unwrap_or_else(|| "Picture".into()),
