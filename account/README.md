@@ -286,6 +286,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
   within the minute. When there's room, entries are mailed in order, counting each one's plan
   against the free units for an hour (`HEAD_START`), so a spot that short reservations take and give
   back again and again is mailed about once, and to the next in line an hour later; a signed-in join while there's room is mailed at once.
+  Leaving or paying for a sandbox removes the entry and any queued offer for that address.
+  The first confirmed payment for a checkout does this in the same transaction, even if delivery
+  waits. A failed payment, a grant or a licence purchase leaves the entry alone. A refund never
+  puts it back. Repeat notices and renewals leave a later join alone. Migration 0037 applies the
+  same cleanup once to existing purchases. Release lists stay separate.
 - **Mail** (`src/outbox.ts`, `outbox`): a mail nobody waits for on screen is written down with what it
   tells of, in one transaction, and sent on a timer of its own (every 5 seconds, 10 at a time), so a
   slow Resend holds up neither payments nor sandboxes and a crash loses none. Resend's idempotency key

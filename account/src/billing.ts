@@ -26,7 +26,7 @@ import { ERASE, ledger, subscriptionTerm, rentalTerm } from "./rental-term.ts";
 import { EXPORT_WINDOW, MAIN_HOLD, SLOW_AFTER } from "./rentals.ts";
 import { afterCheckout, afterDispute, raiseAlert } from "./spikes.ts";
 import { post } from "./outbox.ts";
-import { notifyWaitlist } from "./waitlist.ts";
+import { leaveWaitlist, notifyWaitlist } from "./waitlist.ts";
 
 type Kind = Product["kind"];
 
@@ -348,6 +348,11 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
     let plan: PlanId | null = null;
 
     if (product.kind === "sandbox" && checkout.hold_id) {
+      // The first confirmed payment ends this wait, even if delivery has to wait.
+      // Renewals and later notices must leave a new place in line alone.
+      if (known?.period_end == null && rental?.periodEnd != null && hold?.state !== "sold") {
+        leaveWaitlist(deps, accountRow(deps, checkout.account_id).email);
+      }
       // One subscription bills every sandbox its checkout bought (one, or several of one plan).
       const holdSandboxes = () => deps.db.all<SandboxRow>(
         "SELECT id, plan, billing, state, ended_reason, pending_from, ends_at FROM sandboxes WHERE hold_id = ?1 ORDER BY created_at, rowid",

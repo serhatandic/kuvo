@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MailRefused } from "../src/mail.ts";
-import { admin, buy, call, clock, creem, endPeriod, db, deps, deliver, hold, humanCheck, mail, MINUTE, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
+import { admin, buy, call, checkoutIdOf, clock, creem, endPeriod, db, deps, deliver, hold, humanCheck, mail, MINUTE, minuteJob, overview, pay, post, setCapacity, signIn, useService } from "./http.ts";
 
 useService();
 
@@ -12,6 +12,69 @@ const join = (email: string, plan: string, ip = "198.51.100.7") => call("POST", 
 const roomMails = () => mail.sent.filter((m) => m.subject.startsWith("There's room")).map((m) => m.to);
 
 describe("the waitlist", () => {
+  it("only a paid sandbox takes its buyer off the waitlist, once per purchase", async () => {
+    const token = await signIn("buyer@example.com");
+    await join("  Buyer@Example.COM ", "max");
+    await join("next@example.com", "pro");
+    await call("POST", "/v1/waitlist", { token, body: { list: "launch" } });
+    const waiting = () => db().all<{ email: string }>("SELECT email FROM waitlist ORDER BY position").map(r => r.email);
+    const both = ["buyer@example.com", "next@example.com"];
+    const licence = await call("POST", "/v1/licence/checkout", { token, body: { billing: "monthly" } });
+    await pay(licence.json.checkoutUrl);
+    await setCapacity(1);
+    const held = await hold(token, "starter");
+    assert.deepEqual(waiting(), both);
+
+    // Even a payment notice can't confirm a charge the provider says failed.
+    const { subscriptionId, events } = creem().pay(checkoutIdOf(held.json.checkoutUrl));
+    const charge = [...creem().payments.values()].find(p => p.subscription === subscriptionId)!;
+    charge.status = "declined";
+    creem().sub(subscriptionId).status = "unpaid";
+    assert.equal((await deliver(events[2])).status, 200);
+    assert.deepEqual(waiting(), both);
+    charge.status = "paid";
+    const active = creem().setStatus(subscriptionId, "active");
+    assert.equal((await deliver(active)).status, 200);
+    assert.deepEqual(waiting(), ["next@example.com"]);
+    assert.ok(db().get("SELECT 1 FROM release_lists WHERE email = 'buyer@example.com' AND list = 'launch'"));
+    assert.equal((await deliver(creem().setStatus(subscriptionId, "past_due"))).status, 200);
+    assert.equal((await deliver(creem().refund(subscriptionId))).status, 200);
+    assert.deepEqual(waiting(), ["next@example.com"]);
+
+    // A later join survives both a duplicate and a different notice for the same checkout.
+    await join("buyer@example.com", "starter");
+    for (const event of [active, events[0]]) assert.equal((await deliver(event)).status, 200);
+    assert.deepEqual(waiting(), ["next@example.com", "buyer@example.com"]);
+    // The old sale can't use up the head start on a new offer, even at the same clock time.
+    await minuteJob();
+    await join("last@example.com", "starter");
+    await minuteJob();
+    assert.deepEqual(roomMails(), ["buyer@example.com"]);
+  });
+
+  it("a late payment cancels the queued offer and only the remaining room goes to the next in line", async () => {
+    await setCapacity(2);
+    const token = await signIn("first@example.com");
+    const held = await hold(token, "starter");
+    await join("first@example.com", "pro");
+    await join("next@example.com", "starter");
+    await join("last@example.com", "starter");
+    post.held = true;
+    clock.advance(5 * MINUTE);
+    await minuteJob();
+    assert.deepEqual((await overview()).waitlist, { waiting: 2, notified: 1 });
+    const { subscriptionId } = creem().pay(checkoutIdOf(held.json.checkoutUrl));
+    assert.equal((await deliver(creem().updated(subscriptionId))).status, 200);
+    assert.equal(db().get("SELECT 1 FROM outbox WHERE waitlist IS NOT NULL"), undefined);
+    post.held = false;
+    await minuteJob();
+    assert.deepEqual(roomMails(), ["next@example.com"]);
+    assert.deepEqual((await overview()).waitlist, { waiting: 1, notified: 1 });
+    await join("first@example.com", "pro");
+    assert.equal((await deliver(creem().updated(subscriptionId))).status, 200);
+    assert.deepEqual((await overview()).waitlist, { waiting: 2, notified: 1 });
+  });
+
   it("waitlist order and notifying the next who fit", async () => {
     assert.equal((await join("ann@example.com", "pro")).status, 202);
     await join("bob@example.com", "max");
