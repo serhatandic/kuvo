@@ -1106,7 +1106,8 @@ pub fn replies(rows: &[Entry], there: impl Fn(usize) -> bool) -> Vec<Option<Repl
                     close(&mut replies, start.take(), last_words.take(), end, ix + 1);
                 }
             }
-            // (What it changed stands among its words: its turn goes on.)
+            // (What it changed stands among its words: its turn goes on, unless it ended there.)
+            Entry::Changed { ends_turn: true, .. } => close(&mut replies, start.take(), last_words.take(), end, ix + 1),
             Entry::Changed { .. } => {}
             // (Under way: it has no end yet.)
             Entry::Working(_) => (start, last_words) = (None, None),
@@ -3767,6 +3768,32 @@ mod tests {
         // One with nothing to see leaves no gap, and never has the buttons.
         assert_eq!(session_rows(&rows, |ix| ix != 6)[5..], [Next::Footer, Next::Hidden]);
         assert_eq!(replies(&rows, |ix| ix != 6)[5], Some(Reply { end: 5, words: 5 }));
+    }
+
+    /// A reply whose last row is a change it made ends there, also when the agent goes on by itself:
+    /// its buttons take its own words, not the next reply's.
+    #[test]
+    fn a_reply_that_ends_with_a_change_ends_there() {
+        let text = |words: &str| json!({ "type": "text", "text": words });
+        let idle = |id: &str, at: f64| json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" });
+        let mut changed = tool_part("t-a", "kuvo_settings_change", "completed", json!({ "name": "theme" }));
+        changed["changed"] = json!([{ "id": "chg_1", "kind": "setting", "title": "Theme changed", "words": "Theme changed" }]);
+        let replies_of = |messages: Value| {
+            let (rows, _) = entries(conversation(messages, false, None));
+            let at = |key: &str| rows.iter().position(|row| row.key() == key).unwrap();
+            let replies = replies(&rows, |_| true);
+            assert!(rows.iter().any(|row| matches!(row, Entry::Changed { .. })));
+            let words = |key: &str| replies[at(key)].map(|reply| rows[reply.words].key().to_owned());
+            (words("a"), words("b"))
+        };
+        let first = step("a", 2.0, json!([text("It’s dark now."), changed.clone()]));
+        let asked = json!({ "type": "user", "id": "u1", "time": { "created": 1 }, "text": "Make it dark" });
+        // (Woken by itself: nothing shows of what woke it.)
+        let apart = json!([asked, first, idle("i1", 3.0), step("b", 4.0, json!([text("The build is done.")])), idle("i2", 5.0)]);
+        assert_eq!(replies_of(apart), (Some("a".into()), Some("b".into())));
+        // Going on in the same turn, it's one reply.
+        let together = json!([asked, first, step("b", 4.0, json!([text("Anything else?")])), idle("i2", 5.0)]);
+        assert_eq!(replies_of(together), (Some("b".into()), Some("b".into())));
     }
 
     /// As a run goes on each step comes as a row under the ones there.

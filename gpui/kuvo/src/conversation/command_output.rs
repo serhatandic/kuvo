@@ -113,6 +113,14 @@ impl Outputs {
 }
 
 impl ConversationView {
+    /// No output is followed any more, nor drawn.
+    pub(super) fn clear_outputs(&mut self) {
+        self.outputs.clear(&mut self.entries);
+        if let Some(search) = &mut self.search {
+            search.rows_changed();
+        }
+    }
+
     pub(super) fn follow_outputs(&mut self, cx: &mut Context<Self>) {
         if self.paused || !self.live || self.hide.is_some() {
             return;

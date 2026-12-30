@@ -6,6 +6,7 @@ use gpui::{Bounds, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestC
 use kuvo::conversation::ConversationView;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
+use kuvo::yours::ReadAt;
 use kuvo_box::messages::Message;
 use kuvo_box::{BoxClient, Conversation, ConversationUpdate, Where};
 use kuvo_ui::{Appearance, Theme};
@@ -391,4 +392,99 @@ fn a_message_you_send_while_it_works_stands_between_the_steps(cx: &mut TestAppCo
     let (_view, cx) = open(sent_meanwhile(5, 3, false), cx);
     in_order(&order, cx);
     assert!(bounds(cx, "output-did2:0").is_none());
+}
+
+/// A place kept by a version from before each step had a row of its own: it opens at what the agent
+/// did there, not at the end.
+#[gpui::test]
+fn a_place_kept_at_a_turns_step_count_opens_at_that_turn(cx: &mut TestAppContext) {
+    let mut messages = turn(3, 12);
+    messages.insert(1, step("began", 85_000.0, "tool-calls", json!([{ "type": "text", "text": "I’ll look first." }, command("first", "completed"), command("second", "completed")])));
+    let (view, cx) = open(conversation(&and_then(messages), false, None), cx);
+    let goes_to = |kept: &str, row: &str, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.list().jump_to_latest();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(bounds(cx, row).is_none_or(|row| row.bottom() < px(0.)), "{row} is far above the end");
+        // (How far into the opened count it was says nothing about the row that's there now.)
+        view.update(cx, |view, cx| view.read_from(&ReadAt { row: kept.to_owned(), offset: 900. }, cx));
+        cx.run_until_parked();
+        assert!(!following(&view, cx), "{kept} stays at the end");
+        let (row, list) = (at(cx, row), view.read_with(cx, |view, _| view.list().list_state().viewport_bounds()));
+        assert!(row.top() >= list.top() && row.top() < list.top() + px(80.), "{kept}: {row:?} in {list:?}");
+    };
+    goes_to("count-did0", "tool-did0:0", cx);
+    goes_to("count-began#2", "tool-began:2", cx);
+    // (Its row isn't there by that name any more: the message it was of.)
+    goes_to("count-began#7", "words-began", cx);
+}
+
+/// How the rows stand to each other is worked out as one changes, not for each frame drawn: a turn
+/// can be thousands of rows long.
+#[gpui::test]
+fn frames_with_nothing_new_dont_go_through_the_rows_again(cx: &mut TestAppContext) {
+    let (view, cx) = open(at_work(20), cx);
+    let made = |cx: &mut VisualTestContext| view.read_with(cx, |view, _| view.standings_made());
+    let before = made(cx);
+    for _ in 0..5 {
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        scroll(&view, -40., cx);
+    }
+    assert_eq!(made(cx), before);
+    scroll(&view, 2_000., cx);
+    press(at(cx, "tool-did18:0").center(), cx);
+    let opened = made(cx);
+    assert!(opened > before, "one that opens stands differently");
+    take(&view, at_work(21), cx);
+    assert!(made(cx) > opened, "and so does one that comes");
+}
+
+/// By hand: what one revision and one frame cost at the end of `messages`, at work.
+///   cargo test -p kuvo --test steps_in_place -- --ignored --nocapture numbers
+#[gpui::test]
+#[ignore = "numbers, by hand"]
+fn numbers_of_a_message_with_3000_steps(cx: &mut TestAppContext) {
+    let one = |steps: usize| vec![asked("ask", 90_000.0), step("all", 80_000.0, "tool-calls", Value::Array((0..steps).map(|n| command(&format!("check-{n}"), "completed")).collect()))];
+    let ordinary = || (0..12).flat_map(|n| {
+        let name = |what: &str| format!("{what}{n}");
+        let mut turn = vec![asked(&name("ask"), 90_000.0 - n as f64 * 100.)];
+        turn.extend((0..8).map(|k| step(&format!("did{n}-{k}"), 89_990.0 - n as f64 * 100. - k as f64, "tool-calls", json!([{ "type": "text", "text": "Next." }, command(&format!("check-{n}-{k}"), "completed")]))));
+        turn.push(said(&name("reply"), 89_950.0 - n as f64 * 100., 3));
+        turn
+    }).collect::<Vec<_>>();
+    let middle = |mut each: Vec<f64>| {
+        each.sort_by(f64::total_cmp);
+        each[each.len() / 2]
+    };
+    for (what, messages) in [("1,500 steps in one message", one(1500)), ("3,000 steps in one message", one(3000)), ("an ordinary session", ordinary())] {
+        let (view, cx) = open(conversation(&messages, true, None), cx);
+        let rows = view.read_with(cx, |view, _| view.entries().len());
+        let frame = |cx: &mut VisualTestContext| cx.update(|window, cx| {
+            view.update(cx, |_, cx| cx.notify());
+            let at = std::time::Instant::now();
+            window.draw(cx).clear(cx);
+            at.elapsed().as_secs_f64() * 1000.
+        });
+        let (mut revisions, mut after) = (Vec::new(), Vec::new());
+        let (mut chat, mut messages) = (conversation(&messages, true, None), messages);
+        for n in 0..7 {
+            // One more step in its last message, which changes all of that message's rows.
+            let last = messages.last_mut().unwrap();
+            let (id, before) = (last["id"].as_str().unwrap().to_owned(), chat.revision(last["id"].as_str().unwrap()));
+            last["content"].as_array_mut().unwrap().push(command(&format!("more-{n}"), "completed"));
+            chat.catch_up(messages.iter().rev().map(|message| serde_json::from_value(message.clone()).unwrap()).collect(), None, &[], Some(true));
+            assert_ne!(chat.revision(&id), before);
+            let next = chat.clone();
+            let at = std::time::Instant::now();
+            view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(next), cx));
+            revisions.push(at.elapsed().as_secs_f64() * 1000.);
+            after.push(frame(cx));
+        }
+        cx.run_until_parked();
+        let frames = (0..21).map(|_| frame(cx)).collect();
+        eprintln!("{what}, {rows} rows: a revision {:.2} ms, its frame {:.2} ms, any other frame {:.2} ms", middle(revisions), middle(after), middle(frames));
+    }
 }

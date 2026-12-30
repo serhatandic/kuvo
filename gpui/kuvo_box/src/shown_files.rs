@@ -88,14 +88,15 @@ impl ShownFile {
 
 /// Every completed call in this step, in order. Extraction works even after a file is removed.
 pub fn of_step(step: &Step) -> Vec<ShownFile> {
-    step.content
-        .iter()
-        .enumerate()
-        .filter_map(|(n, content)| match content {
-            Content::Tool { name, state, .. } => of_tool(&format!("{}:{n}", step.id), name, state),
-            _ => None,
-        })
-        .collect()
+    (0..step.content.len()).filter_map(|n| of_part(step, n)).collect()
+}
+
+/// What part `n` of this step showed, where it's a completed call.
+pub fn of_part(step: &Step, n: usize) -> Option<ShownFile> {
+    match step.content.get(n)? {
+        Content::Tool { name, state, .. } => of_tool(&format!("{}:{n}", step.id), name, state),
+        _ => None,
+    }
 }
 
 pub(crate) fn of_tool(step: &str, name: &str, state: &Value) -> Option<ShownFile> {

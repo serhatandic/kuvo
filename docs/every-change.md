@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- Find in a session also finds what a command printed when that comes in while Find is open.
 - In the sidebar, choose Mark Project as Read for one project or Mark Everything as Read across your computers. The Chats menu also offers Mark Everything as Read.
 - When you delete a group chat, sessions started for it appear with the chat’s name, like “Astra · Website launch”. Sessions you renamed or invited keep their titles.
 - In a session, each step the agent takes shows where it happened, between the words it wrote before and after it, while it works, once it’s done and in older sessions. There’s no “11 steps” line to open anymore. Bots’ chats stay as they were.
