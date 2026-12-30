@@ -7,7 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 - A returning Mac can take over once its former main sandbox has been erased. A sandbox that can still come back gets a chance to hand over its changes.
-- Computers can agree on the main computer again after the relay loses its record of earlier handovers.
+- A former main computer can follow the new one again when it remembers more handovers than the relay’s restored record shows.
 - An idle sandbox can go to sleep even after its disk moves the files Kuvo’s updater has open.
 - Opening a bot’s Work tab gets its open item count without loading every item in its queue.
 - A chat on another computer reads just the Work Queue items its messages name. Mentioning them again within a minute uses the same reading.

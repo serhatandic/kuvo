@@ -37,8 +37,8 @@ export async function usedInTurn(t, { canonical = false, names = ["Studio", "Lab
     },
     knowsOf: other => other.key in (link(box).shared.membershipAndAccess.value.removals ?? {}),
     knowsGone: other => link(box).shared.membershipAndAccess.value.removals?.[other.key]?.delivered === true,
-    async start(kuvo) {
-      this.process = box.start(kuvo);
+    async start(kuvo, overrides) {
+      this.process = box.start(kuvo, overrides);
       this.ask = box.connect(await this.process.ready());
     },
     follows(main, epoch) {

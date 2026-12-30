@@ -117,6 +117,8 @@ in an expiring store. The setup lease needs no migration.
 
 ## Setup leases on disk
 
+Back up `DATA_DIR/setup-leases` and restore it before starting the relay after data loss. Stop the previous relay, wait out outstanding grants (two minutes) and verify the backup includes all removals before serving it.
+
 Each setup has one record in `DATA_DIR/setup-leases`. A new holder or term, roster or number floor
 is written there and flushed before it's answered, off the event loop; a setup's later changes wait
 for it. At most 128 saves wait at once, three of them being written; past that a change gets 503

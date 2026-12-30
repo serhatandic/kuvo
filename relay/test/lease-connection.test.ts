@@ -155,6 +155,25 @@ test('a renewal held up on its way, or said by a clock that jumped, renews nothi
   assert.equal((await main.renew(pass)).expires, lease.expires + 30_002);
 });
 
+test('a later report of a saved count needs a fresh signature from the holder and then goes quiet', async t => {
+  const f = await fixture(t);
+  const main = await f.connect(f.a);
+  await f.claim({ high: 700 });
+  f.advance(1);
+  const raised = await f.renew({ termFloor: 4 });
+  assert.equal(raised.lease.term, 4);
+  f.advance(1);
+  const old = await f.request(f.b, 'renew', { term: 5, high: 900, roster: f.roster });
+  assert.deepEqual(old.lease, raised.lease);
+  assert.deepEqual(await main.renew(raised.pass), { at: f.now() });
+  assert.deepEqual((await f.request(f.a, 'read')).lease, raised.lease);
+  const next = await f.renew({ term: 4 });
+  assert.deepEqual(next.lease, { ...raised.lease, term: 6, expires: raised.lease.expires + 1 });
+  f.advance(1);
+  assert.equal((await main.renew(next.pass)).remaining, 60_000);
+  assert.deepEqual(await main.renew(raised.pass), { at: f.now() });
+});
+
 test('once its lease has ended and another leads, the computer from before renews nothing', async t => {
   const f = await fixture(t);
   f.advance(120_000);

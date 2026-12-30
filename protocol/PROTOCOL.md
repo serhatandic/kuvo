@@ -690,11 +690,19 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   earlier one takes the certificate of the later turn, from the one that holds the lease. It asks for
   it (`wantsTip`), as the other can't tell from the epoch that it's missing. When a verified competing
   certificate has a higher epoch, or the same epoch without an earlier turn, the fresh lease holder
-  signs above it. Epoch and relay term count independently. If the relay restarted its count,
-  the holder can give a signed renewal a `termFloor` one above the competing turn. This lets
-  earlier versions that saved the competing grant follow the new one. An earlier relay ignores
-  the field. A connection pass cannot raise the term. A former main may have reclaimed its
-  lease several times since signing its last certificate. A newer box can follow a lower
+  signs above it. Inventories with different signers at the same epoch prompt the former
+  main to send its certificate even if it refused a lower lease reading. That exchange
+  alone cannot change the main. Epoch and relay term count independently.
+  When a restored relay record trails the computers, the holder can give a signed renewal
+  a `termFloor` one above the competing turn. A concurrent write can cause HTTP 409, so
+  the holder keeps the certificate for another attempt. If a relay renews the same term
+  despite the floor, the holder stops requesting a floor for that grant.
+  A former main may have reclaimed its lease several times since signing its last certificate.
+  Its signed renewal tells the relay the higher term. Only the current holder's signed
+  renewal can advance past that count, while both rosters still name the returning signer.
+  The relay includes `raised: true` only when this signed renewal raised the term.
+  Only then can the holder carry its number reservation and roster confirmation into
+  that term. A connection pass cannot raise the term. A newer box can follow a lower
   relay term only with a strictly higher signed setup number from another trusted computer
   and a direct, current relay grant matching that signer and covering the certificate's term.
   This exception cannot grant a computer authority over its own setup.

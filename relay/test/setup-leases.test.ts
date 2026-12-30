@@ -88,6 +88,49 @@ test('only a current signed renewal can pass a turn from before the relay restar
   assert.equal((await f.request(f.b, 'claim', { term: 9, termFloor: 16 })).lease.term, 10);
 });
 
+test('a signed floor passes the last grant of an enrolled computer even after its last checkpoint', async t => {
+  const f = await fixture(t);
+  const first = (await f.bootstrap(700)).lease;
+  f.advance(1);
+  const renew = { term: 5, roster: f.roster, high: 900 };
+  assert.deepEqual((await f.request(f.b, 'renew', renew)).lease, first);
+  assert.equal((await f.request(f.c, 'renew', { ...renew, term: 8 }, f.b.privateKey)).status, 403);
+  assert.equal((await f.request(f.b, 'claim', { term: 9 })).lease.term, 1);
+  assert.equal((await f.request(f.c, 'read')).lease.term, 1);
+  const changed = await f.request(f.a, 'renew', { roster: f.roster, termFloor: 4 });
+  const raised = changed.lease;
+  assert.equal(changed.raised, true);
+  assert.deepEqual(raised, { ...first, term: 6, expires: first.expires + 1 });
+  const stale = await f.request(f.a, 'renew', { roster: f.roster, termFloor: 6 });
+  assert.deepEqual(stale.lease, raised);
+  assert.equal(stale.raised, undefined);
+  await f.start();
+  assert.deepEqual((await f.request(f.b, 'read')).lease, raised);
+});
+
+test('a floor that raced another signed write can be tried again', async t => {
+  const f = await fixture(t);
+  const first = (await f.bootstrap(700)).lease;
+  const request = { termFloor: 4, roster: f.roster };
+  assert.equal((await f.request(f.a, 'renew', request)).status, 409);
+  assert.deepEqual((await f.request(f.b, 'read')).lease, first);
+  f.advance(1);
+  assert.equal((await f.request(f.a, 'renew', request)).lease.term, 4);
+});
+
+test('a computer removed before the holder renews contributes no count', async t => {
+  const f = await fixture(t);
+  await f.bootstrap();
+  f.advance(1);
+  await f.request(f.c, 'renew', { term: 5, roster: f.roster });
+  const { [f.c.computer]: _, ...roster } = f.roster;
+  const raised = await f.request(f.a, 'renew', { roster, removed: [f.c.computer], termFloor: 4 });
+  assert.equal(raised.lease.term, 4);
+  assert.equal((await f.request(f.c, 'renew', { term: 9, roster: f.roster })).status, 403);
+  f.advance(1);
+  assert.equal((await f.request(f.a, 'renew', { term: 4, roster: f.roster, termFloor: 6 })).lease.term, 6);
+});
+
 test('setup lease permits one claim after expiry and gives always-on computers a minute first', async t => {
   const f = await fixture(t);
   f.advance(120_000);

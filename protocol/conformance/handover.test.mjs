@@ -12,6 +12,7 @@ import { accountStandIn } from "./account-stand-in.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
 import { fromMac, usedInTurn } from "./used-in-turn.mjs";
+import { saveItems } from "./queue-store.mjs";
 
 const CHANGED = "The main computer changed. Refresh your setup and try again.";
 
@@ -618,27 +619,53 @@ for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous),
   });
 }
 
-test("two mains with the same setup number and relay term follow the fresh holder", {
-  timeout: 180_000,
-}, async t => {
-  const { id, studio, lab, spare, holder, leases } = await usedInTurn(t);
-  await lab.leads(2);
-  await lab.process.stop();
-  const { roster, high } = leases.leaseFor(id);
-  leases.seed({ id, primary: studio.key, sign: roster[studio.key] }, roster, high);
-  await spare.leads(2);
-  assert.equal(leases.leaseFor(id).term, 2);
-  await lab.start();
-  await until(() => lab.follows(spare, 3) && spare.follows(spare, 3),
-    "both still use the same turn", 45_000, 250);
-  assert.equal(holder(), spare.key);
-  await lab.writes("The two turns");
-  await spare.has("The two turns");
-});
+for (const higher of [false, true]) {
+  test("two mains with the same setup number and " + (higher ? "a higher saved count" : "relay term") + " follow the fresh holder", {
+    timeout: 180_000,
+  }, async t => {
+    const { id, studio, lab, spare, attic, holder, leases } = await usedInTurn(t);
+    if (higher) {
+      await attic.leads(2);
+      await attic.process.stop();
+      // The evidence needed to pass a competing turn stays small even
+      // when both computers have a long queue and a long discussion.
+      const stamp = { at: 1, by: { user: true } };
+      const items = Array.from({ length: 3000 }, (_, i) => ({
+        id: "wqi_" + String(i + 1).padStart(20, "0"), owner: "usr_you", number: i + 1, order: i + 1,
+        title: `Task ${i + 1}`, status: "todo", created: stamp, updated: stamp, events: [], notes: [],
+      }));
+      items[0].notes = Array.from({ length: 2000 }, (_, i) => ({
+        ...stamp, id: `note-${i}`, number: i + 1, text: createHash("sha256").update(String(i)).digest("hex"),
+      }));
+      items[0].noteSequence = items[0].notes.length;
+      for (const computer of [lab, spare]) saveItems(path.join(computer.box.home, "run/work-queue"), "usr_you", items);
+    }
+    await lab.leads(2);
+    await lab.process.stop();
+    const saved = readJSON(path.join(lab.box.home, "run/setup-relay-lease.json"));
+    assert.equal(saved.term, higher ? 3 : 2);
+    const { roster, high } = leases.leaseFor(id);
+    leases.seed({ id, primary: studio.key, sign: roster[studio.key] }, roster, high);
+    await spare.leads(2);
+    assert.equal(leases.leaseFor(id).term, 2);
+    await lab.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
+    await until(() => lab.follows(spare, 3) && spare.follows(spare, 3),
+      "both still use the same turn", 45_000, 250);
+    assert.equal(holder(), spare.key);
+    assert.ok(leases.leaseFor(id).term > saved.term);
+    const frames = Array.from(lab.process.log().matchAll(/^relay-frame docs (\d+)/gm), match => Number(match[1]));
+    const bytes = frames.reduce((a, b) => a + b, 0);
+    assert.ok(bytes > 0 && bytes < 16_384, `Lab sent setup documents in ${frames.join(", ")} bytes`);
+    t.diagnostic(`Lab sent setup documents in ${bytes} bytes (${frames.join(", ")})`);
+    await lab.writes("The two turns");
+    await spare.has("The two turns");
+  });
+}
 
-for (const [saved, older, reclaimed] of [[false, false], [true, false], [true, true], [true, false, true]]) {
+for (const [saved, older, reclaimed] of [[false, false], [true, false], [true, true], [true, false, true], [true, true, true]]) {
   test("after the relay starts over a rightful main passes a higher setup number" +
-      (reclaimed ? ", after two further claims" : older ? ", with an earlier Kuvo returning" : saved ? ", even with the previous lease saved" : ""), {
+      (reclaimed ? ", after two further claims" : "") +
+      (older ? ", with an earlier Kuvo returning" : saved && !reclaimed ? ", even with the previous lease saved" : ""), {
     timeout: 240_000, skip: older && !previous && "Supply the last release's executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
   }, async t => {
     const { id, studio, lab, spare, attic, holder, leases } = await usedInTurn(t);
@@ -653,14 +680,14 @@ for (const [saved, older, reclaimed] of [[false, false], [true, false], [true, t
     if (reclaimed) {
       for (const term of [4, 5]) {
         leases.advance(400_000);
-        await spare.start();
+        await spare.start(earlier);
         await until(() => leases.leaseFor(id).term === term &&
           readJSON(path.join(spare.box.home, "run/setup-relay-lease.json")).term === term, "Spare didn't reclaim its lease", 30_000);
         await spare.process.stop();
         assert.equal(spare.link().setup.epoch, 3);
       }
     }
-    // Studio registers the same setup again, without the relay's old count.
+    // Restore a previous relay record that still names Studio and all four computers.
     const { roster, high } = leases.leaseFor(id);
     leases.seed({ id, primary: studio.key, sign: roster[studio.key] }, roster, high);
     if (!saved) fs.unlinkSync(path.join(spare.box.home, "run/setup-relay-lease.json"));
@@ -672,8 +699,13 @@ for (const [saved, older, reclaimed] of [[false, false], [true, false], [true, t
     assert.equal(holder(), attic.key);
     await spare.writes("After a fresh grant");
     await attic.has("After a fresh grant");
-    const raised = leases.calls.filter(call => call.termFloor);
-    assert.deepEqual(raised.map(call => [call.action, call.term, call.termFloor]), [["renew", 2, 4]]);
+    // The former main's renewal can reach the relay before the certificate
+    // reaches Attic. A regular signed renewal then passes the count already.
+    const raised = leases.calls.filter(call => call.raisedTo);
+    assert.deepEqual(raised.map(call => [call.computer, call.action, call.term, call.raisedTo]),
+      [[attic.key, "renew", 2, reclaimed ? 6 : 4]]);
+    assert.deepEqual(leases.calls.filter(call => call.termFloor).map(call => call.termFloor),
+      raised[0].termFloor || !saved ? [4] : []);
     assert.ok(raised[0].bytes < 1200);
     t.diagnostic(`One signed renewal to the relay for four computers, ${raised[0].bytes} bytes`);
     if (older) {

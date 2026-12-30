@@ -50,6 +50,65 @@ async fn erasure_of_a_rental_does_not_let_the_mac_claim_a_renewed_lease() {
 }
 
 #[tokio::test]
+async fn a_higher_term_read_back_is_not_a_receipt_for_this_roster_or_number_range() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, _) = pair(root.path()).await;
+    let (mut main, task) = main.owner(None).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    main.link.relay = Some(format!("ws://{}", listener.local_addr().unwrap()));
+    main.lease.hold(&main.link);
+    let own = main.identity.as_ref().unwrap();
+    let (holder, sign) = (own.public.clone(), own.sign.clone());
+    let relay = tokio::spawn(lease_relay(listener, move |request| {
+        assert_eq!(request["term"], 1);
+        json!({"lease":{"holder":holder,"sign":sign,"term":6,"expires":61000,"high":800},
+            "remaining":60000,"takeoverIn":120000})
+    }));
+    let (grant, _) = main.lease.request(&main.files, &main.link, own, Action::Renew, 1, None)
+        .await.unwrap().unwrap();
+    assert_eq!(grant.number_bounds(), Some((800, 800)));
+    assert!(!main.lease.roster_current(&main.link));
+    relay.abort();
+    task.abort();
+}
+
+#[tokio::test]
+async fn an_earlier_relay_is_asked_to_raise_the_count_only_once_per_grant() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, other) = pair(root.path()).await;
+    let (mut main, task) = main.owner(None).unwrap();
+    let former = other.identity.as_ref().unwrap();
+    let mut position = other.link.setup().unwrap().position.clone();
+    position.primary = former.public.clone();
+    position.epoch = 3;
+    let tip = checkpoint::build(&other.files, former, position, None, 8, &other.link).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    main.link.relay = Some(format!("ws://{}", listener.local_addr().unwrap()));
+    main.lease.hold(&main.link);
+    let (own, sign) = (main.own().unwrap().public.clone(), main.own().unwrap().sign.clone());
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let relay = tokio::spawn({
+        let requests = requests.clone();
+        lease_relay(listener, move |request| {
+            let mut requests = requests.lock().unwrap();
+            requests.push((request["term"].as_u64().unwrap(), request["termFloor"].as_u64()));
+            json!({"lease":{"holder":own,"sign":sign,"term":request["term"],
+                "expires":61000 + requests.len(),"high":200},"remaining":60000,"takeoverIn":120000})
+        })
+    });
+    main.take_doc(&former.public, tip.clone()).await.unwrap();
+    main.tick().await.unwrap();
+    main.take_doc(&former.public, tip).await.unwrap();
+    main.tick().await.unwrap();
+    assert_eq!(main.pending_tips.len(), 1);
+    main.lease.seen.as_mut().unwrap().term = 2;
+    main.try_pending_tips().await;
+    assert_eq!(*requests.lock().unwrap(), [(1, Some(9)), (1, None), (1, None), (2, Some(9))]);
+    relay.abort();
+    task.abort();
+}
+
+#[tokio::test]
 async fn the_holder_passes_a_verified_setup_number_even_after_the_relay_started_at_one() {
     let root = tempfile::tempdir().unwrap();
     let (main, other) = pair(root.path()).await;
@@ -81,22 +140,28 @@ async fn the_holder_passes_a_verified_setup_number_even_after_the_relay_started_
     assert_eq!(main.link.setup().unwrap().position.epoch, 6);
     assert!(main.pending_tips.is_empty());
 
-    // When a renewal races another write the relay answers with the old
-    // grant. Keep the evidence until the new count is actually durable.
+    // A renewal that raced another write gets a conflict. Only the
+    // holder's successful retry can advance the setup checkpoint.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     main.link.relay = Some(format!("ws://{}", listener.local_addr().unwrap()));
     let (own, sign) = (main.own().unwrap().public.clone(), main.own().unwrap().sign.clone());
-    let mut term = 2;
+    let mut raced = false;
     let relay = tokio::spawn(lease_relay(listener, move |request| {
+        if request["termFloor"].is_null() {
+            return json!({"lease":{"holder":own,"sign":sign,"term":2,"expires":60000,"high":200},
+                "remaining":60000,"takeoverIn":120000});
+        }
         assert_eq!(request["termFloor"], 9);
-        let reply = json!({"lease":{"holder":own,"sign":sign,"term":term,"expires":61000,"high":200},
-            "remaining":60000,"takeoverIn":120000});
-        term = 9;
-        reply
+        if !std::mem::replace(&mut raced, true) { return Value::Null; }
+        json!({"raised":true,"lease":{"holder":own,"sign":sign,"term":9,"expires":61000,"high":200},
+            "remaining":60000,"takeoverIn":120000})
     }));
+    main.tick().await.unwrap();
+    let numbers = main.lease.seen.as_ref().unwrap().number_bounds().unwrap();
     main.take_doc(&former.public, tip(7, 8)).await.unwrap();
     assert_eq!(main.link.setup().unwrap().position.epoch, 6);
-    let numbers = main.lease.seen.as_ref().unwrap().number_bounds().unwrap();
+    // Keep the original grant's reserved range even if the count jumps.
+    assert_eq!(main.lease.seen.as_ref().unwrap().number_bounds(), Some(numbers));
     main.try_pending_tips().await;
     assert_eq!(main.link.setup().unwrap().position.epoch, 8);
     assert_eq!(main.followed_term(), 9);

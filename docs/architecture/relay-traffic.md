@@ -252,10 +252,18 @@ running this once with `renew` and once with `pass`.
   which connection is a main computer's; before, it knew only the address its requests came from.
   Its 60 seconds count sleep too (`kuvo_os::clock`). Tests advance a clock. They don't
   measure an actual suspend on each system.
-  After the relay loses its count, one signed renewal can name a `termFloor`. In
+  When the relay's restored count is behind, one signed renewal can name a `termFloor`. In
   `handover.test.mjs` the four-computer request body is 955 bytes, including 14 bytes
-  before encoding for a one-digit floor. It carries no item data or history. Ordinary
-  renewals and messages between computers have no extra fields.
+  before encoding for a one-digit floor. An older relay that ignores it gets one such
+  request per grant. The reply to a successful increase adds 14 bytes (`,"raised":true`).
+  An earlier main's signed renewal already gives its last saved term. If that arrives
+  later, the holder signs its next renewal to pass the saved term. Once it has done so,
+  the connection pass works as usual. Ordinary renewals have no extra fields.
+  In two runs of the same-epoch handover with a higher saved count, 3,000 items
+  and 2,000 comments, the returning computer sent 2,592 and 3,246 bytes of setup
+  documents, including inventories. The test caps these at 16 KiB. Competing
+  inventories at connection share one certificate (under 800 bytes in
+  `competing_inventories_need_only_one_certificate`).
 - **The main's word counts.** A member that hears `lease-changed` from its main doesn't read the
   lease from the relay for a minute. It never leads by that word (`lease.rs`, `vouch`).
 - **What changed, never the whole.** Lists and the announcement go as changes. After a restart the two

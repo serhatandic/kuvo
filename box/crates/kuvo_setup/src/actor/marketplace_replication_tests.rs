@@ -50,8 +50,10 @@ pub(super) async fn lease_relay(listener: tokio::net::TcpListener, mut answer: i
         stream.read_exact(&mut body).await.unwrap();
         let request: Value = serde_json::from_slice(&body).unwrap();
         let data = kuvo_wire::keys::decode(request["data"].as_str().unwrap()).unwrap();
-        let reply = answer(serde_json::from_slice(&data).unwrap()).to_string();
-        stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
+        let reply = answer(serde_json::from_slice(&data).unwrap());
+        let status = if reply.is_null() { "409 Conflict" } else { "200 OK" };
+        let reply = reply.to_string();
+        stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await.unwrap();
     }
 }
 

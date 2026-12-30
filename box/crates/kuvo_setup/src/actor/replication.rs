@@ -1078,10 +1078,19 @@ impl Owner {
         }
         let setup = self.link.setup()?.clone();
         let remote = given.iter().find(|entry| entry.1 == Kind::Leadership);
+        // A restored relay can be behind the grant saved here. Even if
+        // that keeps us from accepting its reading, the current holder
+        // needs our signed turn to pass it. The inventory grants nothing.
+        let competing = setup.role == Role::Primary
+            && remote.is_some_and(|entry| entry.2 == setup.position.epoch && entry.0 != setup.sign);
         let behind = remote.is_none_or(|entry| entry.2 < setup.position.epoch)
             || (!self.link.leadership.contains_key(&setup.position.epoch)
                 && remote.is_some_and(|entry| entry.2 == setup.position.epoch));
-        if behind && let Some(envelope) = self.link.leadership.get(&setup.position.epoch) {
+        if competing && self.can_write().is_err()
+            && let Some(envelope) = self.link.leadership.get(&setup.position.epoch)
+        {
+            self.publish_document(&peer, Kind::Leadership, false, envelope.clone()).await;
+        } else if behind && let Some(envelope) = self.link.leadership.get(&setup.position.epoch) {
             // (It may not take it, so it isn't sent again and again.)
             let members = self.roster()?;
             self.tips_told.retain(|key, told| told.0 == envelope.s && members.boxes.iter().any(|each| each.key == encode(key)));
@@ -1139,7 +1148,7 @@ impl Owner {
                         known.2 < entry.2 || (known.2 == entry.2 && known.3 > entry.3)
                     })
         });
-        if !reply && (behind || has_later_tip || has_newer_export) {
+        if !reply && (behind || has_later_tip || has_newer_export || (competing && self.can_write().is_ok())) {
             self.send(
                 &peer,
                 json!({

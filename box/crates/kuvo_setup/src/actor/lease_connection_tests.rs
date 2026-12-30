@@ -179,6 +179,29 @@ impl Main {
 }
 
 #[tokio::test]
+async fn competing_inventories_need_only_one_certificate() {
+    let mut main = Main::start(Some([0; 16])).await;
+    let owner = &mut main.owner;
+    let ours = owner.link.setup().unwrap();
+    let peer = owner.roster().unwrap().boxes.into_iter().find(|b| b.key != ours.position.primary).unwrap();
+    let have = [document::DigestEntry(peer.sign.unwrap(), Kind::Leadership, ours.position.epoch, encode(&[7; 8]))];
+    assert!(owner.can_write().is_err());
+    // Both computers asked for an inventory as they connected.
+    owner.receive_digest(&peer.key, &have, false).await.unwrap();
+    owner.receive_digest(&peer.key, &have, true).await.unwrap();
+    // The second renewal uses the same socket, after all the mail above.
+    let own = owner.identity.as_ref().unwrap();
+    owner.lease.request(&owner.files, &owner.link, own, Action::Read, 0, None).await.unwrap();
+    for _ in 0..2 {
+        owner.lease.request(&owner.files, &owner.link, own, Action::Renew, 1, None).await.unwrap();
+    }
+    let said = main.said.lock().unwrap();
+    assert_eq!(said.renewals.len(), 1);
+    assert_eq!(said.documents.len(), 1, "frames over 400 bytes: {:?}", said.documents);
+    assert!(said.documents[0] < 800);
+}
+
+#[tokio::test]
 async fn the_first_lease_does_not_repeat_the_documents_just_sent_to_a_starting_member() {
     let mut main = Main::start(Some([0; 16])).await;
     assert_eq!(main.renew().await, (2, 0));

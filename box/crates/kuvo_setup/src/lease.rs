@@ -203,6 +203,8 @@ struct Lease {
 struct Reply {
     lease: Option<Lease>,
     #[serde(default)]
+    raised: bool,
+    #[serde(default)]
     remaining: u64,
     #[serde(default)]
     starts_in: u64,
@@ -290,6 +292,9 @@ pub(crate) struct Client {
     /// This computer's connection to the relay.
     pub(crate) relay: Option<RelayHandle>,
     renewable: Option<Renewable>,
+    /// A relay that renewed this grant without taking the requested floor
+    /// doesn't understand floors. Don't ask again on each ordinary renewal.
+    ignored_floor: Option<u64>,
     pub seen: Option<Observation>,
     /// The same lease as `seen`, renewed since: by the word of the main that renewed it, which
     /// spares each member a request to the relay every 40 seconds. Shows that the main is there.
@@ -313,6 +318,7 @@ impl Client {
         self.seen = None;
         self.vouched = None;
         self.renewable = None;
+        self.ignored_floor = None;
         self.observed_here = false;
         self.skill_wait = None;
         self.refusals = 0;
@@ -355,6 +361,7 @@ impl Client {
             },
             relay: None,
             renewable: None,
+            ignored_floor: None,
             seen,
             vouched: None,
             observed_here: false,
@@ -522,6 +529,7 @@ impl Client {
         let remaining = remaining.into();
         let reply = Reply {
             lease: Some(Lease { holder: seen.holder.clone(), sign: seen.sign.clone(), term: seen.term, expires, high: seen.high }),
+            raised: false,
             remaining,
             starts_in: 0,
             takeover_in: remaining,
@@ -612,9 +620,14 @@ impl Client {
     pub(crate) async fn renew_past(&mut self, files: &Files, link: &Link, own: &Identity, previous: u64) -> Result<(), Error> {
         let term = self.seen.as_ref().ok_or(Error::Conflict)?.term;
         if previous >= term {
-            if previous >= kuvo_wire::documents::MAX_SEQUENCE - 1 { return Err(Error::Conflict); }
+            if self.ignored_floor == Some(term) || previous >= kuvo_wire::documents::MAX_SEQUENCE - 1 {
+                return Err(Error::Conflict);
+            }
             let (grant, _) = self.ask_lease(files, link, own, Action::Renew, term, None, Recovery::Raise(previous + 1))
                 .await?.ok_or(Error::Conflict)?;
+            if grant.term == term && self.can_promote(own) {
+                self.ignored_floor = Some(term);
+            }
             if grant.term <= previous { return Err(Error::Conflict); }
         }
         if !self.can_promote(own) { return Err(Error::Conflict); }
@@ -730,9 +743,12 @@ impl Client {
                 Err(_) => {}
             }
             let reply = reply?;
-            if let (Some(terms), Some(connection), Some(pass)) =
+            if let (Some(mut terms), Some(connection), Some(pass)) =
                 (terms, connection, reply.pass.as_deref().and_then(kuvo_wire::keys::decode_exact::<16>))
             {
+                if let Some(grant) = &reply.lease {
+                    terms.term = grant.term;
+                }
                 self.renewable = Some(Renewable { connection, pass, terms });
             }
             reply
@@ -773,10 +789,12 @@ impl Client {
                 return Err(Error::Conflict);
             }
         }
-        // Raising the relay's count leaves the holder and its reserved
-        // Work Queue numbers in place.
-        let raised = term_floor == Some(lease.term) && lease.holder == identity.public
-            && lease.sign == identity.sign && lease.term > term;
+        // A stale renewal can also read back a higher term naming us.
+        // Only a receipt for this write preserves the reservation and
+        // confirms the roster that went with it.
+        let raised = reply.raised && matches!(action, Action::Renew) && lease.holder == identity.public
+            && lease.sign == identity.sign && lease.term > term
+            && saved.is_some_and(|old| old.term == term && old.holder == lease.holder && old.sign == lease.sign);
         let number_floor = saved
             .filter(|saved| saved.term == lease.term || raised)
             .map_or(lease.high, |saved| {
@@ -818,6 +836,9 @@ impl Client {
             roster_digest,
         };
         files.write(RECORD, &observed)?;
+        if !saved.is_some_and(|old| old.term == observed.term && old.holder == observed.holder) {
+            self.ignored_floor = None;
+        }
         if !Self::expired(&observed) || self.skill_wait.is_some_and(|(term, _)| term != observed.term) {
             self.skill_wait = None;
         }
@@ -1012,6 +1033,7 @@ mod freshness_tests {
             clock: Clock { offset_file: Some(files.clone()) },
             relay: None,
             renewable: None,
+            ignored_floor: None,
             seen: None,
             vouched: None,
             observed_here: true,

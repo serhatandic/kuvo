@@ -148,6 +148,10 @@ export class SetupLeases {
   private readonly disk: Disk;
   // Routine renewals not on disk, the one renewed longest ago first.
   private readonly renewals = new Map<string, Renewal>();
+  // An earlier main signs a renewal with the last term it saved. It may
+  // have claimed several times since its last signed setup checkpoint.
+  // One hint per setup, with no authority to change the lease on its own.
+  private readonly remembered = new Map<string, { computer: string; sign: string; term: number }>();
   // While a setup's record is being saved, and after a save that may or may not have reached the
   // disk: what's certain (undefined: no lease). Reads answer from it, and nothing more is granted
   // until a save succeeds.
@@ -415,6 +419,7 @@ export class SetupLeases {
       ? connection(Buffer.from(body.connection, 'base64url')) : undefined;
     return reply(200, {
       ...(passes ? { pass: givePass(passes, { setup, computer, sign, term: lease.term }) } : {}),
+      ...(made && action === 'renew' && counter(term) && lease.term > term ? { raised: true } : {}),
       lease: { holder: lease.holder, sign: lease.roster[lease.holder], term: lease.term, expires: lease.expires, high: lease.high },
       remaining: Math.max(0, lease.expires - decided),
       startsIn: Math.max(0, lease.starts - decided),
@@ -494,6 +499,15 @@ export class SetupLeases {
     const roster = listed && without(listed, removed);
     const out = removed.length > 0 ? { removed } : {};
     const relayHost = signed?.relayHost ?? lease?.relayHost === true;
+    let past = this.remembered.get(setup);
+    if (past && (!lease || past.term < lease.term || lease.roster[past.computer] !== past.sign)) {
+      this.remembered.delete(setup);
+      past = undefined;
+    }
+    if (lease && signed && action === 'renew' && roster && computer !== lease.holder &&
+        counter(term) && term > lease.term && term < Number.MAX_SAFE_INTEGER - 1 && (!past || term > past.term)) {
+      this.remembered.set(setup, { computer, sign, term });
+    }
     let updated: Lease | undefined;
     if (signed && !lease && action === 'claim' && term === 0 && body.bootstrap === true && roster && counter(high)) {
       if (this.kept >= this.max && !this.inDoubt.has(setup)) {
@@ -508,12 +522,19 @@ export class SetupLeases {
       if (action === 'claim' && now >= this.takeoverAt(lease, body.alwaysOn === true)) {
         updated = { ...lease, holder: computer, term: lease.term + 1, starts: now, expires: now + LEASE_MS,
           high: Math.max(lease.high, high), lastWrite: 0, relayHost };
+      } else if (lease.holder === computer && action === 'renew' && counter(body.termFloor)
+          && body.termFloor > term && at <= lease.lastWrite) {
+        // Distinguish a concurrent renewal from an earlier relay that
+        // renewed the lease but didn't understand the floor.
+        return { status: 409 };
       } else if (lease.holder === computer && at > lease.lastWrite && roster) {
         if (action === 'renew' && (now < lease.expires || now < this.graceUntil)) {
-          // Only the holder renewing this very grant can move the count
-          // past a term remembered from before the relay lost its record.
+          // Check the key against both rosters. A pass only moves the
+          // expiry, so ask the holder to sign this renewal if needed.
+          const remembered = past && roster[past.computer] === past.sign ? past.term + 1 : 0;
+          if (remembered && !signed) return { status: 409 };
           const floor = signed && counter(body.termFloor) && body.termFloor < Number.MAX_SAFE_INTEGER ? body.termFloor : 0;
-          updated = { ...lease, term: Math.max(lease.term, floor), expires: Math.max(now, lease.starts) + LEASE_MS,
+          updated = { ...lease, term: Math.max(lease.term, floor, remembered), expires: Math.max(now, lease.starts) + LEASE_MS,
             high: Math.max(lease.high, high), roster, lastWrite: at, relayHost, ...out };
         }
         if (action === 'transfer' && key(target) && target !== computer && lease.roster[target] && roster[target] && now >= lease.starts && now < lease.expires) {
