@@ -1288,8 +1288,8 @@ fn needs_row(workspace: &mut Workspace, id: &str, asks: &str, cursor: bool, cx: 
         .into_any_element()
 }
 
-/// A project's menu, built as it opens: Mark as Read (its conversations only), and Remove
-/// Project, which asks first.
+/// A project's menu offers both Mark Project as Read and Mark Everything as Read.
+/// Remove Project asks first.
 fn project_menu(key: String, cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> Entity<kuvo_ui::menu::Menu> + Clone + 'static {
     let workspace = cx.entity().downgrade();
     move |_: &mut Window, cx: &mut App| {
@@ -1298,7 +1298,7 @@ fn project_menu(key: String, cx: &mut Context<Workspace>) -> impl Fn(&mut Window
         cx.new(|cx| {
             kuvo_ui::menu::Menu::new(cx)
                 .width(px(200.))
-                .entry(kuvo_ui::menu::MenuEntry::new("Mark as Read").icon(IconName::Check).on_select(move |_, cx| {
+                .entry(kuvo_ui::menu::MenuEntry::new("Mark Project as Read").icon(IconName::Check).on_select(move |_, cx| {
                     read.update(cx, |workspace, cx| workspace.mark_project_read(&read_key, cx)).ok();
                 }))
                 .entry(mark_all_read(workspace.clone()))
@@ -1331,9 +1331,9 @@ fn all_menu(cx: &mut Context<Workspace>) -> impl Fn(&mut Window, &mut App) -> En
     }
 }
 
-/// Mark All as Read: on every computer.
+/// Mark Everything as Read: on every computer.
 fn mark_all_read(workspace: gpui::WeakEntity<Workspace>) -> kuvo_ui::menu::MenuEntry {
-    kuvo_ui::menu::MenuEntry::new("Mark All as Read").icon(IconName::Check).on_select(move |_, cx| {
+    kuvo_ui::menu::MenuEntry::new("Mark Everything as Read").icon(IconName::Check).on_select(move |_, cx| {
         workspace.update(cx, |workspace, cx| workspace.mark_all_read(cx)).ok();
     })
 }

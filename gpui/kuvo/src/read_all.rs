@@ -1,5 +1,5 @@
-//! Mark All as Read, from the sidebar: every conversation on each of your computers that answers
-//! (the Projects header's •••), or one project's (its own •••, Mark as Read). Each computer's
+//! Mark Everything as Read, from the sidebar: every conversation on each of your computers that answers
+//! (the Chats header's •••), or one project's (its own •••, Mark Project as Read). Each computer's
 //! box marks its own read (`POST kuvo/sessions/read`, PROTOCOL.md "Session lists") and its lists
 //! say so. A computer that didn't do it is said
 //! in the sidebar's line for what didn't happen: its box's words, or that it didn't answer. One that
@@ -25,7 +25,7 @@ pub(crate) struct Asked {
 
 
 impl Workspace {
-    /// Mark All as Read: this computer and each of your others that isn't away marks all of its own
+    /// Mark Everything as Read: this computer and each of your others that isn't away marks all of its own
     /// read, whatever the lists show of it (a computer with only group chats, or one whose rows are
     /// still to come, has unread of its own too). Its box says what it marked: none is guessed
     /// from rows here. One away whose rows the lists show is said not to have answered.
@@ -77,7 +77,7 @@ impl Workspace {
         self.ask_to_read(asked, cx);
     }
 
-    /// Mark as Read in a project's menu: its computer marks only that project's conversations read.
+    /// Mark Project as Read in a project's menu: its computer marks only that project's conversations read.
     pub fn mark_project_read(&mut self, key: &str, cx: &mut Context<Self>) {
         let on = self.listing().project(key).and_then(|project| project.on.clone());
         let name = on.as_ref().map_or_else(|| self.box_name().to_string(), |on| on.name.clone());

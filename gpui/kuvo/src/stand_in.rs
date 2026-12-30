@@ -196,7 +196,7 @@ struct State {
     vault_refuses: Option<(u16, String)>,
     /// Why Remove Project can't delete a project's folder now, where it can't (`deleteFolder.can`).
     folders_kept: Option<String>,
-    /// Why it can't mark conversations read now, where it can't (Mark All as Read refused).
+    /// Why it can't mark conversations read now, where it can't (Mark Everything as Read refused).
     reads_refused: Option<Response>,
     /// An older OpenCode conversation not yet imported into the portable store.
     unread_before_import: HashSet<String>,
@@ -913,12 +913,12 @@ impl StandIn {
         self.state().stale_after_read.insert(session.to_owned());
     }
 
-    /// It refuses Mark All as Read, in these words.
+    /// It refuses Mark Everything as Read, in these words.
     pub fn refuse_reads(&self, why: &str) {
         self.state().reads_refused = Some(answer(503, json!({"message": why})).unwrap());
     }
 
-    /// It refuses Mark All as Read with an older server's or intermediary's raw answer.
+    /// It refuses Mark Everything as Read with an older server's or intermediary's raw answer.
     pub fn refuse_reads_as(&self, status: u16, body: &[u8]) {
         self.state().reads_refused = Some(Response { status, content_type: None, body: body.to_vec() });
     }
@@ -5415,7 +5415,7 @@ impl StandIn {
             }).collect();
             return answer(200, json!({ "projects": projects, "worktrees": {} }));
         }
-        // Mark All as Read (`sessions.read`): every conversation here read, or one project's
+        // Mark Everything as Read (`sessions.read`): every conversation here read, or one project's
         // (`?project=`, `sessions.read.project`); asks still wait.
         if (method, route) == ("POST", "kuvo/sessions/read") {
             if let Some(refusal) = &state.reads_refused {
