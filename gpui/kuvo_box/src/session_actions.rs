@@ -239,6 +239,9 @@ impl BoxClient {
     pub fn delete_session(&self, session: &str, named: Option<&str>) -> Result<()> {
         let body = named.map(|named| json!({ "named": named }));
         let _: Value = self.value(&Request { body, ..Request::delete(format!("kuvo/sessions/{}", segment(session))) })?;
+        if let Some(copies) = self.transport().picture_copies() {
+            copies.forget(session);
+        }
         Ok(())
     }
 

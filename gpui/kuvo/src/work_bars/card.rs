@@ -736,8 +736,8 @@ impl ActivityCard {
                 let owner = artifact.computer.as_ref().filter(|computer| !computer.here).map(|computer| client.peer_for_owner(&computer.id, &computer.name));
                 // (Away because it sleeps: read once it's been woken for it.)
                 let slept = owner.clone().filter(|owner| owner.asleep());
-                let loader: std::sync::Arc<dyn Fn() -> crate::pictures::Read + Send + Sync> =
-                    std::sync::Arc::new(move || {
+                let loader: crate::image_viewer::Loader =
+                    std::sync::Arc::new(move |_| {
                         let mut artifact = artifact.clone();
                         artifact.away &= slept.as_ref().is_none_or(|owner| owner.asleep());
                         match load_client.artifact_bytes(&artifact) {

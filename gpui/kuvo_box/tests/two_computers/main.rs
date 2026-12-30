@@ -5,6 +5,7 @@
 
 mod harness;
 mod browser_zoom;
+mod pictures;
 mod traffic;
 
 use std::sync::Arc;

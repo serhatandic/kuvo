@@ -311,6 +311,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/owned-data/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `run/peers/*/library-v1.json` | whole | 4 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/peers/*/lists-v1.json` | whole | 16 MB | The computer is removed |
+| `run/peers/*/pictures-v1/*/*` | one each | 51 MB | 128 pictures or 128 MB per computer, or the conversation or computer is removed |
 | `run/peers/*/{models-v1,notices-v1,outputs-v1}.json` | whole | 2 MB | The computer is removed |
 | `run/peers/*/archives-v1.json` | whole | 2 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/peers/*/{lists-deltas-v1,notices-changes-v1,agents-told}.jsonl` | by lines | 8 MB | It's folded into its file |

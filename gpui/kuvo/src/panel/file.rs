@@ -154,6 +154,7 @@ impl FileView {
     /// is read again, so what the agent changed since is there.
     pub fn set_place(&mut self, place: Option<Place>, on_screen: bool, cx: &mut Context<Self>) {
         let showing = on_screen && !self.on_screen;
+        self.client = self.client.for_pictures(place.as_ref().and_then(|p| p.session.as_deref()));
         self.place = place;
         self.on_screen = on_screen;
         if showing {
@@ -290,7 +291,7 @@ impl FileView {
                 _ => Read::Reading,
             },
             wakes: Some(self.client.clone()),
-            loader: Some(std::sync::Arc::new(move || crate::pictures::read(&client, &kuvo_box::pictures::Source::File(uri.clone())))),
+            loader: Some(crate::pictures::viewer_loader(client, kuvo_box::pictures::Source::File(uri))),
         };
         crate::image_viewer::open(crate::image_viewer::OpenRequest { items: vec![item], active: 0, return_focus: Some(self.focus.clone()), on_change: None }, window, cx);
     }
@@ -389,7 +390,7 @@ impl FileView {
                 let pictures = pictures.clone();
                 let draw = Rc::new(move |url: &str, alt: &str, cx: &App| {
                     match pictures.get(url) {
-                        Some(Read::Shown { thumb, width, height, .. }) => div()
+                        Some(Read::Shown { thumb, width, height, .. } | Read::Preview { thumb, width, height, .. }) => div()
                             .id("file-markdown-picture").debug_selector(|| "file-markdown-picture".into())
                             .w_full().max_w(px(*width as f32)).aspect_ratio(*width as f32 / *height as f32).max_h(px(360.))
                             .child(kuvo_ui::picture(thumb.clone(), cx).size_full().object_fit(ObjectFit::Contain)).into_any_element(),
@@ -412,7 +413,7 @@ impl FileView {
                 .child(Markdown::from_blocks("file-table", blocks.clone()).selectable(Selectable::new(self.selection.clone(), ROW, &[]))).into_any_element(),
             Drawing::Json(text) if !source => div().id("file-json").debug_selector(|| "file-json".into()).min_w_0()
                 .child(CodeBlock::new("file-json", text.clone()).language("json").flush().wrap(true).selectable(Some((self.selection.clone(), UnitId::new(ROW, &[0]))))).into_any_element(),
-            Drawing::Picture(Read::Shown { thumb, width, height, .. }) => div().id("file-picture").debug_selector(|| "file-picture".into())
+            Drawing::Picture(Read::Shown { thumb, width, height, .. } | Read::Preview { thumb, width, height, .. }) => div().id("file-picture").debug_selector(|| "file-picture".into())
                 .flex().flex_col().items_center().gap(space::S3).p(space::S4)
                 .child(div().w_full().max_w(px(*width as f32)).aspect_ratio(*width as f32 / *height as f32).max_h(px(520.))
                     .child(kuvo_ui::picture(thumb.clone(), cx).size_full().object_fit(ObjectFit::Contain)))
