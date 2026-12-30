@@ -69,6 +69,7 @@ kuvo_os/src/process/windows.rs 1
 kuvo_os/src/trash.rs 2
 kuvo_os/src/watch_live.rs 1
 kuvo_os/src/windows.rs 4
+kuvo_peers/src/moves/listing.rs 1
 kuvo_peers/src/moves/wake_folder.rs 3
 kuvo_services/src/artifacts/beta_log.rs 1
 kuvo_services/src/browser/history.rs 1

@@ -272,6 +272,17 @@ pub(super) fn child_receipt(view: &View, run: &Path, id: &str) -> io::Result<Opt
     }
 }
 
+/// Only a clean-up that failed is tried again. One still under way says nothing.
+fn finished_note(record: &Journal, done: bool) -> Option<String> {
+    if !done || record.cleanup_pending != Some(true) {
+        return record.note.clone();
+    }
+    Some(match record.note.as_deref().filter(|note| !note.is_empty()) {
+        Some(note) => format!("{note} {CLEANUP}"),
+        None => CLEANUP.into(),
+    })
+}
+
 fn report(view: &View, run: &Path, id: &str) -> Result<Report, Refusal> {
     let record = journals(run)
         .map_err(format_refusal)?
@@ -310,16 +321,7 @@ fn report(view: &View, run: &Path, id: &str) -> Result<Report, Refusal> {
         (outcome.movement, true, outcome.note, outcome.stays)
     } else if let Some(record) = record {
         let done = record.role == Role::From && record.stage == Stage::Finishing;
-        let note = if done && record.cleanup_pending != Some(false) {
-            Some(
-                match record.note.as_deref().filter(|note| !note.is_empty()) {
-                    Some(note) => format!("{note} {CLEANUP}"),
-                    None => CLEANUP.into(),
-                },
-            )
-        } else {
-            record.note.clone()
-        };
+        let note = finished_note(&record, done);
         let movement = if done {
             record.shown()
         } else {
@@ -925,4 +927,19 @@ fn the_project_menu_never_sends_the_whole_session_list() {
     about["env"]=json!({"files":vec!["x".repeat(200);20]});
     fit_project(&mut about,2500);
     assert!(about.get("env").is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_failed_cleanup_says_it_will_be_tried_again() {
+    let run = tempfile::tempdir().unwrap();
+    let id = "mov_0123456789abcdef01234567";
+    std::fs::create_dir_all(run.path().join("moves")).unwrap();
+    for (failed, note) in [(None, None), (Some(true), Some(CLEANUP))] {
+        let journal = json!({"formatVersion":1, "id":id, "thing":"ses_trip", "name":"Trip", "kind":"chat", "peer":"b", "from":"a", "to":"b",
+            "role":"from", "stage":"finishing", "sessions":["ses_trip"], "started":1, "cleanupPending":failed});
+        std::fs::write(run.path().join("moves").join(format!("{id}.json")), journal.to_string()).unwrap();
+        let record = journals(run.path()).ok().unwrap().remove(0);
+        assert_eq!(finished_note(&record, true).as_deref(), note);
+    }
 }
