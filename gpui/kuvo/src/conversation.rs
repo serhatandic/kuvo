@@ -14,6 +14,7 @@ mod find;
 mod moments;
 mod queue_removal;
 mod sign_ins;
+mod standing;
 mod stretch;
 pub(crate) use sign_ins::OpenIntegration;
 
@@ -315,6 +316,7 @@ pub struct ConversationView {
     waiting_asks: Rc<HashSet<Fold>>,
     /// Which bot rows had a footer and what followed them when last measured.
     stood: Vec<(String, bool, entries::Next)>,
+    standing: standing::Kept,
     /// Its composer, which the workspace keeps (with its draft) while you're elsewhere.
     composer: Entity<Composer>,
     /// What it waits on you for, in the composer's place while anything does.
@@ -554,6 +556,7 @@ impl ConversationView {
             outputs: command_output::Outputs::default(),
             waiting_asks: Rc::default(),
             stood: Vec::new(),
+            standing: Default::default(),
             asks: cx.new(|cx| AskCard::new(client.clone(), session.clone(), computer, cx)),
             bars: cx.new(|cx| WorkBars::new(client.clone(), nearest.clone(), session.clone(), live, cx)),
             composer,
@@ -716,7 +719,7 @@ impl ConversationView {
                 self.follow_outputs(cx);
             }
         } else if !self.paused && self.hide.is_none() {
-            self.outputs.clear(&mut self.entries);
+            self.clear_outputs();
             let wait = cx.background_executor().timer(HIDE_AFTER);
             self.hide = Some(cx.spawn(async move |this, cx| {
                 wait.await;
@@ -734,7 +737,7 @@ impl ConversationView {
     }
 
     fn stop_details(&mut self) {
-        self.outputs.clear(&mut self.entries);
+        self.clear_outputs();
         self._queue_follow = None;
         self._queue_task = None;
         self._asks_follow = None;
@@ -2653,23 +2656,26 @@ impl ConversationView {
 
     fn reveal_now(&mut self, cx: &mut Context<Self>) {
         let Some((asked, _)) = self.list.pending_reveal() else { return };
-        let message = asked.as_str();
-        let Some(ix) = self.entries.iter().position(|entry| entry.key() == message || match entry {
-            Entry::Words { step, .. } | Entry::Sent { step, .. } => step.id == message,
-            Entry::Steps { items, .. } => items.iter().any(|(step, _)| step.id == message),
+        let row = |name: &str| self.entries.iter().position(|entry| entry.key() == name || match entry {
+            Entry::Words { step, .. } | Entry::Sent { step, .. } => step.id == name,
+            Entry::Steps { items, .. } => items.iter().any(|(step, _)| step.id == name),
             _ => false,
-        }) else {
-            // Not among those kept: gone to, wherever it is. (One here that shows nothing is as near
-            // as it gets.)
-            let message = stretch::message_of(message);
-            if self.message_ids.iter().any(|id| id == message) {
-                self.list.forget_reveal();
-            } else {
-                self.go_to(message.to_owned(), cx);
-            }
-            return;
-        };
-        self.list.reveal_at(ix);
+        });
+        let message = stretch::message_of(&asked);
+        if let Some(ix) = row(&asked) {
+            self.list.reveal_at(ix);
+        } else if let Some(ix) = row(stretch::row_of(&asked)).or_else(|| row(message)) {
+            // (That row isn't there by its name any more, only what it was of: from its top, as how
+            // far into it was read says nothing here.)
+            self.list.request_reveal(self.entries[ix].key().to_owned(), px(0.));
+            self.list.reveal_at(ix);
+        } else if self.message_ids.iter().any(|id| id == message) {
+            // (One here that shows nothing is as near as it gets.)
+            self.list.forget_reveal();
+        } else {
+            // Not among those kept: gone to, wherever it is.
+            self.go_to(message.to_owned(), cx);
+        }
     }
 
     fn show_rows(&mut self, new: Vec<Entry>, revisions: Vec<u64>) {
@@ -2680,6 +2686,7 @@ impl ConversationView {
         self.working_room.update(was_working, occupied);
         let old = std::mem::replace(&mut self.entries, new);
         let old_revisions = std::mem::replace(&mut self.revisions, revisions);
+        self.standing.forget();
         if let Some(search) = &mut self.search { search.invalidate(); }
         self.selection.set_rows(self.entries.iter().map(Entry::key));
         // The paging control belongs to the page it precedes. When that page
@@ -2804,6 +2811,7 @@ impl ConversationView {
             });
         }
         self.row_pictures = found;
+        self.standing.forget();
     }
 
     /// The rows showing picture `id`, drawn again (it was read, or is read again).
@@ -2936,7 +2944,8 @@ impl ConversationView {
         }
     }
 
-    /// Completed `kuvo_show_file` calls in `entry`, extracted via `kuvo_box::shown_files::of_step`.
+    /// Completed `kuvo_show_file` calls in `entry`. (Only its own parts are looked at: a step with
+    /// thousands of them has as many rows.)
     fn shown_files_of(&self, entry: &Entry) -> Vec<kuvo_box::shown_files::ShownFile> {
         let computer = self.computer_key.as_deref();
         match entry {
@@ -2947,26 +2956,11 @@ impl ConversationView {
                     .collect(),
                 _ => Vec::new(),
             },
-            Entry::Steps { items, .. } => {
-                // One Step can be split across multiple Entry::Steps rows; extract once per step
-                // and keep only the items that belong to this row, in row order.
-                let mut by_step: HashMap<&str, HashMap<String, kuvo_box::shown_files::ShownFile>> = HashMap::new();
-                for (step, _) in items {
-                    by_step.entry(step.id.as_str()).or_insert_with(|| {
-                        kuvo_box::shown_files::of_step(step)
-                            .into_iter()
-                            .map(|file| (file.id.clone(), file.in_conversation(&self.session, computer)))
-                            .collect()
-                    });
-                }
-                items
-                    .iter()
-                    .filter_map(|(step, n)| {
-                        let id = format!("{}:{n}-shown", step.id);
-                        by_step.get(step.id.as_str())?.get(&id).cloned()
-                    })
-                    .collect()
-            }
+            Entry::Steps { items, .. } => items
+                .iter()
+                .filter_map(|(step, n)| kuvo_box::shown_files::of_part(step, *n))
+                .map(|file| file.in_conversation(&self.session, computer))
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -2984,6 +2978,7 @@ impl ConversationView {
             found.insert(key, row);
         }
         self.row_shown_files = found;
+        self.standing.forget();
     }
 
     /// Marks rows containing shown file `id` dirty so the chat list re-renders them.
@@ -3187,6 +3182,7 @@ impl ConversationView {
         for fold in self.waiting_asks.difference(&was) {
             self.open.insert(fold.clone());
         }
+        self.standing.forget();
         for fold in was.symmetric_difference(&self.waiting_asks) {
             if let Some(ix) = self.entries.iter().position(|entry| entry.holds(fold)) {
                 self.list.changed(ix);
@@ -3212,6 +3208,7 @@ impl ConversationView {
     /// when the conversation's rows come from its computer later.
     pub(crate) fn restore_folds(&mut self, folds: &[Fold], cx: &mut Context<Self>) {
         self.open.extend(folds.iter().cloned());
+        self.standing.forget();
         if !self.entries.is_empty() {
             self.follow_outputs(cx);
             self.find_pictures();
@@ -3240,19 +3237,23 @@ impl ConversationView {
         cx.notify();
     }
 
-    /// The row `fold` is in, drawn again.
-    fn fold_changed(&self, fold: &Fold) {
-        for (ix, _) in self.entries.iter().enumerate().filter(|(_, entry)| entry.holds(fold)) {
+    /// The row `fold` is in, drawn again, and looked through again by Find.
+    fn fold_changed(&mut self, fold: &Fold) {
+        self.standing.forget();
+        for (ix, entry) in self.entries.iter().enumerate().filter(|(_, entry)| entry.holds(fold)) {
             self.list.changed(ix);
+            if let Some(search) = &mut self.search {
+                search.row_changed(entry.key());
+            }
         }
     }
 
     /// Opens step `n` of `step` (a tool step, to what it printed or changed).
     pub fn open_step(&mut self, step: &str, n: usize, cx: &mut Context<Self>) {
         let fold = Fold::Step(step.to_owned(), n);
-        self.fold_changed(&fold);
-        self.open.insert(fold);
+        self.open.insert(fold.clone());
         self.follow_outputs(cx);
+        self.fold_changed(&fold);
         self.find_pictures();
         self.read_pictures(cx);
         cx.notify();
@@ -3775,25 +3776,12 @@ impl Render for ConversationView {
             // The line at the end says what goes on now, unless something else is said in it.
             let waits = self.asks.read(cx).waits_for_answer();
             let live = self.bot.is_none() && !waits && matches!(self.entries.last(), Some(Entry::Working(live)) if live.told) && self.working_instead(cx).is_none();
-            let waits_at = (self.bot.is_none() && waits).then(|| entries::waits_at(&self.entries)).flatten();
-            let there: Vec<bool> = self.entries.iter().enumerate().map(|(ix, entry)| self.shows_files(entry) || entries::shows_line(entry, &self.open, live, waits_at == Some(ix))).collect();
-            let nexts: Vec<entries::Next> = match &bot_rows {
-                Some(rows) => rows.iter().map(|row| row.next).collect(),
-                None => entries::session_rows(&self.entries, |ix| there[ix]),
+            let standing = match &bot_rows {
+                Some(rows) => self.bot_standing(rows),
+                None => self.session_standing(live, waits),
             };
             let last_face = bot_rows.as_ref().and_then(|rows| rows.iter().rposition(|row| row.inset && row.first));
-            let stand: Vec<_> = nexts.iter().enumerate().map(|(ix, next)| (bot_rows.as_ref().is_some_and(|rows| rows[ix].footer.is_some()), *next)).collect();
-            self.rows_stand(&stand);
-            let replies = if bot_rows.is_some() { Vec::new() } else { entries::replies(&self.entries, |ix| there[ix]) };
-            let ends: Vec<Option<usize>> = match &bot_rows {
-                Some(rows) => rows.iter().map(|row| row.end).collect(),
-                None => replies.iter().map(|reply| reply.map(|reply| reply.end)).collect(),
-            };
-            // The files it changed, or a status line, still belong to the answer above them.
-            let last_answer = (0..ends.len()).rev().find(|&ix| {
-                ends[ix].is_some() || matches!(self.entries[ix], Entry::Message(_) | Entry::Working(_) | Entry::Outgoing { .. } | Entry::Group { .. })
-            }).and_then(|ix| ends[ix]);
-            let hovered_end = self.hovered_row.as_ref().and_then(|row| self.entries.iter().position(|entry| entry.key() == row)).and_then(|ix| ends[ix]);
+            let hovered_end = self.hovered_row.as_ref().and_then(|row| self.entries.iter().position(|entry| entry.key() == row)).and_then(|ix| standing.ends[ix]);
             let items = self.chat_references.items();
             let first = self.first_jobs.clone().filter(|_| self.greeting().is_some());
             self.list.fill_first(first.is_some());
@@ -3853,7 +3841,7 @@ impl Render for ConversationView {
                 let bot = bot_rows.as_ref().and_then(|rows| rows.get(ix).copied());
                 let around = entries::Around {
                     bot,
-                    next: nexts.get(ix).copied().unwrap_or_default(),
+                    next: standing.nexts.get(ix).copied().unwrap_or_default(),
                     stage: Some((this.stage.clone(), this.list.bottom_inset())),
                     last: bot.is_some() && last_face == Some(ix),
                     sign_ins: sign_ins.clone(),
@@ -3865,7 +3853,7 @@ impl Render for ConversationView {
                     worker: this.worker(cx),
                     instead: this.working_instead(cx),
                     // (A bot's own chat says so in its line, and its card what it is.)
-                    waiting: waits_at == Some(ix),
+                    waiting: standing.waits_at == Some(ix),
                     live,
                     asks: this.waiting_asks.clone(),
                     records: Some(crate::proposal::Records {
@@ -3937,7 +3925,7 @@ impl Render for ConversationView {
                     show_changes: this.show_changes.clone(),
                 };
                 let looks = Looks { read: &this.pictures, reads: true, shown, open: open.clone(), again: again.clone(), files: &files, file_actions, items: items.clone(), previews: Some(this.composer.read(cx).previews().read(cx)), kept: &kept, reach: Some(reach.clone()), list: Some(this.list.clone()) };
-                let reply = ends.get(ix).copied().flatten();
+                let reply = standing.ends.get(ix).copied().flatten();
                 let ends_reply = reply == Some(ix);
                 // Yours being edited: the card in its place, with nothing under it.
                 if this.editing_sent() == Some(entry.key()) && let Some(card) = this.edit_sent_card(&list_view, cx) {
@@ -3948,7 +3936,7 @@ impl Render for ConversationView {
                 // (One of yours with only files has its row too: its time and Edit.)
                 let said = if let Some(footer) = bot.and_then(|row| row.footer) {
                     Some((footer.time, footer.words))
-                } else if ends_reply && let Some(reply) = replies.get(ix).copied().flatten() {
+                } else if ends_reply && let Some(reply) = standing.replies.get(ix).copied().flatten() {
                     entries::copyable(&this.entries[reply.words]).map(|(_, time)| (time, Some(reply.words)))
                 } else if matches!(entry, Entry::Message(_)) {
                     entries::copyable(entry).map(|(_, time)| (time, Some(ix)))
@@ -3962,7 +3950,7 @@ impl Render for ConversationView {
                     let (copy_key, quote_key, edit_key) = (key.clone(), key.clone(), key.clone());
                     entries::Actions {
                         time: crate::time::said_at(time, this.now()),
-                        shown: ends_reply && (hovered_end == Some(ix) || last_answer == Some(ix)),
+                        shown: ends_reply && (hovered_end == Some(ix) || standing.last_answer == Some(ix)),
                         copied: this.copied.as_ref().is_some_and(|(copied, _)| *copied == key),
                         copy: words.is_some().then(|| Rc::new(move |_: &mut Window, cx: &mut App| copier.update(cx, |this, cx| this.copy_message(&copy_key, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),
                         quote: words.is_some().then(|| Rc::new(move |window: &mut Window, cx: &mut App| quoter.update(cx, |this, cx| this.quote_message(&quote_key, window, cx))) as Rc<dyn Fn(&mut Window, &mut App)>),

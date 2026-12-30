@@ -2859,6 +2859,11 @@ impl StandIn {
         self.state().seen.clone()
     }
 
+    /// What a followed command printed so far (all of it once `done`), as its computer says it.
+    pub fn print_output(&self, text: &str, done: bool) {
+        self.state().emit("output", json!({ "text": text, "done": done }));
+    }
+
     /// Those it was sent to `route` (a path without its query).
     pub fn seen_at(&self, method: &str, route: &str) -> Vec<Seen> {
         self.seen().into_iter().filter(|seen| seen.method == method && seen.path.split('?').next() == Some(route)).collect()

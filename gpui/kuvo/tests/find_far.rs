@@ -514,6 +514,71 @@ fn opened_again_its_read_on_from_where_it_was_far_back(cx: &mut TestAppContext) 
     assert!(it.is_back());
 }
 
+/// A conversation with a finished command whose output its computer keeps until it's asked for.
+fn kept_there() -> Vec<Value> {
+    let time = |at: f64| json!({ "created": NOW - at, "completed": NOW - at + 500.0 });
+    vec![
+        json!({ "type": "user", "id": "msg_ask", "time": time(5000.0), "text": "Build it.", "metadata": { "kuvo": { "person": true, "parts": { "words": "Build it." } } } }),
+        json!({ "type": "assistant", "id": "msg_did", "time": time(4000.0), "finish": "tool-calls", "content": [
+            { "type": "tool", "id": "call_build", "name": "shell", "state": { "status": "completed", "input": { "command": "make lighthouse" }, "content": [], "metadata": { "exit": 0, "outputDeferred": true } } }
+        ] }),
+        json!({ "type": "assistant", "id": "msg_done", "time": time(3000.0), "finish": "stop", "content": [{ "type": "text", "text": "It’s built." }] }),
+        json!({ "type": "idle", "id": "msg_end", "time": time(2000.0), "outcome": "succeeded" }),
+    ]
+}
+
+impl Shown<'_> {
+    /// Until the command's output was asked for.
+    fn asks_for_output(&mut self) {
+        let stand_in = self.stand_in.clone();
+        until(self.cx, "its output asked for", |_| stand_in.seen_at("GET", "kuvo/agents/api/event").iter().any(|seen| seen.path.contains("call=call_build")));
+    }
+
+    fn shows(&mut self, words: &'static str) {
+        let view = self.view.clone();
+        until(self.cx, words, |cx| view.read_with(cx, |view, _| view.units().iter().flat_map(|(_, units)| units).any(|unit| unit.text.contains(words))));
+    }
+}
+
+/// Find opens the command its match is in as you would: from the first frame it's open, it says its
+/// output is on its way, never that there's none.
+#[gpui::test]
+fn a_command_find_opens_says_its_output_is_coming(cx: &mut TestAppContext) {
+    let mut it = open_with(cx, kept_there(), |_| {});
+    for key in ["secondary-f", "l", "i", "g", "h"] {
+        it.key(key);
+        for _ in 0..200 {
+            let more = it.cx.executor().tick();
+            let shown: Vec<String> = it.view.read_with(it.cx, |view, _| view.units()).into_iter().flat_map(|(_, units)| units).map(|unit| unit.text).collect();
+            if shown.iter().any(|text| text.contains("$ make lighthouse")) {
+                assert!(shown.iter().any(|text| text.contains("Loading output…")), "{shown:?}");
+            }
+            if !more {
+                break;
+            }
+        }
+    }
+    it.says("find-1-of-1");
+    it.asks_for_output();
+    it.stand_in.print_output("the lantern is lit", true);
+    it.shows("the lantern is lit");
+}
+
+/// What comes into view while Find is open is found too: a command's output, as it comes.
+#[gpui::test]
+fn find_finds_output_that_comes_while_its_open(cx: &mut TestAppContext) {
+    let mut it = open_with(cx, kept_there(), |_| {});
+    it.view.update(it.cx, |view, cx| view.open_step("msg_did", 0, cx));
+    it.asks_for_output();
+    it.cx.simulate_keystrokes("secondary-f l a n t e r n");
+    it.says("find-0-of-0");
+    it.stand_in.print_output("one lantern", false);
+    it.says("find-1-of-1");
+    it.stand_in.print_output("one lantern\ntwo lanterns", true);
+    it.shows("two lanterns");
+    it.says("find-2-of-2");
+}
+
 /// By hand: how long it takes and what it keeps on a conversation as long as one gets.
 ///   cargo test --release -p kuvo --test find_far -- --ignored --nocapture numbers
 #[gpui::test]

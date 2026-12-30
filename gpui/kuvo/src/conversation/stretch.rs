@@ -43,10 +43,15 @@ fn messages_of(entry: &Entry) -> Option<(&str, &str)> {
     }
 }
 
+/// The row that line `key` was of, for one that stood for others: the files a turn changed, or
+/// (`count-`, in a place kept by a version from before 0.8) how many steps it took.
+pub(super) fn row_of(key: &str) -> &str {
+    ["files-", "count-"].iter().find_map(|line| key.strip_prefix(line)).unwrap_or(key)
+}
+
 /// The message row `key` is of ([`Entry::key`]).
 pub(super) fn message_of(key: &str) -> &str {
-    // (`count-`: a place kept by a version from before 0.8, at the line of a turn's steps.)
-    let key = ["files-", "count-"].iter().find_map(|line| key.strip_prefix(line)).unwrap_or(key);
+    let key = row_of(key);
     key.split_once('#').map_or(key, |(message, _)| message)
 }
 
