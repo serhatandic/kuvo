@@ -560,10 +560,10 @@ impl Account {
         let legacy = self.session_path(scope).with_extension("enrolled.json");
         let importing = self.session_path(scope).with_extension("import.json");
         while importing.try_exists().ok()? || legacy.try_exists().ok()? {
-            if !importing.try_exists().ok()? { std::fs::rename(&legacy, &importing).ok()?; }
+            if !importing.try_exists().ok()? { kuvo_store::files::replace_synced(&legacy, &importing).ok()?; }
             enrolled.import(serde_json::from_slice(&std::fs::read(&importing).ok()?).ok()?);
             kuvo_store::files::write_atomic(&file, &serde_json::to_vec(&enrolled).ok()?).ok()?;
-            std::fs::remove_file(&importing).ok()?;
+            kuvo_store::files::remove_file_synced(&importing).ok()?;
         }
         if change(&mut enrolled) {
             let bytes = serde_json::to_vec(&enrolled).ok()?;
