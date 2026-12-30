@@ -60,6 +60,84 @@ fn holds(merged: &MergedList, told: &BTreeMap<String, Facts>, view: &View) {
     assert_eq!(merged.waiting_counts(view, NOW), view.waiting_counts(NOW));
 }
 
+#[test]
+fn one_turn_elsewhere_does_not_rebuild_five_thousand_sessions() {
+    let run = tempfile::tempdir().unwrap();
+    let member = Member { id: None, key: PEER, address: None, name: "Lab".into(), kind: ComputerKind::Machine };
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![member] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let list = LocalList { epoch: "here".into(), seq: 1, needs_you: Some(vec![]), ..LocalList::default() };
+    view.local = Arc::new(Local { list: Some(list), ..(*view.local).clone() });
+    view.queue_waiting = Some(Arc::new(QueueWaiting::default()));
+    let session = |n, updated, working| {
+        there(&format!("ses_{n:04}"), "Review", json!({
+            "kind": "project", "project": "/work/app", "updated": updated, "running": working, "atWork": working,
+        }))
+    };
+    view.lists.insert(PEER, Arc::new(ListCopy::new(NOW, NOW, Lists {
+        sessions: (0..5000).map(|n| session(n, n, false)).collect(),
+        projects: vec![Project { directory: "/work/app".into(), facts: project("App", 5000) }],
+        waiting: vec![], queues: vec![], catalog: Catalog::default(),
+        agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
+    })));
+    let mut readers = [MergedList::new(Beside::BotsApart), MergedList::default()];
+    for reader in &mut readers {
+        assert!(matches!(reader.next(&view, NOW), Next::Whole));
+    }
+    let check = |reader: &MergedList, view: &View| {
+        let mut fresh = MergedList::new(reader.listed);
+        fresh.next(view, NOW);
+        assert_eq!(reader.line(), fresh.line());
+        assert_eq!(reader.waiting_counts(view, NOW).unwrap(), fresh.waiting_counts(view, NOW).unwrap());
+    };
+    for minute in 1..=3 {
+        let copy = Arc::make_mut(view.lists.get_mut(&PEER).unwrap());
+        copy.seen += 1;
+        if minute != 2 {
+            copy.at += 1;
+            copy.value.sessions[17] = session(17, 5000 + minute, minute == 1);
+        }
+        for reader in &mut readers {
+            CUTS.set(0);
+            let next = reader.next(&view, NOW);
+            if minute == 2 {
+                assert_eq!(CUTS.get(), 0, "confirming a revision changes no list");
+                assert!(matches!(next, Next::Same));
+            } else {
+                assert!(matches!(next, Next::Changed { sessions, gone }
+                    if gone.is_empty() && sessions.len() == 1 && sessions.contains_key("ses_0017")));
+            }
+            check(reader, &view);
+        }
+    }
+    assert_eq!(readers.each_ref().map(|reader| reader.wholes), [1, 1], "only initial construction, for the sidebar and the waiting count");
+
+    // More than one edit at once, including a new question on a pinned child.
+    let copy = Arc::make_mut(view.lists.get_mut(&PEER).unwrap());
+    copy.at += 1;
+    copy.value.sessions[17] = session(17, 5100, true);
+    copy.value.sessions[18] = there("ses_0018", "Question", json!({
+        "kind": "project", "project": "/work/app", "updated": 5101, "pinned": true,
+        "line": ["ses_0017"], "asked": 5101, "unread": 5101,
+    }));
+    for reader in &mut readers {
+        assert!(matches!(reader.next(&view, NOW), Next::Changed { sessions, .. } if sessions.len() == 2));
+        check(reader, &view);
+        assert_eq!(reader.wholes, 1);
+    }
+
+    // Membership and archive changes still go through the full merge.
+    let copy = Arc::make_mut(view.lists.get_mut(&PEER).unwrap());
+    Arc::make_mut(&mut copy.value.sessions[18]).facts.archived = Some(true);
+    for reader in &mut readers {
+        reader.next(&view, NOW);
+        check(reader, &view);
+        assert_eq!(reader.wholes, 2);
+    }
+}
+
 /// Archived chats, each in a folder of its own, are one group for each computer, newest first: also
 /// another computer's on an earlier Kuvo, whose rows are grouped here.
 #[test]
@@ -955,4 +1033,106 @@ fn a_peers_project_says_its_id_only_where_its_computer_does() {
     let line = view.sidebar(NOW).unwrap();
     let id = |folder: &str| line.projects.iter().find(|(key, _)| key.ends_with(folder)).unwrap().1.id.clone();
     assert_eq!((id("/work/before"), id("/work/newer")), (None, Some("project_0123456789abcdef".into())));
+}
+
+/// A fresh follower computes the reference after every change, including
+/// structural changes interleaved with edits that can take the short path.
+#[test]
+fn five_computers_agree_with_a_fresh_sidebar_after_each_edit() {
+    let run = tempfile::tempdir().unwrap();
+    let members = (2..=5).map(|n| Member {
+        id: None, key: [n; 32], address: Some([n; 16]), name: format!("Lab {n}"), kind: ComputerKind::Machine,
+    }).collect();
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    view.queue_waiting = Some(Arc::new(QueueWaiting::default()));
+    let mut local = LocalList { epoch: "here".into(), seq: 1, needs_you: Some(vec![]), ..Default::default() };
+    let mut peers = [2, 3, 4, 5].map(|_| Arc::new(ListCopy::new(NOW, NOW, Lists {
+        sessions: vec![], projects: vec![Project { directory: "/work/app".into(), facts: project("App", 0) }],
+        waiting: vec![], queues: vec![], catalog: Catalog::default(),
+        agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
+    })));
+    let mut present = [true; 4];
+    let mut followers = [Beside::All, Beside::BotsApart, Beside::Under]
+        .map(|listed| (MergedList::new(listed), BTreeMap::new()));
+    // A reproducible order, including ties in the ranking and several
+    // changes in a row to the same session.
+    let mut seed = 31_u64;
+    let mut pick = |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 32) as usize % n
+    };
+    let mut rows = BTreeMap::<String, (usize, Value)>::new();
+    for step in 0..3200 {
+        let n = pick(48);
+        let id = format!("ses_{n:02}");
+        let action = pick(16);
+        if action == 0 {
+            let i = pick(peers.len());
+            present[i] = !present[i];
+        } else {
+            let before = rows.remove(&id);
+            let old = before.as_ref().map(|(owner, _)| *owner);
+            let (mut owner, mut row) = before.unwrap_or_else(|| {
+                let mut row = json!({"title":id});
+                if n % 3 == 0 { row["kind"] = json!("project"); row["project"] = json!("/work/app"); }
+                (pick(5), row)
+            });
+            let toggle = |row: &mut Value, name: &str, value: Value| {
+                if row.as_object_mut().unwrap().remove(name).is_none() { row[name] = value; }
+            };
+            match action {
+                2 => owner = (owner + 1 + pick(4)) % 5,
+                3 => toggle(&mut row, "archived", json!(true)),
+                4 => toggle(&mut row, "pinned", json!(true)),
+                5 => toggle(&mut row, "bot", json!("bot_check")),
+                6 if n > 0 => toggle(&mut row, "line", json!([format!("ses_{:02}", pick(n))])),
+                7 => toggle(&mut row, "asked", json!(step + 1)),
+                8 => toggle(&mut row, "unread", json!(step + 1)),
+                9 => toggle(&mut row, "running", json!(true)),
+                10 => row["title"] = json!(format!("New {step}")),
+                _ => row["updated"] = json!(1 + pick(30)),
+            }
+            let remove = action == 1 && old.is_some();
+            for i in 0..5 {
+                if old != Some(i) && i != owner { continue; }
+                let keep = !remove && i == owner;
+                if i == 0 {
+                    local.seq += 1;
+                    if keep {
+                        local.sessions.insert(id.clone(), here("chat", &id, row.clone()));
+                    } else {
+                        local.sessions.remove(&id);
+                    }
+                } else {
+                    let copy = Arc::make_mut(&mut peers[i - 1]);
+                    copy.at += 1;
+                    let list = &mut copy.value.sessions;
+                    match list.binary_search_by(|session| session.id.cmp(&id)) {
+                        Ok(at) if keep => list[at] = there(&id, &id, row.clone()),
+                        Ok(at) => { list.remove(at); }
+                        Err(at) if keep => list.insert(at, there(&id, &id, row.clone())),
+                        Err(_) => {}
+                    }
+                }
+            }
+            if !remove { rows.insert(id, (owner, row)); }
+        }
+        view.local = Arc::new(Local { list: Some(local.clone()), ..(*view.local).clone() });
+        for (i, peer) in peers.iter().enumerate() {
+            let key = [2 + i as u8; 32];
+            if present[i] { view.lists.insert(key, peer.clone()); } else { view.lists.remove(&key); }
+        }
+        for (followed, told) in &mut followers {
+            let next = followed.next(&view, NOW);
+            take(told, followed, next);
+            let mut fresh = MergedList::new(followed.listed);
+            fresh.next(&view, NOW);
+            assert_eq!(followed.line(), fresh.line(), "sidebar at step {step}");
+            assert_eq!(told, &fresh.line().unwrap().sessions, "delivered rows at step {step}");
+            assert_eq!(followed.waiting_counts(&view, NOW), fresh.waiting_counts(&view, NOW), "waiting at step {step}");
+        }
+    }
 }

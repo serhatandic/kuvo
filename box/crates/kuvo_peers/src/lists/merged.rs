@@ -1,9 +1,6 @@
-//! The merged session list (`View::sidebar`) as one follower of it keeps it (#5346). It's made
-//! whole first, and again whenever more than this computer's own rows changed: another computer's
-//! copy or standing, a move, the roster, what's moving away. A change of this computer's rows alone
-//! is applied row by row, with what the other computers add kept from the last whole make, so a
-//! header written costs the same with 2,000 conversations as with 200. It always says what
-//! `View::sidebar` says.
+//! Each sidebar and waiting-count follower keeps its merged list. A turn here or on another
+//! computer edits individual rows. Changes to who owns or lists a row, computer standing and
+//! other structural changes still use the full merge in `View::sidebar_made`.
 
 use std::sync::Arc;
 
@@ -55,10 +52,7 @@ struct Kept {
     from: MadeFrom,
 }
 
-/// What a whole make was made from, besides this computer's rows: while it's all the same, a
-/// change of those rows changes no other computer's part. (What your other computers announce
-/// counts only as it's read here: the moves they tell of, and how each stands. Their agents at
-/// work, told again and again, don't make the list whole again.)
+/// Inputs to the last merge. Announcements only count for moves and standing.
 struct MadeFrom {
     read_marks: Arc<crate::setup_lists::read_marks::Marks>,
     list: Option<LocalList>,
@@ -98,7 +92,7 @@ impl MadeFrom {
         }
     }
 
-    /// Whether everything but this computer's rows is as it was made from.
+    /// The context that decides which computer can show each row.
     fn same_besides_rows(&self, view: &View, now: Millis) -> bool {
         let list = view.local.list.as_ref();
         Arc::ptr_eq(&self.read_marks, &view.read_marks)
@@ -108,11 +102,6 @@ impl MadeFrom {
             && self.local == view.roster.local()
             && self.ownership == view.local.ownership
             && view.still_left(now).map(|(id, _)| id).eq(&self.left)
-            && {
-                let copies = copies(view);
-                copies.len() == self.copies.len()
-                    && copies.iter().zip(&self.copies).all(|((key, copy), (was, then))| key == was && Arc::ptr_eq(copy, then))
-            }
             && self.origins == origins(view, now)
             && self.hints == hints(view, now)
             && self.excluded == view.read_excluded()
@@ -253,9 +242,45 @@ impl Kept {
         Self { made, unread, asked, chats, pinned, listed, from }
     }
 
-    /// The list after a change of this computer's rows alone, applied to it row by row; none
-    /// when more than those changed, or a row changed that another computer lists too (which of
-    /// them shows it is the whole make's to say).
+    /// Check the entire edit before touching the kept list. Shared rows are
+    /// unchanged even when a heartbeat has advanced the copy's receipt time.
+    fn peer_edits<'a>(&self, view: &'a View, now: Millis, projects: &mut BTreeSet<String>) -> Option<Vec<(&'a String, Facts)>> {
+        let mut edits = Vec::new();
+        for ((lists, origin), (key, before)) in view.list_origins(now).zip(&self.from.copies) {
+            if Arc::ptr_eq(view.lists.get(key)?, before) {
+                continue;
+            }
+            let old = &before.value;
+            if old.sessions.len() != lists.sessions.len() || old.waiting != lists.waiting
+                || old.pull_reason != lists.pull_reason || old.projects.len() != lists.projects.len()
+                || old.projects.iter().zip(&lists.projects).any(|(a, b)| {
+                    a.directory != b.directory || a.facts.id != b.facts.id || a.facts.name != b.facts.name
+                })
+            {
+                return None;
+            }
+            for (was, row) in old.sessions.iter().zip(&lists.sessions) {
+                if Arc::ptr_eq(was, row) { continue; }
+                // A move, a conflicting owner or a change of grouping needs the full merge.
+                let shown = self.made.line.sessions.get(&row.id)?;
+                if was.id != row.id || shown.on.is_none() || shown.computer.as_ref() != Some(&origin.computer)
+                    || shown.archived == Some(true) || row.facts.archived == Some(true)
+                    || shown.kind != row.facts.kind || shown.home != row.facts.home
+                    || in_projects(shown) != in_projects(&row.facts)
+                {
+                    return None;
+                }
+                let facts = view.peer_session(row, &origin, &self.from.local);
+                if facts.project != shown.project { return None; }
+                if in_projects(&facts) {
+                    projects.insert(origin.computer.id.clone());
+                }
+                edits.push((&row.id, facts));
+            }
+        }
+        Some(edits)
+    }
+
     fn rows_alone(&mut self, view: &View, now: Millis) -> Option<Next> {
         let list = view.local.list.as_ref()?;
         let before = self.from.list.as_ref()?;
@@ -267,6 +292,15 @@ impl Kept {
         if changed.iter().map(|(id, _)| *id).chain(gone.iter().copied()).any(|id| elsewhere.contains(id)) {
             return None;
         }
+        let mut projects_changed = BTreeSet::new();
+        let peer_edits = self.peer_edits(view, now, &mut projects_changed)?;
+        self.from.copies = copies(view);
+        if changed.is_empty() && gone.is_empty() && peer_edits.is_empty()
+            && list.seq == before.seq && list.projects == before.projects && list.needs_you == before.needs_you
+            && list.pending == before.pending && list.pull_reason == before.pull_reason
+        {
+            return Some(Next::Same);
+        }
         let line = &mut self.made.line;
         let mut sessions = BTreeMap::new();
         let mut left = Vec::new();
@@ -277,9 +311,12 @@ impl Kept {
         let mut recut = self.listed != Beside::All || !gone.is_empty();
         // (Sessions whose sub-sessions may have changed with these rows.)
         let mut touched = BTreeSet::new();
-        for (id, row) in changed {
+        let local_edits = changed.into_iter().map(|(id, row)| {
             let mut facts = named_session(row.facts.clone(), row.agent());
             facts.computer = Some(self.from.local.clone());
+            (id, facts)
+        });
+        for (id, mut facts) in local_edits.chain(peer_edits) {
             let was = line.sessions.get(id);
             facts.sub_sessions = was.and_then(|was| was.sub_sessions.clone());
             archived_touched |= facts.archived == Some(true) || was.is_some_and(|was| was.archived == Some(true));
@@ -322,8 +359,14 @@ impl Kept {
                 sessions.insert(id, facts.clone());
             }
         }
-        // (The rest of the list whole, as `View::sidebar` makes it, with the other computers'
-        // parts as they were.)
+        // The peer's own counts include rows that may have moved. Count
+        // only the rows this merge actually lists for that computer.
+        for (lists, origin) in view.list_origins(now) {
+            if projects_changed.contains(&origin.computer.id) {
+                let rows = line.sessions.iter().filter(|(_, facts)| facts.computer.as_ref() == Some(&origin.computer));
+                self.made.peers.projects.extend(peer_projects(rows, lists, &origin));
+            }
+        }
         let local = &self.from.local;
         let mut projects: BTreeMap<_, _> = list
             .projects

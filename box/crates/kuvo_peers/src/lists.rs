@@ -1193,9 +1193,24 @@ impl View {
         self.sidebar_made(now).map(|made| made.line)
     }
 
-    /// The merged list (`sidebar`), with what your other computers add to it beside this one's
-    /// rows, and this one's archived groups: what a follower keeps to apply a change of this
-    /// computer's rows alone (`merged::MergedList`).
+    /// Name a peer row the same way on the first read and on every edit.
+    fn peer_session(&self, row: &Session, origin: &Origin, local: &Computer) -> Facts {
+        let mut facts = named_session(row.facts.clone(), row.agent.clone());
+        facts.computer = Some(origin.computer.clone());
+        facts.on = Some(origin.remote(&row.actions));
+        self.read_here(&origin.computer.id, &row.id, &mut facts);
+        if facts.kind == Kind::Project {
+            let folder = facts.project.as_deref().unwrap_or(&facts.directory);
+            facts.project = Some(match &facts.home {
+                Some(home) if home.computer == local.id => folder.to_owned(),
+                Some(home) => format!("{}:{folder}", home.computer),
+                None => format!("{}:{folder}", origin.computer.id),
+            });
+        }
+        facts
+    }
+
+    /// A follower keeps the first merge and applies subsequent row changes to it.
     fn sidebar_made(&self, now: Millis) -> Option<merged::Made> {
         let pending_computers = self.pending_lists();
         let local = self.roster.local();
@@ -1255,7 +1270,6 @@ impl View {
                 pull_reasons.insert(origin.computer.id.clone(), reason.clone());
                 peers.pull_reasons.insert(origin.computer.id.clone(), reason.clone());
             }
-            let project_key = |folder: &str| format!("{}:{folder}", origin.computer.id);
             let mut remote = BTreeMap::new();
             for row in &lists.sessions {
                 let moved_here = self
@@ -1267,18 +1281,7 @@ impl View {
                 {
                     continue;
                 }
-                let mut facts = named_session(row.facts.clone(), row.agent.clone());
-                facts.computer = Some(origin.computer.clone());
-                facts.on = Some(origin.remote(&row.actions));
-                self.read_here(&origin.computer.id, &row.id, &mut facts);
-                if facts.kind == Kind::Project {
-                    let folder=facts.project.as_deref().unwrap_or(&facts.directory);
-                    facts.project=Some(match &facts.home {
-                        Some(home) if home.computer==local.id => folder.to_owned(),
-                        Some(home)=>format!("{}:{folder}",home.computer),
-                        None=>project_key(folder),
-                    });
-                }
+                let facts = self.peer_session(row, &origin, &local);
                 sessions.insert(row.id.clone(), facts.clone());
                 remote.insert(row.id.clone(), facts);
             }
@@ -1295,18 +1298,7 @@ impl View {
                     needs.insert(row.session.clone(), need);
                 }
             }
-            let names = lists
-                .projects
-                .iter()
-                .map(|row| {
-                    let name = row.facts.name.clone();
-                    (
-                        project_key(&row.directory),
-                        (name.unwrap_or_else(|| base_name(&row.directory).to_owned()), row.facts.id.clone()),
-                    )
-                })
-                .collect();
-            let remote_projects = peer_projects(&remote, names, &origin);
+            let remote_projects = peer_projects(remote.iter(), lists, &origin);
             let remote_archived = archived(&remote, &remote_projects);
             peers.archived.extend(remote_archived.iter().cloned());
             archived_groups.extend(remote_archived);
@@ -1832,6 +1824,7 @@ fn list_apart(
     if let Some(chats) = chats {
         chats.by_bots = counts.remove(&None);
     }
+    if counts.is_empty() { return; }
     let mut own: BTreeMap<&str, &Number> = BTreeMap::new();
     for (_, facts) in sessions.iter().filter(|(id, facts)| in_projects(facts) && !by_bots.contains_key(id.as_str())) {
         let updated = own.entry(facts.project.as_deref().unwrap_or(&facts.directory)).or_insert(&facts.updated);
@@ -1864,9 +1857,11 @@ fn list_under(
     let fewer: BTreeSet<&str> = rows().filter(|facts| facts.kind == Kind::Project).filter_map(|facts| facts.project.as_deref()).collect();
     // (Every project's rows in one pass over them all, however many projects there are.)
     let mut listed_in: BTreeMap<&str, Vec<(&String, &Facts)>> = fewer.iter().map(|key| (*key, Vec::new())).collect();
-    for (id, facts) in sessions.iter().filter(|(id, facts)| in_projects(facts) && !under.rows.contains(id.as_str())) {
-        if let Some(rows) = facts.project.as_deref().and_then(|key| listed_in.get_mut(key)) {
-            rows.push((id, facts));
+    if !listed_in.is_empty() {
+        for (id, facts) in sessions.iter().filter(|(id, facts)| in_projects(facts) && !under.rows.contains(id.as_str())) {
+            if let Some(rows) = facts.project.as_deref().and_then(|key| listed_in.get_mut(key)) {
+                rows.push((id, facts));
+            }
         }
     }
     for (key, facts) in &mut *projects {
@@ -1942,13 +1937,18 @@ fn page_of(
 ) -> routes::get_kuvo_sessions_page::Status200 {
     // (One with a row under it at work or waiting on you is up with those that are.)
     let rank = |id: &String, facts: &Facts| rank(facts).min(if under.busy.contains(id.as_str()) { 1 } else { 2 });
-    rows.sort_by(|(id, a), (other, b)| {
+    let order = |(id, a): &(&String, &Facts), (other, b): &(&String, &Facts)| {
         rank(id, a)
             .cmp(&rank(other, b))
             .then(newest(&a.updated, &b.updated))
             .then(id.cmp(other))
-    });
+    };
     let total = rows.len();
+    if shown < total {
+        rows.select_nth_unstable_by(shown, order);
+        rows.truncate(shown);
+    }
+    rows.sort_by(order);
     let count = total
         .saturating_sub(shown)
         .min(10 << step)
@@ -1969,23 +1969,26 @@ fn page_of(
     }
 }
 
-fn peer_projects(
-    sessions: &BTreeMap<String, Facts>,
-    mut names: BTreeMap<String, (String, Option<String>)>,
+/// Take the rows by reference so an edit needs no second copy of the peer's sessions.
+fn peer_projects<'a>(
+    sessions: impl Iterator<Item = (&'a String, &'a Facts)>,
+    lists: &Lists,
     origin: &Origin,
 ) -> BTreeMap<String, ProjectFacts> {
-    let mut totals = BTreeMap::<String, (Option<Number>, usize, usize)>::new();
-    for facts in sessions
-        .values()
-        .filter(|facts| in_projects(facts))
-    {
-        let Some(project) = &facts.project else {
-            continue;
-        };
+    let mut names: BTreeMap<_, _> = lists.projects.iter().map(|row| {
+        let key = format!("{}:{}", origin.computer.id, row.directory);
+        let name = row.facts.name.clone().unwrap_or_else(|| base_name(&row.directory).to_owned());
+        (key, (name, row.facts.id.clone()))
+    }).collect();
+    let mut totals = BTreeMap::<&str, (Option<Number>, usize, usize)>::new();
+    let mut rows = BTreeMap::<&str, Vec<_>>::new();
+    for (id, facts) in sessions.filter(|(_, facts)| in_projects(facts)) {
+        let Some(project) = facts.project.as_deref() else { continue };
+        rows.entry(project).or_default().push((id, facts));
         // A visiting session belongs to its own project. Do not replace
         // that project's name or membership with the host's.
         if facts.home.is_some(){continue;}
-        let (updated, asking, working) = totals.entry(project.clone()).or_default();
+        let (updated, asking, working) = totals.entry(project).or_default();
         if updated
             .as_ref()
             .is_none_or(|before| number(before) < number(&facts.updated))
@@ -2000,11 +2003,12 @@ fn peer_projects(
             }
         }
     }
-    let keys: BTreeSet<_> = names.keys().chain(totals.keys()).cloned().collect();
+    let keys: BTreeSet<_> = names.keys().cloned().chain(totals.keys().map(|key| key.to_string())).collect();
     keys.into_iter()
         .map(|project| {
-            let (updated, asking, working) = totals.remove(&project).unwrap_or_default();
-            let page = page(sessions, &project, 6, 0);
+            let (updated, asking, working) = totals.remove(project.as_str()).unwrap_or_default();
+            let listed = rows.remove(project.as_str()).unwrap_or_default();
+            let page = page_of(listed, &project, 6, 0, &sub_sessions::Under::default());
             let more = match page.more {
                 Nullable::Value(more) => Some(more),
                 Nullable::Null(_) => None,
