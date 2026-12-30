@@ -5,6 +5,7 @@ mod confirmation;
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use http::StatusCode;
+use kuvo_protocol::session_menu::{Read, Work};
 use kuvo_protocol::routes::{
     delete_kuvo_sessions_id as delete, get_kuvo_sessions_id_actions as actions,
     post_kuvo_sessions_deletes as deletes, post_kuvo_sessions_id_archive as archive,
@@ -182,8 +183,10 @@ impl Engine {
 
 pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut Registry) {
     let local = engine.clone();
+    let menu_list = list.clone();
     routes.register::<actions::Spec, _, _>(Access::Any, move |call| {
         let engine = local.clone();
+        let list = menu_list.clone();
         async move {
             let id = id(&call)?;
             if let Some(from) = crate::query(&call.request.path, "from") {
@@ -207,7 +210,10 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
                 && crate::start_session::standalone_chat(&engine, &session).await.unwrap_or(false);
             let standing = kuvo_protocol::session_menu::Standing { archived: session.archived(), archived_by_engine: session.archived_by_engine(), pinned: session.pinned(), can_move };
             let menu = kuvo_protocol::session_menu::actions(standing, json!(confirm));
-            let mut answer = json!({"session":id,"actions":menu});
+            let sides = list.catalog().sides(&id).into_iter()
+                .map(|(id, row)| (id.to_owned(), (row.created(), row.updated(), row.title().unwrap_or_default().to_owned()))).collect();
+            let read = MenuRead::new(&engine, source.as_ref(), &session, sides).await?;
+            let mut answer = json!({"session":id,"actions":menu,"seen":read.seen(&session.id, &confirm)});
             if fence.held {
                 answer["held"] = json!(crate::session_move::MOVING);
             }
@@ -336,6 +342,51 @@ pub(crate) fn register(engine: &Engine, list: crate::LocalSessions, routes: &mut
     });
 }
 
+/// Keep the full comparison local. The desktop echoes just the question,
+/// last use, side chats and a fingerprint of any active or waiting input.
+struct MenuRead {
+    sessions: BTreeMap<String, Read>,
+    queues: BTreeMap<String, String>,
+}
+
+impl MenuRead {
+    async fn new(engine: &Engine, source: &dyn crate::AgentSessionSource, main: &Session,
+        mut rows: BTreeMap<String, (u64, u64, String)>) -> Result<Self, Refusal> {
+        rows.insert(main.id.clone(), (main.time.created.unwrap_or_default(), main.used().unwrap_or_default(), main.title.clone()));
+        let mut queues = BTreeMap::new();
+        let mut sessions = BTreeMap::new();
+        for (id, (created, used, title)) in rows {
+            let work = source.menu_work(&id).await.map_err(|error| undeleted(&error))?;
+            if let Some(queue) = engine.queues.get(&id).await.map_err(|error| undeleted(&error))?.menu_messages() {
+                queues.insert(id.clone(), queue);
+            }
+            sessions.insert(id, Read { created, used, title, work });
+        }
+        Ok(Self { sessions, queues })
+    }
+
+    fn seen(&self, id: &str, confirm: &confirmation::Confirmation) -> Value {
+        // Output from the same turn advances activity without changing what was confirmed.
+        let used = |row: &Read| row.work.turn.is_none().then_some(row.used);
+        let main = &self.sessions[id];
+        let mut sides = Map::new();
+        let mut work = BTreeMap::new();
+        for (key, row) in &self.sessions {
+            if key != id {
+                sides.insert(key.clone(), json!([row.created, used(row), row.title]));
+            }
+            if row.work != Work::default() {
+                work.insert(key, &row.work);
+            }
+        }
+        let mut seen = json!({"confirm":confirm, "created":main.created, "used":used(main), "sides":sides});
+        if !work.is_empty() || !self.queues.is_empty() {
+            seen["work"] = json!(kuvo_wire::keys::encode(&kuvo_wire::json::digest(&json!([work, self.queues]))));
+        }
+        seen
+    }
+}
+
 /// The rest of a delete, with the conversation's turn held.
 async fn delete_held(
     engine: Engine,
@@ -348,7 +399,7 @@ async fn delete_held(
         &crate::session_move::action_state(&engine, &id).await?,
     )?;
     // (As it was read with its side chats and whether any is at work, as Storage does.)
-    let whole = given.get("was").is_some_and(|was| was.get("running").is_some());
+    let whole = given.contains_key("seen") || given.get("was").is_some_and(|was| was.get("running").is_some());
     // (What the answered question named of its worktree.)
     let named = given.get("named").or_else(|| given.get("was")?.get("confirm")?.get("named")).and_then(Value::as_str);
     if whole && let Some(source) = engine.agent_sessions.get() {
@@ -358,23 +409,31 @@ async fn delete_held(
     if let Some((source, header)) = engine.agent_session(&id).await? {
         let session: Session = typed(Value::Object(header))?;
         session.check_independent()?;
-        if given.contains_key("was") {
+        if given.contains_key("was") || given.contains_key("seen") {
             let confirm = confirmation::one(&engine, &session).await?;
             let mut beside = confirmation::Beside::default();
+            let mut menu = None;
             if whole {
                 let rows = crate::session_list::agent_rows(&engine).await.ok_or_else(|| {
                     Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The coding agents aren't answering.")
                 })?;
                 beside = confirmation::Beside::of(&rows, &id);
+                if let Some(previous) = given.get("seen") {
+                    let sides = rows.iter().map(|row| &row.session).filter(|s| beside.changed.contains_key(&s.id))
+                        .map(|s| (s.id.clone(), (s.time.created.unwrap_or_default(), s.used().unwrap_or_default(), s.title.clone()))).collect();
+                    let read = MenuRead::new(&engine, source.as_ref(), &session, sides).await?;
+                    if *previous != read.seen(&id, &confirm) { return Err(stale()); }
+                    menu = Some(read);
+                }
             }
             let running = source.running_changes().is_some_and(|running| running.borrow().contains(&id));
             check_was(&given, &session, Some(confirmation::as_read(&session, &confirm, running, &beside)))?;
             if whole {
-                // (Never one at work, whatever was read.)
-                if running || beside.running {
+                // Storage only removes idle sessions. The menu also accepts confirmed work.
+                if menu.is_none() && (running || beside.running) {
                     return Err(stale());
                 }
-                delete_as_read(&engine, source.as_ref(), &cancel, &session, beside.changed, named).await?;
+                delete_as_read(&engine, source.as_ref(), &cancel, &session, beside.changed, named, menu).await?;
                 return Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?));
             }
         }
@@ -395,7 +454,7 @@ async fn delete_held(
     }
     // (One that isn't here is gone already, unless the client read it as it was: side
     // chats it left are taken now.)
-    if given.contains_key("was") {
+    if given.contains_key("was") || given.contains_key("seen") {
         return Err(stale());
     }
     delete_sides(&engine, Some(&list), &id).await;
@@ -407,9 +466,8 @@ async fn delete_held(
     Ok(RouteReply::json::<200>(typed(json!({ "session": id }))?))
 }
 
-/// Delete `session` and its side chats `sides` (each with when it was last changed), all of them or
-/// none: refused if one changed, started work or has a message waiting, in its agent's line or in
-/// the box's queue, up to the moment that's decided. What's sent to one after is refused, not kept.
+/// Check all side chats and both queues before any stop. Storage requires
+/// idle conversations. A menu delete may stop exactly the work it showed.
 async fn delete_as_read(
     engine: &Engine,
     source: &dyn crate::AgentSessionSource,
@@ -417,6 +475,7 @@ async fn delete_as_read(
     session: &Session,
     sides: BTreeMap<String, Option<u64>>,
     named: Option<&str>,
+    menu: Option<MenuRead>,
 ) -> Result<(), Refusal> {
     // Each side chat's turn after its conversation's, as a start of one takes them, and before the
     // queue's: a send has its own turn, then the queue's.
@@ -426,14 +485,17 @@ async fn delete_as_read(
         source.prepare_archive(side).await.map_err(|error| undeleted(&error))?;
     }
     let all = sides.keys().cloned().chain([session.id.clone()]).collect();
-    let Some((_leaving, decided)) = engine.queues.leave(all).await.map_err(|error| undeleted(&error))? else {
-        return Err(stale());
+    let leaving = match &menu {
+        Some(read) => engine.queues.leave_if(all, |id, queue| queue.menu_messages().as_ref() == read.queues.get(id)).await,
+        None => engine.queues.leave(all).await,
     };
+    let (_leaving, decided) = leaving.map_err(|error| undeleted(&error))?.ok_or_else(stale)?;
     let going: Vec<&str> = sides.keys().map(String::as_str).chain([session.id.as_str()]).collect();
     engine.lets_go(&going, session.directory(), named).await;
-    let gone = source
-        .delete_idle(&session.id, session.time.updated, sides, decided)
-        .await
+    let gone = match menu {
+        Some(read) => source.delete_menu(&session.id, read.sessions, decided).await,
+        None => source.delete_idle(&session.id, session.time.updated, sides, decided).await,
+    }
         .map_err(|error| {
             engine.search_words.wake();
             undeleted(&error)

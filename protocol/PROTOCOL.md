@@ -841,6 +841,12 @@ Try Again may start a fresh attempt. Keep existing operation IDs for uncertain d
 Never request a wake on reconnect, refresh, a list, a follow or an agent read.
 Use ordinary held bot edits and shared setup changes wherever they apply.
 
+When the menu returns `seen`, echo it unchanged with Delete. It covers the question,
+side chats, waiting messages and last activity. During a turn it tracks that
+turn and its latest input so further output alone does not invalidate the
+answer. A changed answer on wake or a stale delete requires a fresh
+confirmation. Older owners omit it. Storage still requires idle sessions.
+
 For a saved session menu use `GET kuvo/sessions/:id/actions?from=<computer key>`.
 A standalone chat may offer Move to Project. Choose the project before waking.
 The provisional Delete question has no `named`. Confirm it before waking, then

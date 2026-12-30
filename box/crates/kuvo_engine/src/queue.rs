@@ -552,6 +552,16 @@ impl Queue {
         )
     }
 
+    /// A compact comparison of identities and edits, never the queued words or files.
+    pub(crate) fn menu_messages(&self) -> Option<String> {
+        let arriving: Vec<_> = self.arriving.iter().filter_map(|(id, until)| (*until > disk::now()).then_some(id)).collect();
+        if self.waiting.is_empty() && self.held.is_empty() && arriving.is_empty() {
+            return None;
+        }
+        let waiting: Vec<_> = self.waiting.iter().map(|item| (&item.id, item.revision)).collect();
+        Some(kuvo_wire::keys::encode(&kuvo_wire::json::digest(&serde_json::json!([self.held, waiting, arriving]))))
+    }
+
     pub(crate) fn pending_archive(&self) -> bool {
         !self.held.is_empty() || !self.waiting.is_empty()
             || self.arriving.values().any(|until| *until > disk::now())

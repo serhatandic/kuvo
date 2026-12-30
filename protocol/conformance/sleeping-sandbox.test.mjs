@@ -12,7 +12,7 @@ import { providers } from "./acp.mjs";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { messagesFile } from "./done-store.mjs";
-import { bench, installBotWords } from "./bench.mjs";
+import { bench, installBotWords, namedBeta } from "./bench.mjs";
 import { rentedSandbox } from "./rented-sandbox.mjs";
 import { setWakes, wakesOf } from "./wakes.mjs";
 
@@ -22,11 +22,11 @@ const write = (file, value) => {
   fs.writeFileSync(file, value);
 };
 
-async function pair(t, seed, drain = false) {
+async function pair(t, seed, drain = false, guestBinary) {
   const sandbox = await rentedSandbox(t);
   const { computer, leases, relay } = await bench(t, { agents: true, handover: true, presenceEvents: true });
   const desk = await computer("Desk", undefined, () => sandbox.mainEnv);
-  const guest = await computer("Guest", undefined, () => sandbox.guestEnv, { canonical: true });
+  const guest = await computer("Guest", guestBinary, () => sandbox.guestEnv, { canonical: true });
   const traffic = [];
   const start = async box => {
     const env = drain ? { KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_RELAY_TRAFFIC: "1",
@@ -123,6 +123,42 @@ async function sleepingDocs(t) {
   await pairOfBoxes.putOnStandby();
   return pairOfBoxes;
 }
+
+const oldDeleteOwner = namedBeta("KUVO_CONFORMANCE_OLD_DELETE_OWNER", { debug: true });
+for (const old of [false, true]) test("menu delete wakes " + (old ? "an older owner without seen" : "the owner and rechecks work"),
+  { timeout: 120000, skip: old && oldDeleteOwner.skip }, async t => {
+    const { desk, guest, putOnStandby, waking, connect, leases } = await pair(t, (_, box) => {
+      const now = Date.now();
+      if (!old) for (let i = 1; i < 2000; i++) {
+        box.agents.seed("ses_history" + i, { title: "Project notes " + i, updated: now - i });
+      }
+      box.agents.seed("ses_docs", { title: "Docs", updated: now, messages: Array.from({ length: 1000 }, (_, i) => ({
+        type: "assistant", id: "msg_step" + i, model: { providerID: providers.agy, id: "acp-test" },
+        time: { created: now - 100000 + i, completed: now - 99999 + i }, content: [],
+      })) });
+    }, false, old ? await oldDeleteOwner.load() : undefined);
+    await waitForSessionList(desk, rows => rows.ses_docs?.title === "Docs");
+    await putOnStandby();
+    const route = "kuvo/sessions/ses_docs";
+    const preview = await desk.ask("GET", route + "/actions?from=" + guest.key);
+    assert.equal(preview.status, 200, preview.text);
+    assert.equal(leases.wakes, 0);
+    assert.equal((await waking(connect)).status, 202);
+    const menu = async () => (await guest.ask("GET", route + "/actions")).json.seen;
+    const remove = seen => guest.ask("DELETE", route, seen ? { seen } : undefined);
+    const live = await menu();
+    assert.equal(!!live, !old);
+    if (!old) {
+      assert.deepEqual(live, preview.json.seen);
+      const bytes = Buffer.byteLength(JSON.stringify({ seen: live }));
+      t.diagnostic(`Menu delete body with 2,000 sessions and 1,000 earlier messages takes ${bytes} bytes`);
+      assert.ok(bytes < 256);
+      assert.equal((await guest.ask("POST", route + "/rename", { title: "On guest" })).status, 200);
+      assert.equal((await remove(live)).status, 409);
+    }
+    assert.equal((await remove(await menu())).status, 200);
+    assert.equal(leases.wakes, 1);
+  });
 
 async function sendDraft(desk, guest, id, text, message = {}) {
   const sent = await desk.ask("POST", "kuvo/sessions/ses_docs/delivery?computer=" + guest.key, { id, text, message: { words: "", delivery: "steer", ...message } });

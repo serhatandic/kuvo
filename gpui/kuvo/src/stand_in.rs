@@ -4756,7 +4756,7 @@ impl State {
             can_move: facts["kind"] == json!("chat") && !self.held_sessions.contains_key(session) && !self.agent_sessions.contains(session),
         };
         let actions = kuvo_protocol::session_menu::actions(standing, self.delete_confirm_for(session, facts));
-        let mut body = json!({ "session": session, "actions": actions });
+        let mut body = json!({ "session": session, "actions": actions, "seen": {"used": facts["updated"]} });
         if let Some(held) = self.held_sessions.get(session) {
             body["held"] = json!(held);
         }
@@ -6360,6 +6360,11 @@ impl StandIn {
                 let session = (*session).to_owned();
                 if let Some(held) = state.held_sessions.get(&session).cloned() {
                     return answer(409, json!({ "message": held }));
+                }
+                if let Some(seen) = body.get("seen")
+                    && state.session_actions_response(&session).1["seen"] != *seen
+                {
+                    return answer(409, json!({ "message": "It changed since you read it." }));
                 }
                 if let Some(facts) = state.sessions.get(&session) {
                     if State::is_subagent(facts) {

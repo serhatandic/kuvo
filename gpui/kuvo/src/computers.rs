@@ -490,7 +490,7 @@ impl ComputersView {
     fn cancels(&self, computer: &Computer) -> Option<HeadAction> {
         let sandbox = computer.sandbox.as_ref().filter(|sandbox| sandbox.banner.is_none())?;
         let cancel = sandbox.cancel.clone().filter(|_| sandbox.subscription_id.is_some())?;
-        let confirm = Confirm { title: cancel.title, message: cancel.message, label: cancel.label.clone(), named: None, kept: false };
+        let confirm = Confirm { title: cancel.title, message: cancel.message, label: cancel.label.clone(), named: None, kept: false, seen: None };
         let cancelling = self.busy.contains_key(&(sandbox.id.clone(), What::CancelSandbox.row()));
         let act = (!cancelling).then_some(Manage { what: What::CancelSandbox, key: sandbox.id.clone(), confirm: Some(confirm), does: None });
         Some(HeadAction { id: What::CancelSandbox.row(), label: format!("{}…", cancel.label), why: None, removes: true, act })

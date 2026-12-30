@@ -2,6 +2,22 @@
 
 use serde_json::{Value, json};
 
+/// The part of a conversation a menu deletion must recheck at the agent.
+/// The active turn and the last input identify work even as output streams.
+#[derive(Default, PartialEq, serde::Serialize)]
+pub struct Work {
+    pub turn: Option<String>,
+    pub user: Option<String>,
+    pub line: Vec<(String, u32)>,
+}
+
+pub struct Read {
+    pub created: u64,
+    pub used: u64,
+    pub title: String,
+    pub work: Work,
+}
+
 /// How the session stands, as its menu goes by it: archived (and by the engine itself, which can't
 /// be undone here), pinned, and whether it can move into a project now.
 #[derive(Clone, Copy, Debug, Default)]

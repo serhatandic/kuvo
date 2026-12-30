@@ -263,6 +263,8 @@ pub struct Confirm {
     /// what it says otherwise is asked before anything is done.
     #[serde(skip)]
     pub kept: bool,
+    #[serde(skip)]
+    pub seen: Option<Value>,
 }
 
 /// Something that can be done with an account now, as the box says: which, its button's words,

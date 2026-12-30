@@ -1023,7 +1023,11 @@ impl View {
         // differ, the client asks again before sending anything destructive.
         let confirm = kuvo_protocol::session_menu::delete_question(row.facts.title.as_deref().unwrap_or_default());
         let actions = kuvo_protocol::session_menu::actions(standing, confirm);
-        Some(json!({"session": id, "actions": actions}))
+        let confirm = actions.iter().find_map(|action| action.get("confirm"))?;
+        let sides: serde_json::Map<_, _> = lists.sessions.iter().filter(|s| s.facts.side_of.as_deref() == Some(id))
+            .map(|s| (s.id.clone(), json!([s.facts.created, s.facts.updated, s.facts.title.as_deref().unwrap_or_default()]))).collect();
+        let seen = json!({"confirm":confirm, "created":row.facts.created, "used":row.facts.updated, "sides":sides});
+        Some(json!({"session": id, "actions": actions, "seen":seen}))
     }
 
     pub fn sessions(&self, now: Millis) -> routes::get_kuvo_setup_sessions_events::Status200 {

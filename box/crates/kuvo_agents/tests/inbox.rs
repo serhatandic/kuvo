@@ -2828,6 +2828,37 @@ async fn a_prompt_admitted_after_the_archive_decision_keeps_the_conversation() {
     case.release(Outcome::Succeeded);
 }
 
+#[tokio::test]
+async fn a_menu_delete_checks_pending_input_again_before_stopping_a_busy_side_chat() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let main = case.create("ses_main");
+    let side = case.create_side(&main, "ses_side");
+    case.send(&side, "working", Delivery::Queue).await;
+    until("the side chat started", || case.runs().len() == 1).await;
+    let next = case.send(&side, "next", Delivery::Queue).await;
+    let read = || async {
+        let mut sessions = std::collections::BTreeMap::new();
+        for id in [&main, &side] {
+            let work = case.runs.menu_work(id).await.unwrap();
+            let header = case.store.read(id).await.unwrap().unwrap().into_fields();
+            let title = header.get("title").and_then(Value::as_str).unwrap_or_default().to_owned();
+            sessions.insert(id.clone(), kuvo_protocol::session_menu::Read { created: 1, used: 1, title, work });
+        }
+        sessions
+    };
+    let before = read().await;
+    assert_eq!(case.runs.edit_input(side.clone(), next, edit("changed", 0)).await.unwrap(), Edited::Changed(1));
+    let refused = case.runs.reserve_menu_delete(main.clone(), before, Box::new(|go| assert!(!go))).await.unwrap();
+    assert!(!refused);
+    assert_eq!(case.with(|script| script.stops), 0);
+    let reserved = case.runs.reserve_menu_delete(main.clone(), read().await, Box::new(|go| assert!(go))).await.unwrap();
+    assert!(reserved);
+    assert!(case.runs.delete(side).await.unwrap());
+    assert!(case.runs.delete(main).await.unwrap());
+    assert_eq!(case.runs(), ["working"]);
+}
+
 // Storage deletes the sessions it showed as idle. One that started before the delete reached the
 // agents, or has a message waiting, is kept whole: its turn isn't stopped and nothing is lost.
 #[tokio::test]

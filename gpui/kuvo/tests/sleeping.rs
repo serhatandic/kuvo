@@ -411,6 +411,20 @@ fn deleting_a_sleeping_computers_session_asks_at_once_and_wakes_once_its_confirm
     assert!(!shown(cx, "confirm-delete-popover") && !shown(cx, "session-project-ses_invoices"));
 }
 
+#[gpui::test]
+fn new_activity_during_wake_asks_again_before_deleting(cx: &mut TestAppContext) {
+    let (here, owner) = sleeping();
+    let (_workspace, cx) = open(cx, here.clone());
+    ask_to_delete(cx);
+    click(cx, "delete-go");
+    owner.set_facts("ses_invoices", |row| row["updated"] = json!(1234));
+    wakes(cx, &here);
+    assert_eq!(deletions(&owner), 0);
+    assert!(shown(cx, "confirm-delete-popover"));
+    click(cx, "delete-go");
+    assert_eq!(owner.seen_at("DELETE", "kuvo/sessions/ses_invoices")[0].body.as_ref().unwrap()["seen"]["used"], 1234);
+}
+
 /// A session that moved there may have the only copy of its files on that computer: nothing is
 /// deleted before what only that computer knows was asked.
 #[gpui::test]

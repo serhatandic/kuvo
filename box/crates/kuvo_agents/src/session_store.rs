@@ -501,6 +501,23 @@ impl SessionStore {
         .await?
     }
 
+    pub async fn side_ids(&self, session: &str) -> io::Result<std::collections::BTreeSet<String>> {
+        Ok(self.headers().await?.iter()
+            .filter(|header| header.parent().is_none_or(str::is_empty) && header.side_of() == Some(session))
+            .map(|header| header.id().to_owned()).collect())
+    }
+
+    /// Recheck the same saved fields whether the agent service is up or down.
+    pub async fn as_seen(&self, id: &str, seen: &kuvo_protocol::session_menu::Read, turn: Option<String>) -> io::Result<bool> {
+        let Some(header) = self.read(id).await? else { return Ok(false) };
+        let fields = header.shared_fields();
+        let used = fields.get("time").and_then(|t| t["activity"].as_u64().or_else(|| t["updated"].as_u64()));
+        Ok(header.created() == seen.created
+            && fields.get("title").and_then(Value::as_str).unwrap_or_default() == seen.title
+            && (turn.is_some() || used.unwrap_or_default() == seen.used)
+            && self.menu_work(id, turn).await? == seen.work)
+    }
+
     /// The headers, in order of their ids, as the folder has them now.
     pub async fn headers(&self) -> io::Result<Vec<SessionHeader>> {
         Ok(std::sync::Arc::unwrap_or_clone(self.listed_headers(true).await?))
