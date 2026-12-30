@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- A card about taking another session to a computer names that session.
 - Kuvo can start again after a power cut even when another program gets the process number Kuvo had before.
 - When you move a project session, it appears once in its home project with the right session count on every computer.
 - A notification can travel with a session or agent update and still arrive if the computer can’t save that update.

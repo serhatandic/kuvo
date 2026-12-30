@@ -267,6 +267,7 @@ async function nightWork(index) {
   // Don't let the publisher gather every change into a single burst at
   // each end of the minute. The sessions overlap for more than 40 seconds.
   await Promise.all(sessions.map(async (session, n) => {
+    // (A pause of its own length: it spreads the starts, nothing is waited for.)
     if (values.busy && !values.quick) await delay(n * 750);
     await prompts("Lab", session, working(span, values.busy));
   }));
