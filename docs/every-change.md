@@ -6,6 +6,10 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- If Kuvo stops just after a project arrives from another computer, it can resume with the files already there, even if the original has changed.
+- Starting another session in a project while its computer is away keeps showing which computer Kuvo is waiting for. The copy can finish even if cleanup is running when the computer returns.
+- Once a project arrives from another computer, you can start a separate worktree there. Kuvo keeps its branch when the session ends.
+- When a sandbox plan ends, asking an agent to list its models or projects reports that the plan ended.
 - Work licences can go on sale while rentals are paused for low funds. Switching payment modes keeps test purchases separate and lets the owner keep the same rented computers on grants.
 - When an agent in another conversation uses the browser, your page stays in view and your clicks and typing stay on it.
 - A page you’re viewing stays open when a bot finishes. If the page disappears, you can reload it from the panel.

@@ -243,11 +243,14 @@ fn a_visiting_checkout_stays_while_a_worktree_uses_its_git_directory() -> io::Re
     row.folder = t.at.join("work");
     fs::rename(&t.folder, &row.folder)?;
     row.home = false;
+    write(&t.at.with_extension("json"), &row)?;
     let tree = t.temp.path().join("isolated");
     git(&row.folder, &["worktree", "add", "--detach", tree.to_str().unwrap()]);
     let head = git(&tree, &["rev-parse", "HEAD"]);
     retire_copy(t.temp.path(), BACK, &row)?;
     assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+    assert!(!t.at.join("retired").exists());
+    assert!(t.places.trip_at(&row.folder).is_some());
     git(&row.folder, &["worktree", "remove", tree.to_str().unwrap()]);
     // A put-away tree has no Git backlink. Restoring it still needs the base.
     let saved = |trees: Value| {
@@ -259,6 +262,8 @@ fn a_visiting_checkout_stays_while_a_worktree_uses_its_git_directory() -> io::Re
     saved(json!([{"project":row.folder,"root":tree,"branch":"side","head":head}]));
     retire_copy(t.temp.path(), BACK, &row)?;
     assert!(row.folder.exists());
+    assert!(!t.at.join("retired").exists());
+    assert!(t.places.trip_at(&row.folder).is_some());
     saved(json!([]));
     retire_copy(t.temp.path(), BACK, &row)?;
     assert!(!row.folder.exists());
@@ -282,6 +287,66 @@ async fn unreadable_git_keeps_the_copy_without_blocking_retirement_or_delete() -
     }
     Ok(())
 }
+#[test]
+fn a_first_visit_recovers_the_installed_snapshot_before_requesting_another_pack() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    let mut row = record(&t.base)?;
+    let origin = row.origin.clone().unwrap();
+    let visitor = t.temp.path().join("visitor");
+    let at = root(&visitor, &origin.trip)?;
+    row.folder = at.join("work");
+    row.source = false;
+    row.sessions.clear();
+    row.ready = false;
+    row.identity.clear();
+    row.peer = origin.computer.clone();
+    fs::create_dir_all(&row.folder)?;
+    write(&at.with_extension("json"), &row)?;
+    let archive = t.temp.path().join("pack");
+    let cache = t.base.join("base");
+    let pack = capture(&t.folder, &cache, &Disk::default())?.pack(&t.folder, &cache, None, &archive)?;
+    let offer = Offer {
+        id: origin.trip.clone(), origin: Some(origin.clone()), pass: 0, last: true,
+        pack, sessions: vec![], basis: None, seed: None, stays: None,
+    };
+    let installed = || start::installed(&at, &row.peer, &origin.directory);
+    assert!(!installed()?);
+    let stamp = receive_copy(&at, &offer, &archive, None)?;
+    // Crash before saving ready. The pack expires and both sides change.
+    fs::remove_file(&archive)?;
+    fs::write(t.folder.join("page"), "new at home")?;
+    fs::write(row.folder.join("draft"), "mine")?;
+    assert!(start::installed(&at, "another", &origin.directory).is_err());
+    assert!(start::installed(&at, &row.peer, "another").is_err());
+    fs::rename(&row.folder, at.join("saved"))?;
+    fs::create_dir(&row.folder)?;
+    fs::write(row.folder.join("other"), "unrelated")?;
+    assert!(installed().is_err());
+    assert!(!record(&at)?.ready);
+    fs::rename(&row.folder, at.join("unrelated"))?;
+    fs::rename(at.join("saved"), &row.folder)?;
+    // An older visitor may have already asked for a different pack.
+    // Its source can then be comparing against a different snapshot.
+    let other = capture(&t.folder, &cache, &Disk::default())?.pack(&t.folder, &cache, None, &archive)?;
+    assert_ne!(other, offer.pack);
+    let pull = at.join("pull");
+    fs::create_dir(&pull)?;
+    let part = pull.join(format!("{}.part", other.id));
+    fs::rename(&archive, &part)?;
+    assert!(installed().is_err());
+    assert!(!record(&at)?.ready);
+    assert!(settings::settle(&visitor, &row.peer, &origin.trip, false, None).is_err());
+    assert!(part.exists());
+    fs::remove_file(part)?;
+    assert!(installed()?, "retry would request a different pack");
+    assert!(record(&at)?.ready);
+    assert_eq!(record(&at)?.identity, stamp);
+    assert_eq!(fs::read(row.folder.join("page"))?, b"before");
+    assert_eq!(fs::read(row.folder.join("draft"))?, b"mine");
+    assert!(!at.join("admitted").exists());
+    Ok(())
+}
+
 #[test]
 fn retirement_reuses_the_recorded_time() -> io::Result<()> {
     let t = Trip::new(false)?;

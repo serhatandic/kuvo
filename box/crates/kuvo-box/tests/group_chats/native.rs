@@ -3963,8 +3963,8 @@ async fn a_message_into_the_turn_of_a_part_doesnt_cancel_it() {
 /// A restart isn't you stopping it: the part goes on, and the one that waits for it still comes.
 #[tokio::test]
 async fn a_part_cut_off_halfway_goes_on_and_one_you_stop_doesnt() {
-    timeout(LIMIT, async {
-        for reason in [Some("restart"), Some("agent-exit"), Some("superseded"), None] {
+    for reason in [Some("restart"), Some("agent-exit"), Some("superseded"), None] {
+        timeout(LIMIT, async {
             let mut a = Machine::single().await;
             let (text, marks) = yours();
             let r = a.asks_for(&text, marks, json!([{"session":BUILD},{"session":UNUSED}])).await;
@@ -3975,7 +3975,7 @@ async fn a_part_cut_off_halfway_goes_on_and_one_you_stop_doesnt() {
             a.cut(BUILD, reason).await;
             if reason.is_none() {
                 a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Cancelled).await;
-                continue;
+                return;
             }
             let again = a.take(BUILD).await;
             assert!(again["text"].as_str().unwrap().contains("was cut off"), "{again}");
@@ -3985,10 +3985,10 @@ async fn a_part_cut_off_halfway_goes_on_and_one_you_stop_doesnt() {
             a.take(UNUSED).await;
             a.complete(UNUSED).await;
             a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Completed)).await;
-        }
-    })
-    .await
-    .unwrap()
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out while testing part interrupted with {reason:?}"));
+    }
 }
 
 /// One that is cut off each time doesn't go on for ever.
@@ -4126,8 +4126,8 @@ fn a_restart_while_the_leader_asks_someone_asks_them_once() {
 // From its own conversation, the leader goes on where the chat stood still.
 #[tokio::test]
 async fn a_plan_from_the_leaders_own_turn_goes_on_with_what_was_answered() {
-    timeout(LIMIT, async {
-        for named in [false, true] {
+    for named in [false, true] {
+        timeout(LIMIT, async {
             let mut a = Machine::single().await;
             let r = a.open("Which release?", json!([{"session":BUILD},{"session":UNUSED}])).await;
             a.plan(json!([{"id":"a","role":"implementation","member":{"session":BUILD}},{"id":"b","role":"review","member":{"session":UNUSED}}])).await;
@@ -4155,10 +4155,10 @@ async fn a_plan_from_the_leaders_own_turn_goes_on_with_what_was_answered() {
             assert_eq!(a.turns_of(BUILD).await, 1);
             let chat = a.delivered(&r).await;
             assert!(chat.result().unwrap().open.is_empty(), "{:?}", chat.result());
-        }
-    })
-    .await
-    .unwrap()
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out while testing leader replanned with named sources = {named}"));
+    }
 }
 
 /// Neon began its part on Atlas, Builder waits for it, and Atlas went away.

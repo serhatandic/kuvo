@@ -183,7 +183,7 @@ pub(super) fn visit(home: &Path, folder: &Path) -> Option<(String, Origin)> {
     let relative = folder.strip_prefix(home.join("run/trips")).ok()?;
     let id = relative.iter().next()?.to_str()?.to_owned();
     let at = root(home, &id).ok()?;
-    if at.join("work") != folder {
+    if at.join("work") != folder || at.join("retired").try_exists().ok()? {
         return None;
     }
     let r = record(&at).ok()?;
@@ -815,7 +815,7 @@ impl Placements {
         };
         // A deleted session supplies its last directory. On a move, the
         // local sending record owns that fact even for a newly begun root.
-        let folders: BTreeSet<_> = if let Some(dir) = folder {
+        let mut folders: BTreeSet<_> = if let Some(dir) = folder {
             BTreeSet::from([dir.to_owned()])
         } else {
             self.records()
@@ -823,16 +823,21 @@ impl Placements {
                 .map(|(_, r)| r.folder)
                 .collect()
         };
+        // A session in a linked worktree has a directory outside the visit.
+        // Its placement still identifies the checkout that owns the Git data.
+        {
+            let kept = self.kept.lock().map_err(|_| damaged())?;
+            folders.extend(kept.placements.iter()
+                .filter(|p| self.visiting(p) && p.sessions.iter().any(|s| s == session))
+                .filter_map(|p| p.directory.as_ref().map(PathBuf::from)));
+        }
         let candidates: Vec<_> = self
             .only_trips()
             .filter(|(_, r)| !r.home && folders.contains(&r.folder))
             .collect();
-        if candidates.is_empty() {
-            return Ok(());
-        }
-        let live = agent.project_sessions().await?;
         for (id, old) in candidates {
             let at = root(&self.home, &id)?;
+            let guard = try_file_lock(&at.join(".transfer"))?;
             if !at.join("admitted").is_file()
                 || self
                     .home
@@ -844,7 +849,19 @@ impl Placements {
             {
                 continue;
             }
+            let live = agent.project_sessions().await?;
+            let sessions = {
+                let kept = self.kept.lock().map_err(|_| damaged())?;
+                kept.placements.iter()
+                    .find(|p| p.directory.as_deref().map(Path::new) == Some(old.folder.as_path()))
+                    .into_iter()
+                    .flat_map(|p| p.sessions.iter().cloned())
+                    .collect::<BTreeSet<_>>()
+            };
             if live.iter().any(|r| {
+                if r.header.get("id").and_then(Value::as_str).is_some_and(|id| sessions.contains(id)) {
+                    return true;
+                }
                 r.header
                     .get("location")
                     .and_then(|v| v.get("directory"))
@@ -856,7 +873,7 @@ impl Placements {
             }
             let places = self.clone();
             blocking(move || {
-                let _guard = try_file_lock(&at.join(".transfer"))?;
+                let _guard = guard;
                 retire_copy(&places.home, &id, &old)?;
                 let _ = places.tell_source(&id, &old);
                 Ok(())

@@ -68,6 +68,7 @@ pub enum Unanswered {
     Away,
     TimedOut,
     Sandbox,
+    PlanEnded,
 }
 
 impl std::fmt::Display for Unanswered {
@@ -76,12 +77,16 @@ impl std::fmt::Display for Unanswered {
             Self::Away => AWAY_WORDS,
             Self::TimedOut => "it didn't answer in time",
             Self::Sandbox => "it’s on standby",
+            Self::PlanEnded => "its plan ended",
         })
     }
 }
 
 impl Unanswered {
     pub fn advice(self, name: &str, doing: &str) -> String {
+        if self == Self::PlanEnded {
+            return format!("{name}’s plan ended, so {doing}.");
+        }
         if self == Self::Sandbox {
             return format!("{name} is on standby, so {doing}.");
         }
@@ -125,7 +130,9 @@ pub(crate) fn tool_of(name: &str) -> Option<Tool> {
 impl Work {
     fn unanswered(&self, peer: &Member, unreachable: bool) -> Unanswered {
         let view = self.peers.view();
-        if view.on_standby(&peer.key, self.peers.now()) {
+        if view.rental_ended(&peer.key) {
+            Unanswered::PlanEnded
+        } else if view.on_standby(&peer.key, self.peers.now()) {
             Unanswered::Sandbox
         } else if unreachable || view.away(&peer.key) {
             Unanswered::Away
@@ -416,7 +423,7 @@ impl Work {
                 Went::Answer(answer) => return answer,
                 Went::Offline { .. } => offline_any = true,
                 Went::Away { why, .. } => {
-                    includes_sandbox |= why == Unanswered::Sandbox;
+                    includes_sandbox |= matches!(why, Unanswered::Sandbox | Unanswered::PlanEnded);
                     away.push(name_of(peer));
                 }
                 _ => {}

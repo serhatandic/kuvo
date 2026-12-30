@@ -926,7 +926,7 @@ async function sandboxTakesMain(pair,heartbeats) {
   await until(async()=>lease()?.holder===key&&await role(guest)==='primary','the sandbox became main',180000,500);
   await until(()=>heartbeats.accepted?.isMain===true,'the sandbox tells its broker it is main',30000,200);
 }
-const rentalRow=key=>db().get('SELECT sandbox_id, is_main FROM rentals WHERE guest_key = ?',key);
+const rentalRow=key=>db().get('SELECT sandbox_id, is_main, ended_at FROM rentals WHERE guest_key = ?',key);
 
 test('a sandbox becomes main by the usual rules, tells its broker so, and when its plan won’t renew hands main to the Mac once the Mac answers, before the plan ends', {timeout:420000}, async () => {
   const heartbeats={};
@@ -1054,7 +1054,7 @@ test('a sandbox that gave main back to the Mac takes it again when a scheduled r
     const folder=path.join(guest.home,'bots',bot), workspace=path.join(folder,'workspace');
     fs.mkdirSync(workspace,{recursive:true});
     guest.agents.seed(lead,{directory:workspace,title:'Night bot'});
-    write(path.join(folder,'bot.json'),JSON.stringify({kuvo:1,id:bot,name:'Night bot',model:{providerID:'grok-cli',id:'acp-test'},created:'2026-10-22T08:00:00Z'}));
+    write(path.join(folder,'bot.json'),JSON.stringify({kuvo:1,id:bot,name:'Night bot',model:{providerID:providers.agy,id:'acp-test'},created:'2026-10-22T08:00:00Z'}));
     for(const [file,value] of [['directory',workspace],['session',lead],['via','bridge'],['MEMORY.md','']]) write(path.join(folder,file),value);
     write(path.join(guest.home,'setup-takeover.json'),'{"alwaysOn":true}');
   });
@@ -1082,24 +1082,25 @@ test('a sandbox that gave main back to the Mac takes it again when a scheduled r
 
     // The run wakes it: the Mac's lease has lapsed, so it takes main. (The run adds an item to the
     // Work Queue, and goes on until the scenario lets it.)
-    const args={title:'Overnight build failed',working:true}, gate='night-run-done';
+    const args={title:'Overnight build failed',working:true}, gate='night-run-add';
     guest.agents.script(note,[
       {update:{sessionUpdate:'tool_call',toolCallId:'call_night',kind:'other',title:'mcp__kuvo__queue_add',status:'in_progress',rawInput:args}},
       {until:gate},
+      {mcp:{name:'queue_add',arguments:args}},
       {update:{sessionUpdate:'tool_call_update',toolCallId:'call_night',status:'completed'}},
     ]);
-    const heard=()=>guest.agents.prompts().filter(text=>text.includes(note)).length;
-    await until(()=>heard()>=1,'the scheduled run reached the bot',300000,500);
+    const prompt=await until(()=>guest.agents.sent('session/prompt').find(message=>
+      message.params.prompt.some(part=>part.text?.includes(note))),'the scheduled run reached the bot',300000,500);
     let seen;
     await until(async()=>(seen=await role(guest),lease()?.holder===key&&seen==='primary'),()=>`the woken sandbox took main: ${JSON.stringify({lease:lease()?.holder,key,mac:mainKey,running:!!guest.running(),role:seen,state:machine.state})}`,60000,300);
 
-    // Its Work Queue write lands at once, with its number: nothing waits for the Mac.
-    const asked2=Date.now();
-    const tool=await guest.ask('POST','kuvo/work-queue/tools',{name:'queue_add',arguments:args,session:lead,operation:'night-bot-adds'});
+    // Have the scheduled turn make its own call through the tool server. Hearing
+    // the prompt doesn't mean the resident has seen the running step yet.
     guest.agents.go(gate);
-    assert.equal(tool.status,200,tool.text);
-    assert.equal(tool.json.isError,false,tool.text);
-    assert.ok(Date.now()-asked2<10000,'not held');
+    const tool=await until(()=>guest.agents.heard().find(line=>line.mcp?.name==='queue_add')?.mcp,
+      'the scheduled turn received its Work Queue answer while the Mac was away',10000);
+    assert.equal(tool.session,prompt.params.sessionId);
+    assert.equal(tool.isError,false,tool.text);
     const listed=(await guest.ask('GET','kuvo/work-queue?owner=all&glance=1')).json?.items?.find(item=>item.title==='Overnight build failed');
     assert.ok(Number.isInteger(listed?.number),JSON.stringify(listed));
   } finally { await provider?.stop(); await pair.cleanup(); }
@@ -1517,9 +1518,16 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     assert.equal(started.status,200,started.text);
     const id=started.json.info?.id??started.json.id;
     assert.ok(id,started.text);
-    const project=async()=>(await guest.ask('GET',`kuvo/agents/api/session/${id}/message?limit=20`)).json?.project;
-    await until(async()=>(await project())?.state==='waiting','the session says its project waits for the Mac',60000,300);
-    const waiting=await project();
+    const project=async()=>{
+      const page=await guest.ask('GET',`kuvo/agents/api/session/${id}/message?limit=20`);
+      assert.equal(page.status,200,page.text);
+      return page.json.project;
+    };
+    const waitsForMac=()=>until(async()=>{
+      const current=await project();
+      return current?.state==='waiting'&&current;
+    },async()=>`the session says its project waits for the Mac: ${JSON.stringify(await project())}`,60000,300);
+    const waiting=await waitsForMac();
     assert.equal(waiting.waiting.reason,'computer_away');
     assert.equal(waiting.waiting.computer,mainKey);
     assert.equal(waiting.computer,pair.key);
@@ -1529,20 +1537,25 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     assert.equal(fs.existsSync(waiting.directory),true,'its folder is there, for the session to start in');
     assert.deepEqual(fs.readdirSync(waiting.directory),[]);
 
-    const words='Look at the README.';
-    const sent=await guest.ask('POST',`kuvo/sessions/${id}/send`,{id:'msg_placedFirst1',words});
+    const words='Look at the README.', message='msg_placedFirst1';
+    const sent=await guest.ask('POST',`kuvo/sessions/${id}/send`,{id:message,words});
     assert.equal(sent.status,200,sent.text);
     assert.equal(sent.json.waits,true,sent.text);
     const heard=()=>guest.agents.prompts().filter(text=>text.includes(words)).length;
-    await new Promise(resolve=>setTimeout(resolve,3000));
+    const queued=()=>until(async()=>{
+      const queue=await guest.ask('GET',`kuvo/sessions/${id}/queue?items=1`);
+      assert.equal(queue.status,200,queue.text);
+      return queue.json.items?.map(item=>item.id);
+    },'the session queue was readable',30000);
+    assert.deepEqual(await queued(),[message]);
     assert.equal(heard(),0,'nothing reaches the agent before the project is there');
 
     // The sandbox starts again meanwhile: the message still waits.
     await guest.stop();
     await guest.start();
-    await new Promise(resolve=>setTimeout(resolve,5000));
+    assert.equal((await waitsForMac()).placement,waiting.placement);
+    assert.deepEqual(await queued(),[message]);
     assert.equal(heard(),0,'nothing reaches the agent as the sandbox starts again');
-    assert.equal((await project())?.state,'waiting');
 
     // The Mac is back: the project is copied, and the message goes, once.
     await main.start();
@@ -1550,8 +1563,9 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     const ready=await project();
     assert.ok(!ready.shown);
     assert.equal(fs.readFileSync(path.join(ready.directory,'README.md'),'utf8'),'app, not committed\n');
-    await until(()=>heard()===1,'the first message reached the agent',60000,200);
-    await new Promise(resolve=>setTimeout(resolve,3000));
+    await until(async()=>heard()>=1 && (await queued()).length===0 &&
+      (await guest.agents.rows(guest.running().record,id)).at(-1)?.type==='idle',
+      async()=>`the first turn finished: ${JSON.stringify({heard:heard(),queue:await queued(),rows:await guest.agents.rows(guest.running().record,id)})}`,60000,200);
     assert.equal(heard(),1,'exactly once');
 
     // The same request can now use an actual worktree. Its edits stay out of both projects.
@@ -1562,8 +1576,16 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     assert.equal(isolated.json.info.location.directory,tree.folder);
     assert.equal(tree.project,ready.directory);
     assert.notEqual(tree.folder,ready.directory);
+    const sid=isolated.json.info.id;
+    const listed=await until(async()=>(await guest.ask('GET','kuvo/sessions/list')).json?.sessions?.[sid],
+      'the worktree session was listed',30000);
+    assert.equal(listed.project,made.folder);
+    assert.equal(listed.home?.computer,mainKey);
     assert.equal(run(tree.folder,'rev-parse','HEAD'),run(ready.directory,'rev-parse','HEAD'));
     write(path.join(tree.folder,'README.md'),'isolated edit\n');
+    const actions=await guest.ask('GET',`kuvo/sessions/${sid}/actions`);
+    assert.equal(actions.status,200,actions.text);
+    assert.doesNotMatch(actions.json.actions.find(action=>action.id==='delete').confirm.message,/trash for seven days/);
     for(const folder of [ready.directory,made.folder]){
       assert.equal(fs.readFileSync(path.join(folder,'README.md'),'utf8'),'app, not committed\n');
     }
@@ -1723,10 +1745,10 @@ async function standbyTools(check) {
     ]});
   });
   const provider=followProvider(pair);
-  const tool=async(name,args={})=>{
+  const tool=async(name,args={},isError=false)=>{
     const answer=await pair.main.ask('POST','kuvo/agent-tools',{session:lead,name,arguments:args},150000);
     assert.equal(answer.status,200,answer.text);
-    assert.equal(answer.json.isError,false,answer.json.text);
+    assert.equal(answer.json.isError,isError,answer.json.text);
     return answer.json.text;
   };
   const asleep=()=>until(async()=>!pair.guest.running()&&(await pair.row())?.sandbox?.standby,'confirmed standby',90000,300);
@@ -1734,7 +1756,7 @@ async function standbyTools(check) {
   try {
     await until(async()=>/ses_notes/.test(await tool('list_agents')),'the sandbox announced its session',30000,300);
     await asleep();
-    await check({lead,pair,tool,asleep,resumes});
+    await check({pair,tool,asleep,resumes});
   } finally { await provider.stop(); await pair.cleanup(); }
 }
 
@@ -1746,28 +1768,39 @@ test('an agent letter to a session on standby wakes its computer and arrives onc
   assert.equal(messages().length,1);
 }));
 
-test('direct requests on standby wake just the computer asked, while browsing leaves it asleep', {timeout:360000}, () => standbyTools(async ({lead,pair,tool,asleep,resumes}) => {
+test('direct requests on standby use saved lists and only connecting for work wakes the sandbox', {timeout:360000}, () => standbyTools(async ({pair,tool,resumes}) => {
   await tool('list_sessions',{all:true});
   assert.match(await tool('computers_read',{computer:'Sandbox'}),/on standby/);
   assert.match(await tool('list_agents'),/ses_notes.*standby.*(ago|now)/);
+  const models=await tool('list_models',{computer:'Sandbox'});
+  assert.match(models,/on standby/);
+  assert.match(models,/antigravity\/acp-test/);
+  const projects=await tool('list_projects',{computer:'Sandbox'});
+  assert.match(projects,/on standby/);
+  assert.ok(projects.includes(path.join(pair.guest.env.HOME,'notes')),projects);
+  assert.match(await tool('read_conversation',{of:'ses_notes'},true),/on standby/);
   assert.equal(resumes(),0);
-  assert.match(await tool('list_models',{computer:'Sandbox'}),/antigravity\/acp-test/);
-  assert.equal(resumes(),1);
-  await asleep();
-  assert.match(await tool('list_projects',{computer:'Sandbox'}),/notes: /);
-  assert.equal(resumes(),2);
-  await asleep();
+
+  const wake=await pair.main.ask('POST',`kuvo/computers/${pair.key}/connect?wait=work`,{},120000);
+  assert.equal(wake.status,202,wake.text);
+  await until(async()=>pair.guest.running()&&(await pair.row())?.reach==='connected','the sandbox reconnected',60000,250);
   assert.match(await tool('read_conversation',{of:'ses_notes'}),/Write the release notes/);
-  assert.equal(resumes(),3);
+  assert.equal(resumes(),1);
 
   // The account can still list a sandbox after the plan ends. It must stay stopped.
   assert.equal((await admin('POST',`/grants/${pair.grant}/revoke`)).status,200);
-  await until(async()=>!pair.guest.running()&&(await pair.row())?.sandbox?.state==='ended','ended',60000,300);
-  assert.match(await tool('computers_read',{computer:'Sandbox'}),/Ended/);
-  const unavailable=await pair.main.ask('POST','kuvo/agent-tools',{session:lead,name:'list_models',arguments:{computer:'Sandbox'}});
-  assert.equal(unavailable.json.isError,true);
-  assert.doesNotMatch(unavailable.json.text,/Nothing can wake|on standby|off or offline/);
-  assert.equal(resumes(),3);
+  await until(()=>pair.machine.state==='archived'&&!pair.guest.running()&&rentalRow(pair.key)?.ended_at!=null,
+    'the revoked sandbox stopped and the account confirmed its files were saved',60000,300);
+  // Computers uses the last account reading. Open Plans to learn of the
+  // administrative change without waiting for the next periodic check.
+  const plans=await pair.main.ask('GET','kuvo/account/subscriptions');
+  assert.equal(plans.status,200,plans.text);
+  await until(async()=>(await pair.row())?.sandbox?.state==='ended','Computers showed the ended plan',30000,300);
+  assert.match(await tool('computers_read',{computer:'Sandbox'}),/Plan ended/);
+  const unavailable=await tool('list_models',{computer:'Sandbox'},true);
+  assert.match(unavailable,/plan ended/);
+  assert.doesNotMatch(unavailable,/Nothing can wake|on standby|off or offline/);
+  assert.equal(resumes(),1);
 }));
 
 test('changing a session queue on standby wakes its owner before forwarding the change', {timeout:300000}, () => standbyTools(async ({pair,resumes,asleep}) => {
