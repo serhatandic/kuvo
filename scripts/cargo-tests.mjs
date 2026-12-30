@@ -22,15 +22,20 @@ function temporaryFolder(prefix) {
 
 function snapshot(source, destination) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
-  const { COPYFILE_EXCL, COPYFILE_FICLONE } = fs.constants;
-  try {
+  if (process.platform === "darwin") {
     // A link gives a running program two names, and macOS tells it whichever was
-    // looked at last. A clone costs no more there and has one name.
-    if (process.platform === "darwin") fs.copyFileSync(source, destination, COPYFILE_EXCL | COPYFILE_FICLONE);
-    else fs.linkSync(source, destination);
+    // looked at last. A clone has one name and takes no space. Node can't make
+    // one here: its copy flag writes every byte again, 50 GB for the app's tests.
+    if (fs.existsSync(destination)) return;
+    const copied = spawnSync("/bin/cp", ["-c", source, destination], { stdio: ["ignore", "ignore", "inherit"] });
+    if (copied.status !== 0) throw copied.error ?? new Error(`couldn't clone ${source}`);
+    return;
+  }
+  try {
+    fs.linkSync(source, destination);
   } catch (error) {
     if (error.code === "EEXIST") return;
-    fs.copyFileSync(source, destination, COPYFILE_FICLONE);
+    fs.copyFileSync(source, destination, fs.constants.COPYFILE_FICLONE);
   }
 }
 
