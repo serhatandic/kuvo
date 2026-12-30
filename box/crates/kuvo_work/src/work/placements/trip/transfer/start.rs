@@ -256,7 +256,9 @@ impl Placements {
             };
             let local = at.clone();
             blocking(move || {
-                let _lock = try_file_lock(&local.join(".transfer"))?;
+                // Cleanup can already own the lock when the last chunk arrives.
+                // Wait on the blocking worker, as for a move's incoming pack.
+                let _lock = kuvo_store::locks::file_lock_within(&local.join(".transfer"), Duration::from_secs(2))?;
                 let mut row = row;
                 row.identity = receive_copy(&local, &offer, &archive, None)?;
                 row.ready = true;

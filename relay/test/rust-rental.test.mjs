@@ -1443,9 +1443,16 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     assert.equal(started.status,200,started.text);
     const id=started.json.info?.id??started.json.id;
     assert.ok(id,started.text);
-    const project=async()=>(await guest.ask('GET',`kuvo/agents/api/session/${id}/message?limit=20`)).json?.project;
-    await until(async()=>(await project())?.state==='waiting','the session says its project waits for the Mac',60000,300);
-    const waiting=await project();
+    const project=async()=>{
+      const page=await guest.ask('GET',`kuvo/agents/api/session/${id}/message?limit=20`);
+      assert.equal(page.status,200,page.text);
+      return page.json.project;
+    };
+    const waitsForMac=()=>until(async()=>{
+      const current=await project();
+      return current?.state==='waiting'&&current;
+    },async()=>`the session says its project waits for the Mac: ${JSON.stringify(await project())}`,60000,300);
+    const waiting=await waitsForMac();
     assert.equal(waiting.waiting.reason,'computer_away');
     assert.equal(waiting.waiting.computer,mainKey);
     assert.equal(waiting.computer,pair.key);
@@ -1455,20 +1462,25 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     assert.equal(fs.existsSync(waiting.directory),true,'its folder is there, for the session to start in');
     assert.deepEqual(fs.readdirSync(waiting.directory),[]);
 
-    const words='Look at the README.';
-    const sent=await guest.ask('POST',`kuvo/sessions/${id}/send`,{id:'msg_placedFirst1',words});
+    const words='Look at the README.', message='msg_placedFirst1';
+    const sent=await guest.ask('POST',`kuvo/sessions/${id}/send`,{id:message,words});
     assert.equal(sent.status,200,sent.text);
     assert.equal(sent.json.waits,true,sent.text);
     const heard=()=>guest.agents.prompts().filter(text=>text.includes(words)).length;
-    await new Promise(resolve=>setTimeout(resolve,3000));
+    const queued=()=>until(async()=>{
+      const queue=await guest.ask('GET',`kuvo/sessions/${id}/queue?items=1`);
+      assert.equal(queue.status,200,queue.text);
+      return queue.json.items?.map(item=>item.id);
+    },'the session queue was readable',30000);
+    assert.deepEqual(await queued(),[message]);
     assert.equal(heard(),0,'nothing reaches the agent before the project is there');
 
     // The sandbox starts again meanwhile: the message still waits.
     await guest.stop();
     await guest.start();
-    await new Promise(resolve=>setTimeout(resolve,5000));
+    assert.equal((await waitsForMac()).placement,waiting.placement);
+    assert.deepEqual(await queued(),[message]);
     assert.equal(heard(),0,'nothing reaches the agent as the sandbox starts again');
-    assert.equal((await project())?.state,'waiting');
 
     // The Mac is back: the project is copied, and the message goes, once.
     await main.start();
@@ -1476,8 +1488,9 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     const ready=await project();
     assert.ok(!ready.shown);
     assert.equal(fs.readFileSync(path.join(ready.directory,'README.md'),'utf8'),'app, not committed\n');
-    await until(()=>heard()===1,'the first message reached the agent',60000,200);
-    await new Promise(resolve=>setTimeout(resolve,3000));
+    await until(async()=>heard()>=1 && (await queued()).length===0 &&
+      (await guest.agents.rows(guest.running().record,id)).at(-1)?.type==='idle',
+      async()=>`the first turn finished: ${JSON.stringify({heard:heard(),queue:await queued(),rows:await guest.agents.rows(guest.running().record,id)})}`,60000,200);
     assert.equal(heard(),1,'exactly once');
 
     // The same request can now use an actual worktree. Its edits stay out of both projects.
