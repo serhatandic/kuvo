@@ -207,11 +207,14 @@ export class Rentals {
     // Remember support before giving out the key. Its invitation may be
     // in flight when the provider fails. An earlier holder has no way
     // to close it and must keep the earlier expiry-based replacement.
-    if (canCancel && canCancel === row.setup_id && row.guest_key && row.joined_at === null && !row.can_cancel) {
+    const capable = canCancel !== null && canCancel === row.setup_id;
+    if (capable && row.guest_key && row.joined_at === null && !row.can_cancel) {
       this.update(id, "can_cancel=1");
     }
-    // holdId: the setup's main enrolls only the rentals it took the hold for itself.
-    return { phase: row.phase, computerKey: row.guest_key, setupId: row.setup_id, holdId: row.hold_id, brokerKey: this.brokerKey,
+    // If a cancellation was already pending at rollback, an earlier
+    // holder would otherwise keep issuing unusable invitations.
+    const computerKey = row.phase === "checking_join" && !capable ? null : row.guest_key;
+    return { phase: row.phase, computerKey, setupId: row.setup_id, holdId: row.hold_id, brokerKey: this.brokerKey,
       invitationUntil: row.invitation_until, joined: row.joined_at !== null,
       paid: this.paid(row), revoke: row.erase_requested === ERASE.accepted || row.deleted_at !== null,
       exportUntil: row.ended_at === null ? null : row.ended_at + EXPORT };
@@ -266,7 +269,10 @@ export class Rentals {
         body.setupId !== row.setup_id || body.computerKey !== row.guest_key) throw new ApiError("invalid_request");
     if (row.joined_at !== null) return this.view(who, id);
     if (!row.invitation) throw new ApiError("invalid_request");
-    this.update(id, "joined_at=?, invitation=NULL, invitation_until=NULL, phase='ready'", this.deps.clock.now());
+    // Reuse the expired offer's slot for the holder's sealed activation
+    // receipt until the guest says it finished. Older holders send none.
+    const activation = body.activation === undefined ? null : string(body.activation, 1024);
+    this.update(id, "joined_at=?, invitation=?, invitation_until=NULL, phase='ready'", this.deps.clock.now(), activation);
     this.failedMakes.delete(id);
     return this.view(who, id);
   }
@@ -338,18 +344,18 @@ export class Rentals {
     const generation = row.demand_revision + Number(reopen);
     this.update(id, `guest_nonce=?, heart_at=?, ready_to_stop=?, deadline=?, deadline_revision=?, demand_revision=?,
       demand=CASE WHEN ? THEN 0 ELSE demand END, refreshed=CASE WHEN ? THEN 0 ELSE refreshed END,
+      invitation=CASE WHEN ? AND joined_at IS NOT NULL THEN NULL ELSE invitation END,
       phase=CASE WHEN ? THEN 'ready' ELSE phase END, is_main=COALESCE(?, is_main),
       handover_until=CASE WHEN ? = 0 THEN NULL ELSE handover_until END`,
-    nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), generation, Number(ackDemand), Number(ackDemand), Number(joined),
+    nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), generation, Number(ackDemand), Number(ackDemand), Number(body.joined), Number(joined),
     isMain === undefined ? null : Number(isMain), isMain === undefined ? null : Number(isMain));
     const idleSleepSeconds = this.providers.get(row.provider)?.capabilities.sleep === false ? null : IDLE_SLEEP_SECONDS;
     // When a paid plan won't renew (a scheduled cancel), when it ends, so that a sandbox that's
     // its owner's main computer hands main back while it still runs (null otherwise).
     const endsAt = paid && row.sub_status === "scheduled_cancel" ? row.period_end : null;
-    // Only the installer can miss the main's last activation reply.
-    // Its local signed membership is still required to finish.
+    // A bootstrap retry needs the holder's proof if the main's reply was lost.
     return { paid, mayWork, paidUntil: paid ? row.period_end : null, endsAt, serverAt: now, idleSleepSeconds,
-      ...(!body.joined && row.joined_at !== null ? { confirmed: true } : {}),
+      ...(!body.joined && row.joined_at !== null && row.invitation ? { activation: row.invitation } : {}),
       demandRevision: generation, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
   }
   /** The ended rental's export, checked whole, in the format the buyer understands. */

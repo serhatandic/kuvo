@@ -52,16 +52,17 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   // Closing new rentals leaves this claimed computer's entire lifecycle intact.
   db().run("UPDATE owner_settings SET new_rentals = 'off'");
   const installer = () => heartbeat(false, 0, null, clock.now(), false);
-  assert.equal((await installer()).confirmed, undefined);
+  assert.equal((await installer()).activation, undefined);
   const first = await heartbeat(false);
   await heartbeat(true);
   assert.equal(first.invitation, "opaque-encrypted-invitation");
   assert.equal(first.idleSleepSeconds, 3600, "boat's machines sleep after an idle hour");
   assert.equal((await subscription()).state, "starting");
+  assert.equal((await own("joined", { setupId: "setup-test", computerKey, activation: "sealed-receipt" })).status, 200);
   assert.equal((await own("joined", { setupId: "setup-test", computerKey })).status, 200);
-  assert.equal((await own("joined", { setupId: "setup-test", computerKey })).status, 200);
-  assert.equal((await installer()).confirmed, true, "an already installed guest can finish after a lost activation reply");
-  assert.equal((await heartbeat(false)).confirmed, undefined, "no extra field in regular heartbeats");
+  assert.equal((await installer()).activation, "sealed-receipt", "an already installed guest can finish after a lost activation reply");
+  assert.equal((await heartbeat(false)).activation, undefined, "no extra field in regular heartbeats");
+  assert.equal(db().get<{ invitation: string | null }>("SELECT invitation FROM rentals WHERE sandbox_id=?", sandboxId)?.invitation, null);
   await minuteJob();
   assert.equal((await read()).phase, "ready");
   assert.equal((await subscription()).state, "ready");

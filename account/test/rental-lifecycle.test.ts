@@ -401,7 +401,11 @@ for (const joined of [true, false]) it(`a failed invited machine waits for its s
   await minuteJob();
   assert.equal(boat().calls.some(c => c.method === "DELETE"), false, "the join confirmation may still be on its way");
   await restart();
-  const view = (await call("GET", path, {token})).json;
+  // On rollback a holder without cancellation would try a fresh
+  // invitation on every read, exhausting Add a Computer.
+  const previous = (await call("GET", path, {token})).json;
+  assert.equal(previous.computerKey, null, "a previous holder cannot reissue this failed guest");
+  const view = (await call("GET", path, {token,headers:{"kuvo-rental-cancel": setupId}})).json;
   assert.equal(view.computerKey, computerKey);
   assert.equal(view.phase, "checking_join");
   const cancel = {setupId, computerKey, cancelled:true};

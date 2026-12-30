@@ -960,10 +960,12 @@ the guest image that requires activation, then the app. A previous installer
 can start without the activation reply, so a missing reply cannot safely be
 treated as a failed installation on that image.
 
-A bootstrap heartbeat with `joined:false` after the holder confirmed the join
-gets `confirmed:true`. A guest that already saved its signed membership can
-then finish if the final activation reply was lost. This hint cannot enroll
-a guest or activate a member on the main. Regular heartbeats are unchanged.
+A holder that saw activation includes a receipt sealed to the guest key in
+`/joined`. Only a bootstrap heartbeat with `joined:false` can get that
+`activation` receipt back. This lets a guest that adopted its signed
+membership finish if the main's final reply was lost. The service clears
+the receipt on the guest's first joined heartbeat. Regular heartbeat
+replies are unchanged.
 
 `POST .../claim` binds a short-lived (30 minutes), single-use claim to one
 computer key; `POST .../heartbeat` proves that key with a monotonic nonce over the broker's shared
