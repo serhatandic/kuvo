@@ -23,6 +23,7 @@ const inbox = (style = "") => `<!doctype html><meta charset=utf-8><title>Inbox</
   header{height:40px;background:#dde}td{padding:8px;white-space:nowrap}table{width:100%}${style}</style>
   <header><input aria-label=Search style="position:absolute;left:12px;top:8px;width:200px"><button style="position:absolute;right:12px;top:8px;width:90px">Compose</button></header><table>${rows}</table>
   <script>const say = () => document.title = [document.querySelector("button").dataset.pressed || "", document.querySelector("input").value, Math.round(scrollY)].join("|");
+  document.querySelector("button").onmouseenter = () => { if (document.querySelector("input").value === "plan") document.title = "Over Compose"; };
   document.querySelector("button").onclick = e => { e.target.dataset.pressed = Math.round(innerWidth - e.clientX); say(); }; oninput = say; onscroll = say;</script>`;
 const pages = {
   "/inbox": inbox(),
@@ -38,10 +39,10 @@ const pages = {
 };
 
 /** A computer with a browser, a conversation, and the pages at two sites. */
-async function opened(t) {
+async function opened(t, extra = {}) {
   const server = http.createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(pages[req.url] ?? "<!doctype html><title>None</title>");
+    res.end(pages[req.url] ?? extra[req.url] ?? "<!doctype html><title>None</title>");
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -123,6 +124,8 @@ test("a page wider than its place is fitted there, and what's done in it lands",
 
     // The agent's: by number, and its picture shows the page whole.
     const compose = indexOf(said(await mcp.call("browser_snapshot")), /Compose/);
+    said(await mcp.call("browser_hover", { index: compose }));
+    await title("Over Compose");
     said(await mcp.call("browser_click", { index: compose }));
     await title("1000|plan|0");
     const shot = (await mcp.call("browser_screenshot")).content.find(part => part.type === "image");
@@ -150,6 +153,61 @@ test("a page wider than its place is fitted there, and what's done in it lands",
     said(await mcp.call("browser_snapshot"));
     const shot = (await mcp.call("browser_screenshot")).content.find(part => part.type === "image");
     assert.equal(Buffer.from(shot.data, "base64").readUInt32BE(16), 600, page);
+  }
+});
+
+test("the agent screenshot and tab preview clip the scrolled viewport at 50% and 200% zoom", cases, async t => {
+  // Only this viewport has all four colours. The strip on the right is 100 CSS pixels wide.
+  const extra = { "/colours": `<!doctype html><style>
+    body{margin:0;width:4000px;height:4000px}
+    main{position:absolute;left:200px;top:300px;width:100vw;height:100vh;background:linear-gradient(lime 50%,blue 50%)}
+    aside{position:absolute;right:0;width:100px;height:100%;background:linear-gradient(red 50%,yellow 50%)}
+    </style><main><aside></aside></main><script>
+    onload = () => scrollTo(200,300);
+    onscroll = onresize = () => document.title = [innerWidth,innerHeight,scrollX,scrollY].join(",");
+    </script>` };
+  const { box, here } = await opened(t, extra);
+  const record = await box.start().ready();
+  await box.connect(record)("GET", "kuvo/info");
+  const mcp = await browserMcp(box);
+  t.after(() => mcp.close());
+  const { view, ask, title, active } = await viewer(t, record);
+  const url = here + "/colours";
+  said(await mcp.call("browser_navigate", { url }));
+  const targetId = await active();
+  await ask("Kuvo.view", { targetId, width: 600, height: 450, scale: 2 });
+  const pictures = [];
+  for (const [to, width, height] of [["out", 1200, 900], ["in", 300, 225]]) {
+    await ask("Kuvo.zoom", { targetId, to: "actual" });
+    for (let i = 0; i < 5; i++) await ask("Kuvo.zoom", { targetId, to });
+    await title([width, height, 200, 300].join(","));
+    const shot = (await mcp.call("browser_screenshot")).content.find(part => part.type === "image");
+    const { preview } = await ask("Kuvo.preview", { targetId, url });
+    assert.ok(shot?.data && preview.data);
+    pictures.push("data:image/png;base64," + shot.data, "data:image/jpeg;base64," + preview.data);
+  }
+  // Decode both formats in the test browser. Check the edges and the width of the strip.
+  extra["/inspect"] = `<!doctype html><script>
+    async function inspect(src) {
+      const img = new Image(); img.src = src; await img.decode();
+      const canvas = document.createElement("canvas");
+      const w = canvas.width = img.width, h = canvas.height = img.height;
+      const ctx = canvas.getContext("2d"); ctx.drawImage(img, 0, 0);
+      const colour = (x,y) => Array.from(ctx.getImageData(x,y,1,1).data.slice(0,3), n => Math.round(n/255)).join("");
+      const row = ctx.getImageData(0, 6, w, 1).data;
+      let red = 0;
+      for (let i = 0; i < row.length; i += 4) if (row[i] > 180 && row[i+1] < 60) red++;
+      return [w,h,colour(6,6),colour(w-6,6),colour(6,h-6),colour(w-6,h-6),red];
+    }
+    Promise.all(${JSON.stringify(pictures)}.map(inspect)).then(results => document.title = JSON.stringify(results));
+  </script>`;
+  await ask("Kuvo.go", { targetId, input: here + "/inspect" });
+  const result = await view.until(m => m.method === "Kuvo.pages" && m.params.pages.some(p => p.title.startsWith("[[")));
+  const decoded = JSON.parse(result.params.pages.find(p => p.targetId === targetId).title);
+  const sizes = [[1200,900,100], [512,384,43], [300,225,100], [512,384,171]];
+  for (const [i, [w,h,red]] of sizes.entries()) {
+    assert.deepEqual(decoded[i].slice(0,6), [w,h,"010","100","001","110"]);
+    assert.ok(Math.abs(decoded[i][6] - red) <= 2, JSON.stringify(decoded[i]));
   }
 });
 

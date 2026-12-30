@@ -4,6 +4,7 @@
 //! relay server and its leases, and each computer's coding agent (the scripted Antigravity, `acp.mjs`).
 
 mod harness;
+mod browser_zoom;
 mod traffic;
 
 use std::sync::Arc;

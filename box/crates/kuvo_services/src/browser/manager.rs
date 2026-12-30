@@ -138,7 +138,7 @@ struct Tabs {
     dialogs: HashMap<String, Value>,
     choosers: HashMap<String, u64>,
     working: HashMap<String, bool>,
-    sizes: HashMap<String, view::Shown>,
+    sizes: HashMap<String, view::Viewport>,
     zooms: HashMap<String, view::PageZoom>,
     /// How wide pages opened lately need to be, by their address (fit.rs).
     widths: HashMap<String, u32>,
