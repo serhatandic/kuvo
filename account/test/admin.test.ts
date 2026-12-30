@@ -394,11 +394,13 @@ describe("owner panel", () => {
     await toggle("on");
     await setCapacity(3);
     const token = await signIn("pending@example.test");
+    assert.equal((await call("POST", "/v1/waitlist", { token, body: { plan: "max" } })).status, 202);
     const checkout = await hold(token, "starter");
     db().run("UPDATE holds SET offered_in = NULL");
     await toggle("off");
     const paid = creem().pay(checkoutIdOf(checkout.json.checkoutUrl));
     for (const event of paid.events) assert.equal((await deliver(event)).status, 200);
+    assert.equal(db().get("SELECT 1 FROM waitlist WHERE email = 'pending@example.test'"), undefined);
     await restart();
     await minuteJob();
     assert.deepEqual(db().all("SELECT id FROM sandboxes"), []);
