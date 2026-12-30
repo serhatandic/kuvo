@@ -110,7 +110,7 @@ kuvo_store/src/declarations/kept.rs 1
 kuvo_store/src/files.rs 4
 kuvo_store/src/files/power.rs 1
 kuvo_store/src/link/database.rs 1
-kuvo_store/src/locks.rs 4
+kuvo_store/src/locks.rs 3
 kuvo_store/src/messages.rs 1
 kuvo_store/src/session_seed.rs 1
 kuvo_store/src/settings_store/start_over.rs 1

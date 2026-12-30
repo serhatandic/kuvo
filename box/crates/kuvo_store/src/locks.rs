@@ -2,14 +2,22 @@
 
 use crate::files;
 use kuvo_os::files as platform;
-use kuvo_os::process::{ProcessIdentity, ProcessState};
+use kuvo_os::process::{self, ProcessIdentity, ProcessState};
 use std::{
     fs::{self, File},
-    io,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     thread,
     time::{Duration, Instant},
 };
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Owner {
+    #[serde(flatten)]
+    process: ProcessIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot: Option<String>,
+}
 
 /// Publishes a unique PID marker with the directory. Only a dead owner can
 /// be reclaimed. Dropping the guard releases only the marker it published.
@@ -47,19 +55,22 @@ impl OwnedLock {
             .prefix(&prefix)
             .tempdir_in(parent)?;
         platform::restrict_folder(pending.path())?;
+        // The directory rename is the one publication. A short write or a
+        // deferred disk error leaves the old lock alone and no partial claim.
+        let owner = Owner {
+            process: ProcessIdentity::read(std::process::id())?
+                .ok_or_else(|| io::Error::other("couldn't identify the process taking the lock"))?,
+            boot: process::boot_id().map(str::to_owned),
+        };
+        let draft = files::NewPayload::create(&pending, &marker)?;
+        draft.file().write_all(&serde_json::to_vec(&owner)?)?;
+        draft.file().sync_data()?;
+        drop(draft);
         if rehome_pid {
-            let identity = ProcessIdentity::read(std::process::id())?.ok_or_else(|| {
-                io::Error::other("couldn't identify the process taking the rehome lock")
-            })?;
-            let bytes = serde_json::to_vec(&identity).map_err(io::Error::other)?;
-            files::write_new(&pending.path().join(&marker), &bytes)?;
             files::write_new(
                 &pending.path().join("pid"),
                 std::process::id().to_string().as_bytes(),
             )?;
-        } else {
-            let file = File::create(pending.path().join(&marker))?;
-            platform::private_file(&file)?;
         }
         with_deadline(wait, Duration::from_millis(10), || {
             // On Windows a lock its owner is removing refuses to be opened
@@ -104,16 +115,7 @@ fn reap(path: &Path, rehome_pid: bool) -> io::Result<bool> {
         let Some(pid) = name.to_str().and_then(owner_pid) else {
             continue;
         };
-        let saved = rehome_pid
-            .then(|| files::read(&entry.path()).ok().flatten())
-            .flatten()
-            .and_then(|bytes| serde_json::from_slice::<ProcessIdentity>(&bytes).ok())
-            .filter(|identity| identity.pid == pid);
-        let gone = saved.map_or_else(
-            || matches!(ProcessIdentity::read(pid), Ok(None)),
-            |identity| identity.state() == ProcessState::Stale,
-        );
-        if !gone {
+        if !owner_gone(&entry.path(), pid, false) {
             return Ok(false);
         }
         // Only the waiter that removes this particular marker can remove the directory.
@@ -128,6 +130,104 @@ fn reap(path: &Path, rehome_pid: bool) -> io::Result<bool> {
         return Ok(false);
     }
     Ok(empty && fs::remove_dir(path).is_ok())
+}
+
+fn read_owner(marker: &Path) -> io::Result<Option<Owner>> {
+    let file = platform::open_plain(marker)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > 1024 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if meta.len() == 0 {
+        return Ok(None);
+    }
+    serde_json::from_reader(file.take(1025)).map(Some).map_err(io::Error::other)
+}
+
+fn owner_gone(marker: &Path, pid: u32, pending: bool) -> bool {
+    let saved = read_owner(marker);
+    if let Ok(Some(owner)) = &saved
+        && owner.process.pid == pid
+    {
+        if let (Some(saved), Some(now)) = (owner.boot.as_deref(), process::boot_id())
+            && saved != now
+        {
+            return true;
+        }
+        return match owner.process.state() {
+            ProcessState::Stale => true,
+            ProcessState::Live => false,
+            ProcessState::Unknown => cannot_own(pid),
+        };
+    }
+    match ProcessIdentity::read(pid) {
+        Ok(None) => true,
+        Err(_) => cannot_own(pid),
+        Ok(Some(current)) if matches!(saved, Ok(None)) => {
+            // A pending file may still be empty while we write it. This
+            // program never publishes an empty one, even to another thread.
+            if pid == std::process::id() {
+                return !pending;
+            }
+            process::of_another_account(pid) || legacy_gone(marker, &current)
+        }
+        _ => false,
+    }
+}
+
+fn cannot_own(pid: u32) -> bool {
+    #[cfg(windows)]
+    if let Ok(Some(program)) = process::listed_program(pid)
+        && !program.is_empty() && !program.to_string_lossy().to_ascii_lowercase().contains("kuvo")
+    {
+        return true;
+    }
+    process::of_another_account(pid)
+}
+
+// COMPAT(2027-03-11): older writers left only the PID. An mtime can
+// predate both boot and process after a clock change. Check the program
+// before acting, even on a marker that appears to be from a previous boot.
+fn legacy_gone(marker: &Path, current: &ProcessIdentity) -> bool {
+    let program = match current.executable_path() {
+        Ok(None) => return true,
+        Err(_) => return false,
+        Ok(Some(path)) => path,
+    };
+    let Some(name) = program.file_stem() else { return false };
+    let name = name.to_string_lossy().to_ascii_lowercase();
+    if name.contains("kuvo") || std::env::current_exe().is_ok_and(|ours| ours == program) {
+        return false;
+    }
+    let line = match current.command_line() {
+        Ok(None) => return true,
+        Err(_) => return false,
+        Ok(Some(line)) => line,
+    };
+    // Installers can rename the executable. The released bridge also ran
+    // scripts under a runtime, which may itself have a different name.
+    let mut args = line.args().iter().filter_map(|arg| arg.to_str());
+    if args.any(|arg| matches!(arg, "serve" | "keep" | "repair" | "wipe-member" | "rehome"
+        | "remove-kuvo" | "remove-app" | "removal-ended" | "app-deleted" | "box" | "wake")
+        || arg.starts_with("install") || arg.starts_with("uninstall")
+        || Path::new(arg).file_name().is_some_and(|file| file.to_string_lossy().starts_with("kuvo-")))
+    {
+        return false;
+    }
+    if matches!(name.as_str(), "node" | "bun" | "opencode")
+        && !marker.parent().and_then(Path::file_name).is_some_and(|name| name == ".client-owner")
+    {
+        // Scripted writers of other locks can be in the middle of a
+        // write. Require evidence their number was reused as well.
+        let Some(written) = marker.metadata().ok().and_then(|m| m.modified().ok()) else { return false };
+        let Some(before) = written.checked_add(Duration::from_secs(2)) else { return false };
+        return before.elapsed().is_ok_and(|age| age > kuvo_os::clock::since_start())
+            || process::process_table().is_ok_and(|rows| rows.iter().any(|p| {
+                p.identity == *current && p.started_ms.is_some_and(|ms|
+                    std::time::UNIX_EPOCH + Duration::from_millis(ms) > before)
+            }));
+    }
+    true
 }
 
 fn owner_pid(marker: &str) -> Option<u32> {
@@ -184,13 +284,13 @@ pub fn sweep_abandoned_claims(path: &Path) -> io::Result<usize> {
         };
         let owners: Vec<_> = markers
             .iter()
-            .filter_map(|marker| marker.to_str().and_then(owner_pid))
+            .filter_map(|marker| Some((claim.join(marker), owner_pid(marker.to_str()?)?)))
             .collect();
         // (A claim still being written has no marker yet: it isn't one to judge.)
         if owners.is_empty()
             || owners
                 .iter()
-                .any(|pid| !matches!(ProcessIdentity::read(*pid), Ok(None)))
+                .any(|(marker, pid)| !owner_gone(marker, *pid, true))
         {
             continue;
         }

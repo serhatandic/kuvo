@@ -422,6 +422,89 @@ fn the_last_reader_folds_in_a_log_its_writer_couldnt() {
 }
 
 #[test]
+fn owner_marker_identifies_the_live_process_even_if_the_clock_changes() {
+    use kuvo_os::process::ProcessIdentity;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("writer.lock");
+    let mut owner = Probe::start("owner", &path);
+    assert_eq!(owner.line(), "ready");
+    let marker = fs::read_dir(&path).unwrap().next().unwrap().unwrap().path();
+    let pid = owner.child.id();
+    let name = marker.file_name().unwrap().to_str().unwrap();
+    assert_eq!(name.strip_prefix(&format!("owner-{pid}-")).unwrap().len(), 16);
+    let identity = ProcessIdentity::read(pid).unwrap().unwrap();
+    assert_eq!(files::read_json::<ProcessIdentity>(&marker).unwrap(), Some(identity));
+    // A pre-upgrade holder wrote only the name. Neither form expires by age.
+    for old in [false, true] {
+        if old {
+            fs::write(&marker, b"").unwrap();
+        }
+        for time in [std::time::UNIX_EPOCH + WAIT, std::time::SystemTime::now() + WAIT] {
+            File::options().write(true).open(&marker).unwrap().set_modified(time).unwrap();
+            assert_eq!(OwnedLock::acquire(&path, Duration::ZERO).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+            assert!(marker.exists());
+        }
+    }
+    owner.finish();
+    OwnedLock::acquire(&path, WAIT).unwrap();
+}
+
+#[test]
+fn owner_marker_from_an_earlier_boot_or_the_claimants_former_pid_is_reclaimed() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(".client-owner");
+    let pid = std::process::id();
+    let marker = path.join(format!("owner-{pid}-0123456789abcdef"));
+    let lock = OwnedLock::acquire(&path, Duration::ZERO).unwrap();
+    let file = fs::read_dir(&path).unwrap().next().unwrap().unwrap().path();
+    let mut previous = files::read_json::<serde_json::Value>(&file).unwrap().unwrap();
+    assert!(previous["boot"].as_str().is_some_and(|id| !id.is_empty()));
+    drop(lock);
+    previous["boot"] = json!("another-boot");
+    for old in [previous.to_string(), String::new()] {
+        fs::create_dir(&path).unwrap();
+        fs::write(&marker, old).unwrap();
+        let _lock = OwnedLock::acquire(&path, Duration::ZERO).unwrap();
+        assert!(!marker.exists());
+    }
+}
+
+#[test]
+fn owner_marker_with_a_reused_number_has_exactly_one_successor() {
+    use std::sync::Barrier;
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("writer.lock");
+    let pid = std::process::id();
+    let name = format!("owner-{pid}-0123456789abcdef");
+    let pending = temp.path().join("writer.lock.pending-cut");
+    fs::create_dir(&pending).unwrap();
+    // Cut before publishing. A partial write beside the lock cannot claim it.
+    fs::write(pending.join("unfinished"), b"{").unwrap();
+    drop(OwnedLock::acquire(&path, Duration::ZERO).unwrap());
+    fs::create_dir(&path).unwrap();
+    let stale = json!({"pid":pid,"startIdentity":"123456789"}).to_string();
+    fs::write(path.join(&name), &stale).unwrap();
+    let start = Barrier::new(2);
+    let take = || {
+        start.wait();
+        OwnedLock::acquire(&path, Duration::ZERO)
+    };
+    let claims = std::thread::scope(|scope| {
+        let other = scope.spawn(take);
+        [take(), other.join().unwrap()]
+    });
+    assert_eq!(claims.iter().filter(|result| result.is_ok()).count(), 1, "{claims:?}");
+    assert!(!path.join(&name).exists());
+    assert!(OwnedLock::acquire(&path, Duration::ZERO).is_err());
+    drop(claims);
+    // Cut just after removing the old marker, before removing its folder.
+    fs::create_dir(&path).unwrap();
+    fs::write(pending.join(&name), stale).unwrap();
+    assert_eq!(kuvo_store::locks::sweep_abandoned_claims(&path).unwrap(), 1);
+    OwnedLock::acquire(&path, Duration::ZERO).unwrap();
+}
+
+#[test]
 fn writer_locks_refuse_live_owners_and_reclaim_a_process_that_exits() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join(".link.lock");
