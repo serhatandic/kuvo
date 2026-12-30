@@ -21,7 +21,7 @@ pub const FEATURE: &str = "browser.view";
 pub const OVERVIEW: &str = "browser.tab-overview";
 /// Its pages zoom, and are fitted where they're shown (`Kuvo.zoom`).
 pub const ZOOM: &str = "browser.zoom";
-pub use kuvo_protocol::browser::overview;
+pub use kuvo_protocol::browser::{Page, Pages, overview, page_name};
 pub const PANEL_TABS: &str = "browser.panel-tabs";
 /// A panel can ask for a local HTML preview in an isolated browser context.
 pub const PREVIEW_TABS: &str = "browser.preview-tabs";
@@ -110,68 +110,6 @@ impl PasskeyNotices {
     pub fn notice(&self, page: &Page) -> Option<&'static str> {
         let site = self.0.get(&page.target_id)?;
         (kuvo_protocol::browser::host_of(&page.url).as_ref() == Some(site)).then_some(kuvo_protocol::browser::PASSKEY_NOTICE)
-    }
-}
-
-/// One of the browser's pages, as its keeper says it (`Kuvo.pages`).
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Page {
-    pub pinned: bool,
-    pub placeholder: bool,
-    pub label: Option<String>,
-    pub target_id: String,
-    pub url: String,
-    pub title: String,
-    pub loading: bool,
-    pub can_go_back: bool,
-    pub can_go_forward: bool,
-    /// An agent is at work in it: a viewer can't change its size meanwhile.
-    pub working: bool,
-    pub held: bool,
-    /// The conversation it's claimed for.
-    pub session: Option<String>,
-    pub panel: Option<String>,
-    pub panel_tab: Option<String>,
-    pub opener: Option<String>,
-    /// The dialog it shows (Chrome's facts), where it shows one.
-    pub dialog: Option<Value>,
-}
-
-impl Page {
-    /// Its tab's name, as the protocol says one is named.
-    pub fn name(&self) -> String {
-        self.label.clone().unwrap_or_else(|| page_name(&self.title, &self.url))
-    }
-}
-
-/// A tab's name: its nonempty title, else its address's host without `www.`, else "New Tab".
-pub fn page_name(title: &str, url: &str) -> String {
-    let title = title.trim();
-    if !title.is_empty() {
-        return title.to_owned();
-    }
-    host(url).map(|host| host.strip_prefix("www.").unwrap_or(host)).filter(|host| !host.is_empty()).map_or_else(|| "New Tab".to_owned(), str::to_owned)
-}
-
-/// An address's host (with its port where it names one), where it has one.
-fn host(url: &str) -> Option<&str> {
-    let (_, rest) = url.trim().split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    Some(authority.rsplit_once('@').map_or(authority, |(_, host)| host))
-}
-
-/// The browser's pages, and the one in use.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default)]
-pub struct Pages {
-    pub active: Option<String>,
-    pub pages: Vec<Page>,
-}
-
-impl Pages {
-    pub fn page(&self, target_id: &str) -> Option<&Page> {
-        self.pages.iter().find(|page| page.target_id == target_id)
     }
 }
 

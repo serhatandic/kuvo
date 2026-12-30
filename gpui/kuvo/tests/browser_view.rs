@@ -40,6 +40,8 @@ fn open_with<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn, live: bool) -> 
         kuvo::bind_keys(cx);
     });
     let client = BoxClient::new(stand_in.clone());
+    // Read optional features before constructing the view, even when testing an offline computer.
+    let _ = client.connect();
     let window = cx.add_window(move |_, cx| BrowserView::new(client, live, cx));
     let view = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
@@ -159,6 +161,114 @@ fn a_picture_is_drawn_as_it_comes_and_the_box_hears_only_once_its_drawn(cx: &mut
     assert_eq!(view.read_with(cx, |view, _| view.drawn_frame()), Some(14));
     assert_eq!(stand_in.browser_sent_of("Kuvo.frameAck"), [json!({ "frameId": 12 }), json!({ "frameId": 14 })]);
     assert_eq!(stand_in.browser_sent_of("Kuvo.frameDropped"), [json!({ "frameId": 13, "reason": "backpressure" })]);
+}
+
+#[gpui::test]
+fn the_panel_keeps_its_tab_when_another_view_selects_a_page_and_a_late_picture_arrives(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    stand_in.browser_overview();
+    let pages = |active: &str, id: &str| json!({"active":active,"pages":[
+        {"targetId":id,"panelTab":"mine","url":"http://localhost/form"},
+        {"targetId":"B","session":"ses_other","url":"http://localhost/jobs"},
+        {"targetId":"Q","panelTab":"other","opener":"P","url":"http://localhost/other"}
+    ]});
+    stand_in.browser_pages(pages("B", "P"));
+    let (view, cx) = open(cx, &stand_in);
+    click(cx, "browser-tab-P");
+    assert_eq!(stand_in.browser_sent_of("Kuvo.view")[0]["follow"], false);
+    stand_in.browser_pages(pages("P", "P"));
+    frame(&stand_in, 1, 600, 400);
+    cx.run_until_parked();
+    for active in ["Q", "B"] {
+        stand_in.browser_pages(pages(active, "P"));
+        cx.run_until_parked();
+        assert_eq!(address(&view, cx), "localhost/form");
+    }
+    stand_in.browser_frame(json!({"targetId":"B","frameId":2,"width":600,"height":400}), &jpeg(600, 400));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.drawn_frame()), Some(1));
+    assert_eq!(stand_in.browser_sent_of("Kuvo.frameDropped"), [json!({"frameId":2,"reason":"unsent"})]);
+    assert_eq!(stand_in.browser_sent_of("Kuvo.view").len(), 1);
+    // A reconnect to a restarted browser gives the same personal tab a new Chrome target.
+    view.update(cx, |v, cx| v.set_shown(false, cx));
+    stand_in.browser_pages(pages("B", "P2"));
+    view.update(cx, |v, cx| v.set_shown(true, cx));
+    cx.run_until_parked();
+    let sent = stand_in.browser_sent_of("Kuvo.view");
+    assert_eq!(sent.last().unwrap()["targetId"], "P2");
+    assert_eq!(sent.last().unwrap()["follow"], true);
+}
+
+#[gpui::test]
+fn the_panel_follows_a_new_popup_and_returns_to_the_opener_when_it_closes(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    stand_in.browser_overview();
+    let page = json!({"targetId":"P","panelTab":"mine","url":"http://localhost/form"});
+    stand_in.browser_pages(json!({"active":"P","pages":[page]}));
+    let (view, cx) = open(cx, &stand_in);
+    click(cx, "browser-tab-P");
+    for url in ["about:blank", "http://localhost/help"] {
+        stand_in.browser_pages(json!({"active":"H","pages":[page,{"targetId":"H","panelTab":"child","opener":"P","url":url}]}));
+        cx.run_until_parked();
+        assert_eq!(address(&view, cx), if url == "about:blank" { "localhost/form" } else { "localhost/help" });
+    }
+    stand_in.browser_pages(json!({"active":"P","pages":[page]}));
+    cx.run_until_parked();
+    assert_eq!(address(&view, cx), "localhost/form");
+}
+
+#[gpui::test]
+fn losing_the_page_offers_a_reload_without_replaying_it_or_showing_the_other_page(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    stand_in.browser_overview();
+    let url = "http://localhost/form";
+    let other = json!({"targetId":"B","session":"other","url":"http://localhost/work"});
+    stand_in.browser_pages(json!({"active":"P","pages":[{"targetId":"P","panelTab":"mine","url":url},other]}));
+    let (view, cx) = open(cx, &stand_in);
+    click(cx, "browser-tab-P");
+    frame(&stand_in, 1, 600, 400);
+    cx.run_until_parked();
+    stand_in.browser_pages(json!({"active":"B","pages":[other]}));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-lost-page").is_some());
+    assert_eq!(address(&view, cx), "localhost/form");
+    assert!(view.read_with(cx, |v, _| v.page_pixels().is_none()));
+    cx.simulate_input("a");
+    assert!(stand_in.browser_sent_of("Kuvo.input").is_empty());
+    assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty());
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
+    click(cx, "browser-lost-page-retry");
+    let created = stand_in.browser_sent_of("Kuvo.newPanelTab");
+    assert_eq!(created.len(), 1);
+    stand_in.browser_pages(json!({"active":"R","pages":[other,{"targetId":"R","panelTab":created[0]["tab"],"url":"about:blank"}]}));
+    cx.run_until_parked();
+    assert_eq!(stand_in.browser_sent_of("Kuvo.go"), [json!({"targetId":"R","input":url})]);
+    assert!(cx.debug_bounds("browser-lost-page").is_none());
+}
+
+#[gpui::test]
+fn a_personal_page_restored_empty_offers_to_load_its_address_only_on_request(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    stand_in.browser_overview();
+    let url = "http://localhost/receipt";
+    stand_in.browser_pages(json!({"active":"P","pages":[{"targetId":"P","panelTab":"mine","url":url}]}));
+    let (view, cx) = open(cx, &stand_in);
+    click(cx, "browser-tab-P");
+    view.update(cx, |v, cx| v.set_shown(false, cx));
+    let restored = |loading: bool| json!({"active":"R","pages":[
+        {"targetId":"R","panelTab":"mine","url":"about:blank","loading":loading}
+    ]});
+    stand_in.browser_pages(restored(true));
+    view.update(cx, |v, cx| v.set_shown(true, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-lost-page").is_none());
+    stand_in.browser_pages(restored(false));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-lost-page").is_some());
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
+    click(cx, "browser-lost-page-retry");
+    assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty());
+    assert_eq!(stand_in.browser_sent_of("Kuvo.go"), [json!({"targetId":"R","input":url})]);
 }
 
 #[gpui::test]

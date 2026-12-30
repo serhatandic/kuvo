@@ -906,10 +906,14 @@ impl Living {
         Ok(target)
     }
     async fn close_page(&self, id: &str) -> io::Result<()> {
+        self.close_page_if(id, |_| true).await
+    }
+
+    async fn close_page_if(&self, id: &str, allowed: impl FnOnce(&Tabs) -> bool) -> io::Result<()> {
         // Keep the browser alive when its last visible tab closes.
         let last = {
             let mut tabs = self.tabs.lock().await;
-            if !tabs.open(id) {
+            if !tabs.open(id) || !allowed(&tabs) {
                 return Ok(());
             }
             tabs.closing.insert(id.to_owned());
@@ -995,6 +999,7 @@ impl Living {
             .filter(|id| state.open(id) && state.available_to(id, session))
             .cloned()
             .or(own)
+            .or_else(|| state.shared_page(session?).map(str::to_owned))
             .or_else(|| state.active.clone());
         Ok(chosen.filter(|id| {
             state.available_to(id, session)

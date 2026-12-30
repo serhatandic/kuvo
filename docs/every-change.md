@@ -6,7 +6,11 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- When an agent in another conversation uses the browser, your page stays in view and your clicks and typing stay on it.
+- A page you’re viewing stays open when a bot finishes. If the page disappears, you can reload it from the panel.
 - Pictures in a chat on another computer now load at chat size. Opening the chat again or scrolling back reuses unchanged pictures, even after restarting Kuvo.
+- The browser keeps your tab, its address and your input together while agents work in other conversations, even when you’re viewing another computer’s browser.
+- An agent can keep working in the page you’re sharing even when another panel comes to the front. Pages you’re viewing stay open when the bot finishes, and you can reload a lost page from the panel.
 - Zooming the panel’s browser now scales the whole page and keeps clicks aligned with the pointer, even on another computer.
 - Zooming a page just as it opens in the side panel now keeps the zoom you chose.
 - A page too wide for the side panel's browser is made smaller until it fits, and you can zoom any page with ⌘+, ⌘− and ⌘0 or the percentage beside its address. Kuvo remembers the zoom you choose for each site on that computer. Pages in the panel are also drawn sharper.

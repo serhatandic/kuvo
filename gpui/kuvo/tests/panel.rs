@@ -2059,7 +2059,7 @@ fn browser_overview_uses_one_panel_tab_and_opens_only_the_selected_page(cx: &mut
 }
 
 #[gpui::test]
-fn browser_search_targets_its_new_page_once_and_follows_an_agent(cx: &mut TestAppContext) {
+fn browser_search_targets_its_new_page_once_and_follows_only_its_own_agent(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.set_elsewhere(true);
     stand_in.browser_overview();
@@ -2075,16 +2075,30 @@ fn browser_search_targets_its_new_page_once_and_follows_an_agent(cx: &mut TestAp
     assert_eq!(created.len(), 1);
     let id = created[0]["tab"].as_str().unwrap();
     assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
-    for active in ["P", "P", "A"] {
+    let agent = "https://example.test/agent";
+    for (active, target, url) in [
+        ("P", "P", "about:blank"), ("P", "P", "about:blank"),
+        ("B", "P", "about:blank"), ("Q", "P", "about:blank"),
+        ("A", "P", "about:blank"), ("A", "A", agent), ("B", "A", agent),
+    ] {
         stand_in.browser_pages(json!({"active":active,"pages":[
-            {"targetId":"A","session":"task","url":"https://example.test/agent"},
+            {"targetId":"A","session":"ses_signup","url":url},
+            {"targetId":"B","session":"ses_other","url":"https://example.test/other"},
+            {"targetId":"Q","panelTab":"another","url":"https://example.test/borrowed"},
             {"targetId":"P","panelTab":id,"url":"about:blank"}
         ]}));
         cx.run_until_parked();
         let shown = stand_in.browser_sent_of("Kuvo.view");
-        assert_eq!(shown.last().unwrap()["targetId"], active);
+        assert_eq!(shown.last().unwrap()["targetId"], target);
         assert_eq!(shown.last().unwrap()["follow"], true);
     }
+    assert_eq!(stand_in.browser_sent_of("Kuvo.view").len(), 2);
+    stand_in.browser_end(None);
+    cx.run_until_parked();
+    let shown = stand_in.browser_sent_of("Kuvo.view");
+    assert_eq!(shown.len(), 3);
+    assert_eq!(shown[2]["targetId"], "A");
+    assert_eq!(shown[2]["follow"], true);
     let commands = stand_in.browser_sent_of("Kuvo.go");
     assert_eq!(commands.len(), 1);
     assert_eq!(commands[0]["targetId"], "P");
