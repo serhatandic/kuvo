@@ -1020,14 +1020,8 @@ impl Render for ConfirmDeletePopover {
                     .text_ui(TypeSize::Small)
                     .text_color(c.text_muted)
                     .children(self.confirm.message.split("\n\n").map(|part| div().child(part.to_owned())))
-                    // Keep the warning visible and the buttons still, even if the change wraps.
-                    .children(self.confirm.seen.as_ref().map(|_| {
-                        let line = || div().col_start(1).row_start(1);
-                        div().grid().grid_cols(1)
-                            .child(line().invisible().child(kuvo_protocol::session_menu::DELETE_CHANGED))
-                            .children(self.change.map(|words| {
-                                line().debug_selector(move || format!("delete-change-{words}")).text_color(c.text).child(words)
-                            }))
+                    .children(self.change.map(|words| {
+                        div().debug_selector(move || format!("delete-change-{words}")).text_color(c.text).child(words)
                     })),
             )
             .children(self.error.as_ref().map(|error| kuvo_ui::Notice::said("delete-error", kuvo_ui::Tone::Error, error.clone())))

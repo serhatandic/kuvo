@@ -496,13 +496,11 @@ fn a_menu_delete_refused_for_new_activity_asks_again_with_the_new_reading(cx: &m
     session_shortcut(&workspace, cx, "secondary-shift-backspace");
     let changed = "delete-change-This session changed since you opened Delete.";
     assert!(bounds(cx, changed).is_none());
-    let button = bounds(cx, "delete-go").unwrap();
     here.set_facts("ses_dark", |row| row["updated"] = serde_json::json!(1234));
     click(cx, "delete-go");
     assert!(bounds(cx, "confirm-delete-popover").is_some());
     assert!(bounds(cx, "delete-error").is_none());
     assert!(bounds(cx, changed).is_some(), "a fresh confirmation must visibly explain why it was refused");
-    assert_eq!(bounds(cx, "delete-go"), Some(button));
 
     here.set_queue("ses_dark", vec![serde_json::json!({
         "id":"msg_later", "words":"Later", "files":[], "on":"box", "delivery":"queue", "held":true
@@ -510,7 +508,7 @@ fn a_menu_delete_refused_for_new_activity_asks_again_with_the_new_reading(cx: &m
     click(cx, "delete-go");
     assert!(bounds(cx, "delete-change-A message was added.").is_some());
     assert!(bounds(cx, changed).is_none());
-    assert_eq!(bounds(cx, "delete-go"), Some(button));
+    let button = bounds(cx, "delete-go").unwrap();
 
     here.add_side_chat("ses_dark", "ses_late", "Notes", false, vec![], NOW);
     click(cx, "delete-go");
