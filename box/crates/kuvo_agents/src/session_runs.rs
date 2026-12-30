@@ -388,6 +388,12 @@ impl Doing {
     }
 }
 
+struct RoutineTimer {
+    at: u64,
+    deadline: Instant,
+    _task: tokio_util::task::AbortOnDropHandle<()>,
+}
+
 /// The resident's state of one conversation, beside what's saved of it.
 #[derive(Default)]
 struct Conversation {
@@ -407,7 +413,7 @@ struct Conversation {
     /// A waiting line whose restart decision is deferred until we can
     /// read it, hear from the agent or finish an outstanding question.
     recovery: line::Recovery,
-    routine_timer: Option<u64>,
+    routine_timer: Option<RoutineTimer>,
     routine_ready: u64,
     routine_judging: Option<Vec<routine::Candidate>>,
     /// The box looks at whether the line may go on (`LineGate`): nothing goes by itself until it
@@ -2515,7 +2521,7 @@ impl Service {
             }
             Command::RoutineDue { session, at } => {
                 let conversation = state.conversation(&session);
-                if conversation.routine_timer == Some(at) {
+                if conversation.routine_timer.as_ref().is_some_and(|timer| timer.at == at) {
                     conversation.routine_timer = None;
                     conversation.routine_ready = conversation.routine_ready.max(at);
                     if !conversation.routine_stopped {

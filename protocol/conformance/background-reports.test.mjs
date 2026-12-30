@@ -52,7 +52,9 @@ async function openCode() {
   const holds = () => write(log + ".hold", "");
   holds();
   return {
-    home, listener: () => listener, model: model("opencode-agent", "default"), log: box.log, said: ["Working.Building.", "Answered."], next: ["Working.Testing.", "Answered."], begun: "Working.",
+    home, listener: () => listener, model: model("opencode-agent", "default"), log: box.log,
+    // Each text block gets its own line, with a blank line between turns.
+    said: ["Working.\nBuilding.", "Answered."], next: ["Working.\nTesting.", "Answered."], begun: "Working.",
     holds, goesOn() {},
     async end(task) {
       const { session } = await until(() => heard().find(row => row.kind === "prompt" && row.text.includes(task)), "OpenCode never heard the task.", 20000);

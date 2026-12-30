@@ -33,6 +33,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A notification can travel with a session or agent update and still arrive if the computer can’t save that update.
 - Kuvo uses less processor time when another computer is busy.
 - Paying for a sandbox takes your email address off the sandbox waitlist and cancels any offer still waiting to go out.
+- Background commands an agent starts together can wake it once with all their results. A failure wakes it right away, and a long-running command can hold the others’ results for at most three minutes.
 - An idle sandbox can go to sleep even after its disk moves the files Kuvo’s updater has open.
 - Opening a bot’s Work tab gets its open item count without loading every item in its queue.
 - A chat on another computer reads just the Work Queue items its messages name. Mentioning them again within a minute uses the same reading.

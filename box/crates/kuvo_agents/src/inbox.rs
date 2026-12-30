@@ -337,9 +337,10 @@ impl Input {
             .is_some_and(|id| id.starts_with(kuvo_store::message_origin::BACKGROUND_COMMAND))
     }
 
-    /// Keep the first deadline and acknowledge retries of every constituent,
+    /// Keep the earliest deadline and acknowledge retries of every constituent,
     /// both while gathering and after the aggregate reaches the transcript.
     pub(crate) fn append_background_result(&mut self, result: &Input) {
+        let at = self.routine_at().into_iter().chain(result.routine_at()).min();
         let mut aliases: Vec<_> = self.routine_aliases().map(str::to_owned).collect();
         aliases.push(result.id.clone());
         let summary = format!("{} background commands ended", aliases.len() + 1);
@@ -355,6 +356,14 @@ impl Input {
         self.text = format!("{MARKER}{summary}\n\n{body}\n\n{next}");
         kuvo["routineAliases"] = serde_json::json!(aliases);
         kuvo["wake"]["summary"] = summary.into();
+        if let Some(at) = at {
+            kuvo["routineAt"] = at.into();
+        }
+        // An older resident may have deferred the original result.
+        if let Some(fields) = kuvo.as_object_mut() {
+            fields.remove("routineDeferred");
+            fields.remove("routineDeferredUntil");
+        }
         // A small-model decision about the old text cannot decide this revision.
         self.revision = self.revision.saturating_add(1);
     }

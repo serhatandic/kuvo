@@ -233,7 +233,8 @@ const server = http.createServer(async (req, res) => {
   if (op === "fixture-end") {
     // The turn under way ends, said on whichever event stream listens now.
     const answer = messages.at(-1);
-    answer.content = [{type: "text", text: body.words}];
+    // The history and the feed must agree on the ordinal of each text block.
+    (answer.content ??= []).push({type: "text", text: body.words});
     answer.time = {completed: Date.now()};
     finish(id, {sessionID: id, assistantMessageID: answer.id}, body.words);
     heard({kind: "ended", session: id, listening: streams.size});
@@ -458,6 +459,7 @@ const server = http.createServer(async (req, res) => {
     // (Left under way until a test ends it: `fixture-end`.)
     if (mode || fs.existsSync(file + ".hold")) {
       record.active = true;
+      messages.at(-1).content = [{type: "text", text: "Working."}];
       keep();
       publish("session.text.ended", {...data, text: "Working."});
       return;
