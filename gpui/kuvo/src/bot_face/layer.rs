@@ -45,13 +45,19 @@ type Painted = Rc<RefCell<Vec<(String, Bounds<Pixels>, Bounds<Pixels>)>>>;
 pub(crate) struct FaceLayer {
     places: Places,
     view: Entity<Drawn>,
+    #[cfg(feature = "stand-in")]
     painted: Painted,
 }
 
 impl FaceLayer {
     pub(crate) fn new(cx: &mut App) -> Self {
         let (places, painted) = (Places::default(), Painted::default());
-        Self { view: cx.new(|_| Drawn { places: places.clone(), painted: painted.clone() }), places, painted }
+        Self {
+            view: cx.new(|_| Drawn { places: places.clone(), painted: painted.clone() }),
+            places,
+            #[cfg(feature = "stand-in")]
+            painted,
+        }
     }
 
     #[cfg(feature = "stand-in")]

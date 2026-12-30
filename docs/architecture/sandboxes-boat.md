@@ -12,12 +12,38 @@ If the main is away, retry. Keep the computer identity on disk; one Computers ro
 with its plan (“Getting ready…” until joined). The service owns provider state; the main owns membership. Only a personal computer can hold
 the account session. Follow the [ownership and handover rules](account-plans.md).
 
+A holder supporting cancellation names its setup on the usual rental read.
+If the provider reports that claimed machine gone or broken before confirmation,
+the service keeps the identity and stops handing out its invitation. With an
+older holder, the service remakes the unconfirmed machine as before and
+the holder waits for the original reservation to expire.
+
+The updated holder sees `checking_join` on the starting rental's usual read.
+An activated member gets its outstanding `/joined` confirmation. The main
+can retire a failed provisional guest only when its installer requires
+activation and the matching recovery is still open. This is why the service
+and then the new guest image must precede the app. For a missing key the
+main checks current and former members and closes every outstanding
+invitation for the key in one turn of the installer. Only then can the holder free that place and acknowledge the
+cancellation to the broker. A machine that failed before it got an offer needs
+no place freed. A replacement goes through the usual claim and invitation.
+
+If main changes while the installer has claimed an offer, the empty guest
+can use a fresh one sealed to its same boot key for the same setup. The
+new main checks the provisional entry against the exact identity and the
+original recovery commitment before returning membership. The guest keeps
+one locally sealed secret across retries and retires it on activation.
+There is no replacement of an adopted setup or transfer of work or credentials.
+
 **Sleep and work.** The broker sets the idle window (60 minutes on boat). Idle means
 that whole time without a running turn, queued
 ready work, agent-started command or background job (including detached processes),
 open terminal, active user view or wake/check due within two minutes. Passive lists,
-including Work Queue copies and list subscriptions, leave the clock alone. An internal
-read can delay a stop until it finishes. Building a project pack and sending each
+including Work Queue copies and list subscriptions, leave the clock alone. The sandbox’s
+Settings tabs take a quiet permit for each reading, releasing it before waiting for changes.
+Storage keeps one until each disk or Git check ends. A process census overlapping such
+a check waits for a clean sample before deciding whether the sandbox can sleep.
+An internal read can delay a stop until it finishes. Building a project pack and sending each
 chunk count as work, so the idle window starts again after each transfer.
 Live conversation views hold a renewable
 lease. The box tracks jobs until exit,
@@ -100,7 +126,8 @@ preserves the next attempt time. An empty queue has no retry timer.
 | Requested creation or job replacement and its Undo | Action | Wakes the owner for the change. Looking up the outcome of an earlier request never starts it |
 | Work Queue changes on main, shared settings, bot pins | Action | Waits through the existing queue or setup replication |
 | Session management, archive, queue and wake-up changes | Action | Wakes for direct owner writes including cancellations |
-| Work Queue summary, attachment discovery, settings and archived lists | Look | Never. Use saved copies where available |
+| Work Queue summary, attachment discovery and archived lists | Look | Never. Use saved copies where available |
+| Its page in Settings | Look | Never. The app shows what each tab last said, kept on its device ([formats](stored-formats.md)). A tab it never read has one Wake button, which is an action |
 | Per-computer accounts, Marketplace writes and sign-in | Action | Wakes on the immediate lane. Sign-in status and automatic checks never wake |
 | Library list and outputs, Vault activity and Marketplace browsing | Look | Never. Report missing copies separately |
 | Hide a Library item, change a single-holder Vault item or copy a token | Action | Wakes when the holder is required. Secrets stay on the existing protected lane |

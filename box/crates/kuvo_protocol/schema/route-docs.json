@@ -46,7 +46,11 @@
     "POST kuvo/bot-import/run/done": {"relayBytes": 409600},
     "GET kuvo/bot-import/reminders": {"relayBytes": 409600},
     "POST kuvo/bot-import/reminders/dismiss": {"relayBytes": 409600},
-    "GET kuvo/file/preview": {"relayBytes": 4194304},
+    "GET kuvo/file/preview": {
+      "relayBytes": 4194304,
+      "area": "box",
+      "description": "A file's attachment picture. With file.pictures, picture=tile requests a scaled tile and known can name a copy by its kuvo-source digest or the SHA-256 of the tile bytes."
+    },
     "POST kuvo/agents/api/session/:id/edit-resend": {"relayBytes": 32768},
     "GET kuvo/projects/remove": {"relayBytes": 2048000, "paths": {"directory": "place"}, "description": "With sandbox.work, ask for confirm=kept to preview while the owner sleeps, then confirm=live after waking it to check all warnings before removing anything."},
     "GET kuvo/removal": {"relayBytes": 409600},
@@ -576,7 +580,7 @@
     "GET kuvo/file": {
       "relayBytes": "file",
       "area": "box",
-      "description": "A file's bytes on this computer, by its full path, for a viewer."
+      "description": "A file's bytes on this computer. With file.pictures, picture=chat asks for a scaled picture and known can name a copy by the SHA-256 of its original. An unchanged answer has kuvo-same=1 on its content type and an empty body."
     },
     "GET kuvo/file/info": {
       "relayBytes": 409600,
@@ -1816,7 +1820,7 @@
       "relayBytes": 409600,
       "paths": {"project": "place"},
       "area": "sessions",
-      "description": "Mark All as Read: every conversation and group chat on this box marked read. Computers with sessions.read.project accept ?project=<local directory key>; group chats aren't filed under projects. Do not send a scope to older computers. With sandbox.read-marks, computer names the sleeping owner of saved unread turns."
+      "description": "Mark Everything as Read marks every conversation and group chat on this computer read. For Mark Project as Read, computers with sessions.read.project accept ?project=<local directory key>. Group chats aren't filed under projects. Do not send a scope to older computers. With sandbox.read-marks, computer names the sleeping owner of saved unread turns."
     },
     "GET kuvo/sessions/glance/events": {
       "relayBytes": 2048000,
@@ -2435,7 +2439,7 @@
     "GET kuvo/work-queue": {
       "relayBytes": 475136,
       "area": "work-queue",
-      "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`. `ownerFilters`: who to filter by, each once (you, bots, coding agents), their ids taken by `owners=`; a bot's are also the items its sessions worked on. `empty`: what it says when it lists nothing; `counts.badge`: how many changed since it was last opened here. Item timestamps (created, updated, removed, lastNote) have atWords and atShort beside at (ms). 503 while this computer opens its saved Work Queue, never an empty placeholder."
+      "description": "An owner's view (`owner=ses_…|grp_…|usr_you|all`), across your computers; `q`, filters and `counts=1`. `glance=1&items=12,34` (work-queue.items) selects up to 50 visible numbers and their chip and card metadata. `ownerFilters`: who to filter by, each once (you, bots, coding agents), their ids taken by `owners=`; a bot's are also the items its sessions worked on. `empty`: what it says when it lists nothing; `counts.badge`: how many changed since it was last opened here. Item timestamps (created, updated, removed, lastNote) have atWords and atShort beside at (ms). 503 while this computer opens its saved Work Queue, never an empty placeholder."
     },
     "POST kuvo/work-queue/start-empty": {
       "relayBytes": 4096,

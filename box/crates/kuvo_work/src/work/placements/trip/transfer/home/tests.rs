@@ -160,6 +160,194 @@ fn staged_only_files_are_named_alongside_their_folder() -> io::Result<()> {
     Ok(())
 }
 #[test]
+fn retirement_keeps_only_history_missing_at_home_and_on_remotes() -> io::Result<()> {
+    for case in ["detached", "stash", "older stash", "tag", "rewritten", "fetched", "pushed", "ordinary", "missing base"] {
+        let t = Trip::new(true)?;
+        let mut row = record(&t.at)?;
+        row.folder = t.at.join("work");
+        fs::rename(&t.folder, &row.folder)?;
+        row.home = false;
+        let work = &row.folder;
+        match case {
+            "detached" | "tag" => {
+                git(work, &["checkout", "--detach"]);
+                git(work, &["commit", "-qm", "Only here"]);
+                if case == "tag" {
+                    git(work, &["tag", "-a", "saved", "-m", "Saved"]);
+                    git(work, &["checkout", "main"]);
+                }
+            }
+            "stash" | "older stash" => {
+                git(work, &["stash", "push"]);
+                if case == "older stash" {
+                    fs::write(work.join("page"), "second change")?;
+                    git(work, &["stash", "push"]);
+                    git(work, &["update-ref", "refs/remotes/peer/saved", "refs/stash"]);
+                }
+            }
+            "rewritten" => { git(work, &["commit", "--amend", "-qm", "Rewritten"]); }
+            "fetched" | "pushed" => {
+                let peer = repo(t.temp.path());
+                git(&peer, &["commit", "--allow-empty", "-qm", "Upstream"]);
+                git(&peer, &["tag", "release"]);
+                if case == "pushed" {
+                    git(work, &["checkout", "-b", "side"]);
+                    git(work, &["commit", "-qm", "Shared"]);
+                    git(work, &["checkout", "main"]);
+                    git(&peer, &["fetch", work.to_str().unwrap(), "side:side"]);
+                }
+                git(work, &["remote", "add", "peer", peer.to_str().unwrap()]);
+                git(work, &["fetch", "peer"]);
+                assert_eq!(git(work, &["rev-parse", "release"]), git(&peer, &["rev-parse", "HEAD"]));
+            }
+            "missing base" => {
+                let path = t.at.join("base.json");
+                let mut base: Snapshot = read(&path)?;
+                base.git.as_mut().unwrap().head = Some("1".repeat(40));
+                write(&path, &base)?;
+            }
+            _ => { git(work, &["commit", "-qm", "Going home"]); }
+        }
+        retire_copy(t.temp.path(), BACK, &row)?;
+        let shared = matches!(case, "ordinary" | "fetched" | "pushed");
+        assert_eq!(work.exists(), !shared, "{case}");
+    }
+    Ok(())
+}
+#[test]
+fn a_visiting_branch_survives_retirement_and_a_restart() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let mut row = record(&t.at)?;
+    row.folder = t.at.join("work");
+    fs::rename(&t.folder, &row.folder)?;
+    row.home = false;
+    let tree = t.temp.path().join("isolated");
+    git(&row.folder, &["worktree", "add", "-b", "side", tree.to_str().unwrap()]);
+    fs::write(tree.join("page"), "work done here")?;
+    git(&tree, &["commit", "-qam", "Keep the work"]);
+    git(&row.folder, &["worktree", "remove", tree.to_str().unwrap()]);
+    retire_copy(t.temp.path(), BACK, &row)?;
+    assert!(!t.at.join("retired").exists());
+    row.created = 1;
+    write(&t.at.with_extension("json"), &row)?;
+    let h = t.temp.path();
+    let restarted = Placements::new(h, WorkSettings::new(h, &h.join("account"), false));
+    restarted.sweep_trips();
+    assert_eq!(git(&row.folder, &["show", "side:page"]), "work done here");
+    Ok(())
+}
+#[test]
+fn a_visiting_checkout_stays_while_a_worktree_uses_its_git_directory() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let mut row = record(&t.at)?;
+    row.folder = t.at.join("work");
+    fs::rename(&t.folder, &row.folder)?;
+    row.home = false;
+    write(&t.at.with_extension("json"), &row)?;
+    let tree = t.temp.path().join("isolated");
+    git(&row.folder, &["worktree", "add", "--detach", tree.to_str().unwrap()]);
+    let head = git(&tree, &["rev-parse", "HEAD"]);
+    retire_copy(t.temp.path(), BACK, &row)?;
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+    assert!(!t.at.join("retired").exists());
+    assert!(t.places.trip_at(&row.folder).is_some());
+    git(&row.folder, &["worktree", "remove", tree.to_str().unwrap()]);
+    // A put-away tree has no Git backlink. Restoring it still needs the base.
+    let saved = |trees: Value| {
+        kuvo_store::work::WORKTREES.change(&t.temp.path().join("run"), |kept| {
+            *kept = Some(json!({"formatVersion": 1, "restorable": trees}));
+            Ok::<_, kuvo_store::work::Error>(())
+        }).unwrap();
+    };
+    saved(json!([{"project":row.folder,"root":tree,"branch":"side","head":head}]));
+    retire_copy(t.temp.path(), BACK, &row)?;
+    assert!(row.folder.exists());
+    assert!(!t.at.join("retired").exists());
+    assert!(t.places.trip_at(&row.folder).is_some());
+    saved(json!([]));
+    retire_copy(t.temp.path(), BACK, &row)?;
+    assert!(!row.folder.exists());
+    Ok(())
+}
+#[tokio::test]
+async fn unreadable_git_keeps_the_copy_without_blocking_retirement_or_delete() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let mut row = record(&t.at)?;
+    row.folder = t.at.join("work");
+    fs::rename(&t.folder, &row.folder)?;
+    row.home = false;
+    write(&t.at.with_extension("json"), &row)?;
+    // First Git itself fails, then even the folder identity changes.
+    for (name, saved) in [(".git/HEAD", "saved-head"), (".git", "saved-git")] {
+        fs::rename(row.folder.join(name), t.at.join(saved))?;
+        assert!(t.places.leaving_files(&row.folder).await?.is_none());
+        retire_copy(t.temp.path(), BACK, &row)?;
+        assert!(row.folder.exists());
+        assert!(!t.at.join("retired").exists());
+    }
+    Ok(())
+}
+#[test]
+fn a_first_visit_recovers_the_installed_snapshot_before_requesting_another_pack() -> io::Result<()> {
+    let t = Trip::new(false)?;
+    let mut row = record(&t.base)?;
+    let origin = row.origin.clone().unwrap();
+    let visitor = t.temp.path().join("visitor");
+    let at = root(&visitor, &origin.trip)?;
+    row.folder = at.join("work");
+    row.source = false;
+    row.sessions.clear();
+    row.ready = false;
+    row.identity.clear();
+    row.peer = origin.computer.clone();
+    fs::create_dir_all(&row.folder)?;
+    write(&at.with_extension("json"), &row)?;
+    let archive = t.temp.path().join("pack");
+    let cache = t.base.join("base");
+    let pack = capture(&t.folder, &cache, &Disk::default())?.pack(&t.folder, &cache, None, &archive)?;
+    let offer = Offer {
+        id: origin.trip.clone(), origin: Some(origin.clone()), pass: 0, last: true,
+        pack, sessions: vec![], basis: None, seed: None, stays: None,
+    };
+    let installed = || start::installed(&at, &row.peer, &origin.directory);
+    assert!(!installed()?);
+    let stamp = receive_copy(&at, &offer, &archive, None)?;
+    // Crash before saving ready. The pack expires and both sides change.
+    fs::remove_file(&archive)?;
+    fs::write(t.folder.join("page"), "new at home")?;
+    fs::write(row.folder.join("draft"), "mine")?;
+    assert!(start::installed(&at, "another", &origin.directory).is_err());
+    assert!(start::installed(&at, &row.peer, "another").is_err());
+    fs::rename(&row.folder, at.join("saved"))?;
+    fs::create_dir(&row.folder)?;
+    fs::write(row.folder.join("other"), "unrelated")?;
+    assert!(installed().is_err());
+    assert!(!record(&at)?.ready);
+    fs::rename(&row.folder, at.join("unrelated"))?;
+    fs::rename(at.join("saved"), &row.folder)?;
+    // An older visitor may have already asked for a different pack.
+    // Its source can then be comparing against a different snapshot.
+    let other = capture(&t.folder, &cache, &Disk::default())?.pack(&t.folder, &cache, None, &archive)?;
+    assert_ne!(other, offer.pack);
+    let pull = at.join("pull");
+    fs::create_dir(&pull)?;
+    let part = pull.join(format!("{}.part", other.id));
+    fs::rename(&archive, &part)?;
+    assert!(installed().is_err());
+    assert!(!record(&at)?.ready);
+    assert!(settings::settle(&visitor, &row.peer, &origin.trip, false, None).is_err());
+    assert!(part.exists());
+    fs::remove_file(part)?;
+    assert!(installed()?, "retry would request a different pack");
+    assert!(record(&at)?.ready);
+    assert_eq!(record(&at)?.identity, stamp);
+    assert_eq!(fs::read(row.folder.join("page"))?, b"before");
+    assert_eq!(fs::read(row.folder.join("draft"))?, b"mine");
+    assert!(!at.join("admitted").exists());
+    Ok(())
+}
+
+#[test]
 fn retirement_reuses_the_recorded_time() -> io::Result<()> {
     let t = Trip::new(false)?;
     let mut row = record(&t.at)?;

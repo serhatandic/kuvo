@@ -573,6 +573,9 @@ impl Workspace {
         }
         if self.computers != computers {
             self.computers = computers.clone();
+            if reachability == Reachability::Reached {
+                self.keep_settings_pages(cx);
+            }
             // (Bots: a bot on a computer that's away is drawn offline.)
             for area in [Area::Settings, Area::Bots] {
                 if let Some(view) = self.area_view(area).cloned() {
@@ -592,6 +595,29 @@ impl Workspace {
         if turned {
             self.sync_unchecked(cx);
             cx.notify();
+        }
+    }
+
+    /// What's kept here of your other computers' Settings: nothing of one that isn't yours any more,
+    /// and of a sandbox that's awake and was never read here, its pages, once, so that they show
+    /// while it sleeps. One that was read is asked nothing.
+    fn keep_settings_pages(&mut self, cx: &mut Context<Self>) {
+        let copies = crate::settings::copies::Copies::of(cx);
+        let Reading::Ready(computers) = &self.computers else { return };
+        if !copies.keeps() {
+            return;
+        }
+        copies.keep_only(computers.iter().map(|computer| computer.key.as_str()));
+        let awake = |computer: &&Computer| computer.sandbox.is_some() && !computer.here && computer.reach == "connected" && !computer.is_older();
+        self.pages_asked.retain(|key| computers.iter().filter(awake).any(|computer| computer.key == *key));
+        let new: Vec<(String, BoxClient)> = computers.iter().filter(awake)
+            .filter(|computer| !self.pages_asked.contains(&computer.key) && !copies.has(&computer.key))
+            .filter_map(|computer| Some((computer.key.clone(), self.client.computer(computer)?)))
+            .collect();
+        for (key, client) in new {
+            self.pages_asked.insert(key.clone());
+            let copies = copies.clone();
+            crate::live::run(self, self.live, cx, move || copies.read_once(&key, &client), |_, _, _| {});
         }
     }
 

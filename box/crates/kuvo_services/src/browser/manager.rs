@@ -138,7 +138,10 @@ struct Tabs {
     dialogs: HashMap<String, Value>,
     choosers: HashMap<String, u64>,
     working: HashMap<String, bool>,
-    sizes: HashMap<String, view::Size>,
+    sizes: HashMap<String, view::Viewport>,
+    zooms: HashMap<String, view::PageZoom>,
+    /// How wide pages opened lately need to be, by their address (fit.rs).
+    widths: HashMap<String, u32>,
     viewer_sizes: HashMap<String, view::ViewerSize>,
     uploads: HashMap<String, Vec<tempfile::TempDir>>,
     frames: HashMap<String, String>,
@@ -219,6 +222,8 @@ struct Living {
     checkpoint: Arc<Notify>,
     turn: Arc<Semaphore>,
     panel_gate: AsyncMutex<()>,
+    // A document arriving during a zoom must read the person's new choice for its site.
+    zoom_gate: AsyncMutex<()>,
     resize_gate: AsyncMutex<()>,
     changed: Notify,
     events: broadcast::Sender<Value>,
@@ -393,6 +398,7 @@ impl Living {
             checkpoint: Arc::default(),
             turn: Arc::new(Semaphore::new(1)),
             panel_gate: AsyncMutex::new(()),
+            zoom_gate: AsyncMutex::new(()),
             resize_gate: AsyncMutex::new(()),
             changed: Notify::new(),
             events,
@@ -900,10 +906,14 @@ impl Living {
         Ok(target)
     }
     async fn close_page(&self, id: &str) -> io::Result<()> {
+        self.close_page_if(id, |_| true).await
+    }
+
+    async fn close_page_if(&self, id: &str, allowed: impl FnOnce(&Tabs) -> bool) -> io::Result<()> {
         // Keep the browser alive when its last visible tab closes.
         let last = {
             let mut tabs = self.tabs.lock().await;
-            if !tabs.open(id) {
+            if !tabs.open(id) || !allowed(&tabs) {
                 return Ok(());
             }
             tabs.closing.insert(id.to_owned());
@@ -989,6 +999,7 @@ impl Living {
             .filter(|id| state.open(id) && state.available_to(id, session))
             .cloned()
             .or(own)
+            .or_else(|| state.shared_page(session?).map(str::to_owned))
             .or_else(|| state.active.clone());
         Ok(chosen.filter(|id| {
             state.available_to(id, session)
@@ -1387,6 +1398,7 @@ impl Living {
                     tabs.uploads.remove(id);
                     tabs.choosers.remove(id);
                     tabs.sizes.remove(id);
+                    tabs.zooms.remove(id);
                     tabs.viewer_sizes.retain(|_, viewer| viewer.target != id);
                     tabs.frames.retain(|_, target| target != id);
                     tabs.notes.remove(id);
@@ -1454,6 +1466,13 @@ impl Living {
                         }
                     }
                     drop(tabs);
+                    if whole {
+                        let address = event.params["frame"]["url"].as_str().unwrap_or_default();
+                        self.zoom_for(&target, address).await;
+                        // (Beside the events: Chrome can hold its answers until they're read.)
+                        let (live, page) = (self.clone(), target.clone());
+                        tokio::spawn(async move { live.resize(&page, view::Resize::Viewer).await });
+                    }
                     // A link followed in the page moves its history as an address typed does.
                     if whole && let Some(session) = event.session_id {
                         self.learn_history(
@@ -1473,6 +1492,7 @@ impl Living {
                 if let Some(target) = target
                     && let Some(session) = event.session_id
                 {
+                    self.fit_soon(&target, view::CHANGED);
                     self.learn_history(&Page { target, session }, None).await;
                     self.publish().await;
                 }
@@ -1545,6 +1565,7 @@ impl Living {
             }
             "Page.domContentEventFired" | "Page.loadEventFired" => {
                 if let Some(target) = target {
+                    self.fit_soon(&target, view::LOADED);
                     let entry = self.learn_title(&target).await;
                     if event.method == "Page.loadEventFired" {
                         self.tabs.lock().await.loading.remove(&target);

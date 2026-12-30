@@ -63,7 +63,7 @@ mod group_rows;
 #[path = "shots/readme.rs"]
 mod readme;
 
-/// A turn's steps opened above its line, in every state (`steps-*`).
+/// A turn's steps between its words, in every state (`steps-*`).
 #[path = "shots/turn_steps.rs"]
 mod turn_steps;
 
@@ -240,13 +240,6 @@ fn ui1127_create_project(workspace: &mut Workspace, window: &mut Window, cx: &mu
             sheet.add_folder("/Users/sam/Projects/website".into(), cx);
             sheet.add_folder("/Users/sam/Projects/api".into(), cx);
         });
-    }
-}
-
-/// The Work Queue steps, opened: each row with its item's chip.
-fn ui1127_chip_row(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    if let Some(view) = workspace.conversation() {
-        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn("msg_q_a".to_owned()), cx));
     }
 }
 
@@ -857,7 +850,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "limit5631-opened", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(limit_opened) },
     Screen { slug: "from5631-waiting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "failed5631-run", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "failed5631-run-open", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(failed_run_open) },
+    Screen { slug: "failed5631-run-open", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-failed-step", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-failed-step-open", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_fail_a", 1), ("msg_fail_b", 0)], walks: 0, attach: &[], panel: None },
     // #950: a subagent under its session, opened: its model and approval said, no choice; one that takes no messages.
@@ -913,7 +906,7 @@ const SCREENS: &[Screen] = &[
     // What the agent did between its words, grouped: folded to a line (one that failed shows
     // anyway; the one under way on its line), then opened; and messages from other agents as cards.
     Screen { slug: "tool-groups", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "tool-groups-open", width: 1280., height: 1100., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(tool_groups_open) },
+    Screen { slug: "tool-groups-open", width: 1280., height: 1100., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // Pictures in a conversation: yours as thumbnails on your messages (one, three, a tall one, a wide
     // one), the agent's larger; and one opened in the viewer.
     Screen { slug: "pictures-yours", width: 1280., height: 1500., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -925,10 +918,14 @@ const SCREENS: &[Screen] = &[
     // A command's output as it prints (#5566), opened by hand: early, busy, just finished; and
     // busy in a folded group of steps, where nothing opens for it (#5812): the line says it runs.
     // The line at a conversation's end while its agent works, and the count a finished turn leaves.
-    Screen { slug: "steps-closed", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-closed-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-open", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-open-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-between", width: 1080., height: 1200., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-between-narrow", width: 520., height: 1200., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-between-working", width: 1080., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-between-working-narrow", width: 520., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-changes", width: 1080., height: 1200., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-changes-narrow", width: 520., height: 1200., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-asks", width: 1080., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-asks-narrow", width: 520., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-step", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-step-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-working", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -941,16 +938,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "steps-service-off-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-thought", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-thought-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-loading", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-loading-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-failed", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-failed-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-away", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-away-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-keyboard", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-keyboard-row", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-keyboard-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-keyboard-row-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-early", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-busy", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-done", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], walks: 0, attach: &[], panel: None },
@@ -967,7 +956,7 @@ const SCREENS: &[Screen] = &[
     // waiting; and the same with one opened.
     Screen { slug: "message-lines", width: 1280., height: 1180., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(message_lines_asking) },
     Screen { slug: "message-lines-opened", width: 1280., height: 1180., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(message_lines_opened) },
-    Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(text_overflow_open) },
+    Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "work-item-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "reply-items", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(hover_reply) },
     // Items named in bold, italic and struck words, in a paragraph and a table.
@@ -1199,6 +1188,15 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-browser-new", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-browser-passkey", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
     // Your own password prompts, under the address bar (#966).
+    // A page wider than the panel, cut off at 100% and fitted, with its zoom's menu, and with the panel filling the window.
+    Screen { slug: "panel-browser-wide-cut", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-wide-fits", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-wide-zoom", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-wide-filled", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
+    // The panel filling the window while the conversation waits on you, in a narrow window, and a tab's menu.
+    Screen { slug: "panel-filled-asking", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(changes) },
+    Screen { slug: "panel-filled-narrow", width: 740., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(changes) },
+    Screen { slug: "panel-tab-menu", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_side_and_changes) },
     Screen { slug: "panel-browser-save-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-browser-use-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-terminal", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_terminal) },
@@ -1643,6 +1641,23 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "r5065-standby", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-renewal-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-standby-page", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
+    // A rented sandbox's page, the same one however it stands (`-unread`: nothing of it was read
+    // here before), and an ordinary computer's that's away or being reached.
+    Screen { slug: "sandbox-page-asleep", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-storage-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-waking", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-waking-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-slow", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-unwoken", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-unwoken-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-connecting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-woken", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-awake", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-ended", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-away", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
+    Screen { slug: "sandbox-page-away-connecting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-waking-row", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(computer_this) },
     Screen { slug: "r5065-granted", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_page) },
     Screen { slug: "r5065-waking", width: 1280., height: 820., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(r5065_waking) },
@@ -1842,8 +1857,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bell1201-notices", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell1201_notices) },
     Screen { slug: "bell1202-agents", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell1202_agents) },
     Screen { slug: "bell1202-updating", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell1202_updating) },
-    // #5344: an agent's update waiting on devbox, named with its computer; Mark All as Read in the
-    // Projects header's menu and Mark as Read in a project's; a refused send, folded and whole.
+    // #5344: an agent's update waiting on devbox, named with its computer; Mark Everything as Read in the
+    // Chats header's menu and Mark Project as Read in a project's; a refused send, folded and whole.
     Screen { slug: "bell5382-kept", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell5382_kept) },
     Screen { slug: "bell5534-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell5534_states) },
     // A bot's Vault request in the bell, as its computer words it, and the bell once it's answered.
@@ -1902,16 +1917,16 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "sidebar5606-subagent-at-work", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(subs_signup) },
     Screen { slug: "sidebar5606-subagent-holding-command", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(subs_signup) },
     Screen { slug: "bell5344-update-named", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bell5344_update_named) },
-    Screen { slug: "projects-menu-read-all", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "projects-menu-read-all", width: 1280., height: 1600., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "project-menu-read", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // Another computer's project has its menu too, Remove Project in it (#5451).
-    Screen { slug: "project-menu-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "project-menu-elsewhere", width: 1280., height: 1600., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // Another computer's project has its + too, beside its ••• (#5789): two named alike.
     Screen { slug: "project-plus-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-summary", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "send-refused-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_send_a", 2)], walks: 0, attach: &[], panel: None },
     Screen { slug: "send-unconfirmed-full", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(open_unconfirmed_send) },
-    Screen { slug: "projects-header-hover", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "projects-header-hover", width: 1280., height: 1600., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "remove-project-elsewhere-waiting", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "settings1129-search-sleep", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(settings1129_search_sleep) },
     // The rings, each filled with what's left, and a ring's card open beside it.
@@ -2365,6 +2380,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "session-menu-title-menu", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_title_menu) },
     Screen { slug: "session-menu-rename", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_rename) },
     Screen { slug: "session-menu-delete-worktree", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_delete_worktree) },
+    Screen { slug: "session-menu-delete-changed", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_delete_worktree) },
     Screen { slug: "session-menu-pinned", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_pinned) },
     Screen { slug: "archived-none", width: 1280., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "archived-line", width: 1280., height: 1000., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2394,7 +2410,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "ui1127-create-project", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_create_project) },
     Screen { slug: "ui1127-create-project-empty", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_create_project_empty) },
     Screen { slug: "ui1127-create-project-browse", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_create_project_empty) },
-    Screen { slug: "ui1127-chip-row", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_chip_row) },
+    Screen { slug: "ui1127-chip-row", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "ui1127-sidebar-times", width: 1080., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "ui1127-settings-back", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_settings_back) },
     Screen { slug: "ui1127-bot-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_bot_elsewhere) },
@@ -2942,6 +2958,9 @@ fn presses(slug: &str) -> &'static [&'static str] {
         "contrast-menu-highlighted" => &["new-menu", "key:down"],
         "column-search-pointer" => &["over:open-search"],
         "column-more" => &["column-more"],
+        "panel-browser-wide-zoom" => &["browser-zoom"],
+        "panel-filled-asking" | "panel-filled-narrow" => &["panel-fill"],
+        "panel-tab-menu" => &["right:panel-tab-showing"],
         "market-page-skill-up-pressed" => &["window-up"],
         "queue-filter-menu" => &["queue-filter"],
         "suggest-settings-places" => &["row-suggestion-model-menu"],
@@ -4310,6 +4329,56 @@ fn r5065_cloud(slug: &str) -> kuvo::stand_in::cloud::Cloud {
     ], Licence::Included)
 }
 
+/// devbox as a rented sandbox that stands as `state`.
+fn sandbox_page_stands(stand_in: &StandIn, state: &str) {
+    use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
+    use serde_json::json;
+    if state == "ended" {
+        return stand_in.cloud(kuvo::stand_in::ended::cloud("bots"));
+    }
+    let waking = |words: &str| (json!({ "botStatus": { "asleep": false, "words": words } }), json!({ "reach": "connecting", "title": "Waking…", "reachTitles": { "connecting": "Waking…", "away": "Waking…" } }));
+    let (said, row) = match state {
+        "awake" | "woken" => (json!({}), json!({ "reach": "connected" })),
+        "waking" | "waking-unread" => waking("Waking Sandbox…"),
+        "slow" => waking("Taking longer than usual…"),
+        "updating" | "connecting" => (json!({}), json!({ "reach": "connecting", "title": "Connecting…" })),
+        _ => (json!({ "standby": { "words": "Standby · wakes automatically" }, "botStatus": { "asleep": true, "words": "Asleep on Sandbox" } }), json!({ "reach": "away", "title": "Available" })),
+    };
+    let mut sandbox = Sandbox::new("Sandbox", "pro", "monthly", "ready", "2027-01-02T00:00:00.000Z").saying(said, row);
+    sandbox.key = Some("key_devbox".into());
+    sandbox.row["name"] = json!("Sandbox");
+    stand_in.cloud(Cloud::signed_in(vec![sandbox], Licence::Included));
+}
+/// Its page read while it was awake, for those that show it as it was.
+fn sandbox_page_read(workspace: &mut Workspace, stand_in: &StandIn, state: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    if state.contains("unread") || matches!(state, "woken" | "ended" | "away" | "away-connecting") {
+        return;
+    }
+    sandbox_page_stands(stand_in, "awake");
+    workspace.read_at_once(cx);
+    account_read(workspace, cx);
+    pick(workspace, Area::Settings, "computer:key_devbox", window, cx);
+}
+/// Its page as it stands.
+fn sandbox_page(workspace: &mut Workspace, stand_in: &StandIn, state: &str, window: &mut Window, cx: &mut Context<Workspace>) {
+    let key = match state { "ended" => "computer:key_sb_Sandbox", "away" | "away-connecting" => "computer:key_studio", _ => "computer:key_devbox" };
+    match state {
+        "away" | "away-connecting" => {
+            if state == "away-connecting" { stand_in.row_says("key_studio", serde_json::json!({ "reach": "connecting", "title": "Connecting…" })); }
+        }
+        _ => sandbox_page_stands(stand_in, state),
+    }
+    if state == "updating" { stand_in.fleet_phase(3); }
+    if state == "woken" { stand_in.peer_box("key_devbox").expect("devbox").hold_settings_tabs(true); }
+    if state.starts_with("unwoken") { stand_in.refuse_wakes(Some("Couldn’t wake Sandbox")); }
+    workspace.read_at_once(cx);
+    account_read(workspace, cx);
+    pick(workspace, Area::Settings, key, window, cx);
+    let view = workspace.area_view(workspace.area()).and_then(|view| view.read(cx).settings().cloned()).expect("Settings");
+    if state == "storage-unread" { view.update(cx, |view, cx| view.set_place("storage", cx)); }
+    if state.starts_with("unwoken") { view.update(cx, |view, cx| view.try_again(cx)); }
+}
+
 /// #5065: the rented sandbox's page.
 fn r5065_page(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     account_read(workspace, cx);
@@ -5663,6 +5732,46 @@ fn asked_page_picture(width: u32, height: u32) -> image::RgbImage {
     picture
 }
 
+/// A list of messages as a page `across` wide shows it in a picture `width` by `height`, or, with
+/// SHOTS_PAGES (a folder), that folder's `<slug>.jpg`: a page as Chrome drew it.
+fn wide_page(slug: &str, width: u32, height: u32, across: f32) -> Vec<u8> {
+    if let Some(folder) = std::env::var_os("SHOTS_PAGES") {
+        let file = PathBuf::from(folder).join(format!("{slug}.jpg"));
+        match std::fs::read(&file) {
+            Ok(page) => return page,
+            Err(_) => eprintln!("{slug}: no {} ({width} by {height})", file.display()),
+        }
+    }
+    let zoom = width as f32 / across;
+    let mut picture = image::RgbImage::from_pixel(width, height, image::Rgb([255, 255, 255]));
+    let mut bar = |x: f32, y: f32, w: f32, h: f32, color: [u8; 3]| {
+        for px in (x * zoom) as u32..(((x + w) * zoom) as u32).min(width) {
+            for py in (y * zoom) as u32..(((y + h) * zoom) as u32).min(height) {
+                picture.put_pixel(px, py, image::Rgb(color));
+            }
+        }
+    };
+    bar(0., 0., 1000., 40., [221, 221, 238]);
+    bar(900., 10., 88., 20., [255, 255, 255]);
+    let rows = (height as f32 / zoom / 38.) as u32 + 1;
+    for row in 0..rows {
+        let y = 40. + row as f32 * 38.;
+        bar(40., y + 14., 90., 10., [40, 44, 52]);
+        bar(160., y + 14., 420. + (row * 53 % 160) as f32, 10., [150, 154, 162]);
+        bar(930., y + 14., 50., 10., [150, 154, 162]);
+        bar(0., y + 37., 1000., 1., [224, 226, 232]);
+    }
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&picture).expect("a picture");
+    jpeg
+}
+
+/// Changes and a side chat, Changes showing.
+fn panel_side_and_changes(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_panel(Kind::Files, cx);
+    changes(workspace, window, cx);
+}
+
 /// Another computer's browser, live (its page's picture comes after it opens).
 fn panel_browser(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_panel(Kind::Browser(0), cx);
@@ -6553,12 +6662,6 @@ fn stage_single_picture(stand_in: &StandIn) {
     }));
 }
 
-fn tool_groups_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    if let Some(view) = workspace.conversation() {
-        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn("msg_s5".to_owned()), cx));
-    }
-}
-
 /// Real conversation with a long steps-group summary line and a question card with long options
 /// (reproducing `.feedback/text-overflow.png` and option overflow in light and dark).
 fn stage_text_overflow(stand_in: &StandIn) {
@@ -6608,14 +6711,6 @@ fn stage_text_overflow(stand_in: &StandIn) {
             "multiple": false, "custom": true, "required": true
         }]
     })]);
-}
-
-fn text_overflow_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    if let Some(view) = workspace.conversation() {
-        view.update(cx, |view, cx| {
-            view.toggle(kuvo::entries::Fold::Turn("msg_ov_a1".to_owned()), cx);
-        });
-    }
 }
 
 /// Real conversation with a `#840` work-item reference chip near the bottom, long title, and
@@ -6850,13 +6945,6 @@ fn stage_message_lines(stand_in: &StandIn) {
 fn limit_opened(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
         view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Group("limit-msg_lim_i".to_owned()), cx));
-    }
-}
-
-/// The run of failed reads opened to each read and why it failed (#5631).
-fn failed_run_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    if let Some(view) = workspace.conversation() {
-        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn("msg_run_a#1".to_owned()), cx));
     }
 }
 
@@ -8535,6 +8623,25 @@ fn main() -> anyhow::Result<()> {
                     stand_in.setup_update(serde_json::json!({ "state": "ready", "version": "0.8.1", "away": [{ "key": "key_studio", "name": "studio-mini" }], "behind": [] }));
                 }
             },
+            _ if screen.slug.starts_with("sandbox-page-") => {
+              let devbox = stand_in.peer_box("key_devbox").expect("devbox");
+              for computer in [&stand_in, &devbox] {
+                  computer.show_vault();
+                  computer.set_other_computers(true);
+                  for (section, page) in kuvo::stand_in::settings::described_pages(Storage::Usual) {
+                      computer.add_settings_section(section, page);
+                  }
+              }
+              devbox.set_computer(|computer| {
+                  computer.rented = true;
+                  computer.disk = Some(kuvo_protocol::settings_pages::storage::Disk { free: 61_000_000_000, total: 100_000_000_000, almost_full: false });
+              });
+              stand_in.set_everywhere(|said| {
+                use kuvo::stand_in::settings::Away;
+                let away = |key: &str, name: &str, keeps_awake| Away { key: key.into(), name: name.into(), keeps_awake, other_computers: true, waiting: Vec::new() };
+                said.aways = vec![away("key_devbox", "Sandbox", None), away("key_studio", "studio-mini", Some(true))];
+              });
+            },
             _ if screen.slug.starts_with("r5065-") => stand_in.cloud(r5065_cloud(screen.slug)),
             "settings-a-search-apart" => {
                 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
@@ -8702,6 +8809,7 @@ fn main() -> anyhow::Result<()> {
                 if matches!(screen.slug, "panel-browser-tabs" | "panel-browser-titles" | "panel-browser-new") {
                     stand_in.browser_overview();
                 }
+                stand_in.browser_zooms();
                 if screen.slug == "panel-browser-passkey" {
                     let card = kuvo_protocol::browser::passkey_card(&serde_json::json!({
                         "id":"browser_fixture", "session":"ses_signup", "host":"http://localhost",
@@ -8724,6 +8832,9 @@ fn main() -> anyhow::Result<()> {
             },
             _ if screen.slug.starts_with("panel-") => {
                 use serde_json::json;
+                if screen.slug == "panel-filled-asking" {
+                    stand_in.set_facts("ses_signup", |facts| facts["asked"] = json!(NOW - 20_000.));
+                }
                 stand_in.set_background("ses_signup", json!({
                     "commands": [{ "id": "sh_dev", "command": "bun run dev", "started": NOW - 95_000.0, "folder": kuvo::stand_in::git::website() }],
                     "subagents": [],
@@ -9456,6 +9567,18 @@ fn main() -> anyhow::Result<()> {
                 });
             })?;
             cx.run_until_parked();
+            if screen.slug == "session-menu-delete-changed" {
+                stand_in.add_side_chat("ses_dark", "ses_late", "Notes", false, vec![], NOW);
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let Some(kuvo::session_menu::ActivePopover::Delete { view, .. }) = &workspace.read(cx).session_menu().active_popover else {
+                        panic!("expected Delete");
+                    };
+                    let view = view.clone();
+                    view.update(cx, |view, cx| view.confirm_delete(window, cx));
+                })?;
+                cx.run_until_parked();
+            }
             if let Some(state) = screen.slug.strip_prefix("proposal-") {
                 match state {
                     "bot-failed" | "bot-failed-narrow" => agents.refuse_proposal(409, "studio-mini has no space left, so the bot couldn’t be made.", None),
@@ -9668,8 +9791,8 @@ fn main() -> anyhow::Result<()> {
                         workspace.update(cx, |workspace, cx| turn_steps::write(workspace, window, cx));
                     })?;
                     cx.run_until_parked();
-                    // (Back past the changed files to the steps; then open, and back to the last of them.)
-                    let keys: &[&str] = if screen.slug.starts_with("steps-keyboard-row") { &["shift-tab", "shift-tab", "enter", "shift-tab"] } else { &["shift-tab", "shift-tab"] };
+                    // (Back past the changed files, Quote and Copy to the last step.)
+                    let keys = ["shift-tab"; 4];
                     for key in keys {
                         let keystroke = gpui::Keystroke::parse(key).unwrap();
                         cx.update_window(any, |_, window, cx| {
@@ -9751,6 +9874,25 @@ fn main() -> anyhow::Result<()> {
                     {"targetId":"P","url":"http://localhost:3000/signup"},
                     {"targetId":"N","panelTab":created[0]["tab"],"url":"about:blank"}
                 ]}));
+                cx.run_until_parked();
+            } else if screen.slug.starts_with("panel-browser-wide") {
+                if screen.slug.ends_with("-filled") {
+                    cx.update_window(any, |root, window, cx| {
+                        root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| workspace.toggle_panel_fill(window, cx));
+                        window.refresh();
+                    })?;
+                    cx.run_until_parked();
+                }
+                // The page as large as its place, at the zoom it has there.
+                let asked = shell.browser_sent_of("Kuvo.view").pop().expect("the page is asked for");
+                let side = |name: &str| asked[name].as_f64().expect("its size");
+                let (width, height, scale) = (side("width"), side("height"), side("scale"));
+                let cut = screen.slug.ends_with("-cut");
+                let percent = if cut { 100. } else { (width / 10.).floor().clamp(48., 100.) };
+                shell.browser_viewport(serde_json::json!({ "targetId": "P", "width": (width * 100. / percent).floor(), "height": (height * 100. / percent).floor(), "scale": scale * percent / 100., "by": "viewer", "percent": percent as u32, "chosen": cut }));
+                let (across, down) = ((width * scale) as u32, (height * scale) as u32);
+                let jpeg = wide_page(screen.slug, across, down, (width * 100. / percent) as f32);
+                shell.browser_frame(serde_json::json!({ "targetId": "P", "frameId": 1, "width": across, "height": down, "scrollX": 0, "scrollY": 0 }), &jpeg);
                 cx.run_until_parked();
             } else if screen.slug.starts_with("panel-browser") {
                 // A page's picture: a plain page, as wide as the panel shows it.
@@ -9938,6 +10080,17 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 cx.run_until_parked();
             }
+            if let Some(state) = screen.slug.strip_prefix("sandbox-page-") {
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| sandbox_page_read(workspace, &stand_in, state, window, cx));
+                })?;
+                cx.run_until_parked();
+                cx.update_window(any, |root, window, cx| {
+                    root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| sandbox_page(workspace, &stand_in, state, window, cx));
+                    window.refresh();
+                })?;
+                cx.run_until_parked();
+            }
             if matches!(screen.slug, "standby-panel-waking" | "standby-panel-failed") {
                 cx.update_window(any, |root, window, cx| {
                     root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| standby_panel(workspace, &stand_in, screen.slug, window, cx));
@@ -10092,7 +10245,7 @@ fn main() -> anyhow::Result<()> {
                     "tooltip-bot-mark" => "bot-bot_mira-mark",
                     "market-page-skill-up-hover" => "window-up",
                     "tooltip-computer-dot" => "computer-dot-key_studio",
-                    "projects-menu-read-all" | "projects-header-hover" => "header-projects",
+                    "projects-menu-read-all" | "projects-header-hover" => "header-chats",
                     "project-menu-read" => "project-Website",
                     "project-menu-elsewhere" => "project-Billing",
                     _ => "project-Kuvo",
@@ -10136,6 +10289,7 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
                 // ("over:": only pointed at.)
                 let (pressed, over) = pressed.strip_prefix("over:").map_or((*pressed, false), |name| (name, true));
+                let (pressed, button) = pressed.strip_prefix("right:").map_or((pressed, MouseButton::Left), |name| (name, MouseButton::Right));
                 let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(pressed).copied()).unwrap_or_else(|| panic!("{pressed} is drawn")).center();
                 cx.update_window(any, |_, window, cx| {
                     if over {
@@ -10143,8 +10297,8 @@ fn main() -> anyhow::Result<()> {
                         window.refresh();
                         return;
                     }
-                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
-                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
+                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers: Modifiers::default(), click_count: 1 }));
                     window.refresh();
                 })?;
                 cx.run_until_parked();

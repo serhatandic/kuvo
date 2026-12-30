@@ -128,7 +128,9 @@ impl Placements {
             if at.join("closed").try_exists()? && row.folder.try_exists()? {
                 return Ok(false);
             }
-            let retired = retire_copy(&self.home, id, row)?;
+            let Some(retired) = retire_copy(&self.home, id, row)? else {
+                return Ok(false);
+            };
             if !at.join("closed").exists() {
                 let _ = self.tell_source(id, row);
                 return Ok(false);

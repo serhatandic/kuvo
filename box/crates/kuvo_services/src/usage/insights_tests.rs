@@ -498,6 +498,22 @@ mod more_coverage {
 mod quiet_index {
     use super::*;
 
+    #[test]
+    fn a_rescan_waits_for_an_existing_writer_before_reading_its_checkpoint() {
+        // Release the other connection exactly when SQLite asks to wait. Upgrading
+        // a read transaction to a write would fail without calling the busy handler.
+        let temp = tempfile::tempdir().unwrap();
+        let service = Service::new(temp.path().into(), "Studio".into(), "".into(), "fixture");
+        let mut db = service.open().unwrap();
+        let writer = Connection::open(index_path(temp.path())).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut writer = Some(writer);
+        db.busy_handler(Some(move |_| writer.take().is_some())).unwrap();
+        let now = kuvo_store::now_ms();
+        service.scan(&mut db, now).unwrap();
+        assert_eq!(get(&db, "rust-local-scan").unwrap(), Some(json!(now)));
+    }
+
     /// After the first look at everything, looking again (a watch that may have missed a
     /// change) tells no one the index changed when nothing did. Each such look told everyone,
     /// whose work (the usage told to other computers, seven seconds on the Mini) then held up
@@ -523,40 +539,29 @@ mod quiet_index {
             })).collect::<Vec<_>>();
             std::fs::write(folder.join("messages.json"), json!(rows).to_string()).unwrap();
         }
-        let scanned = || service.counted(&service.open().unwrap()).unwrap();
         let mut index = service.subscribe_index();
-        index.borrow_and_update();
-        let (notices, taken) = tokio::sync::mpsc::unbounded_channel();
-        let follower = tokio::spawn(service.clone().fold_notices(taken));
-        let look = |notices: &tokio::sync::mpsc::UnboundedSender<kuvo_os::watch::Notice>| {
-            let before = scanned();
-            let started = std::time::Instant::now();
+        let look = async || {
+            // Closing after one notice lets us await the entire batch, including
+            // its notification. Reading through open() while it ran took a second
+            // writer, and a failed scan never advanced the polled timestamp.
+            let (notices, taken) = tokio::sync::mpsc::unbounded_channel();
             notices.send(kuvo_os::watch::Notice::Rescan).unwrap();
-            async move {
-                while scanned() == before {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-                started.elapsed()
-            }
+            drop(notices);
+            tokio::time::timeout(std::time::Duration::from_secs(10), service.clone().fold_notices(taken))
+                .await
+                .expect("the rescan did not finish");
+            // Only a committed scan sets this, even if two scans finish in the same millisecond.
+            assert_ne!(service.local_counted.swap(0, std::sync::atomic::Ordering::AcqRel), 0, "rescan failed");
         };
-        let first = look(&notices).await;
-        tokio::time::timeout(std::time::Duration::from_secs(10), index.changed())
-            .await
-            .expect("the first look at everything is news")
-            .unwrap();
+        look().await;
+        assert!(index.has_changed().unwrap(), "the first look at everything is news");
         index.borrow_and_update();
-        let again = look(&notices).await;
-        // (Folded one after another: once a change to a conversation that isn't there is
-        // looked at, the look before it has told whatever it was going to.)
-        let before = scanned();
-        let path = std::path::PathBuf::from("ses_absent/session.json");
-        notices.send(kuvo_os::watch::Notice::Changed { paths: vec![path] }).unwrap();
-        while scanned() == before {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        eprintln!("the first look took {first:?}, looking again {again:?}");
+        let written = || service.open().unwrap().total_changes();
+        let first = written();
+        assert!(first > 0);
+        look().await;
+        assert_eq!(written(), first, "looking again rewrote the index");
         assert!(!index.has_changed().unwrap(), "looking again told of a change when nothing changed");
-        follower.abort();
     }
 
     /// A conversation only read (its transcript opened, as listing it does) changes nothing in

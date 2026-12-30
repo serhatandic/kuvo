@@ -92,7 +92,7 @@ pub(super) fn register(bots: &Bots, routes: &mut Registry) {
             let (work, wakes, queue) = tokio::join!(
                 read(&call, format!("kuvo/work?bot={id}")),
                 read(&call, format!("kuvo/wakes/{session}")),
-                read(&call, format!("kuvo/work-queue?owner=all&owners={id}&glance=1&counts=1"))
+                read(&call, crate::queue::bot_page_path(id, short))
             );
             let view = peers.view();
             let mut answer = bot_page::page_with_computer_names(

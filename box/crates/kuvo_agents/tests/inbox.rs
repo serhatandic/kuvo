@@ -4,6 +4,7 @@
 use kuvo_agents::{
     account_check::{AccountStatus, CheckFailure},
     accounts::{Account, AgentKind},
+    background::COMMAND_WAIT_MS,
     catalog::Models,
     hold::{Controller, Record, TurnNote},
     inbox::{Delivery, InboxEvent, Input},
@@ -96,6 +97,7 @@ struct Script {
     turns: Vec<(String, String)>,
     continuity: bool,
     closed: Vec<String>,
+    break_edit: Option<PathBuf>,
     instructions: Vec<String>,
     models: Option<Vec<kuvo_agents::catalog::Model>>,
     judgment: Option<String>,
@@ -146,6 +148,7 @@ fn script() -> Shared {
         turns: Vec::new(),
         continuity: false,
         closed: Vec::new(),
+        break_edit: None,
         instructions: Vec::new(),
         models: None,
         judgment: None,
@@ -285,7 +288,11 @@ impl Agent for StandAgent {
     }
 
     fn close_thread(&self, session: &str) -> AdapterCall<'_, ()> {
-        self.0.lock().unwrap().closed.push(session.to_owned());
+        let mut script = self.0.lock().unwrap();
+        script.closed.push(session.to_owned());
+        if let Some(journal) = script.break_edit.take() {
+            std::fs::write(journal, b"{").unwrap();
+        }
         Box::pin(async { Ok(()) })
     }
 
@@ -2828,6 +2835,84 @@ async fn a_prompt_admitted_after_the_archive_decision_keeps_the_conversation() {
     case.release(Outcome::Succeeded);
 }
 
+#[tokio::test]
+async fn a_failed_edit_rollback_blocks_work_but_allows_one_confirmed_delete() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_badRollback");
+    let message = case.send(&id, "first", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    // After preflight, make the rollback record unreadable while Edit and Resend owns the files.
+    let journal = case.root.join("agents/sessions").join(&id).join("edit-resend-v1.json");
+    case.with(|script| script.break_edit = Some(journal.clone()));
+    let input = Input::new("msg_replacement".into(), "replacement".into(), vec![], Delivery::Queue);
+    case.runs.edit_resend(id.clone(), message, input, Arc::new(|text, _| (vec![], text.into()))).await.unwrap_err();
+    assert!(journal.exists());
+    let next = Input::new("msg_after".into(), "next".into(), vec![], Delivery::Queue);
+    assert!(case.runs.prompt(id.clone(), next, None).await.is_err());
+    let reserve = || async {
+        let header = case.store.read(&id).await.unwrap().unwrap().into_fields();
+        let read = kuvo_protocol::session_menu::Read {
+            created: 1,
+            used: header["time"]["activity"].as_u64().unwrap(),
+            title: header.get("title").and_then(Value::as_str).unwrap_or_default().to_owned(),
+            work: case.runs.menu_work(&id).await.unwrap(),
+        };
+        case.runs.reserve_menu_delete(id.clone(), [(id.clone(), read)].into(), Box::new(|_| {})).await.unwrap()
+    };
+    assert!(reserve().await, "a failed rollback is not a deletion");
+    assert!(!reserve().await, "a second delete must wait");
+    assert!(case.runs.delete(id.clone()).await.unwrap());
+    assert!(case.store.read(&id).await.unwrap().is_none());
+    assert_eq!(case.runs(), ["first"]);
+}
+
+#[tokio::test]
+async fn a_menu_delete_checks_compaction_without_calling_it_a_message() {
+    let case = Case::new().await;
+    let id = case.create("ses_compact");
+    let before = case.runs.menu_work(&id).await.unwrap();
+    case.store.edit_line(&id, |line| {
+        let mut command = Input::new("msg_compact".into(), String::new(), vec![], Delivery::Steer);
+        command.other.insert("compact".into(), true.into());
+        line.inputs.push(command);
+        ((), true)
+    }).await.unwrap();
+    let after = case.runs.menu_work(&id).await.unwrap();
+    assert!(before != after);
+    assert_eq!(after.messages().count(), 0);
+}
+
+#[tokio::test]
+async fn a_menu_delete_checks_pending_input_again_before_stopping_a_busy_side_chat() {
+    let mut case = Case::new().await;
+    case.with(|script| script.mode = Mode::Works);
+    let main = case.create("ses_main");
+    let side = case.create_side(&main, "ses_side");
+    case.send(&side, "working", Delivery::Queue).await;
+    until("the side chat started", || case.runs().len() == 1).await;
+    let next = case.send(&side, "next", Delivery::Queue).await;
+    let read = || async {
+        let mut sessions = std::collections::BTreeMap::new();
+        for id in [&main, &side] {
+            let work = case.runs.menu_work(id).await.unwrap();
+            let header = case.store.read(id).await.unwrap().unwrap().into_fields();
+            let title = header.get("title").and_then(Value::as_str).unwrap_or_default().to_owned();
+            sessions.insert(id.clone(), kuvo_protocol::session_menu::Read { created: 1, used: 1, title, work });
+        }
+        sessions
+    };
+    let before = read().await;
+    assert_eq!(case.runs.edit_input(side.clone(), next, edit("changed", 0)).await.unwrap(), Edited::Changed(1));
+    let refused = case.runs.reserve_menu_delete(main.clone(), before, Box::new(|go| assert!(!go))).await.unwrap();
+    assert!(!refused);
+    assert_eq!(case.with(|script| script.stops), 0);
+    let reserved = case.runs.reserve_menu_delete(main.clone(), read().await, Box::new(|go| assert!(go))).await.unwrap();
+    assert!(reserved);
+    assert!(case.runs.delete(side).await.unwrap());
+    assert!(case.runs.delete(main).await.unwrap());
+    assert_eq!(case.runs(), ["working"]);
+}
+
 // Storage deletes the sessions it showed as idle. One that started before the delete reached the
 // agents, or has a message waiting, is kept whole: its turn isn't stopped and nothing is lost.
 #[tokio::test]
@@ -3629,6 +3714,123 @@ async fn background_commands_share_one_pending_wake_and_keep_each_receipt() {
         assert!(case.runs.confirm_prompt(session.clone(), result.id).await.unwrap());
     }
     assert!(case.inbox(&session).await.is_empty());
+}
+
+/// A result whose sibling never exits gets the full window, once. The clock
+/// advances beyond the ordinary timer's one-minute guard, then to the cap.
+#[tokio::test]
+async fn background_commands_from_one_turn_wait_for_each_other_but_not_forever() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_server");
+    case.with(|script| script.judgment = Some("WAKE".into()));
+    let first = background_result(1, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
+    case.runs.prompt(session.clone(), first.clone(), None).await.unwrap();
+    tokio::time::pause();
+    // The build ends two minutes after the first check, with a server still running.
+    tokio::time::advance(Duration::from_secs(120)).await;
+    tokio::time::resume();
+    let second = background_result(2, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
+    case.runs.prompt(session.clone(), second, None).await.unwrap();
+    let pending = case.inbox(&session).await;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].metadata.as_ref().unwrap()["kuvo"]["routineAt"], first.metadata.unwrap()["kuvo"]["routineAt"]);
+    assert!(case.runs().is_empty());
+    tokio::time::pause();
+    // The second result leaves just one minute on the first result’s timer.
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    case.settled(&session, 1).await;
+    let turns = case.runs();
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].contains("test 1") && turns[0].contains("test 2"));
+    assert!(case.with(|script| script.judged.is_empty()), "a verdict could defer the result past the cap");
+    assert!(case.inbox(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn background_commands_flush_on_failure_after_restart_and_acknowledge_every_replay() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_failed_build");
+    let results = [1, 2, 3].map(|n| background_result(n, if n == 3 { 0 } else { kuvo_store::now_ms_u64() + COMMAND_WAIT_MS }));
+    for result in &results[..2] {
+        case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+    }
+    let handover = case.hands_over().await;
+    drop(case.next(handover).await);
+    assert_eq!(case.inbox(&session).await.len(), 1);
+    for result in &results {
+        case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+    }
+    case.settled(&session, 1).await;
+    case.restart().await;
+    for result in &results {
+        assert!(case.runs.confirm_prompt(session.clone(), result.id.clone()).await.unwrap());
+        case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+    }
+    assert!(case.inbox(&session).await.is_empty());
+    let turns = case.runs();
+    assert_eq!(turns.len(), 1);
+    for result in results {
+        assert_eq!(turns[0].matches(result.text.strip_prefix("[Wake-up] ").unwrap()).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn background_commands_join_work_that_starts_while_they_wait() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_work_resumes");
+    let result = background_result(1, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
+    case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+    case.send(&session, "Continue", Delivery::Steer).await;
+    case.settled(&session, 1).await;
+    assert!(case.runs()[0].contains(&result.text));
+    assert!(case.inbox(&session).await.is_empty());
+    assert!(case.runs.confirm_prompt(session.clone(), result.id).await.unwrap());
+
+    // The user's watch has its own earlier deadline. It takes the waiting result with it.
+    let waiting = background_result(2, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
+    case.runs.prompt(session.clone(), waiting.clone(), None).await.unwrap();
+    let mut watch = routine_input("msg_watch", "Files changed");
+    watch.metadata.as_mut().unwrap()["kuvo"]["wake"]["occurrence"] = json!("watch:files");
+    case.runs.prompt(session.clone(), watch, None).await.unwrap();
+    case.settled(&session, 2).await;
+    assert!(case.runs()[1].contains("Files changed") && case.runs()[1].contains(&waiting.text));
+    assert!(case.inbox(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn background_commands_do_not_wait_for_a_slow_watch_check_or_extend_a_wake_after_a_clock_change() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_due");
+    let started = case.with(|script| {
+        script.judgment = Some("DEFER".into());
+        script.judgment_wait = true;
+        script.judgment_started.clone()
+    });
+    let result = background_result(1, kuvo_store::now_ms_u64() + 30_000);
+    case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+    let mut watch = routine_input("msg_watch", "Changed");
+    watch.metadata.as_mut().unwrap()["kuvo"]["wake"]["occurrence"] = json!("watch:files");
+    case.runs.prompt(session.clone(), watch, None).await.unwrap();
+    answered(started.notified()).await;
+    tokio::time::pause();
+    // The command is due before the watch check's one-minute timeout.
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    case.settled(&session, 1).await;
+    assert!(case.runs()[0].contains(&result.text) && case.runs()[0].contains("Changed"));
+
+    // A persisted wake five minutes ahead of the new wall clock retains its one-minute guard.
+    let mut wake = routine_input("msg_clock", "Scheduled");
+    wake.metadata.as_mut().unwrap()["kuvo"]["routineAt"] = json!(kuvo_store::now_ms_u64() + 300_000);
+    wake.metadata.as_mut().unwrap()["kuvo"]["routineApproved"] = json!(true);
+    case.runs.prompt(session.clone(), wake, None).await.unwrap();
+    tokio::time::pause();
+    // Only ordinary news is due after a minute, even on a clock rollback.
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    case.settled(&session, 2).await;
+    assert_eq!(case.runs()[1], "Scheduled");
 }
 
 /// A batch's constituent IDs stay acknowledged after its one turn.
@@ -5379,15 +5581,13 @@ async fn nothing_is_suggested_where_it_should_not_be() {
     std::fs::write(file, header.to_string()).unwrap();
     let mut undones = on.suggestions.watch(&undone);
     on.nothing_for(&mut undones).await;
-    // Neither a refusal nor the start of an overlong answer should show.
-    for (request, answer) in [("Fix the menu", "NONE".into()), ("Fix the toolbar", "word ".repeat(25))] {
-        on.case.with(|script| script.judgment = Some(answer));
-        let asked = on.asked();
-        on.case.send(&id, request, Delivery::Steer).await;
-        until("the model is asked", || on.asked() == asked + 1).await;
-        on.case.with(|script| script.judgment = Some("Run the tests again".into()));
-        on.nothing_for(&mut shown).await;
-    }
+    // An answer that isn't a message.
+    on.case.with(|script| script.judgment = Some("NONE".into()));
+    let asked = on.asked();
+    on.case.send(&id, "Fix the menu", Delivery::Steer).await;
+    until("the model is asked", || on.asked() == asked + 1).await;
+    on.case.with(|script| script.judgment = Some("Run the tests again".into()));
+    on.nothing_for(&mut shown).await;
 }
 
 // A newer message stops the one being made, and what it would have said never shows.

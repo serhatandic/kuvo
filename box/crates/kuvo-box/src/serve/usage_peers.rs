@@ -244,7 +244,7 @@ pub async fn follow_limits(
                 }
             },
             event=mail.recv()=>match event {
-                Ok(event)=> if let RelayEvent::Gone{address,replaced:false}=event.as_ref() {
+                Ok(event)=> if let RelayEvent::Gone{address,replaced:false,..}=event.as_ref() {
                     if let Some(peer) = directory.view().roster.at_address(*address) {
                         let id = encode(&peer.key);
                         answered.remove(&id);

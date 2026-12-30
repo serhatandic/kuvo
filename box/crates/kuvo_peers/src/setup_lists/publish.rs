@@ -878,7 +878,7 @@ async fn publish_round(
         if known.supports(ARCHIVE_FEATURE)
             && let Some(archives) = &archives
             && let Some(at) = publish_copy(relay, &host, "archiveCopy", archives,
-                now, needs("archiveCopy") || forced && !archives_checked, has("archiveCopy"), archives_checked, deltas, long, previous).await
+                now, needs("archiveCopy") || forced && !archives_checked, has("archiveCopy"), archives_checked, deltas, long, previous, None).await
         {
             if revisions {
                 fields["archiveAt"] = json!(at);
@@ -886,16 +886,22 @@ async fn publish_round(
                 let _ = relay.mail(host.clone(), envelope(json!({"at":now,"archiveAt":at}))).await;
             }
         }
+        // A turn's end often changes both the lists and the bell. When a
+        // revision-aware reader is already owed mail in this round, carry
+        // the notice in it. A notice on its own still goes immediately.
+        let mut notice_change = None;
+        let together = joins && (changed || lists_change.is_some() || agents_change.is_some());
         // Never confirm a history from before live requests have been restored.
         if known.supports(notices::FEATURE) && !view.awaiting_live_requests
             && let Some(at) = publish_copy(relay, &host, "noticeCopy", &notice,
-                now, needs("noticeCopy") || forced && !revisions, has("noticeCopy"), revisions, deltas, long, previous).await
+                now, needs("noticeCopy") || forced && !revisions, has("noticeCopy"), revisions, deltas, long, previous,
+                together.then_some(&mut notice_change)).await
         {
             fields["noticeAt"] = json!(at);
         }
         if known.supports("notices.retained")
             && let Some(at) = publish_copy(relay, &host, "noticeMarks", &bell,
-                now, needs("noticeMarks") || forced && !revisions, None, revisions, deltas, long, previous).await
+                now, needs("noticeMarks") || forced && !revisions, None, revisions, deltas, long, previous, None).await
         {
             fields["noticeMarksAt"] = json!(at);
         }
@@ -906,7 +912,8 @@ async fn publish_round(
                 previous.models.insert(peer.key, (models.fingerprint.clone(), now));
             }
         }
-        if revisions && due {
+        let (notice_at, notice_change) = notice_change.unzip();
+        let sent = if revisions && due {
             if (refresh.heartbeat || forced) && known.supports(crate::moves::MOVE_DELTAS)
                 && let Some(revision) = moves.revision(&peer.key)
             {
@@ -922,6 +929,9 @@ async fn publish_round(
             }
             if let Some(change) = lists_change {
                 fields["setupListsDelta"] = change;
+            }
+            if let Some(change) = notice_change {
+                fields["noticeCopy"] = change;
             }
             if refresh.heartbeat {
                 if !told_agents && by_delta && let Some(told) = announcements.get(&peer.key) {
@@ -943,16 +953,23 @@ async fn publish_round(
                 } else if refresh.heartbeat && known.supports(relay::still::FEATURE) {
                     previous.minutes.shorten(peer.key, &mut mail);
                 }
-                if relay.mail(host, mail).await.is_err() { previous.minutes.forget(&peer.key); }
+                let sent = relay.mail(host, mail).await.is_ok();
+                if !sent { previous.minutes.forget(&peer.key); }
+                sent
             } else {
-                send_activity(relay, &host, &activity, activity_digest, revisions, now, fields, previous).await;
+                send_activity(relay, &host, &activity, activity_digest, revisions, now, fields, previous).await
             }
         } else if agents_change.is_some() || lists_change.is_some() {
             let mut fields = json!({"at": now});
-            for (field, change) in [("agentsDelta", agents_change), ("setupListsDelta", lists_change)] {
+            for (field, change) in [("agentsDelta", agents_change), ("setupListsDelta", lists_change), ("noticeCopy", notice_change)] {
                 if let Some(change) = change { fields[field] = change; }
             }
-            let _ = relay.mail(host, envelope(fields)).await;
+            relay.mail(host, envelope(fields)).await.is_ok()
+        } else {
+            false
+        };
+        if sent && let Some(at) = notice_at {
+            previous.copies.insert((peer.key, "noticeCopy"), (notice.bytes.clone(), at));
         }
     }
     if let Some(bytes) = told_now {
@@ -1080,32 +1097,35 @@ struct Sent {
     minutes: relay::still::Said,
 }
 
+/// Whether the fields accompanying activity made it into the relay queue.
+/// Later activity parts can fail independently of that first mail.
 async fn send_activity(
     relay: &relay::Sender, host: &Host, rows: &[activity::Fact], digest: [u8; 32], revisions: bool,
     now: Millis, mut fields: Value, previous: &mut Sent,
-) {
+) -> bool {
     let at = previous.activity.get(&host.key).map_or(now, |(_, at, _)| now.max(at.saturating_add(1)));
     let mut parts = activity::split(rows, at);
     // The other owners still need their periodic checks when activity
     // exceeds its part limit or cannot share the first mail.
     let checks = fields.as_object().is_some_and(|fields| fields.len() > 1);
     let Some(first) = parts.next() else {
-        if checks { let _ = relay.mail(host.clone(), envelope(fields)).await; }
-        return;
+        return checks && relay.mail(host.clone(), envelope(fields)).await.is_ok();
     };
     fields["activity"] = first;
     let mut mail = envelope(fields);
-    if checks && mail.encode().len() > MAX_PLAINTEXT {
+    let separate = checks && mail.encode().len() > MAX_PLAINTEXT;
+    if separate {
         let first = mail.0.remove("activity").expect("first activity part");
-        if relay.mail(host.clone(), mail).await.is_err() { return; }
+        if relay.mail(host.clone(), mail).await.is_err() { return false; }
         mail = envelope(json!({"at":now,"activity":first}));
     }
-    if relay.mail(host.clone(), mail).await.is_err() { return; }
+    if relay.mail(host.clone(), mail).await.is_err() { return separate; }
     for part in parts {
         let mail = envelope(json!({"at":now,"activity":part}));
-        if relay.mail(host.clone(), mail).await.is_err() { return; }
+        if relay.mail(host.clone(), mail).await.is_err() { return true; }
     }
     previous.activity.insert(host.key, (digest, at, revisions));
+    true
 }
 
 /// Reuse the revision only for identical content. The receiver
@@ -1114,6 +1134,7 @@ async fn send_activity(
 async fn publish_copy(
     relay: &relay::Sender, host: &Host, field: &'static str, copy: &Publication,
     now: Millis, full: bool, has: Option<&str>, revisions: bool, deltas: bool, long: bool, previous: &mut Sent,
+    along: Option<&mut Option<(Millis, Value)>>,
 ) -> Option<Millis> {
     let key = (host.key, field);
     let before = previous.copies.get(&key);
@@ -1159,7 +1180,9 @@ async fn publish_copy(
     let mut content = content.unwrap_or_else(whole);
     let at = before.map_or(now, |(_, at)| now.max(at.saturating_add(1)));
     content["at"] = json!(at);
-    if send_content(relay, host, field, &content, now, long).await {
+    if let Some(along) = along.filter(|_| !full && before.is_some() && size(&content) <= ALONG) {
+        *along = Some((at, content));
+    } else if send_content(relay, host, field, &content, now, long).await {
         previous.copies.insert(key, (copy.bytes.clone(), at));
     }
     None

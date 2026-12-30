@@ -56,6 +56,7 @@ pub mod usage_rows;
 pub mod work_bars;
 mod worded;
 
+#[expect(dead_code, reason = "The stand-in shares the queue’s wording but never runs commands or serves older clients.")]
 #[path = "../../../box/crates/kuvo_engine/src/queue/actions.rs"]
 mod waiting;
 
@@ -196,7 +197,7 @@ struct State {
     vault_refuses: Option<(u16, String)>,
     /// Why Remove Project can't delete a project's folder now, where it can't (`deleteFolder.can`).
     folders_kept: Option<String>,
-    /// Why it can't mark conversations read now, where it can't (Mark All as Read refused).
+    /// Why it can't mark conversations read now, where it can't (Mark Everything as Read refused).
     reads_refused: Option<Response>,
     /// An older OpenCode conversation not yet imported into the portable store.
     unread_before_import: HashSet<String>,
@@ -913,12 +914,12 @@ impl StandIn {
         self.state().stale_after_read.insert(session.to_owned());
     }
 
-    /// It refuses Mark All as Read, in these words.
+    /// It refuses Mark Everything as Read, in these words.
     pub fn refuse_reads(&self, why: &str) {
         self.state().reads_refused = Some(answer(503, json!({"message": why})).unwrap());
     }
 
-    /// It refuses Mark All as Read with an older server's or intermediary's raw answer.
+    /// It refuses Mark Everything as Read with an older server's or intermediary's raw answer.
     pub fn refuse_reads_as(&self, status: u16, body: &[u8]) {
         self.state().reads_refused = Some(Response { status, content_type: None, body: body.to_vec() });
     }
@@ -2713,6 +2714,11 @@ impl StandIn {
         self.state().browser.overview = true;
     }
 
+    /// Its browser's pages zoom, as a box from 0.8.0 has them.
+    pub fn browser_zooms(&self) {
+        self.state().browser.zooms = true;
+    }
+
     pub fn browser_icon(&self, host: &str, png: Vec<u8>) {
         self.state().browser.icons.insert(host.into(), png);
     }
@@ -2857,6 +2863,11 @@ impl StandIn {
     /// Every request it was sent, in order.
     pub fn seen(&self) -> Vec<Seen> {
         self.state().seen.clone()
+    }
+
+    /// What a followed command printed so far (all of it once `done`), as its computer says it.
+    pub fn print_output(&self, text: &str, done: bool) {
+        self.state().emit("output", json!({ "text": text, "done": done }));
     }
 
     /// Those it was sent to `route` (a path without its query).
@@ -3078,6 +3089,11 @@ impl StandIn {
     /// Whether Full Access was confirmed here.
     pub fn set_full_access(&self, full_access: bool) {
         self.state().settings.approval.full_access = full_access;
+    }
+
+    /// Whether your other computers can start work here.
+    pub fn set_other_computers(&self, allowed: bool) {
+        self.state().settings.approval.other_computers = allowed;
     }
 
     /// The mode a new conversation here starts in, as if it were the one picked last.
@@ -4751,7 +4767,14 @@ impl State {
             can_move: facts["kind"] == json!("chat") && !self.held_sessions.contains_key(session) && !self.agent_sessions.contains(session),
         };
         let actions = kuvo_protocol::session_menu::actions(standing, self.delete_confirm_for(session, facts));
-        let mut body = json!({ "session": session, "actions": actions });
+        let sides: serde_json::Map<_, _> = self.sessions.iter()
+            .filter(|(_, row)| row["sideOf"].as_str() == Some(session))
+            .map(|(id, _)| (id.clone(), Value::Null)).collect();
+        let mut seen = json!({"used": facts["updated"], "sides": sides});
+        if let Some(queue) = self.queues.get(session).filter(|queue| !queue.is_empty()) {
+            seen["waiting"] = json!(queue.len());
+        }
+        let mut body = json!({ "session": session, "actions": actions, "seen": seen });
         if let Some(held) = self.held_sessions.get(session) {
             body["held"] = json!(held);
         }
@@ -5410,7 +5433,7 @@ impl StandIn {
             }).collect();
             return answer(200, json!({ "projects": projects, "worktrees": {} }));
         }
-        // Mark All as Read (`sessions.read`): every conversation here read, or one project's
+        // Mark Everything as Read (`sessions.read`): every conversation here read, or one project's
         // (`?project=`, `sessions.read.project`); asks still wait.
         if (method, route) == ("POST", "kuvo/sessions/read") {
             if let Some(refusal) = &state.reads_refused {
@@ -5712,6 +5735,7 @@ impl StandIn {
                 if state.areas.backup.is_some() { features.extend(["box.backups.status", "box.backups"]); }
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
+                if state.browser.zooms { features.push(kuvo_box::browser_view::ZOOM); }
                 if state.browser.overview { features.extend(["browser.data", kuvo_box::browser_view::PANEL_TABS, kuvo_box::browser_view::PREVIEW_TABS, kuvo_box::browser_view::OVERVIEW]); }
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }
@@ -6355,6 +6379,11 @@ impl StandIn {
                 let session = (*session).to_owned();
                 if let Some(held) = state.held_sessions.get(&session).cloned() {
                     return answer(409, json!({ "message": held }));
+                }
+                if let Some(seen) = body.get("seen")
+                    && state.session_actions_response(&session).1["seen"] != *seen
+                {
+                    return answer(409, json!({ "message": "It changed since you read it." }));
                 }
                 if let Some(facts) = state.sessions.get(&session) {
                     if State::is_subagent(facts) {

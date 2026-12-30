@@ -47,6 +47,7 @@ impl GroupChat {
             self.outbox.push(Delivery {
                 id,
                 effect,
+                title: None,
                 status: DeliveryStatus::Pending,
                 reason: None,
             });
@@ -1435,11 +1436,23 @@ impl GroupChat {
 
     /// Ends what goes on here and forgets everything that was said. Work handed out goes on, where it is.
     fn delete(&mut self, host: &dyn Host) {
+        // Only the host knows the last name. A member may never have had a turn,
+        // and its invitation still has the original title even after a rename.
+        let mut forget = Vec::new();
+        let mut starting_titles = std::collections::BTreeMap::new();
+        for m in &self.members {
+            let Some(member) = &m.admission.member else { continue };
+            let title = match &m.spec {
+                MemberSpec::Fresh(fresh) => PartingTitle::new(&fresh.title, &self.name),
+                _ => None,
+            };
+            if m.admission.status == Admission::Joined {
+                forget.push((member.clone(), title));
+            } else if m.invited_at.is_some() && let Some(title) = title {
+                starting_titles.insert(m.admission.operation.clone(), title);
+            }
+        }
         self.stop(host);
-        let members = self.members.iter()
-            .filter(|m| m.admission.status == Admission::Joined)
-            .filter_map(|m| m.admission.member.clone());
-        let forget: Vec<_> = members.collect();
         // A turn that began elsewhere still has to end, also after a restart.
         let mut outbox = std::mem::take(&mut self.outbox);
         outbox.retain(|d| d.status == DeliveryStatus::Pending && matches!(d.effect, Effect::Cancel(_)));
@@ -1451,15 +1464,18 @@ impl GroupChat {
             // (So that `old_groups` doesn't take them for new ones.)
             brought: std::mem::take(&mut self.brought),
             outbox,
+            starting_titles,
             ..empty(self.group_chat.clone(), self.leader.clone(), Creator::User, GroupChatState::Resting, self.updated_at)
         };
-        forget.into_iter().for_each(|member| self.part_from(member));
+        for (member, title) in forget {
+            self.part_from(member, title);
+        }
     }
 
-    fn part_from(&mut self, member: MemberId) {
+    fn part_from(&mut self, member: MemberId, title: Option<PartingTitle>) {
         let id = match &member { MemberId::Bot(id) | MemberId::Session(id) => format!("forget_{id}") };
         if !self.partings.iter().any(|d| d.id == id) {
-            self.partings.push(Delivery { id, effect: Effect::Forget(member), status: DeliveryStatus::Pending, reason: None });
+            self.partings.push(Delivery { id, effect: Effect::Forget(member), title, status: DeliveryStatus::Pending, reason: None });
         }
     }
 
@@ -1482,10 +1498,15 @@ impl GroupChat {
             }
             Command::Client { .. } | Command::Tool(_) => return Err(GroupChatError::Missing),
             // It was being started as the chat went.
-            Command::Admitted(AdmissionReceipt { status: Admission::Joined, member: Some(member), .. }) => self.part_from(member),
+            Command::Admitted(receipt) => {
+                let title = self.starting_titles.remove(&receipt.operation);
+                if receipt.status == Admission::Joined && let Some(member) = receipt.member {
+                    self.part_from(member, title);
+                }
+            }
             Command::Delivery(d) => {
                 if let Some(old) = self.outbox.iter_mut().chain(&mut self.partings).find(|old| old.id == d.id && old.effect == d.effect) {
-                    *old = d;
+                    *old = Delivery { title: None, ..d };
                 }
             }
             _ => {}
@@ -1623,6 +1644,7 @@ fn empty(group_chat: GroupChatRef, leader: String, creator: Creator, state: Grou
         results: vec![],
         outbox: vec![],
         partings: vec![],
+        starting_titles: Default::default(),
         receipts: vec![],
     }
 }

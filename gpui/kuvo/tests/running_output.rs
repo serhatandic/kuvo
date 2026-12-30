@@ -1,5 +1,4 @@
-//! A command's output as it prints (#5566, #5812): the turn's one line says a command runs, and its
-//! count opens the steps, where each command is a closed row, running or done, failed or the last;
+//! A command's output as it prints (#5566, #5812): each command is a closed row where it happened, running or done, failed or the last;
 //! nothing opens on its own (the user 12-12: "collapsed by default and that's it"). Opened by hand, it shows the command, "… N earlier
 //! lines" and its last 12 lines, plain (no colour codes), with "Show all N lines", and stays open as
 //! it prints and once it's done, at the same height, while no other command opens. A finished
@@ -99,16 +98,6 @@ fn open(cx: &mut TestAppContext, stand_in: StandIn) -> (Entity<ConversationView>
     (view, cx)
 }
 
-/// Opens (or closes) the steps of the turn under way, as its count does.
-fn open_steps(view: &Entity<ConversationView>, cx: &mut VisualTestContext) {
-    let turn = view.read_with(cx, |view, _| view.entries().iter().rev().find_map(|entry| match entry {
-        kuvo::entries::Entry::Working(live) => live.turn.clone(),
-        _ => None,
-    }));
-    view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn(turn.expect("a turn with steps, under way")), cx));
-    cx.run_until_parked();
-}
-
 /// The box says `message` is now as it is, and the view's read again.
 fn prints(view: &Entity<ConversationView>, stand_in: &StandIn, message: Value, cx: &mut VisualTestContext) {
     stand_in.replace_message(SESSION, message);
@@ -155,7 +144,6 @@ fn a_running_command_stays_closed_and_one_opened_by_hand_stays_open_as_it_prints
     let (view, cx) = open(cx, stand_in.clone());
     let n = at(false);
     let (row, well) = (format!("tool-{TURN}:{n}"), format!("output-{TURN}:{n}"));
-    open_steps(&view, cx);
 
     // Printing, for as long as it runs, its step is a closed row.
     assert!(bounds(cx, &row).is_some() && bounds(cx, &well).is_none(), "closed while nothing's printed");
@@ -218,7 +206,6 @@ fn an_opened_command_stays_in_view_as_it_prints_until_its_scrolled_away(cx: &mut
         let (view, cx) = open(cx, stand_in.clone());
         let n = at(false);
         let (row, well) = (format!("tool-{TURN}:{n}"), format!("output-{TURN}:{n}"));
-        open_steps(&view, cx);
         click(cx, &row);
         if away {
             view.update(cx, |view, cx| {
@@ -257,9 +244,6 @@ fn a_finished_command_folds_to_its_end_and_a_search_to_its_start(cx: &mut TestAp
     let (view, cx) = open(cx, stand_in);
 
     // Never seen running, it's closed, and opens to its last lines.
-    for turn in ["steps-msg_done", "steps-msg_grep"] {
-        click(cx, turn);
-    }
     assert!(bounds(cx, "output-msg_done:0").is_none());
     click(cx, "tool-msg_done:0");
     assert_eq!(shown(&view, None, cx), Some((28..40).map(line).collect()));
@@ -273,22 +257,22 @@ fn a_finished_command_folds_to_its_end_and_a_search_to_its_start(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn a_command_printing_shows_only_in_the_live_line(cx: &mut TestAppContext) {
+fn a_command_printing_is_one_closed_row_and_nothing_moves_as_it_ends(cx: &mut TestAppContext) {
     let stand_in = stage(true, 3);
     let (view, cx) = open(cx, stand_in.clone());
     let n = at(true);
     prints(&view, &stand_in, turn(true, 200, false), cx);
 
-    // The files read and the command show no rows: the live line says it's at work.
-    for each in 1..=n {
-        assert!(bounds(cx, &format!("tool-{TURN}:{each}")).is_none(), "{each}: a row in the chat");
-    }
+    // The files read, then the command: a row each, none open.
+    let rows = |cx: &mut VisualTestContext| (1..=n).map(|each| drawn(cx, &format!("tool-{TURN}:{each}"))).collect::<Vec<_>>();
+    let before = rows(cx);
     assert!(bounds(cx, &format!("output-{TURN}:{n}")).is_none());
     let line = drawn(cx, "working-row");
 
-    // Done, the reply's last step: still no row, and the line where it was.
+    // Done, the reply's last step: the same rows, and the line where it was.
     prints(&view, &stand_in, turn(true, 200, true), cx);
-    assert!(bounds(cx, &format!("tool-{TURN}:{n}")).is_none() && bounds(cx, &format!("output-{TURN}:{n}")).is_none(), "done: no row");
+    assert!(bounds(cx, &format!("output-{TURN}:{n}")).is_none(), "done: still closed");
+    assert_eq!(rows(cx), before);
     assert_eq!(drawn(cx, "working-row"), line, "nothing moved as it finished");
 }
 
@@ -307,7 +291,6 @@ fn printing_fast_is_drawn_again_at_most_ten_times_a_second(cx: &mut TestAppConte
     };
     view.update(cx, |view, cx| view.follow_from(updates.clone(), cx));
     cx.run_until_parked();
-    open_steps(&view, cx);
     click(cx, &format!("tool-{TURN}:{}", at(false)));
 
     // The first is drawn at once; what comes in the next tenth of a second waits, only its newest
@@ -388,10 +371,9 @@ fn commands_one_after_another_never_open_and_one_opened_by_hand_is_only_that_one
     use Part::*;
     let stand_in = staged(&[Read("r1"), Run("s1", Ran::Printing(5))]);
     let (view, cx) = open(cx, stand_in.clone());
-    assert!(bounds(cx, &row(2)).is_none() && bounds(cx, &well(2)).is_none(), "printing: only the live line");
+    assert!(bounds(cx, &row(2)).is_some() && bounds(cx, &well(2)).is_none(), "printing: closed");
 
-    // Opened by hand (the steps, then it): it stays open as it prints, and once it's done.
-    click(cx, "steps-now");
+    // Opened by hand: it stays open as it prints, and once it's done.
     click(cx, &row(2));
     prints(&view, &stand_in, reply(TURN, &[Read("r1"), Run("s1", Ran::Printing(40))]), cx);
     assert!(bounds(cx, &well(2)).is_some(), "yours: open as it prints");
@@ -399,50 +381,39 @@ fn commands_one_after_another_never_open_and_one_opened_by_hand_is_only_that_one
     assert!(bounds(cx, &well(2)).is_some(), "yours: open once it's done and the next runs");
     assert!(bounds(cx, &row(4)).is_some() && bounds(cx, &well(4)).is_none(), "the next: closed");
 
-    // Closed again, the steps too: the next ones show no row.
+    // Closed again: it and the next ones stay so.
     click(cx, &row(2));
-    click(cx, "steps-now");
     prints(&view, &stand_in, reply(TURN, &[Read("r1"), Run("s1", Ran::Done), Read("r2"), Run("s2", Ran::Done), Read("r3"), Run("s3", Ran::Printing(5))]), cx);
     for n in [2, 4, 6] {
-        assert!(bounds(cx, &row(n)).is_none() && bounds(cx, &well(n)).is_none(), "{n}: a row in the chat");
+        assert!(bounds(cx, &row(n)).is_some() && bounds(cx, &well(n)).is_none(), "{n}: a closed row");
     }
     drawn(cx, "working-row");
 }
 
 #[gpui::test]
-fn the_replys_next_groups_and_the_next_reply_stay_closed(cx: &mut TestAppContext) {
+fn the_replys_next_steps_and_the_next_reply_stay_closed(cx: &mut TestAppContext) {
     use Part::*;
     let first = [Read("r1"), Run("s1", Ran::Done), Say("Now the rest:"), Read("r2"), Run("s2", Ran::Printing(5))];
     let stand_in = staged(&first);
     let (view, cx) = open(cx, stand_in.clone());
     for n in [1, 2, 4, 5] {
-        assert!(bounds(cx, &row(n)).is_none() && bounds(cx, &well(n)).is_none(), "{n}: a row in the chat");
-    }
-    // One press opens both runs of steps, each in its place.
-    click(cx, "steps-now");
-    for n in [1, 2, 4, 5] {
         assert!(bounds(cx, &row(n)).is_some() && bounds(cx, &well(n)).is_none(), "{n}: a closed row");
     }
-    click(cx, "steps-now");
 
     // Your next message, and the reply to it: its command stays closed too.
     stand_in.replace_message(SESSION, reply(TURN, &[Read("r1"), Run("s1", Ran::Done), Say("Now the rest:"), Read("r2"), Run("s2", Ran::Done)]));
     stand_in.add_message(SESSION, json!({ "type": "user", "id": "msg_more", "time": { "created": NOW - 20_000.0 }, "text": "And the docs." }));
     prints(&view, &stand_in, reply("msg_next", &[Run("t1", Ran::Printing(5))]), cx);
-    assert!(bounds(cx, "tool-msg_next:1").is_none(), "the next reply's command shows no row either");
-    open_steps(&view, cx);
-    assert!(bounds(cx, "output-msg_next:1").is_none(), "and is closed among its steps");
+    assert!(bounds(cx, "tool-msg_next:1").is_some() && bounds(cx, "output-msg_next:1").is_none(), "a closed row too");
 }
 
 #[gpui::test]
-fn a_failed_command_shows_among_the_steps_closed(cx: &mut TestAppContext) {
+fn a_failed_command_shows_where_it_ran_closed(cx: &mut TestAppContext) {
     use Part::*;
     let stand_in = staged(&[Read("r1"), Run("s1", Ran::Printing(5))]);
     let (view, cx) = open(cx, stand_in.clone());
     prints(&view, &stand_in, reply(TURN, &[Read("r1"), Run("s1", Ran::Failed), Read("r2"), Run("s2", Ran::Printing(5))]), cx);
-    assert!(bounds(cx, &row(2)).is_none(), "it went on from it: no row in the chat");
-    click(cx, "steps-now");
-    assert!(bounds(cx, &row(2)).is_some(), "failed: its row among the steps");
+    assert!(bounds(cx, &row(2)).is_some(), "failed: its row where it was");
     assert!(bounds(cx, &well(2)).is_none(), "failed: closed");
     click(cx, &row(2));
     assert!(bounds(cx, &well(2)).is_some(), "opened by hand");

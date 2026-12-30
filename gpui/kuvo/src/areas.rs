@@ -996,9 +996,6 @@ impl AreaView {
         if let Some(page) = &self.page {
             page.update(cx, |page, _| page.set_by_itself(by_itself));
         }
-        if let Some(settings) = &self.settings {
-            settings.update(cx, |settings, _| settings.set_by_itself(by_itself));
-        }
     }
 
     /// A group chat picked by the id it had in 0.7.2: picked as it is now, once the list has it.

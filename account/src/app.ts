@@ -4,6 +4,7 @@
 import { paidPage } from "./paid-page.ts";
 import { html } from "./html.ts";
 import { browserSession, ownerPage, webSignIn } from "./admin.ts";
+import { initPaymentStore } from "./payment-store.ts";
 import { initOwnerSettings } from "./owner-settings.ts";
 import {
   cancelSandbox,
@@ -17,6 +18,7 @@ import {
   listSubscriptions,
   portalLink,
   reconcileSubscriptions,
+  recheckLicence,
   startLicenceCheckout,
   startSandboxCheckout,
 } from "./billing.ts";
@@ -53,7 +55,7 @@ import { authenticate, listSessions, revokeSession, WEB_LIFETIME, type Signedin 
 import { checkIdempotencyKey, normalizeEmail, pruneSignIn, startSignIn, verifySignIn } from "./signin.ts";
 import { endFlag, pruneSpikeData } from "./spikes.ts";
 import { joinWaitlist, leaveWaitlist, notifyWaitlist } from "./waitlist.ts";
-import { createGrant, grantedPlans, listGrants, renewGrants, revokeGrant } from "./grants.ts";
+import { createGrant, grantTestPlan, grantedPlans, listGrants, renewGrants, revokeGrant } from "./grants.ts";
 
 type Body = Record<string, unknown>;
 
@@ -222,6 +224,7 @@ export interface Service {
 }
 
 export async function createService(deps: Deps): Promise<Service> {
+  initPaymentStore(deps);
   await deps.creem.checkKey();
   initOwnerSettings(deps);
   const websiteHosts = Array.from(deps.config.websiteOrigins, origin => new URL(origin).hostname);
@@ -471,7 +474,7 @@ export async function createService(deps: Deps): Promise<Service> {
 
   // A buyer requests its export format explicitly. Only v2 can open sealed snapshots.
   route("GET", "/v1/rentals/:id/export", async c => json(await requireRentals().exportManifest(c.signedIn(), c.param("id"), c.url.searchParams.get("format"))));
-  route("GET", "/v1/rentals/:id", c => json(requireRentals().view(c.signedIn(), c.param("id"))));
+  route("GET", "/v1/rentals/:id", c => json(requireRentals().view(c.signedIn(), c.param("id"), c.header("kuvo-rental-cancel"))));
   route("POST", "/v1/rentals/:id/bind", async c => json(requireRentals().bind(c.signedIn(), c.param("id"), await c.body())));
   route("POST", "/v1/rentals/:id/joined", async c => json(requireRentals().confirm(c.signedIn(), c.param("id"), await c.body())));
   // Only the relay, over the private custody network: never anything that came through a proxy.
@@ -529,6 +532,9 @@ export async function createService(deps: Deps): Promise<Service> {
     if (typeof count !== "number") invalid();
     return json(createGrant(deps, email(input.email), plan(input.plan), count, optionalText(input.note, 200)), 201);
   });
+
+  admin("POST", "/grants/from-test/:id", (c) => json(grantTestPlan(deps, c.param("id")), 201));
+  admin("POST", "/licences/:id/recheck", async (c) => json(await recheckLicence(deps, c.param("id"))));
 
   admin("GET", "/grants", () => json({ grants: listGrants(deps) }));
 

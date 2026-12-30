@@ -10,7 +10,7 @@ use gpui::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, ac
 use kuvo_ui::text_field::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 
 use crate::area::{Back, Forward, OpenHelp, ShowAccounts, ShowBots, ShowComputers, ShowLibrary, ShowMarketplace, ShowQueue, ShowSessions, ShowSettings};
-use crate::{CheckForUpdates, NewSession, OpenFolder, Quit, ShowChanges, ShowFiles, ToggleAppearance, TogglePanel, ToggleSidebar};
+use crate::{CheckForUpdates, FillPanel, NewSession, OpenFolder, Quit, ShowChanges, ShowFiles, ToggleAppearance, TogglePanel, ToggleSidebar};
 
 actions!(app_menu, [About, Hide, HideOthers, ShowAll, Minimize, Zoom, BringAllToFront]);
 
@@ -121,6 +121,7 @@ pub fn menus_for(updates: bool, library: bool) -> Vec<Menu> {
             // Both fold away and bring back, as 0.7's Show Sessions and Show Panel did.
             Some(MenuItem::action("Show Sidebar", ToggleSidebar)),
             Some(MenuItem::action("Show Panel", TogglePanel)),
+            Some(MenuItem::action("Expand Panel", FillPanel)),
             Some(MenuItem::action("Show Changes", ShowChanges)),
             Some(MenuItem::action("Show Files", ShowFiles)),
             Some(MenuItem::separator()),

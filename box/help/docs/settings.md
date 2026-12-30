@@ -75,8 +75,10 @@ These are the Mac defaults. On Windows and Linux, use Ctrl for ⌘ and ⌃, Alt 
 | ⌘K | Search everything |
 | ⌘B | Show or hide the sidebar |
 | ⌥⌘0 | Show or hide the side panel |
+| ⌥⌘Return | Expand or shrink the side panel |
 | ⌥⌘I | Show Changes |
 | ⌥⌘F | Show Files |
+| ⌘+, ⌘− and ⌘0 | Zoom the page in the side panel’s browser in, out and back to 100% |
 | ⌘R | Rename a session |
 | ⌘⌫ | Archive a session |
 | ⇧⌘⌫ | Delete a session |

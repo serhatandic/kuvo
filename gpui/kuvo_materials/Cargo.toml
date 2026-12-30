@@ -1,6 +1,6 @@
 [package]
 name = "kuvo_materials"
-description = "The materials a bot's face can be made of, drawn on the CPU into a picture: plush, sticker and matrix"
+description = "The materials a bot's face can be made of, drawn on the CPU into a picture: plush, sticker, matrix and yarn"
 edition.workspace = true
 version.workspace = true
 license-file.workspace = true

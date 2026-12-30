@@ -4,7 +4,7 @@
 //! [`Kind`], in the box's words; nothing here knows what any setting is.
 
 pub use kuvo_protocol::settings_pages::accounts::UpdateDetails;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::client::BoxClient;
@@ -14,7 +14,7 @@ use crate::paths::segment;
 use crate::transport::Request;
 
 /// One of a box's sections, for a sidebar and search.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Section {
     pub id: String,
     pub title: String,
@@ -90,22 +90,47 @@ pub struct NextAction {
 
 /// One of a computer's Settings tabs, whole (`kuvo/settings/tabs/:tab`): its sections' pages in
 /// order, and how soon a client without streaming reads it again.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tab {
     pub id: String,
-    #[serde(default, deserialize_with = "crate::accounts::readable")]
     pub sections: Vec<Page>,
-    #[serde(default, rename = "retryAfter")]
     pub retry_after: Option<u64>,
-    #[serde(default, rename = "firstLine")]
     first_line: Option<String>,
+    raw: Vec<Value>,
+}
+
+impl<'de> Deserialize<'de> for Tab {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Said {
+            id: String,
+            #[serde(default)]
+            sections: Vec<Value>,
+            #[serde(default)]
+            retry_after: Option<u64>,
+            #[serde(default)]
+            first_line: Option<String>,
+        }
+        let said = Said::deserialize(deserializer)?;
+        let sections = crate::accounts::readable(Value::Array(said.sections.clone())).map_err(serde::de::Error::custom)?;
+        Ok(Tab { id: said.id, sections, retry_after: said.retry_after, first_line: said.first_line, raw: said.sections })
+    }
 }
 
 impl Tab {
+    /// Its sections' pages as the box said them, with what this client doesn't know: what's kept
+    /// of them reads the same as when it was said.
+    pub fn raw(&self) -> &[Value] {
+        &self.raw
+    }
+
     // Reassemble before the latest-value channel can coalesce the snapshot and its update.
     fn assembled(self, previous: &mut Option<Self>) -> Option<Self> {
         if let Some(line) = self.first_line {
             let tab = previous.as_mut().filter(|tab| tab.id == self.id)?;
+            let raw = tab.raw.first_mut()?.as_object_mut()?;
+            if line.is_empty() { raw.remove("line"); } else { raw.insert("line".into(), json!(line)); }
             tab.sections.first_mut()?.line = (!line.is_empty()).then_some(line);
         } else {
             *previous = Some(self);

@@ -117,17 +117,24 @@ fn route(session: &str, action: &str) -> String {
 impl BoxClient {
     /// What a session's menu offers now.
     pub fn session_actions(&self, session: &str) -> Result<Actions> {
-        self.get(&route(session, "actions"))
+        self.menu(&route(session, "actions"), false)
     }
 
     /// The same for a session on the computer `from`, which sleeps: said by this box from the row
     /// it keeps, so that computer isn't woken for a menu ([`crate::boxes::WAITS_FOR_WORK`]).
     pub fn session_actions_from(&self, session: &str, from: &str) -> Result<Actions> {
-        let mut said: Actions = self.get(&format!("{}?from={}", route(session, "actions"), crate::paths::query_value(from)))?;
-        for confirm in said.actions.iter_mut().filter_map(|action| action.confirm.as_mut()) {
-            confirm.kept = true;
+        self.menu(&format!("{}?from={}", route(session, "actions"), crate::paths::query_value(from)), true)
+    }
+
+    fn menu(&self, route: &str, kept: bool) -> Result<Actions> {
+        #[derive(Deserialize)]
+        struct Menu { #[serde(flatten)] list: Actions, seen: Option<Value> }
+        let mut menu: Menu = self.get(route)?;
+        for confirm in menu.list.actions.iter_mut().filter_map(|action| action.confirm.as_mut()) {
+            confirm.kept = kept;
+            confirm.seen = menu.seen.take();
         }
-        Ok(said)
+        Ok(menu.list)
     }
 
     /// Pins it to the top of the lists, or takes it off: the session as it is now.
@@ -142,7 +149,7 @@ impl BoxClient {
         answer["read"].as_bool().ok_or_else(|| Error::BadAnswer("The computer didn’t say whether the conversation was read.".into()))
     }
 
-    /// Mark All as Read on this computer, or only one project's conversations.
+    /// Mark Everything as Read on this computer, or only one project's conversations.
     pub fn read_all(&self, project: Option<&str>) -> Result<ReadAll> {
         let route = match project {
             Some(project) => format!("kuvo/sessions/read?project={}", crate::paths::query_value(project)),
@@ -234,11 +241,16 @@ impl BoxClient {
         self.change(session, "rename", json!({ "title": title }))
     }
 
-    /// Deletes it for good, where it runs (one gone already is done too). `named`: what of its
-    /// worktree the question it was asked with names (`Confirm::named`): only that goes for good.
-    pub fn delete_session(&self, session: &str, named: Option<&str>) -> Result<()> {
-        let body = named.map(|named| json!({ "named": named }));
+    /// Return what the menu showed, including any worktree its question named.
+    pub fn delete_session(&self, session: &str, confirm: Option<&Confirm>) -> Result<()> {
+        let mut body = confirm.and_then(|c| c.named.as_ref()).map(|named| json!({ "named": named }));
+        if let Some(seen) = confirm.and_then(|c| c.seen.as_ref()) {
+            body.get_or_insert_with(|| json!({}))["seen"] = seen.clone();
+        }
         let _: Value = self.value(&Request { body, ..Request::delete(format!("kuvo/sessions/{}", segment(session))) })?;
+        if let Some(copies) = self.transport().picture_copies() {
+            copies.forget(session);
+        }
         Ok(())
     }
 

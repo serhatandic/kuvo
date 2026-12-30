@@ -39,3 +39,10 @@ pub use routes::{Network, Runtime, register};
 pub fn changes() -> tokio::sync::watch::Receiver<u64> {
     store::writes()
 }
+
+/// The queue reading for the bot's Work tab.
+pub(crate) fn bot_page_path(id: &str, short: bool) -> String {
+    // The short page shows only the count. Older apps expand the list in place.
+    let rows = if short { "&rows=0" } else { "" };
+    format!("kuvo/work-queue?owner=all&owners={id}&glance=1&counts=1{rows}")
+}

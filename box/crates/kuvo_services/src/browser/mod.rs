@@ -8,6 +8,7 @@ mod locale;
 pub mod manager;
 pub(crate) mod settings;
 pub mod tools;
+mod zoom;
 
 pub fn register(routes: &mut kuvo_server::Registry, home: &std::path::Path) {
     settings::register(routes, home);

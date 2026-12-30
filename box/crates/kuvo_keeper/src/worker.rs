@@ -39,6 +39,9 @@ impl Worker {
         let release: Release = release.parse()?;
         match identity.state() {
             ProcessState::Stale => return Ok(None),
+            ProcessState::Unknown if kuvo_store::locks::cannot_own(record, identity.pid) => {
+                return Ok(None);
+            }
             ProcessState::Unknown => {
                 return Err(io::Error::other("Couldn't verify the recorded resident"));
             }
@@ -469,6 +472,26 @@ fn stop_endpoint(run: &Path) -> io::Result<kuvo_os::ipc::Endpoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_owner_with_an_unverifiable_number_blocks_only_a_possible_resident() {
+        let home = tempfile::tempdir().unwrap();
+        let record = home.path().join("resident");
+        let release = "versions/0.8.0-beta.57-123456789abc/bin".parse().unwrap();
+        let adopt = |pid| {
+            let identity = ProcessIdentity { pid, start_identity: String::new() };
+            assert_eq!(identity.state(), ProcessState::Unknown);
+            write_record(&record, &release, &identity, "job".into()).unwrap();
+            Worker::adopt(home.path(), &record)
+        };
+        assert!(adopt(std::process::id()).is_err());
+        #[cfg(windows)]
+        assert!(adopt(4).is_ok_and(|worker| worker.is_none()));
+        #[cfg(unix)]
+        if kuvo_os::process::of_another_account(1) {
+            assert!(adopt(1).is_ok_and(|worker| worker.is_none()));
+        }
+    }
 
     #[tokio::test]
     async fn a_helper_replacing_itself_hands_over_the_resident() {

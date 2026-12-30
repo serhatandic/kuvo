@@ -6,7 +6,6 @@
   "artifacts.rs:session_outputs GET &route": "kuvo/setup/outputs",
   "artifacts.rs:session_output_pictures GET &route": "kuvo/setup/outputs",
   "artifacts.rs:artifact_bytes GET format!(\"kuvo/artifacts/{id}/versions/{n}{preview}\")": "kuvo/artifacts/:id/versions/:n",
-  "attachments.rs:attachment_picture GET address.to_owned()": "kuvo/file/preview",
   "attachments.rs:attachment_tile GET &route": "kuvo/file/info",
   "asks.rs:follow_peer_asks GET crate::messages::peer_route(computer, session, \"asks/events\")": "kuvo/peer-session/:computer/:session/asks/events",
   "suggestion.rs:follow_suggestion GET format!(\"kuvo/sessions/{}/suggestion/events\", paths::segment(session))": "kuvo/sessions/:session/suggestion/events",
@@ -92,8 +91,7 @@
   "session_actions.rs:read_all POST route": "kuvo/sessions/read",
   "session_actions.rs:read_session POST route(session, \"read\")": "kuvo/sessions/:session/read",
   "session_actions.rs:read_session_later POST format!(\"{}?computer={}\", route(session, \"read\"), crate::paths::query_value(on))": "kuvo/sessions/:session/read",
-  "session_actions.rs:session_actions GET &route(session, \"actions\")": "kuvo/sessions/:session/actions",
-  "session_actions.rs:session_actions_from GET &format!(\"{}?from={}\", route(session, \"actions\"), crate::paths::query_value(from))": "kuvo/sessions/:session/actions",
+  "session_actions.rs:menu GET route": "kuvo/sessions/:session/actions",
   "session_actions.rs:change POST route(session, action)": "kuvo/sessions/:session/pin kuvo/sessions/:session/archive kuvo/sessions/:session/rename",
   "session_context.rs:session_context_and_point GET &place.session_route(session, \"\")": "api/session/:id kuvo/agents/api/session/:id",
   "session_context.rs:set_summarize_point PATCH Where::Agents.session_route(session, \"/summarize\")": "kuvo/agents/api/session/:id/summarize",
@@ -114,5 +112,6 @@
   "work_queue.rs:queue_view GET path": "kuvo/work-queue",
   "insights.rs:read GET &format!(\"{ROUTE}/summary{query}{recount}\")": "kuvo/agents/api/kuvo/insights/summary",
   "bot_import.rs:bot_import_run GET path": "kuvo/bot-import/run",
-  "bot_import.rs:bot_export_skill GET \"kuvo/marketplace/skills/kuvo-export\"": "kuvo/marketplace/skills/:id"
+  "bot_import.rs:bot_export_skill GET \"kuvo/marketplace/skills/kuvo-export\"": "kuvo/marketplace/skills/:id",
+  "shown_files.rs:file_answer GET path": "kuvo/file kuvo/file/preview"
 }

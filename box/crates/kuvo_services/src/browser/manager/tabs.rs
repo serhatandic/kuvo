@@ -22,6 +22,16 @@ impl Tabs {
         })
     }
 
+    /// The personal tab shared with a conversation survives other panels
+    /// taking the foreground. Never guess between different shared pages.
+    pub(super) fn shared_page(&self, session: &str) -> Option<&str> {
+        let mut shared = self.sharing.values()
+            .filter(|(chat, id)| chat == session && self.open(id))
+            .map(|(_, id)| id.as_str());
+        let first = shared.next()?;
+        shared.all(|id| id == first).then_some(first)
+    }
+
     pub(super) fn use_for_session(&mut self, id: &str, session: &str) {
         if self.panel_tabs.contains_key(id) {
             self.borrowed.insert(session.into(), id.into());
@@ -232,20 +242,16 @@ impl Living {
                         .collect::<Vec<_>>()
                 };
                 for (id, session, used) in candidates {
-                    let tabs = live.tabs.lock().await;
-                    if running.borrow().contains(&session)
-                        || tabs
-                            .claims
-                            .get(&id)
-                            .is_none_or(|c| c.used != used || c.session != session)
-                        || tabs.panel_tabs.contains_key(&id)
-                        || tabs.held.contains_key(&id)
-                        || tabs.working.contains_key(&id)
-                    {
-                        continue;
-                    }
-                    drop(tabs);
-                    let _ = live.close_page(&id).await;
+                    // Check viewers under the same lock that marks the tab closing.
+                    // A watched task tab keeps its owner and its live document.
+                    let _ = live.close_page_if(&id, |tabs| {
+                        !running.borrow().contains(&session)
+                            && tabs.claims.get(&id).is_some_and(|c| c.used == used && c.session == session)
+                            && !tabs.panel_tabs.contains_key(&id)
+                            && !tabs.held.contains_key(&id)
+                            && !tabs.working.contains_key(&id)
+                            && !tabs.viewer_sizes.values().any(|viewer| viewer.target == id)
+                    }).await;
                 }
             }
         });

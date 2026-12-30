@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/serhatandic/kuvo/releases"><img src="https://img.shields.io/github/v/release/serhatandic/kuvo?include_prereleases&amp;label=version" alt="Newest version"></a>
+  <a href="https://github.com/serhatandic/kuvo/releases/latest"><img src="https://img.shields.io/github/v/release/serhatandic/kuvo?label=version" alt="Newest version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue" alt="License: PolyForm Noncommercial 1.0.0"></a>
 </p>
 
@@ -37,15 +37,29 @@
 
 ## Get Kuvo
 
-Kuvo 0.8 is in beta on Mac, Windows and Linux, and you can use it today.
+Kuvo runs on Mac, Windows and Linux, and updates itself.
 
 | Your computer | Download |
 | --- | --- |
-| **Mac** with Apple silicon, macOS 26 or later | [Download](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoCode.dmg) |
-| **Windows 11** | [Intel or AMD](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoSetup-x64.exe) · [Arm](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoSetup-arm64.exe) |
-| **Linux** on x86-64 or Arm64 | [install.sh](https://github.com/serhatandic/kuvo/releases/download/beta/install.sh) |
+| **Mac** with Apple silicon and macOS 26 or later | [Kuvo.dmg](https://github.com/serhatandic/kuvo/releases/latest/download/Kuvo.dmg) |
+| **Windows 11** | [Intel or AMD (x64)](https://github.com/serhatandic/kuvo/releases/latest/download/KuvoSetup-x64.exe) · [Arm64](https://github.com/serhatandic/kuvo/releases/latest/download/KuvoSetup-arm64.exe) |
+| **Linux** on x86-64 or Arm64 | [install.sh](https://github.com/serhatandic/kuvo/releases/latest/download/install.sh) |
 
-On Linux, run `sh install.sh` in the folder you saved it in, without `sudo`. On a server without a screen, run `sh install.sh --server`.
+On a Mac, open the disk image and drag **Kuvo** to Applications. On Windows, run the installer for your PC.
+
+You can also install Kuvo from a terminal. On Mac or Linux, run this without `sudo`.
+
+```sh
+curl -fsSL https://kuvo.run/install.sh | sh
+```
+
+On Windows, run this in PowerShell. The [PowerShell script](https://github.com/serhatandic/kuvo/releases/latest/download/install.ps1) picks the right installer and opens it.
+
+```powershell
+irm https://kuvo.run/install.ps1 | iex
+```
+
+On a Linux server without a desktop, run `sh install.sh --server` in the folder where you saved the script. [Add a computer](https://www.kuvo.run/docs/computers/#add-a-computer) shows how to get a setup code.
 
 1. Open Kuvo. When Chief shows the plans, choose yours or **Use a Free Model** if offered. Click **Start** when ready.
 2. Give Chief a job or start a session in a project.

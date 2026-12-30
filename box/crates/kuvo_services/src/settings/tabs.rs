@@ -289,6 +289,7 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
         let ctx = Context::new(state.clone(), &call);
         async move {
             let tab = tab(&decoded(call.param("tab")))?;
+            let _read = kuvo_os::rental::enter_quiet().map_err(kuvo_server::rental_refusal)?;
             let ctx = ctx.for_tab(tab.0).await;
             let setup = ctx.settings.setup.vault_setup().map(|s| (s.id, s.epoch));
             let answer = read(&ctx, tab).await;
@@ -338,12 +339,14 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
             Ok(RouteReply::ndjson::<200>(async_stream::stream! {
                 let mut previous = None;
                 loop {
+                    let Ok(reading) = kuvo_os::rental::enter_quiet() else { break };
                     for (files, section) in files.iter_mut().zip(tab.1) {
                         ctx.settings.watch_files(*section, files);
                     }
                     if ctx.request.caller.pairing().is_some_and(|pair| !pair.is_current()) { break; }
                     let setup_before = ctx.settings.setup.vault_setup().map(|s| (s.id,s.epoch));
                     let answer = read(&ctx, tab).await;
+                    drop(reading);
                     if setup_before != ctx.settings.setup.vault_setup().map(|s| (s.id,s.epoch)) {
                         ctx = ctx.for_tab(tab.0).await;
                         completed = ctx.parts.as_ref().map(|p| p.changed.subscribe());

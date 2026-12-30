@@ -13,7 +13,7 @@ use std::{
 
 use gpui::{
     App, ClipboardItem, ElementId, Hsla, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    ParentElement, RenderOnce, SharedString, Styled,
     TextRun, Window, div, prelude::FluentBuilder as _, px,
 };
 use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
@@ -22,6 +22,7 @@ use crate::{
     button::{Button, ButtonSize},
     icon::IconName,
     selection::{SelectableText, SelectionState, UnitId},
+    sideways::ScrollsSideways as _,
     theme::{
         APCA_FAINT, APCA_MUTED, ActiveTheme, MONO_FONT, StyledType, Syntax, TypeSize,
         ensure_minimum_contrast, radius, space,
@@ -423,6 +424,17 @@ impl RenderOnce for CodeBlock {
 
         let flush = self.flush;
         let wrap = self.wrap && !self.line_numbers;
+        // The padding is on the content, not the scrolling area, so the last characters
+        // keep their margin when scrolled to the end.
+        let content = div()
+            .flex()
+            .when(wrap, |d| d.w_full().min_w_0())
+            .when(!wrap, |d| d.flex_none())
+            .px(space::S4)
+            .py(space::S3)
+            .children(gutter)
+            .child(div().when(wrap, |d| d.flex_1().min_w_0()).when(!wrap, |d| d.flex_none()).child(SelectableText::new((self.id.clone(), "code"), code).runs(runs).selectable(self.unit).horizontal_scroll((!wrap).then(|| scroll.clone()))));
+        let area = div().id(self.id.clone()).flex().w_full().text_mono(TypeSize::Body).child(content);
         div()
             .flex()
             .flex_col()
@@ -430,26 +442,7 @@ impl RenderOnce for CodeBlock {
             .when(!flush, |d| d.rounded(radius::CARD).border_1().border_color(c.border).bg(c.sunken))
             .overflow_hidden()
             .children(header)
-            .child(
-                // The padding is on the content, not the scrolling area, so the last characters
-                // keep their margin when scrolled to the end.
-                div()
-                    .id(self.id.clone())
-                    .flex()
-                    .w_full()
-                    .when(!wrap, |d| d.overflow_x_scroll().track_scroll(&scroll).restrict_scroll_to_axis().whitespace_nowrap())
-                    .text_mono(TypeSize::Body)
-                    .child(
-                        div()
-                            .flex()
-                            .when(wrap, |d| d.w_full().min_w_0())
-                            .when(!wrap, |d| d.flex_none())
-                            .px(space::S4)
-                            .py(space::S3)
-                            .children(gutter)
-                            .child(div().when(wrap, |d| d.flex_1().min_w_0()).when(!wrap, |d| d.flex_none()).child(SelectableText::new((self.id.clone(), "code"), code).runs(runs).selectable(self.unit).horizontal_scroll((!wrap).then_some(scroll)))),
-                    ),
-            )
+            .child(if wrap { area.into_any_element() } else { area.whitespace_nowrap().sideways().track_scroll(&scroll).into_any_element() })
     }
 }
 

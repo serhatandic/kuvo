@@ -4,7 +4,7 @@
 //! message from another agent is ("From Mira"), and the second are counted with the turn's steps,
 //! each shown once the count is opened by a click through the window. Against the stand-in box.
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::entries::Entry;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
@@ -58,7 +58,7 @@ fn another_agents_message_for_the_next_step_is_drawn_from_it(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn failed_reads_the_agent_went_on_from_are_in_the_turns_count(cx: &mut TestAppContext) {
+fn failed_reads_the_agent_went_on_from_are_between_its_words(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let failed = |n: usize| json!({ "type": "tool", "id": format!("t{n}"), "name": "read",
         "state": { "status": "error", "input": { "filePath": format!("/w/file{n}.ts") }, "error": { "type": "tool", "message": "Tool execution failed" } },
@@ -73,11 +73,8 @@ fn failed_reads_the_agent_went_on_from_are_in_the_turns_count(cx: &mut TestAppCo
             "failed": [{ "key": "a1#1", "line": "Read 6 files", "parts": [1, 2, 3, 4, 5, 6] }] }] } },
         "content": content }));
     let (_workspace, cx) = open(cx, stand_in);
-    assert!(bounds(cx, "steps-a1#1").is_some(), "the turn's one count");
     let each = |cx: &mut VisualTestContext| (1..=6).filter(|n| bounds(cx, &format!("tool-a1:{n}")).is_some()).count();
-    assert_eq!(each(cx), 0, "no read has a row between the words");
-    let at = bounds(cx, "steps-a1#1").unwrap();
-    cx.simulate_click(at.center(), Modifiers::default());
-    cx.run_until_parked();
-    assert_eq!(each(cx), 6, "opened, it shows each read");
+    assert_eq!(each(cx), 6, "each read, however its computer groups them");
+    let [before, first, last, after] = ["entry-a1", "tool-a1:1", "tool-a1:6", "entry-a1#7"].map(|row| bounds(cx, row).unwrap());
+    assert!(before.top() < first.top() && last.bottom() <= after.top());
 }

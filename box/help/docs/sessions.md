@@ -56,8 +56,10 @@ Open it with ⌥⌘0 or the button at the top right. Each session has its own ta
 - **Changes** (⌥⌘I): what changed in the project, file by file. Discard a change, or write a message and click **Commit** or **Commit and Push** (⌘Return).
 - **Files** (⌥⌘F): the project's files.
 - **Terminal**: a shell on the session's computer, in its folder.
-- **Browser**: the computer's browser. Watch the agent browse, or use the page yourself.
+- **Browser**: the computer's browser. Watch the agent browse, or use the page yourself. A page too wide for the panel is made smaller until it fits. Zoom with ⌘+, ⌘− and ⌘0, or the percentage beside the address. Kuvo remembers the zoom you choose for each site.
 - **Side chat**: a quick question on the side, without interrupting the session.
+
+Click **Expand Panel** beside the × (⌥⌘Return) to give the panel the whole window, and again to bring the session back. A dot on the button means the session has a reply or is waiting on you. Right-click a tab for **Close**, **Close Others** and **Close All**.
 
 ## Find files in the Library
 

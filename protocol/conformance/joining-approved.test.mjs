@@ -208,6 +208,11 @@ test("a sandbox this setup rented joins with the key it claimed with", { timeout
   const joined = await guest.command(["install", "--rental-join"]);
   assert.equal(joined.code, 0, joined.log);
   assert.ok((await setup(main)).computers.some(row => row.key === sandbox.rental.key));
-  const [invite] = Object.values(linkOf(studio).installerInvites);
-  assert.deepEqual(invite.approved, { key: sandbox.rental.key });
+  const { installerInvites, shared } = linkOf(studio);
+  const [invite] = Object.values(installerInvites);
+  const key = sandbox.rental.key;
+  const { slots } = shared.membershipAndAccess.value.computerHistory;
+  const place = slots.find(slot => slot.key === key)?.rental;
+  assert.match(place, /^[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(invite.approved, { rental: { key, place } });
 });

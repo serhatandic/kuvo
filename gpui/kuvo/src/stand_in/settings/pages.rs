@@ -241,7 +241,7 @@ impl Settings {
             opened: &at.opened_panes,
             idle: at.idle,
             browser: at.browser,
-            rented: false,
+            rented: at.rented,
         });
         if !self.everywhere.before.is_empty() {
             let said = everywhere::before(if here { "This Mac" } else { name }, &self.everywhere.before);
@@ -253,7 +253,7 @@ impl Settings {
     /// What each computer that's away keeps for itself, as this one has it.
     fn away_page(&self) -> Value {
         let groups: Vec<Value> = self.everywhere.aways.iter().map(|away| {
-            let rows: Vec<Value> = [computer::awake(Some(&json!({ "keepsAwake": away.keeps_awake }))), Some(computer::others(Ok(away.other_computers)))].into_iter().flatten().map(|mut row| {
+            let rows: Vec<Value> = [away.keeps_awake.and_then(|on| computer::awake(Some(&json!({ "keepsAwake": on })))), Some(computer::others(Ok(away.other_computers)))].into_iter().flatten().map(|mut row| {
                 let id = row["id"].as_str().unwrap_or_default().to_owned();
                 row["id"] = json!(format!("{id}:{}", away.key));
                 if away.waiting.contains(&id) {
@@ -443,7 +443,7 @@ impl Settings {
             ("away", id) => {
                 let (row, key) = id.split_once(':').unwrap_or_default();
                 let (Some(on), Some(away)) = (value.as_bool(), self.everywhere.aways.iter_mut().find(|away| away.key == key)) else { return Some(refused(400, "A switch is on or off.")) };
-                if row == "keep-awake" { away.keeps_awake = on } else { away.other_computers = on }
+                if row == "keep-awake" { away.keeps_awake = Some(on) } else { away.other_computers = on }
                 if !away.waiting.iter().any(|waiting| waiting == row) {
                     away.waiting.push(row.to_owned());
                 }

@@ -44,6 +44,7 @@ fn said(request: &Request) -> std::borrow::Cow<'_, Request> {
 /// conversations showed last.
 #[derive(Clone)]
 pub struct BoxClient {
+    pub(crate) picture_session: Option<Arc<str>>,
     pub(crate) folded: bool,
     line: Arc<std::sync::OnceLock<Arc<crate::line::Line>>>,
     transport: Arc<dyn Transport>,
@@ -236,12 +237,12 @@ pub struct WorkCounts {
 impl BoxClient {
     /// A box reached through `transport`.
     pub fn new(transport: impl Transport + 'static) -> BoxClient {
-        BoxClient { folded: false, line: Arc::default(), transport: Arc::new(transport), gate: Arc::default(), shown: Arc::default(), sign_in_lists: Arc::default(), sign_in_returns: Arc::default() }
+        Self::over(Arc::new(transport))
     }
 
     /// A box reached through a transport that's shared already.
     pub fn over(transport: Arc<dyn Transport>) -> BoxClient {
-        BoxClient { folded: false, line: Arc::default(), transport, gate: Arc::default(), shown: Arc::default(), sign_in_lists: Arc::default(), sign_in_returns: Arc::default() }
+        BoxClient { picture_session: None, folded: false, line: Arc::default(), transport, gate: Arc::default(), shown: Arc::default(), sign_in_lists: Arc::default(), sign_in_returns: Arc::default() }
     }
 
     /// The one line to this box, which everything followed on it shares (PROTOCOL.md, "The line").
@@ -274,7 +275,7 @@ impl BoxClient {
             return Some(self.clone());
         }
         let transport = self.transport.peer(&computer.key)?;
-        Some(BoxClient { folded: false, line: Arc::default(), transport, gate: Arc::default(), shown: Arc::default(), sign_in_lists: Arc::default(), sign_in_returns: Arc::default() })
+        Some(Self::over(transport))
     }
 
     /// Messages under these ids waiting to be sent again that never reached the box don't go
@@ -292,7 +293,7 @@ impl BoxClient {
     /// doesn't yet).
     pub fn peer(&self, key: &str) -> Option<BoxClient> {
         let transport = self.transport.peer(key)?;
-        Some(BoxClient { folded: false, line: Arc::default(), transport, gate: Arc::default(), shown: Arc::default(), sign_in_lists: Arc::default(), sign_in_returns: Arc::default() })
+        Some(Self::over(transport))
     }
 
     /// A client bound to a named computer, not to its current connection. A long-lived

@@ -236,13 +236,17 @@ pub(super) async fn one(engine: &Engine, session: &Session) -> Result<Confirmati
     };
     let clean = Only::of_all(engine, &[session], &records).await;
     let mut confirm=describe(&[session],1,&there(&rows),&records,&clean);
-    if let Some(words)=away(engine,session).await?{confirm.message.push_str(&words);}
+    if let Some(words) = away(engine, session, &records).await? {
+        confirm.message.push_str(&words);
+    }
     Ok(confirm)
 }
 
-async fn away(engine:&Engine,session:&Session)->Result<Option<String>,Refusal>{
-    let Some(places)=engine.project_places()else{return Ok(None)};
-    places.trips().deleting(Path::new(session.directory())).await
+async fn away(engine: &Engine, session: &Session, records: &Records) -> Result<Option<String>, Refusal> {
+    let Some(places) = engine.project_places() else { return Ok(None) };
+    let directory = session.directory();
+    let project = records.filed.get(directory).map_or(directory, String::as_str);
+    places.trips().deleting(Path::new(project)).await
         .map_err(|_|Refusal::new(StatusCode::CONFLICT,"Kuvo couldn’t check the changes in the project. Try again."))
 }
 
@@ -277,7 +281,7 @@ pub(super) async fn many(engine: &Engine, mut ids: BTreeSet<&str>, each: bool) -
     let mut folders = BTreeMap::new();
     for session in &deleting {
         if !folders.contains_key(session.directory()) {
-            folders.insert(session.directory(),away(engine,session).await?);
+            folders.insert(session.directory(), away(engine, session, &records).await?);
         }
     }
     let mut own = None;

@@ -17,11 +17,11 @@ The setup-code test in `relay/test` counts both directions.
 ## The whole bill
 
 Two scripts, so a before and an after are counted the same way. Both run the relay's own code on
-one Linux computer, never against the live relay. Do `npm ci` in `relay/` first.
+one computer, never against the live relay. Do `npm ci` in `relay/` first.
 
 - **What is said**, situation by situation, by real computers with the scripted agent:
   `KUVO_BOX_BIN=… node protocol/conformance/relay-bill.mjs <plan> [--size small|real] [--out file]`.
-  Plans: `alone`, `pair`, `three`, `five`, `lost`, `work`, `big`. `--only "a;b"` measures only the situations
+  Plans: `alone`, `pair`, `three`, `five`, `lost`, `work`, `big`, `night`. `--only "a;b"` measures only the situations
   whose names have those words. A debug box also says what each message is about.
 - **What it costs**, per message or request, with thousands of made-up computers connected through
   nginx and TLS: `node --experimental-strip-types relay/measure-fleet.mjs --computers 4000 --nginx`,
@@ -43,6 +43,26 @@ On a repeated conversation move offer for the same generation, `ready` adds
 limit (33,334 parts), that costs 17 JSON bytes once and saves sending up to
 1 GB again. Nothing changes on the first offer or at rest. The transfer test
 `a_restart_receipt_is_constant_size_even_after_a_gigabyte` holds the limit.
+
+### Reading the resident's own totals
+
+In a release build, look for `Relay hour (frames/bytes)` in the local
+`run/serve.log`. Each nonempty hour has one line. A field such as
+`in.sessionFollow=2/610` means two incoming frames carrying 610 bytes in
+all. `out` is sent from here. The total includes both directions. Count one
+direction when adding up a setup, since another computer counts delivery.
+
+These are the resident's encrypted data frames including the 17-byte relay
+header. They exclude WebSocket and TLS overhead, relay control messages
+and connections made by other processes. A frame with several updates is
+charged to the first recognized field. Unknown kinds count as `other`.
+Only fixed kind names, counts and sizes are kept. Answer routes appear
+only in the separate diagnostic for minutes over 5,000,000 bytes.
+
+The existing frame and heartbeat checks fold the minute counters into
+the hour. Nothing wakes to do this. The counters survive a socket reconnect.
+While disconnected the next check can be late. A process restart loses
+the unfinished hour. Nothing is sent to collect or report these counts.
 
 ### Drafts held for a sleeping computer
 
@@ -176,6 +196,45 @@ a plan while viewing Computers on all three computers after the quiet hour took
 The holder made two list reads. Waiting for deletion after export follows the
 ordinary five-minute session check.
 
+`handing_over_an_account_only_carries_current_rentals` counts both numbered,
+encrypted frames including relay headers. Transferring just the session and
+acknowledging it costs 483 bytes. With a checkout open for 123 seconds, a
+two-digit main epoch and full-size IDs, keys and token, the costs are
+
+| Computers invited on one checkout | With session and receipt | Purchase and receipt alone | Local enrollment file | File while awaiting receipt |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 569 B | 433 B | 209 B | 308 B |
+| 1 | 687 B | 558 B | 489 B | 743 B |
+| 10 | 1,303 B | 1,176 B | 3,047 B | 4,526 B |
+
+Resolving a delivery with its original recipient after main moves again
+costs 373 bytes for both frames. The `rental.places` capability adds 16 bytes
+to a full peer announcement. Only a resumed activation with a different
+invitation repeats the 43-character recovery commitment. The activating
+case in `account-traffic.test.mjs` measured 427 bytes for the original
+encrypted activation and 494 on resumption, including relay headers.
+The rental installer's `waitsForActivation` field adds 26 bytes. A
+forwarded rental offer including the one-place tag takes 386 bytes.
+Only a 404 from the current main adds a compatibility request. With
+the same tag and key the encrypted `POST code` retry measured 403 bytes
+including the relay header. Neither request includes any purchase history.
+The signed guest history adds 55 JSON bytes for the tag and 19 more
+only for retirement before activation. The temporary installer recovery
+adds 14 bytes. The existing rental read adds the `Kuvo-Rental-Cancel`
+header (48 bytes in HTTP/1.1 with a 26-byte setup ID).
+Resuming installation adds 14 bytes to a bind. The sealed activation
+receipt is 234 bytes, adding 258 JSON bytes to the holder's `/joined`
+and to a bootstrap answer only if the installer is still waiting.
+Neither field is on resting heartbeats.
+
+Adding 4,000 past purchases, guests and erasures changes none of the
+transfer sizes. With 1,000 open checkouts a minute apart the two frames
+total 21,726 bytes. When the holder is the main, cancelling a failed
+guest's invitation is local. Otherwise `cancelling_a_rental_invitation_only_names_one_key`
+measures 308 bytes to the main and 192 back. The request takes 318
+bytes when a removed holder had the only record of the invitation.
+Neither change adds traffic at rest.
+
 A lost reply to an explicit account session read costs at most one repeat.
 The test measured 243 bytes for the second request and 270 for its reply
 and caps the pair at 750 bytes. Both attempts use one holder lookup in total.
@@ -200,6 +259,16 @@ members. The unchanged heartbeat stayed at 126 bytes through `line.still`.
 A change now costs
 a hint and a round trip per member. The member needs the rows for standby and
 routing work even when the app is closed. A sleeping member receives nothing.
+
+### A sandbox's Settings pages, kept in the app
+
+The app reads the pages of an awake sandbox that was never opened on this device once: its list of
+sections, then Overview, Projects and Advanced. Between two real computers that was 7,089 bytes of
+JSON (5,083 + 730 + 487 + 789), over the app's own connection to it. They stay on the device, so
+later opens while it sleeps, restarts and further wakes ask nothing for them. A page that's read
+because someone opens it is the read it always was. Nothing is sent at rest or to another computer.
+Storage isn't read ahead: asking for it has the sandbox measure everything Kuvo takes there.
+`settings_elsewhere.rs` holds the four files under 16,000 bytes.
 
 ### Measuring idle traffic
 
@@ -277,6 +346,10 @@ running this once with `renew` and once with `pass`.
 - **What changes together goes together.** A turn that begins changes its session, its bot, what's
   at work and the announcement one after another. They wait a quarter of a second for each other and
   go as one message (`publish.rs`, `GATHERS`). A group chat's changes wait the same way (`news.rs`).
+- Deleting a group chat sends the same `forget` message to each remote member. Only a session
+  started for the chat gets its two names in that message. “Astra” and “Website launch” add 51 JSON
+  bytes, even after 3,000 messages (`only_the_two_names_go_with_a_new_members_parting_until_it_arrives`).
+  Nothing extra goes at rest.
 - **A part that was cut off asks only after long.** A computer that comes back within half an hour goes on
   with its part of a group chat and asks nobody. After longer it asks once whether the part is still its
   own, and the leader's computer says once that it isn't: under 400 bytes each and an answer
@@ -369,6 +442,36 @@ Multipart copies count once per part. Heartbeat timing and reconnect order vary 
 Use the counts from this run. One extra heartbeat can change the totals in a short sample.
 The harness drops connections while residents keep running. Test a process restart separately.
 The saved base can survive a restart. If the bases disagree, expect a repair.
+
+## Work Queue references in chat
+
+`work-queue-traffic.test.mjs` measures the JSON body from Lab after it has taken
+Studio’s 3,000 items. The text names #1 and #3000. These are answer bytes before
+transport framing or compression. The app test
+`a_second_text_about_the_same_items_sends_nothing` counts all queue requests,
+including text parsing, as the next message grows and the first returns to view.
+
+| Reading | Before (bytes) | With `work-queue.items` (bytes) |
+|---|---:|---:|
+| Two chips | 1,563,344 | 1,940 |
+| Another message naming the same two | 1,563,344 plus parsing | 0 |
+
+A new text asks only for numbers never read or last read over a minute ago.
+Earlier chips of each number use that answer too. An older computer answers
+the usual owner view at most once a minute per conversation. No chat opens
+a Work Queue subscription.
+
+The bot’s Work tab shows one count. Its computer builds the queue answer
+locally, even for a caller on the relay. With 600 open and 2,400 done items
+assigned to the bot, `a_short_bot_page_counts_instead_of_building_every_item`
+measured these averages over three reads in one Mac debug run, including
+dispatch, encoding and parsing. The test checks row and byte limits. Times
+vary with machine load.
+
+| Internal read | Rows built | JSON bytes | Time per read |
+|---|---:|---:|---:|
+| Whole view used by older apps | 3,000 | 1,549,487 | 274 ms |
+| Short page with `rows=0` | 0 | 1,847 | 17 ms |
 
 ## Work Queue edits and recovery
 
@@ -596,6 +699,27 @@ after it. It's told again only as long as it says older things: after 30 seconds
 up to 2 hours. "A main put back from a backup" in the same file holds that.
 
 ## An open conversation on another computer
+
+`pictures_of_a_chat_travel_once_at_chat_size` opens a conversation with 2,000 earlier
+messages on a pair of local boxes. Eight synthetic 2000 × 1200 JPEGs of about 1.12 MB
+each cost 8,947,383 bytes of successful file answers each time on the old route.
+With `file.pictures` the first look takes 3,450,461 bytes for 1120 × 672 pictures.
+Reopening, reading the rows again after releasing their pixels and restarting the client
+each take zero picture bytes. Opening one original takes 1,118,553 bytes once. The test
+checks the body counts separately from the relay traffic, which includes the eight checks,
+framing and any concurrent setup messages. One run measured these relay totals in bytes.
+
+| During the eight reads | Previous owner | With file.pictures |
+| --- | ---: | ---: |
+| First look | 8,967,451 | 3,458,861 |
+| Reopen | 8,967,679 | 4,056 |
+| Scroll back | 8,967,679 | 4,056 |
+| Restart | 8,967,451 | 4,038 |
+
+The owner checks the open file by content even if its size and modification time stayed
+the same. A changed or missing file gets the current answer. The reader keeps up to 128
+copies or 128 MiB per remote computer, whichever comes first, evicting oldest writes first.
+An older peer can still ask for or return the original on each read.
 
 The ordinary setup sweep doesn't include the app's own paired connection. WorkBars followed
 the whole Activity page there, even behind another page. Each row's next minute could send
@@ -1168,6 +1292,96 @@ large. A change must fit under 4,096 bytes and one exchange with each peer.
 Only a reader holding the exact answer to this query asks for changes. A
 missed answer, missing base or older reader can always use complete groups.
 
+## One computer working while nobody looks
+
+Run `relay-bill.mjs night --size real --settle 0.7 --out night.json` with a
+debug resident and a local relay. On macOS, set `KUVO_TEST_PROFILE` to a
+scratch file prefix to sample the receiving process every 2 ms. The report
+includes process CPU seconds from `ps`, the relay's counts in both directions,
+outgoing mail by sender, recipient and kind, and events read on the local line.
+The relay sees addresses and sizes. Only the sending resident knows the
+kind. The report matches each sender's encrypted lengths in order, including
+WebSocket framing. Equal sizes can make kind attribution ambiguous. The
+totals come directly from the relay tap. A joined message counts once under
+the first field recognized by the traffic counter.
+
+Studio is main. Lab has 4,600 of 5,000 sessions, including a conversation
+with 3,000 turns. Spare has 200 drafts. Studio has the remaining 200 and
+3,000 queue items. Each computer also has a bot. Lab streams two scripted
+40-second turns with five chunks a second and four commands each, starts
+a background command, wakes a bot for a 20-second turn and edits the queue
+every ten seconds during the two turns. No account or model is needed.
+
+Each case lasts one minute. Spare follows the app's lists, waiting counts,
+bell, usage and other workspace topics over a local line. A visible
+conversation adds its folded transcript, asks, queue and suggestions.
+The other page is Computers. A hidden window, lock and sleeping display
+share the same subscription state. The app already drops conversation
+follows after three seconds and keeps its revision. Idle time alone does
+not hide a visible window. The last case drops all topics before closing,
+since a disconnected line keeps its topics for two minutes. This exercises
+the subscriptions through real residents without running a window manager.
+
+The Work Queue sends a request to the main and the accepted changes to both
+members. Each needs current copies for local reads and takeover. The session
+lists supply work state for the queue and asks for the badge. Bell notices
+and bot work remain live without a window. Only a reader of the conversation
+needs its steps or words. Checks of shared copies, directory and activity
+messages and WebSocket control traffic are included in the totals.
+
+A peer edit or a confirmation used to invalidate both the sidebar and
+waiting count. The 5,000-row regression compares both against a fresh
+merge after each event. Beginning a turn, confirming and ending it now
+require only the initial build per reader, down from four. Changes of
+ownership, membership, standing and archival still take the full path.
+
+The randomized check also compares 3,200 changes across five computers
+with a fresh merge. It checks the rows the reader received, every sidebar
+field and waiting counts, including moves, leave and return, changes of
+order and work started by other sessions or bots.
+
+### Five sessions and more recipients
+
+Add `--busy` to `night --size real --settle 0.7`. Five sessions and two
+sessions they started each work for 48 seconds. Starts are 750 ms apart.
+Two bots wake for 24 seconds each. The test verifies all nine are active at
+once. Five native helpers also have saved history under their parents.
+The scripted turns produce 64 commands with 1,600 output lines apiece
+(4,102,720 bytes altogether). Steps stay folded. The background command
+and four queue edits still run. The extra case `away-followed` tells the
+resident the person is away but deliberately keeps the conversation open.
+In `hidden` it drops the conversation while keeping the same away state.
+
+Add three awake members with no app to measure the same five recipients.
+Run both minutes in order so the directory and lists have settled.
+
+```sh
+node protocol/conformance/relay-bill.mjs night --busy --extra --size real --settle 1 --only 'away-followed;hidden'
+```
+
+The following table counts bytes in the hidden minute including WebSocket
+framing. CPU is process seconds on Spare, measured separately. Adjacent
+changes may land in the same 250 ms publication interval, so totals can
+vary even with the same work. The single-turn budget below holds the
+number of changes fixed.
+
+| Six computers | Relay in | Relay out | Lab sent | Spare received | Lists and notices | Queue | CPU |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before | 92,826 | 91,890 | 77,738 | 17,944 | 75,035 | 9,796 | 3.11 |
+| After | 76,198 | 75,554 | 62,331 | 14,680 | 59,646 | 9,803 | 0.97 |
+
+Both runs used debug residents on macOS. Before this change Lab sent
+22 list edits and nine separate notices to each of the five recipients.
+The later run had 18 list edits per recipient, including the notices.
+Neither hidden minute had a conversation follow. The difference in
+publication counts contributes to the saving alongside the smaller
+number of messages per publication.
+
+With `--background` only the receiving process gets background priority
+on macOS. It measures sensitivity to scheduling while the machine stays
+awake. The test uses local traffic and scripted sessions. It cannot tell
+what a particular installed computer received overnight.
+
 ## A long turn on the setup lists
 
 In `setup-list-traffic.test.mjs`, Lab has 2,000 sessions. During one turn
@@ -1182,7 +1396,22 @@ Those four edits to the two peers and four receipts cost 2,357 bytes.
 With a small edit checked by the next base or heartbeat, the four edits
 cost 1,776 bytes and no separate receipts. At 100 outgoing edits per minute
 across a setup, that mix projects to 3,535,500 and 2,664,000 bytes an hour
-respectively. The test requires just four frames under 2,200 bytes together.
+respectively.
+
+Counting the two separate end notifications too gave 2,387 bytes in six
+frames. A small notice now travels with the list or activity change already
+going to that reader in the same round. The same turn took 2,070 bytes
+in four frames. The test holds the 2,200-byte budget including notifications
+and checks both bells. With a previous executable it also checks an edit
+sent back by that computer. A notice alone still goes immediately.
+
+The recipient handles each field independently. If keeping a list edit
+or an agent announcement fails, it still takes the accompanying question.
+The failed update keeps its previous revision for the next inventory check.
+Retrying after the file becomes writable leaves only one question. The
+same tests block each of the notice and Activity files in turn and check
+that the other update still arrives.
+
 A bot's name or job appears in the agent announcement and no longer repeats
 its unchanged activity. The two-computer tests drop an edit and check repair
 both at the next edit and after silence. Earlier readers still send receipts.

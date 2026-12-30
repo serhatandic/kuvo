@@ -86,23 +86,13 @@ fn bounds(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
 }
 
 #[gpui::test]
-fn step_counts_step_rows_and_question_options_stay_within_their_containers(cx: &mut TestAppContext) {
+fn step_rows_and_question_options_stay_within_their_containers(cx: &mut TestAppContext) {
     let (_workspace, cx) = open(cx, stage_overflow_session());
-
-    // Open the turn's steps, so its count and each step's row are drawn.
-    let count = bounds(cx, "steps-msg_ov_a1");
-    cx.simulate_click(count.center(), gpui::Modifiers::default());
-    cx.run_until_parked();
 
     let entry = bounds(cx, "entry-msg_ov_a1");
     let entry_inner_right = entry.right() - space::S6;
 
-    // (a) The turn's count stays within its column on one line.
-    let count = bounds(cx, "steps-msg_ov_a1");
-    assert!(count.right() <= entry_inner_right + px(0.5), "the count overflowed: {count:?}, inner_right={entry_inner_right:?}");
-    assert!(count.size.height <= px(28.), "the count should remain single-line, got {:?}", count.size.height);
-
-    // Individual expanded step rows also stay within the column.
+    // (a) Each step's row stays within the column.
     for n in 0..5 {
         let row_sel = format!("tool-msg_ov_a1:{n}");
         let text_sel = format!("tool-msg_ov_a1:{n}-text");

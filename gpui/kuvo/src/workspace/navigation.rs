@@ -575,6 +575,8 @@ impl Workspace {
         {
             page.update(cx, |page, cx| page.leave_writing(cx));
         }
+        // (Asked for by name, what's there is shown.)
+        if area == self.area { self.fill_panel(false, cx) } else { self.end_fill() }
         self.area = area;
         self.walked = None;
         self.sidebar_for_area(window);

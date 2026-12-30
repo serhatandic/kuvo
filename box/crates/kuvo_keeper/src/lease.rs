@@ -287,17 +287,18 @@ fn legacy_resident(home: &Home, name: &str) -> io::Result<Option<Record>> {
     }))
 }
 
-/// A compatibility updater can be a child of the resident or, after a switch,
-/// reparented to init. Verify the lock, process start and executable just as
-/// for recovery before excluding its tree from the rental's process census.
+/// An updater left under init can outlive the paths of both its executable
+/// and its open lock on a rental's lazy disk. Only for the idle census, use
+/// the identity both updater commands publish. command_line checks the boot
+/// and process start on both sides of reading the arguments.
 pub fn rental_updater(home: &Home) -> Option<u32> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let owner = legacy_keeper(home, UPDATER, "keeper-updater-owner").ok()??;
-    let line = owner.identity.command_line().ok()??;
+    let owner = files::read_state::<ProcessIdentity>(&home.run().join("keeper-updater-owner")).ok()??;
+    let line = owner.command_line().ok()??;
     match line.args() {
-        [_, keep, verb] if keep == "keep" && (verb == "updates" || verb == "rescue") => Some(owner.identity.pid),
+        [_, keep, verb] if keep == "keep" && (verb == "updates" || verb == "rescue") => Some(owner.pid),
         _ => None,
     }
 }
@@ -483,6 +484,78 @@ mod tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rental_recognizes_the_updater_after_its_program_and_lock_move() -> io::Result<()> {
+        use std::io::Read;
+
+        let scratch = tempfile::tempdir()?;
+        let home = Home::new(scratch.path().join("home"))?;
+        let program = home.root().join("rescue/kuvo-box");
+        let lock = home.run().join(UPDATER);
+        let owner = home.run().join("keeper-updater-owner");
+        fs::create_dir_all(home.run())?;
+        fs::create_dir_all(program.parent().unwrap())?;
+        crate::test_program::copy("/bin/sh", &program)?;
+        // flock execs the copied shell, so the PID, executable, arguments
+        // and locked descriptor all belong to the same live process.
+        fs::write(home.root().join("keep"), "printf '!'; read -r done\n")?;
+        let start = |verb: &str| -> io::Result<Started> {
+            let mut child = Started(Command::new("flock")
+                .env_clear()
+                .env("HOME", home.root())
+                .current_dir(home.root())
+                .args(["--no-fork", "--nonblock"])
+                .arg(&lock)
+                .arg(&program)
+                .args(["keep", verb])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .process_group(0)
+                .spawn()?);
+            let mut ready = [0];
+            child.0.stdout.take().unwrap().read_exact(&mut ready)?;
+            Ok(child)
+        };
+        for verb in ["updates", "rescue"] {
+            let updater = start(verb)?;
+            let pid = updater.0.id();
+            let identity = ProcessIdentity::read(pid)?.unwrap();
+            files::write_secret(&owner, &serde_json::to_vec(&identity)?)?;
+            assert_eq!(rental_updater(&home), Some(pid));
+
+            let retired = scratch.path().join(verb);
+            fs::create_dir(&retired)?;
+            fs::rename(&program, retired.join("kuvo-box"))?;
+            fs::rename(&lock, retired.join(UPDATER))?;
+            crate::test_program::copy("/bin/sh", &program)?;
+            fs::write(&lock, b"")?;
+            assert_eq!(fs::read_link(format!("/proc/{pid}/exe"))?, retired.join("kuvo-box"));
+            let descriptors = fs::read_dir(format!("/proc/{pid}/fd"))?;
+            assert!(descriptors.flatten().any(|fd| {
+                fs::read_link(fd.path()).is_ok_and(|path| path == retired.join(UPDATER))
+            }));
+            assert!(!legacy_holds_lock(&home, UPDATER, pid));
+            assert_eq!(rental_updater(&home), Some(pid), "moved {verb} updater");
+            assert!(legacy_keeper(&home, UPDATER, "keeper-updater-owner")?.is_none());
+
+            let mut stale = identity;
+            stale.start_identity.push('0');
+            files::write_secret(&owner, &serde_json::to_vec(&stale)?)?;
+            assert_eq!(rental_updater(&home), None, "reused PID");
+            fs::write(&owner, b"{")?;
+            assert_eq!(rental_updater(&home), None);
+            fs::remove_file(&owner)?;
+            assert_eq!(rental_updater(&home), None);
+        }
+
+        let other = start("work")?;
+        let identity = ProcessIdentity::read(other.0.id())?.unwrap();
+        files::write_secret(&owner, &serde_json::to_vec(&identity)?)?;
+        assert_eq!(rental_updater(&home), None, "another command is work");
+        Ok(())
     }
 
     // This process stands in for the earlier release's writer. It owns the
