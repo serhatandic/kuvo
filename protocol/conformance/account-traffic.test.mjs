@@ -732,8 +732,11 @@ for (const stage of ["third main", "admitted guest", "lost offer", "second guest
       }
       service.pay(hold);
       await start(a);
-      await until(() => !existsSync(signIn), "the session reached the third main independently", 20000);
-      assert.equal((await c.ask("GET","kuvo/account/me",undefined,desktop)).json.account.email,"test@example.invalid");
+      // A can hear from B before learning about C. The disappearance of
+      // A's credential alone doesn't mean C has finished taking over.
+      await until(async () => !existsSync(signIn) &&
+        (await c.ask("GET","kuvo/account/me",undefined,desktop)).json?.account?.email === "test@example.invalid",
+        "the session reached the third main independently", 20000, 250);
       if (stage === "rolled-back destination") {
         assert.ok(readJSON(first).sending, "no decision from an older destination");
         await home.run.stop();
