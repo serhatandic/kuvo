@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use kuvo::launch::HERE;
 use kuvo::stand_in::settings::Ending;
 use kuvo::stand_in::sign_in_waits::{Agent, CLAUDE, CODEX};
 use kuvo::stand_in::{Replies, StandIn};
@@ -96,7 +97,7 @@ fn runs_on_in_a_running_session_takes_it_to_the_computer_picked(cx: &mut TestApp
     let stand_in = stand_in(Some(alone()));
     let (_, cx) = open(cx, &stand_in);
     click(cx, "runs-on-chip");
-    assert!(shown(cx, "menu-item-This Mac"), "where it runs now");
+    assert!(shown(cx, &format!("menu-item-{HERE}")), "where it runs now");
     click(cx, "menu-item-devbox");
     assert!(!shown(cx, "trip-ask") && !shown(cx, "move-confirm"), "nothing to choose: no question");
     assert_eq!(moves(&stand_in), [json!({ "kind": "chat", "id": SESSION, "to": "key_devbox", "receipt": true, "project": true, "with": [] })]);
@@ -287,7 +288,7 @@ fn next_morning(cx: &mut TestAppContext, others: Value) -> (StandIn, Entity<Work
 /// Home again is picking that computer in Runs on.
 fn pick_home(cx: &mut VisualTestContext) {
     click(cx, "runs-on-chip");
-    click(cx, "menu-item-This Mac");
+    click(cx, &format!("menu-item-{HERE}"));
 }
 
 /// Away, its row says where it is and nothing else is said of it, at work there or done.
