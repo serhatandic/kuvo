@@ -13,6 +13,18 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - The browser keeps your tab, its address and your input together while agents work in other conversations, even when you’re viewing another computer’s browser.
 - An agent can keep working in the page you’re sharing even when another panel comes to the front. Pages you’re viewing stay open when the bot finishes, and you can reload a lost page from the panel.
 - Zooming the panel’s browser now scales the whole page and keeps clicks aligned with the pointer, even on another computer.
+- Paying for a sandbox takes your email address off the sandbox waitlist and cancels any offer still waiting to go out.
+- Background commands an agent starts together can wake it once with all their results. A failure wakes it right away, and a long-running command can hold the others’ results for at most three minutes.
+- A sandbox can join through a main computer still on an older version. You can use your account while that computer answers.
+- A sandbox that started on an older image can finish joining even if its last setup message went missing and its provider reported a failure.
+- If you buy several sandboxes together and remove the computer that was setting them up, the rest can still join.
+- On older versions, a failed sandbox installation can try again without blocking Add a Computer.
+- Your account can move again if a computer goes offline halfway through receiving a sandbox purchase. If you remove that computer, the purchase follows your account.
+- A sandbox you buy still arrives if you change your main computer during checkout or while the sandbox is joining. If its first machine fails before joining, the replacement can join without waiting a day.
+- Paging through a long list of outputs is faster, including when the files are on another computer.
+- If Kuvo can’t recover part of a Codex reply, the chat explains what’s missing even if Codex printed another message afterward.
+
+## 0.8.0
 - Zooming a page just as it opens in the side panel now keeps the zoom you chose.
 - A page too wide for the side panel's browser is made smaller until it fits, and you can zoom any page with ⌘+, ⌘− and ⌘0 or the percentage beside its address. Kuvo remembers the zoom you choose for each site on that computer. Pages in the panel are also drawn sharper.
 - Expand Panel, beside the side panel's × (⌥⌘Return), gives the panel the whole window and brings it back to the width it had. While the session is covered, a dot on the button says it has a new reply or is waiting on you.
@@ -32,28 +44,18 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When you move a project session, it appears once in its home project with the right session count on every computer. The move no longer adds an empty project on the other computer.
 - A notification can travel with a session or agent update and still arrive if the computer can’t save that update.
 - Kuvo uses less processor time when another computer is busy.
-- Paying for a sandbox takes your email address off the sandbox waitlist and cancels any offer still waiting to go out.
-- Background commands an agent starts together can wake it once with all their results. A failure wakes it right away, and a long-running command can hold the others’ results for at most three minutes.
 - An idle sandbox can go to sleep even after its disk moves the files Kuvo’s updater has open.
 - Opening a bot’s Work tab gets its open item count without loading every item in its queue.
 - A chat on another computer reads just the Work Queue items its messages name. Mentioning them again within a minute uses the same reading.
 - Leaving a sandbox’s Settings open lets it sleep at the usual time. Changing a setting starts the idle time over.
 - While another computer is away, Storage keeps showing the last complete reading if the next one was still measuring files or putting away worktrees.
 - Insights waits for a busy index before it counts conversations, so a brief overlap no longer interrupts the scan.
-- A sandbox can join through a main computer still on an older version. You can use your account while that computer answers.
-- A sandbox that started on an older image can finish joining even if its last setup message went missing and its provider reported a failure.
-- If you buy several sandboxes together and remove the computer that was setting them up, the rest can still join.
-- On older versions, a failed sandbox installation can try again without blocking Add a Computer.
-- Your account can move again if a computer goes offline halfway through receiving a sandbox purchase. If you remove that computer, the purchase follows your account.
-- A sandbox you buy still arrives if you change your main computer during checkout or while the sandbox is joining. If its first machine fails before joining, the replacement can join without waiting a day.
-- Paging through a long list of outputs is faster, including when the files are on another computer.
 - Insights waits for a busy index before it counts conversations, so a brief overlap no longer interrupts the scan.
 - Messages waiting for sign-in go one at a time. If the agent rejects the first sign-in, the next message stays queued until you’re signed in again.
 - A sleeping sandbox’s bots keep their color and say “Asleep” while Kuvo updates.
 - A sandbox’s page in Settings keeps the same shape while it sleeps, wakes, updates or can’t be woken. One line under its name says how it is, and only what changed is filled in. What Kuvo knows without it, like whether your other computers can start work there, can be changed meanwhile.
 - Opening a sleeping sandbox’s page in Settings no longer wakes it. The page shows what the sandbox last said, also after Kuvo restarts or updates. A tab that was never read has a Wake button instead.
 - A sandbox’s page no longer says it has an older Kuvo while it sleeps, wakes or updates by itself, only when its update failed or needs you.
-- If Kuvo can’t recover part of a Codex reply, the chat explains what’s missing even if Codex printed another message afterward.
 - The line under a chat has a new look: a few calm words with a soft light over them, closer to the last message. Point at it to see why the agent works and for how long.
 - In a group chat the line says who works: “Ren is reading files”, or “Ren and Wren are working” with their faces.
 - A bot can be a ball of yarn too, wound of thick twisted strands. Pick it under the avatar’s pencil on the bot’s page, or by clicking the face in New Bot. A computer with an earlier version shows such a bot flat.
