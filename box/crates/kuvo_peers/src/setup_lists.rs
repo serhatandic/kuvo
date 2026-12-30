@@ -1551,6 +1551,13 @@ impl Resident {
                 }
                 let before = self.view.lists.get(&key).map(|copy| copy.at);
                 let accounts = self.view.lists.get(&key).and_then(|copy| copy.value.accounts.clone());
+                // A notice can share this mail. If the list cannot be kept,
+                // leave its revision unacknowledged for the next inventory
+                // check, and still deliver the rest of the mail.
+                let list_failed = |error: io::Error| {
+                    eprintln!("Keeping peer lists: {error}");
+                    None
+                };
                 let received = take_copy(
                     key,
                     payload.remove("setupLists"),
@@ -1558,7 +1565,7 @@ impl Resident {
                     &mut self.list_parts,
                     &mut self.view.lists,
                     |copy| copy.keep(&copy_path(&self.run, &key, LIST_FILE)),
-                )?;
+                ).unwrap_or_else(list_failed);
                 if received.is_some_and(|at| at > 0) && received != before
                     && let Err(error) = self.list_journals.clear(&self.run, key)
                 {
@@ -1568,7 +1575,8 @@ impl Resident {
                 let mut list_reply = if supports { received } else { None };
                 if let Some(value) = payload.remove("setupListsDelta") {
                     let chained = (value["chain"] == true).then(|| value["at"].as_i64()).flatten();
-                    list_reply = delta::take(&self.run, key, value, now, &mut self.list_parts, &mut self.view.lists, &mut self.list_journals)?;
+                    list_reply = delta::take(&self.run, key, value, now, &mut self.list_parts, &mut self.view.lists, &mut self.list_journals)
+                        .unwrap_or_else(list_failed);
                     if chained.is_some_and(|at| at > 0 && list_reply == Some(at)) {
                         list_reply = None;
                     }
@@ -2406,6 +2414,35 @@ mod announced_tests {
         view.served = ["account.plans"].into();
         Arc::make_mut(&mut view.roster).main = view.roster.here;
         assert_eq!(view.search_holder(), Some([5; 32]));
+    }
+
+    #[test]
+    fn a_question_arrives_even_when_the_list_journal_cannot_be_written() {
+        let run = tempfile::tempdir().unwrap();
+        let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
+        let mail = |value| relay::Event::Mail { from: [8; 16], key: [7; 32], envelope: envelope(value) };
+        let list = lists::LocalList { epoch: "one".into(), seq: 1, needs_you: Some(vec![]), ..Default::default() };
+        let first = Local { list: Some(list), ..Default::default() }.publication().unwrap();
+        let mut full = serde_json::to_value(&first).unwrap();
+        full["at"] = json!(11);
+        resident.receive(mail(json!({"setupLists":full})), 11).unwrap();
+        let mut second = first.clone();
+        second.pull_reason = Some("signed out".into());
+        let journal = copy_path(run.path(), &[7; 32], "lists-deltas-v1.jsonl");
+        fs::create_dir_all(&journal).unwrap();
+        let joined = json!({
+            "setupListsDelta":delta::Delta::between(&first, &second, 11, 12),
+            "noticeCopy":{"at":12, "telling":true, "notices":[{"id":"ntc_question","at":12,
+                "notice":{"category":"question","data":{"session":"ses_check","request":"q_check"}}}]}
+        });
+        let received = resident.receive(mail(joined.clone()), 12);
+        assert_eq!(resident.view.lists[&[7; 32]].at, 11);
+        assert!(resident.view.merged_notices(12).notices.iter().any(|row| row.id == "ntc_question"));
+        assert!(received.unwrap().list_reply.is_none());
+        fs::remove_dir(journal).unwrap();
+        resident.receive(mail(joined), 13).unwrap();
+        assert_eq!(resident.view.lists[&[7; 32]].at, 12);
+        assert_eq!(resident.view.merged_notices(13).notices.iter().filter(|row| row.id == "ntc_question").count(), 1);
     }
 
     fn other_computer() -> Roster {
