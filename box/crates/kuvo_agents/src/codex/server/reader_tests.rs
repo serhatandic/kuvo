@@ -11,6 +11,30 @@ use crate::{
 struct Sink(mpsc::UnboundedSender<String>);
 
 #[tokio::test]
+async fn a_replay_gap_never_shows_a_later_diagnostic_as_its_reason() {
+    let scratch = tempfile::tempdir().unwrap();
+    let home = kuvo_store::home::Home::new(scratch.path().join("home")).unwrap();
+    let shared = Shared::new(Program::new(home, "unused".into(), "codex".into(), None)).unwrap();
+    let (wire, agent) = Wire::start().await;
+    let mut controller = wire.holders.adopt(&agent.record(), Replay::Idle).await.unwrap();
+    // Give the dispatcher the stderr tail it would see with a diagnostic after the refusal.
+    controller.welcome.stderr =
+        "Some agent output could not be replayed (missing lines 4 through 7).\nUnrelated diagnostic\n".into();
+    let server = shared.serve(controller, shared.program.compaction(), None, 100,
+        Default::default(), Default::default()).await;
+    let (events, mut read) = mpsc::unbounded_channel();
+    shared.routes().insert("ses_a".into(), Route {
+        native: Some("a".into()), server: Some(server.id), events,
+        busy: Arc::new(AtomicBool::new(true)), background: tokio::sync::watch::Sender::new(None),
+    });
+    assert!(server.rpc.stderr().ends_with("Unrelated diagnostic\n"));
+    shared.dispatch(&server, None, Incoming::Exited { code: 1, signal: Some("replay-gap".into()) }).await;
+    let Event::Stopped { gap, .. } = read.try_recv().unwrap() else { panic!("expected the stop") };
+    assert_eq!(gap.as_deref(), Some(crate::turn_projection::REPLAY_GAP_NOTICE));
+    agent.finish().await;
+}
+
+#[tokio::test]
 async fn codex_recovery_orders() {
     use crate::recovery_cases::{orders, Step::*};
     let scratch = tempfile::tempdir().unwrap();
