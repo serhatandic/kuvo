@@ -8,20 +8,6 @@ use std::io;
 const FRAME: u32 = 100;
 const SCALE: u32 = 2;
 
-impl Shown {
-    // Chrome's surface uses the launch density. A denser display needs a
-    // larger surface. A less dense one gets a smaller JPEG from the cast.
-    fn surface_ratio(self) -> f64 {
-        (self.asked.scale / f64::from(SCALE)).max(1.)
-    }
-
-    /// Chrome composites and hit-tests in surface coordinates. Its emulated
-    /// devicePixelRatio alone changes neither when the surface is fixed.
-    pub(in crate::browser::manager) fn surface_scale(self) -> f64 {
-        self.surface_ratio() * f64::from(self.percent) / 100.
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Desktop(Display);
 
@@ -94,12 +80,12 @@ impl Pipe {
         Ok(())
     }
 
-    /// Lay out the page in CSS pixels and fit it to the viewer's surface.
+    /// Lay out the page and return the scale Chrome uses from CSS to surface coordinates.
     pub(in crate::browser::manager) async fn set_viewport(
         &self,
         session: &str,
         shown: Shown,
-    ) -> io::Result<()> {
+    ) -> io::Result<f64> {
         let size = shown.asked;
         let page = shown.page();
         let d = self.desktop.fit(size);
@@ -123,17 +109,22 @@ impl Pipe {
                 )
                 .await;
         }
-        let ratio = shown.surface_ratio();
+        // Chrome's surface uses the launch density. A denser display needs a
+        // larger surface. A less dense one gets a smaller JPEG from the cast.
+        let ratio = (size.scale / f64::from(SCALE)).max(1.);
         let surface = json!({
             "width": (f64::from(size.width) * ratio).ceil() as u32,
             "height": (f64::from(size.height) * ratio).ceil() as u32,
         });
-        self.call("Emulation.setVisibleSize", surface, Some(session)).await?;
+        // Without setVisibleSize, let the metrics override size the surface to
+        // the CSS page. The viewer fits the whole JPEG and Chrome hit-tests 1:1.
+        let fixed = self.call("Emulation.setVisibleSize", surface, Some(session)).await.is_ok();
+        let scale = if fixed { ratio * f64::from(shown.percent) / 100. } else { 1. };
         self.call("Emulation.setDeviceMetricsOverride",json!({
-            "dontSetVisibleSize":true,"scale":shown.surface_scale(),
+            "dontSetVisibleSize":fixed,"scale":scale,
             "width":page.width,"height":page.height,"deviceScaleFactor":page.scale,"mobile":false,
             "screenWidth":d.width,"screenHeight":d.height,
         }),Some(session)).await?;
-        Ok(())
+        Ok(scale)
     }
 }

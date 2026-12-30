@@ -384,7 +384,7 @@ test("real Chrome reports a desktop window before and after a viewer resizes it"
 
 // Hold one screencast start on the way to real Chrome until the fixture has seen all
 // three inputs. A viewer that serializes them behind capture hits the fixture’s one-second deadline.
-async function pictureFixture(t, animated = false) {
+async function pictureFixture(t, animated = false, refuseVisibleSize = false) {
   const fs = await import("node:fs");
   const {write, until} = await import("./adapter.mjs");
   const {computer, relay} = await bench(t);
@@ -410,7 +410,14 @@ stream.on("data", chunk => {
   const parts = (pending + chunk).split("\\0");
   pending = parts.pop();
   for (const part of parts) {
-    const {method, params} = JSON.parse(part);
+    const request = JSON.parse(part);
+    const {method, params} = request;
+    if (${refuseVisibleSize} && method === "Emulation.setVisibleSize") {
+      // Let real Chrome issue the method-not-found reply, including the session and call ID.
+      fs.appendFileSync("pictures.jsonl", JSON.stringify({method})+"\\n");
+      child.stdio[3].write(JSON.stringify({...request,method:"Emulation.missingVisibleSize"})+"\\0");
+      continue;
+    }
     if (method === "Page.startScreencast" || method === "Page.captureScreenshot" || method.startsWith("Input.")) {
       fs.appendFileSync("pictures.jsonl", JSON.stringify({method,params,at:performance.now()})+"\\n");
       if (method.startsWith("Input.")) inputs++;
@@ -480,6 +487,37 @@ test("overview returns a bounded preview only for the requested document without
   assert.ok(width > 0 && width <= 512 && height > 0 && height <= 384,JSON.stringify({width,height}));
   assert.equal((await preview(4,url+"old")).data,null);
   assert.deepEqual(calls().map(c=>c.method),["Page.captureScreenshot"]);
+});
+test("Chrome can refuse setVisibleSize and still show the page and receive input", pictureCases, async t => {
+  const {view,targetId,calls} = await pictureFixture(t, false, true);
+  let id = 1;
+  async function ask(method, params) {
+    view.send({id:++id,method,params:{targetId,...params}});
+    const answer = await view.until(m => m.id === id);
+    assert.ok(answer.result, JSON.stringify(answer.error));
+  }
+  await ask("Kuvo.view", {width:800,height:400,scale:2});
+  assert.ok(calls().some(c => c.method === "Emulation.setVisibleSize"));
+  for (const [percent,to,steps] of [[100,"actual",0],[50,"out",5],[100,"actual",1],[200,"in",5]]) {
+    for (let step = 0; step < steps; step++) await ask("Kuvo.zoom", {to});
+    let viewport;
+    for (;;) {
+      const message = await view.until(m => m.method === "Kuvo.viewport" || m.binary);
+      if (!message.binary) { viewport = message.params; continue; }
+      const {width,height,frameId} = dimensions(message.binary);
+      view.send({method:"Kuvo.frameAck",params:{frameId}});
+      if (viewport?.percent !== percent) continue;
+      assert.deepEqual([viewport.width,viewport.height], [80000/percent,40000/percent]);
+      assert.deepEqual([width,height], percent === 200 ? [800,400] : [1600,800]);
+      break;
+    }
+    // The fixed button in the fixture opens a dialog synchronously on mouseup.
+    const click = {kind:"mouse",x:370,y:30,button:"left",clickCount:1};
+    await ask("Kuvo.input", {...click,type:"mousePressed"});
+    view.send({method:"Kuvo.input",params:{targetId,...click,type:"mouseReleased"}});
+    await view.until(m => m.method === "Kuvo.dialog" && m.params.targetId === targetId);
+    await ask("Kuvo.dialogAnswer", {accept:false});
+  }
 });
 test("local browser pictures match the display on both sides of 600 points", pictureCases, async t => {
   const {view,targetId,calls} = await pictureFixture(t);

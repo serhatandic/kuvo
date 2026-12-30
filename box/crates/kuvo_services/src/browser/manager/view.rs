@@ -77,6 +77,12 @@ impl Default for Size {
         }
     }
 }
+/// The page layout and the transform Chrome actually installed for it.
+#[derive(Clone, Copy)]
+pub(super) struct Viewport {
+    shown: Shown,
+    surface_scale: f64,
+}
 pub(super) struct ViewerSize {
     pub target: String,
     size: Size,
@@ -199,7 +205,7 @@ impl Living {
             None => return Ok(()),
         };
         let before = tabs.sizes.get(target).copied();
-        if before == Some(shown) {
+        if before.map(|v| v.shown) == Some(shown) {
             return Ok(());
         }
         let Some(session) = tabs.attached.get(target).cloned() else {
@@ -207,8 +213,10 @@ impl Living {
         };
         drop(tabs);
         // (A zoom only chosen now that was fitted before moves nothing in the page.)
-        if before.is_none_or(|before| Shown { chosen: shown.chosen, ..before } != shown) {
-            self.pipe.set_viewport(&session, shown).await?;
+        let surface_scale = if let Some(previous) = before.filter(|v| Shown { chosen: shown.chosen, ..v.shown } == shown) {
+            previous.surface_scale
+        } else {
+            let scale = self.pipe.set_viewport(&session, shown).await?;
             self.pipe
                 .call(
                     "Emulation.setPageScaleFactor",
@@ -216,8 +224,9 @@ impl Living {
                     Some(&session),
                 )
                 .await?;
-        }
-        self.tabs.lock().await.sizes.insert(target.to_owned(), shown);
+            scale
+        };
+        self.tabs.lock().await.sizes.insert(target.to_owned(), Viewport { shown, surface_scale });
         let mut said = shown.said(target);
         said["by"] = json!(by);
         self.tell("Kuvo.viewport", said);
@@ -227,8 +236,8 @@ impl Living {
     /// The viewer and agent both point in CSS pixels. Chrome takes the
     /// position on its surface, but scroll distances stay in CSS pixels.
     pub(super) async fn dispatch_mouse(&self, page: &Page, mut args: Value) -> io::Result<Value> {
-        let shown = self.tabs.lock().await.sizes.get(&page.target).copied();
-        if let Some(scale) = shown.map(Shown::surface_scale).filter(|&s| s != 1.) {
+        let scale = self.tabs.lock().await.sizes.get(&page.target).map_or(1., |v| v.surface_scale);
+        if scale != 1. {
             for axis in ["x", "y"] {
                 if let Some(position) = args[axis].as_f64() {
                     args[axis] = json!(position * scale);
@@ -658,7 +667,7 @@ async fn command(
             let id = params["targetId"].as_str().ok_or_else(|| bad("Choose a tab."))?;
             let expected = params["url"].as_str().unwrap_or_default();
             let page = live.attach(id).await?;
-            let size = live.tabs.lock().await.sizes.get(id).map(Shown::page).unwrap_or_default();
+            let size = live.tabs.lock().await.sizes.get(id).map(|v| v.shown.page()).unwrap_or_default();
             let result = async {
                 if live.address(&page).await != expected {
                     return None;
@@ -955,7 +964,7 @@ async fn command(
             }
             live.resize(&p.target, Resize::Viewer).await?;
             live.fit_soon(target, fit::SETTLED);
-            let actual = live.tabs.lock().await.sizes.get(target).copied();
+            let actual = live.tabs.lock().await.sizes.get(target).map(|v| v.shown);
             if let Some(actual) = actual.filter(|shown| *shown != Shown::plain(size)) {
                 socket.send(encode(event("Kuvo.viewport", actual.said(target)))).await.map_err(|_| bad("The browser view closed."))?;
             }
