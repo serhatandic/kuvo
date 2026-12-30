@@ -226,6 +226,7 @@ fn history(folder: &Path, action: Action) -> io::Result<Vec<Suggestion>> {
         files::remove_file_synced(&folder.join("visits.jsonl"))?;
         files::remove_file_synced(&folder.join("history.json"))?;
         files::remove_tree_synced(&folder.join("icons"))?;
+        super::zoom::clear(folder)?;
         return Ok(vec![]);
     }
     let mut history = fold(folder)?;
@@ -233,8 +234,9 @@ fn history(folder: &Path, action: Action) -> io::Result<Vec<Suggestion>> {
         history.sites.retain(|s| s.host != host);
         save(folder, &history)?;
         if icon_name(&host) {
-            files::remove_file_synced(&folder.join("icons").join(host))?;
+            files::remove_file_synced(&folder.join("icons").join(&host))?;
         }
+        super::zoom::forget(folder, &host)?;
     }
     let at = kuvo_store::now_ms() as f64;
     let score = |s: &Site| s.visits / (1.0 + (at - s.last_visit) / 86_400_000.0 / 14.0);

@@ -172,6 +172,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `browser/visits.jsonl` | by lines | 1 MB | It's folded into history.json |
 | `browser/history.json` | whole | 2 MB | 300 sites, or the person clears it |
 | `browser/icons/*` | one each | 256 KB | Its site is forgotten or the history cleared |
+| `browser/zoom/*` | one each | 4 KB | 300 sites, its site is forgotten, the history cleared or the zoom taken back |
 | `browser/settings.json` | whole | 64 KB | Kuvo's folder: there's one |
 | `browser/` | by others | — | The person clears it, or the next version of the browser |
 | `data/opencode-migration/kept*.db` | by rows | — | Kuvo's folder: there's one |

@@ -579,3 +579,92 @@ fn passkey_notice_follows_only_the_requesting_page_and_site(cx: &mut TestAppCont
     cx.run_until_parked();
     assert!(!visible(cx));
 }
+
+/// `machine`, its browser one whose pages zoom, the page shown at `percent`.
+fn zooming(percent: u32, chosen: bool) -> StandIn {
+    let stand_in = machine();
+    stand_in.browser_zooms();
+    zoomed(&stand_in, percent, chosen);
+    stand_in
+}
+
+/// The page is at `percent` now, as its box says of one shown 600 by 400.
+fn zoomed(stand_in: &StandIn, percent: u32, chosen: bool) {
+    let css = |points: f64| (points * 100. / f64::from(percent)).round();
+    stand_in.browser_viewport(json!({ "targetId": "P", "width": css(600.), "height": css(400.), "scale": 2, "by": "viewer", "percent": percent, "chosen": chosen }));
+}
+
+fn zooms(stand_in: &StandIn) -> Vec<String> {
+    stand_in.browser_sent_of("Kuvo.zoom").iter().map(|asked| asked["to"].as_str().unwrap().to_owned()).collect()
+}
+
+#[gpui::test]
+fn a_pages_zoom_is_in_its_bar_and_its_menu_and_keys_change_it(cx: &mut TestAppContext) {
+    let stand_in = zooming(60, false);
+    let (view, cx) = open(cx, &stand_in);
+    assert_eq!(view.read_with(cx, |view, _| view.zoom()), Some((60, false)));
+    assert!(shown(cx, "browser-zoom"), "in the bar, whatever the zoom is");
+
+    // The steps leave the menu open, and what it says follows the page.
+    click(cx, "browser-zoom");
+    assert!(shown(cx, "menu-item-Fit to Panel-check"), "it's as it fits, chosen by no one");
+    assert!(view.read_with(cx, |view, cx| view.address().read(cx).selection().is_empty()), "the address it stands in isn't taken");
+    click(cx, "menu-item-Zoom In");
+    zoomed(&stand_in, 67, true);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.zoom()), Some((67, true)));
+    assert!(!shown(cx, "menu-item-Fit to Panel-check"));
+    click(cx, "menu-item-Zoom Out");
+    click(cx, "menu-item-Fit to Panel");
+    assert!(!shown(cx, "menu-item-Zoom In"), "done, it closes");
+    click(cx, "browser-zoom");
+    click(cx, "menu-item-Actual Size");
+    assert!(!shown(cx, "menu-item-Zoom In"));
+    assert_eq!(zooms(&stand_in), ["in", "out", "fit", "actual"]);
+
+    // The keys, while the page has the keyboard (the menu left it there), and in its address too.
+    // The page hears none.
+    assert!(view.update_in(cx, |view, window, cx| view.focus_handle(cx).is_focused(window)));
+    cx.simulate_keystrokes("secondary-= secondary-- secondary-0");
+    view.update_in(cx, |view, window, cx| window.focus(&view.address().focus_handle(cx), cx));
+    cx.simulate_keystrokes("secondary-0");
+    cx.run_until_parked();
+    assert_eq!(zooms(&stand_in)[4..], ["in", "out", "actual", "actual"]);
+    assert!(stand_in.browser_sent_of("Kuvo.input").iter().all(|input| input["kind"] != "key" || !["=", "-", "0"].contains(&input["key"].as_str().unwrap_or(""))));
+    assert_eq!(address(&view, cx), "example.com/agent");
+}
+
+#[gpui::test]
+fn a_computer_that_cant_zoom_shows_no_zoom(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open(cx, &stand_in);
+    frame(&stand_in, 1, 1200, 800);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.zoom()), None);
+    assert!(!shown(cx, "browser-zoom"));
+    cx.simulate_keystrokes("secondary-0 secondary-=");
+    cx.run_until_parked();
+    assert!(zooms(&stand_in).is_empty());
+}
+
+#[gpui::test]
+fn a_click_lands_where_it_points_at_any_zoom(cx: &mut TestAppContext) {
+    let stand_in = zooming(60, false);
+    let (_view, cx) = open(cx, &stand_in);
+    frame(&stand_in, 1, 1200, 800);
+    cx.run_until_parked();
+    let area = cx.debug_bounds("browser-page").unwrap();
+    let mut said = 0;
+    for (percent, middle) in [(60, (500., 333.5)), (100, (300., 200.)), (150, (200., 133.5))] {
+        zoomed(&stand_in, percent, true);
+        cx.run_until_parked();
+        cx.simulate_click(area.center(), Modifiers::default());
+        let (_, x, y) = mouse(&stand_in)[said].clone();
+        assert_eq!((x, y), middle, "the page's middle at {percent}%");
+        said = mouse(&stand_in).len();
+        // The wheel moves the page as far as it moved on screen.
+        cx.simulate_event(ScrollEvent { position: area.center(), delta: ScrollDelta::Pixels(point(px(0.), px(-60.))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, source: ScrollSource::Pointer });
+        let wheel = stand_in.browser_sent_of("Kuvo.input").into_iter().filter(|input| input["kind"] == "wheel").last().unwrap();
+        assert!((wheel["deltaY"].as_f64().unwrap() - 6000. / f64::from(percent)).abs() < 0.2, "{percent}%: {wheel}");
+    }
+}

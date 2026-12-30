@@ -1188,6 +1188,15 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "panel-browser-new", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-browser-passkey", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
     // Your own password prompts, under the address bar (#966).
+    // A page wider than the panel, cut off at 100% and fitted, with its zoom's menu, and with the panel filling the window.
+    Screen { slug: "panel-browser-wide-cut", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-wide-fits", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-wide-zoom", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
+    Screen { slug: "panel-browser-wide-filled", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
+    // The panel filling the window while the conversation waits on you, in a narrow window, and a tab's menu.
+    Screen { slug: "panel-filled-asking", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(changes) },
+    Screen { slug: "panel-filled-narrow", width: 740., height: 760., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(changes) },
+    Screen { slug: "panel-tab-menu", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_side_and_changes) },
     Screen { slug: "panel-browser-save-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-browser-use-password", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_browser) },
     Screen { slug: "panel-terminal", width: 1340., height: 840., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(panel_terminal) },
@@ -2948,6 +2957,9 @@ fn presses(slug: &str) -> &'static [&'static str] {
         "contrast-menu-highlighted" => &["new-menu", "key:down"],
         "column-search-pointer" => &["over:open-search"],
         "column-more" => &["column-more"],
+        "panel-browser-wide-zoom" => &["browser-zoom"],
+        "panel-filled-asking" | "panel-filled-narrow" => &["panel-fill"],
+        "panel-tab-menu" => &["right:panel-tab-showing"],
         "market-page-skill-up-pressed" => &["window-up"],
         "queue-filter-menu" => &["queue-filter"],
         "suggest-settings-places" => &["row-suggestion-model-menu"],
@@ -5717,6 +5729,46 @@ fn asked_page_picture(width: u32, height: u32) -> image::RgbImage {
         }
     }
     picture
+}
+
+/// A list of messages as a page `across` wide shows it in a picture `width` by `height`, or, with
+/// SHOTS_PAGES (a folder), that folder's `<slug>.jpg`: a page as Chrome drew it.
+fn wide_page(slug: &str, width: u32, height: u32, across: f32) -> Vec<u8> {
+    if let Some(folder) = std::env::var_os("SHOTS_PAGES") {
+        let file = PathBuf::from(folder).join(format!("{slug}.jpg"));
+        match std::fs::read(&file) {
+            Ok(page) => return page,
+            Err(_) => eprintln!("{slug}: no {} ({width} by {height})", file.display()),
+        }
+    }
+    let zoom = width as f32 / across;
+    let mut picture = image::RgbImage::from_pixel(width, height, image::Rgb([255, 255, 255]));
+    let mut bar = |x: f32, y: f32, w: f32, h: f32, color: [u8; 3]| {
+        for px in (x * zoom) as u32..(((x + w) * zoom) as u32).min(width) {
+            for py in (y * zoom) as u32..(((y + h) * zoom) as u32).min(height) {
+                picture.put_pixel(px, py, image::Rgb(color));
+            }
+        }
+    };
+    bar(0., 0., 1000., 40., [221, 221, 238]);
+    bar(900., 10., 88., 20., [255, 255, 255]);
+    let rows = (height as f32 / zoom / 38.) as u32 + 1;
+    for row in 0..rows {
+        let y = 40. + row as f32 * 38.;
+        bar(40., y + 14., 90., 10., [40, 44, 52]);
+        bar(160., y + 14., 420. + (row * 53 % 160) as f32, 10., [150, 154, 162]);
+        bar(930., y + 14., 50., 10., [150, 154, 162]);
+        bar(0., y + 37., 1000., 1., [224, 226, 232]);
+    }
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&picture).expect("a picture");
+    jpeg
+}
+
+/// Changes and a side chat, Changes showing.
+fn panel_side_and_changes(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_panel(Kind::Files, cx);
+    changes(workspace, window, cx);
 }
 
 /// Another computer's browser, live (its page's picture comes after it opens).
@@ -8756,6 +8808,7 @@ fn main() -> anyhow::Result<()> {
                 if matches!(screen.slug, "panel-browser-tabs" | "panel-browser-titles" | "panel-browser-new") {
                     stand_in.browser_overview();
                 }
+                stand_in.browser_zooms();
                 if screen.slug == "panel-browser-passkey" {
                     let card = kuvo_protocol::browser::passkey_card(&serde_json::json!({
                         "id":"browser_fixture", "session":"ses_signup", "host":"http://localhost",
@@ -8778,6 +8831,9 @@ fn main() -> anyhow::Result<()> {
             },
             _ if screen.slug.starts_with("panel-") => {
                 use serde_json::json;
+                if screen.slug == "panel-filled-asking" {
+                    stand_in.set_facts("ses_signup", |facts| facts["asked"] = json!(NOW - 20_000.));
+                }
                 stand_in.set_background("ses_signup", json!({
                     "commands": [{ "id": "sh_dev", "command": "bun run dev", "started": NOW - 95_000.0, "folder": kuvo::stand_in::git::website() }],
                     "subagents": [],
@@ -9806,6 +9862,25 @@ fn main() -> anyhow::Result<()> {
                     {"targetId":"N","panelTab":created[0]["tab"],"url":"about:blank"}
                 ]}));
                 cx.run_until_parked();
+            } else if screen.slug.starts_with("panel-browser-wide") {
+                if screen.slug.ends_with("-filled") {
+                    cx.update_window(any, |root, window, cx| {
+                        root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| workspace.toggle_panel_fill(window, cx));
+                        window.refresh();
+                    })?;
+                    cx.run_until_parked();
+                }
+                // The page as large as its place, at the zoom it has there.
+                let asked = shell.browser_sent_of("Kuvo.view").pop().expect("the page is asked for");
+                let side = |name: &str| asked[name].as_f64().expect("its size");
+                let (width, height, scale) = (side("width"), side("height"), side("scale"));
+                let cut = screen.slug.ends_with("-cut");
+                let percent = if cut { 100. } else { (width / 10.).floor().clamp(48., 100.) };
+                shell.browser_viewport(serde_json::json!({ "targetId": "P", "width": (width * 100. / percent).floor(), "height": (height * 100. / percent).floor(), "scale": scale * percent / 100., "by": "viewer", "percent": percent as u32, "chosen": cut }));
+                let (across, down) = ((width * scale) as u32, (height * scale) as u32);
+                let jpeg = wide_page(screen.slug, across, down, (width * 100. / percent) as f32);
+                shell.browser_frame(serde_json::json!({ "targetId": "P", "frameId": 1, "width": across, "height": down, "scrollX": 0, "scrollY": 0 }), &jpeg);
+                cx.run_until_parked();
             } else if screen.slug.starts_with("panel-browser") {
                 // A page's picture: a plain page, as wide as the panel shows it.
                 let picture = image::RgbImage::from_pixel(960, 1200, image::Rgb([250, 250, 250]));
@@ -10201,6 +10276,7 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
                 // ("over:": only pointed at.)
                 let (pressed, over) = pressed.strip_prefix("over:").map_or((*pressed, false), |name| (name, true));
+                let (pressed, button) = pressed.strip_prefix("right:").map_or((pressed, MouseButton::Left), |name| (name, MouseButton::Right));
                 let position = cx.update(|cx| cx.global::<kuvo::shot_points::ShotPoints>().0.borrow().get(pressed).copied()).unwrap_or_else(|| panic!("{pressed} is drawn")).center();
                 cx.update_window(any, |_, window, cx| {
                     if over {
@@ -10208,8 +10284,8 @@ fn main() -> anyhow::Result<()> {
                         window.refresh();
                         return;
                     }
-                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
-                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, modifiers: Modifiers::default(), click_count: 1 }));
+                    mouse(window, cx, PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }));
+                    mouse(window, cx, PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers: Modifiers::default(), click_count: 1 }));
                     window.refresh();
                 })?;
                 cx.run_until_parked();

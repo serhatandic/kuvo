@@ -138,7 +138,10 @@ struct Tabs {
     dialogs: HashMap<String, Value>,
     choosers: HashMap<String, u64>,
     working: HashMap<String, bool>,
-    sizes: HashMap<String, view::Size>,
+    sizes: HashMap<String, view::Shown>,
+    zooms: HashMap<String, view::PageZoom>,
+    /// How wide pages opened lately need to be, by their address (fit.rs).
+    widths: HashMap<String, u32>,
     viewer_sizes: HashMap<String, view::ViewerSize>,
     uploads: HashMap<String, Vec<tempfile::TempDir>>,
     frames: HashMap<String, String>,
@@ -1387,6 +1390,7 @@ impl Living {
                     tabs.uploads.remove(id);
                     tabs.choosers.remove(id);
                     tabs.sizes.remove(id);
+                    tabs.zooms.remove(id);
                     tabs.viewer_sizes.retain(|_, viewer| viewer.target != id);
                     tabs.frames.retain(|_, target| target != id);
                     tabs.notes.remove(id);
@@ -1454,6 +1458,13 @@ impl Living {
                         }
                     }
                     drop(tabs);
+                    if whole {
+                        let address = event.params["frame"]["url"].as_str().unwrap_or_default();
+                        self.zoom_for(&target, address).await;
+                        // (Beside the events: Chrome can hold its answers until they're read.)
+                        let (live, page) = (self.clone(), target.clone());
+                        tokio::spawn(async move { live.resize(&page, view::Resize::Viewer).await });
+                    }
                     // A link followed in the page moves its history as an address typed does.
                     if whole && let Some(session) = event.session_id {
                         self.learn_history(
@@ -1473,6 +1484,7 @@ impl Living {
                 if let Some(target) = target
                     && let Some(session) = event.session_id
                 {
+                    self.fit_soon(&target, view::CHANGED);
                     self.learn_history(&Page { target, session }, None).await;
                     self.publish().await;
                 }
@@ -1545,6 +1557,7 @@ impl Living {
             }
             "Page.domContentEventFired" | "Page.loadEventFired" => {
                 if let Some(target) = target {
+                    self.fit_soon(&target, view::LOADED);
                     let entry = self.learn_title(&target).await;
                     if event.method == "Page.loadEventFired" {
                         self.tabs.lock().await.loading.remove(&target);

@@ -55,7 +55,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 - Use `PopoverCard` or `Raised::popover_content` for plain content and forms. For a menu or card of rows use `Raised::popover_surface`. It leaves `popover::CARD_INSET` (4 px) around the rows. Give headings and row contents `popover::ROW_SIDE` (8 px) on each side so they line up with plain content at 12 px. Keep any gap to a hover trigger outside the surface.
 - `Popover`, `anchor::place`: where a popover opens beside its trigger. `anchor::most_height` is the tallest one can be and stay inside the window: cap one whose list scrolls at it.
-- `PopoverMenu`, `Menu`, `MenuEntry`: a menu from a button, or with `PopoverMenu::row` from a whole row of a card; `ContextMenuArea` from a right-click, or the menu key on what has the keyboard.
+- `PopoverMenu`, `Menu`, `MenuEntry`: a menu from a button, or with `PopoverMenu::row` from a whole row of a card; `ContextMenuArea` from a right-click, or the menu key on what has the keyboard. `MenuEntry::stays` leaves the menu open for a step that's often taken again, like zooming in.
 - `tab_order`: Tab and Shift-Tab. They stay in the popover or sheet that’s open; `Popover` and the app’s `overlay` see to it, and anything else that covers the window tracks a `tab_order::layer`.
 - `HoverCard`, `HoverPopover`: richer than a tooltip, after the pointer rests.
 - `Tooltip`: a short label after the pointer rests, with a shortcut, or (`detail`) a few more words under it where what's pointed at says neither (a pinned face).

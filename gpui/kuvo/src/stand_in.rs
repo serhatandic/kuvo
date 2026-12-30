@@ -2713,6 +2713,11 @@ impl StandIn {
         self.state().browser.overview = true;
     }
 
+    /// Its browser's pages zoom, as a box from 0.8.0 has them.
+    pub fn browser_zooms(&self) {
+        self.state().browser.zooms = true;
+    }
+
     pub fn browser_icon(&self, host: &str, png: Vec<u8>) {
         self.state().browser.icons.insert(host.into(), png);
     }
@@ -5722,6 +5727,7 @@ impl StandIn {
                 if state.areas.backup.is_some() { features.extend(["box.backups.status", "box.backups"]); }
                 // (A machine's box shows its browser live; a Mac's has none of its own.)
                 if state.elsewhere { features.push(kuvo_box::browser_view::FEATURE); }
+                if state.browser.zooms { features.push(kuvo_box::browser_view::ZOOM); }
                 if state.browser.overview { features.extend(["browser.data", kuvo_box::browser_view::PANEL_TABS, kuvo_box::browser_view::PREVIEW_TABS, kuvo_box::browser_view::OVERVIEW]); }
                 features.extend([kuvo_box::queue::DELIVERY_FEATURE, kuvo_box::queue::EDIT_FEATURE]);
                 if state.setup_lists { features.extend([kuvo_box::sessions::SETUP_LISTS, kuvo_box::sessions::MERGED_SESSIONS, kuvo_box::sessions::MERGED_SESSIONS_CHANGES]); }

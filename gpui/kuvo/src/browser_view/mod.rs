@@ -15,6 +15,7 @@ mod element;
 mod keys;
 mod overview;
 mod prompts;
+pub mod zoom;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -82,6 +83,8 @@ pub(crate) struct Picture {
     pub width: u32,
     pub height: u32,
     pub image: Arc<RenderImage>,
+    /// Made for this view, as large as it was asked for (not another viewer's size, or an agent's).
+    ours: bool,
 }
 
 /// A picture as it came, decoded off the window's thread: none where its JPEG couldn't be read.
@@ -151,6 +154,8 @@ pub struct BrowserView {
     area: Option<Bounds<Pixels>>,
     scale: f32,
     told: Told,
+    /// The sizes last asked for, in the display's pixels: a picture of one may still be on its way.
+    asked: std::collections::VecDeque<(f32, f32)>,
     /// The telling on its way (its id): the newest goes once it's answered.
     telling: Option<u64>,
     /// The mouse button held down in the page.
@@ -162,6 +167,8 @@ pub struct BrowserView {
     next_wheel: Option<Wheel>,
     /// Where you last sent the page (its id), and its refusal, said under the bar.
     going: Option<u64>,
+    /// A zoom asked for, until its box answers.
+    zooming: Option<u64>,
     refused: Option<String>,
     /// A New tab search waits for this tab’s own target, not the browser’s active page.
     initial_address: Option<String>,
@@ -258,6 +265,7 @@ impl BrowserView {
             area: None,
             scale: 1.,
             told: Told::Nothing,
+            asked: Default::default(),
             telling: None,
             pressed: None,
             moving: None,
@@ -265,6 +273,7 @@ impl BrowserView {
             wheeling: None,
             next_wheel: None,
             going: None,
+            zooming: None,
             refused: None,
             initial_address: None,
             initial_preview: None,
@@ -754,7 +763,8 @@ impl BrowserView {
             self.dropped(frame.frame_id, Dropped::Unsent);
             return;
         };
-        let picture = Picture { target_id: frame.target_id, frame_id: frame.frame_id, width: frame.width, height: frame.height, image };
+        let ours = self.asked.iter().any(|(width, height)| (width - frame.width as f32).abs() <= NEAR && (height - frame.height as f32).abs() <= NEAR);
+        let picture = Picture { target_id: frame.target_id, frame_id: frame.frame_id, width: frame.width, height: frame.height, image, ours };
         if let Some(older) = self.picture.replace(picture) {
             self.retire(older, Dropped::Backpressure);
         }
@@ -795,6 +805,9 @@ impl BrowserView {
         }
         if self.going == Some(id) {
             self.going = None;
+            self.refused = refused;
+        } else if self.zooming == Some(id) {
+            self.zooming = None;
             self.refused = refused;
         }
     }
@@ -849,6 +862,7 @@ impl BrowserView {
         self.wheeling = None;
         self.next_wheel = None;
         self.going = None;
+        self.zooming = None;
         self.pressed = None;
         self.drawn = None;
         // (Prompts belong to the connection: a new one is offered its own.)
@@ -882,8 +896,9 @@ impl BrowserView {
         let wanted = match (self.shown && self.state == BrowserState::Open, self.page(), self.area) {
             (true, Some(page), Some(area)) => Told::Viewing {
                 target_id: page.target_id.clone(),
-                width: f32::from(area.size.width).round().max(1.) as u32,
-                height: f32::from(area.size.height).round().max(1.) as u32,
+                // (Never less than its place: what's over is cut off, not stretched to fill it.)
+                width: f32::from(area.size.width).ceil().max(1.) as u32,
+                height: f32::from(area.size.height).ceil().max(1.) as u32,
                 scale: self.scale,
             },
             _ if self.told == Told::Nothing => return,
@@ -908,6 +923,10 @@ impl BrowserView {
         };
         if let Ok(id) = connection.ask(&command) {
             self.telling = Some(id);
+            if let Told::Viewing { width, height, scale, .. } = &wanted {
+                self.asked.truncate(3);
+                self.asked.push_front((*width as f32 * scale, *height as f32 * scale));
+            }
             self.told = wanted;
         }
     }
@@ -917,6 +936,19 @@ impl BrowserView {
         let picture = self.picture.as_ref()?;
         let showing = self.page()?.target_id == picture.target_id;
         (self.shown && showing && self.state == BrowserState::Open).then_some(picture)
+    }
+
+    /// Where `picture` is drawn in `area`. One made for this view keeps its own pixels, each on one of
+    /// the display's, so its text stays sharp: also while its place changes and the next is on its
+    /// way. Any other is as big as fits.
+    pub(crate) fn placed(&self, picture: &Picture, area: Bounds<Pixels>) -> Bounds<Pixels> {
+        let held = self.page().is_some_and(|page| page.working);
+        let fills = [(area.size.width, picture.width), (area.size.height, picture.height)].iter().all(|(room, came)| (f32::from(*room) * self.scale - *came as f32).abs() <= NEAR + self.scale);
+        if fills || picture.ours && !held {
+            sharp(area, picture.width, picture.height, self.scale)
+        } else {
+            fitted(area, picture.width, picture.height)
+        }
     }
 
     /// Its picture was drawn: the box is told, once, so it sends the next.
@@ -1159,7 +1191,10 @@ impl BrowserView {
     /// `clamped`, to its nearest edge, for a drag that left it).
     fn page_point(&self, position: Point<Pixels>, clamped: bool) -> Option<(f64, f64)> {
         let picture = self.shown_picture()?;
-        let rect = fitted(self.area?, picture.width, picture.height);
+        if !clamped && !self.area?.contains(&position) {
+            return None;
+        }
+        let rect = self.placed(picture, self.area?);
         let (width, height) = (f32::from(rect.size.width), f32::from(rect.size.height));
         if width <= 0. || height <= 0. {
             return None;
@@ -1236,7 +1271,7 @@ impl BrowserView {
         let Some((x, y)) = self.page_point(event.position, false) else { return };
         let (Some(picture), Some(area)) = (self.shown_picture(), self.area) else { return };
         // Moved as far in the page as on screen.
-        let rect = fitted(area, picture.width, picture.height);
+        let rect = self.placed(picture, area);
         let ratio = self.css_size(picture).0 / f32::from(rect.size.width).max(1.) as f64;
         let delta = event.delta.pixel_delta(px(40.));
         let (delta_x, delta_y) = (-f32::from(delta.x) as f64 * ratio, -f32::from(delta.y) as f64 * ratio);
@@ -1355,6 +1390,10 @@ impl BrowserView {
                     }))
                     .child({
                         let search = kuvo_ui::SearchField::new("browser-address", &self.address).filled().dense();
+                        let search = match self.zoom_menu(cx) {
+                            Some(zoom) => search.trailing(zoom),
+                            None => search,
+                        };
                         match self.pages_menu(cx) {
                             Some(pages) => search.trailing(pages),
                             None => search,
@@ -1426,6 +1465,17 @@ impl BrowserView {
     fn state_page(&self, selector: &'static str, title: &'static str, detail: String, action: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
         kuvo_ui::CouldntLoad::new(selector, title).then(detail).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).retry_label(action).quiet()
     }
+}
+
+/// How far a picture's pixels may be from the size asked for and still be that size: a zoomed page's
+/// own are whole numbers.
+const NEAR: f32 = 2.;
+
+/// Where a picture `width` by `height` is drawn at `rect`'s start, on a display of `scale`: pixel for
+/// pixel.
+fn sharp(rect: Bounds<Pixels>, width: u32, height: u32, scale: f32) -> Bounds<Pixels> {
+    let on_pixel = |at: Pixels| px((f32::from(at) * scale).round() / scale);
+    Bounds::new(point(on_pixel(rect.origin.x), on_pixel(rect.origin.y)), size(px(width as f32 / scale), px(height as f32 / scale)))
 }
 
 /// `rect`'s part where a picture `width` by `height` is drawn: as big as fits, keeping its shape,
@@ -1554,7 +1604,7 @@ impl Render for BrowserView {
                     div().relative().flex().flex_col().flex_1().min_h_0().child(self.page_area(cx)).children(self.prompt_bubble(cx)).into_any_element()
                 };
                 let passkey = self.page().and_then(|page| self.passkeys.notice(page));
-                root.child(self.bar(cx))
+                self.zoom_keys(root, cx).child(self.bar(cx))
                     .when_some(passkey, |root, words| {
                         root.child(div().flex_none().px(space::S3).child(kuvo_ui::Notice::said("browser-passkey", kuvo_ui::Tone::Warning, words))).child(kuvo_ui::Divider::horizontal())
                     })
@@ -1578,6 +1628,21 @@ mod tests {
         assert_eq!(fitted(room, 1280, 800), Bounds::new(point(px(10.), px(62.5)), size(px(600.), px(375.))));
         // Taller: bands beside it.
         assert_eq!(fitted(room, 400, 800), Bounds::new(point(px(210.), px(50.)), size(px(200.), px(400.))));
+    }
+
+    #[test]
+    fn a_picture_made_for_its_place_is_drawn_pixel_for_pixel() {
+        // (A panel is rarely a whole number of points wide, nor starts on one.)
+        for scale in [1., 1.25, 2.] {
+            let room = Bounds::new(point(px(700.3), px(80.4)), size(px(579.7), px(640.6)));
+            let (width, height) = ((580. * scale) as u32, (641. * scale) as u32);
+            let drawn = sharp(room, width, height, scale);
+            let on_display = |at: Pixels| f32::from(at) * scale;
+            assert!((on_display(drawn.origin.x) - on_display(drawn.origin.x).round()).abs() < 0.001);
+            assert!((on_display(drawn.size.width) - width as f32).abs() < 0.001 && (on_display(drawn.size.height) - height as f32).abs() < 0.001);
+            // It covers its place, but for less than one of the display's pixels.
+            assert!(on_display(drawn.right()) + 1. > on_display(room.right()) && on_display(drawn.bottom()) + 1. > on_display(room.bottom()));
+        }
     }
 
     #[test]

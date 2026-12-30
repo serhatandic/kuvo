@@ -1,6 +1,7 @@
 //! The side panel, the Activity column and the window's docks and layout widths.
 
 use super::*;
+use super::fill::Filling;
 
 pub(super) struct SidebarDrag {
     pub(super) from: Pixels,
@@ -39,6 +40,10 @@ impl Workspace {
     /// where the two don't fit side by side.
     fn set_panel_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.panel_open = open;
+        if !open {
+            self.end_fill();
+            self.tell_read(cx);
+        }
         self.show_current_panel(cx);
         self.keep_place(cx);
         cx.notify();
@@ -109,6 +114,13 @@ impl Workspace {
     /// narrows to make room) or closed, for the window. Nothing else closes it.
     /// In a window without room for it beside the side panel, opening it closes the panel.
     pub fn toggle_activity(&mut self, cx: &mut Context<Self>) {
+        // (Covered by the panel, it's shown again rather than closed unseen.)
+        if self.is_panel_filled() {
+            self.fill_panel(false, cx);
+            if self.activity_open {
+                return;
+            }
+        }
         self.activity_open = !self.activity_open;
         self.show_activity(cx);
         // (Closed, every conversation's card goes: opened again, each starts on its sections.)
@@ -255,6 +267,7 @@ impl Workspace {
             self.panel_open = saved.is_some_and(|state| state.open);
             self.panel_width = saved.and_then(|state| state.width).map(|w| px(w).max(panel::NARROWEST)).unwrap_or(panel::WIDTH);
             self.resizing = None;
+            self.end_fill();
         }
         let place = match self.panel_session() {
             Some(session) => self.listing.facts(session).and_then(|facts| {
@@ -332,16 +345,18 @@ impl Workspace {
 
     /// The side panel over the conversation, in a window too narrow for it beside it: a sheet that
     /// slides in from the right over a dimmed conversation, which closes it when clicked.
-    pub(super) fn panel_sheet(&self, viewport: Pixels, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// `filling`: over all that's beside the sidebar, or on its way there or back.
+    pub(super) fn panel_sheet(&self, viewport: Pixels, filling: Option<Filling>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (scrim, sheet_edge) = (cx.theme().colors.scrim, cx.theme().colors.border);
-        let width = self.panel_width.min(viewport - px(48.)).max(px(0.));
+        let width = filling.map_or_else(|| self.sheet_width(viewport), |filling| filling.width);
+        let scrimmed = filling.is_none_or(|filling| filling.moves);
         let keys = kuvo_ui::tab_order::layer("panel-sheet-keys", true, window, cx);
         div()
             .absolute()
             .inset_0()
-            .track_focus(&keys)
-            .child(
+            .when(scrimmed, |d| d.track_focus(&keys))
+            .when(scrimmed, |d| d.child(
                 div()
                     .id("panel-scrim")
                     .debug_selector(|| "panel-scrim".into())
@@ -354,7 +369,7 @@ impl Workspace {
                             this.toggle_panel(cx);
                         }
                     })),
-            )
+            ))
             .child(
                 div()
                     .id("panel-sheet")
@@ -367,9 +382,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .border_l_1()
-                    .border_color(sheet_edge)
-                    .shadow(theme.elevated_shadow())
+                    .when(scrimmed, |sheet| sheet.border_l_1().border_color(sheet_edge).shadow(theme.elevated_shadow()))
                     .occlude()
                     .child(self.panel.clone())
                     // It slides in, in the app (tests and shots see where it comes to rest).
@@ -384,6 +397,11 @@ impl Workspace {
                     }),
             )
             .into_any_element()
+    }
+
+    /// As wide as the sheet is in a window `viewport` wide.
+    pub(super) fn sheet_width(&self, viewport: Pixels) -> Pixels {
+        self.panel_width.min(viewport - px(48.)).max(px(0.))
     }
 
     /// The side panel, in the raised panel beside the conversation, with its edge to drag.

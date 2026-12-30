@@ -19,6 +19,8 @@ use crate::transport::{Request, SocketMessage, SocketOut, is_sockets_not_here};
 /// What a box lists where it shows its browser live (a machine's box; a Mac's doesn't).
 pub const FEATURE: &str = "browser.view";
 pub const OVERVIEW: &str = "browser.tab-overview";
+/// Its pages zoom, and are fitted where they're shown (`Kuvo.zoom`).
+pub const ZOOM: &str = "browser.zoom";
 pub use kuvo_protocol::browser::overview;
 pub const PANEL_TABS: &str = "browser.panel-tabs";
 /// A panel can ask for a local HTML preview in an isolated browser context.
@@ -186,6 +188,12 @@ pub struct Viewport {
     /// Who set it: `agent` or `viewer`.
     #[serde(default)]
     pub by: Option<String>,
+    /// The page's zoom, where its box says it.
+    #[serde(default)]
+    pub percent: Option<u32>,
+    /// The person chose that zoom for the page's site. Otherwise it's what fits the page.
+    #[serde(default)]
+    pub chosen: bool,
 }
 
 /// One picture of a page: its header's facts and its JPEG. `width` and `height` are the picture's
@@ -377,6 +385,8 @@ pub enum Command {
     /// A picture was never drawn.
     FrameDropped { frame_id: u64, reason: Dropped },
     Go { target_id: String, go: Go },
+    /// The page's own zoom, kept for its site.
+    Zoom { target_id: String, to: Zoom },
     Input { target_id: String, input: Input },
     /// Fills the offered sign-in into the still-current form (it isn't submitted).
     PasswordUse { target_id: String, prompt_id: String, item_id: String, changed: Value },
@@ -394,6 +404,15 @@ pub enum Dropped {
     Backpressure,
     /// It was never shown (the view was hidden, or showed another page).
     Unsent,
+}
+
+/// How a page is zoomed: a step closer or farther, 100%, or as it fits where it's shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zoom {
+    In,
+    Out,
+    Actual,
+    Fit,
 }
 
 /// Where a page goes.
@@ -549,6 +568,7 @@ impl Command {
                 params[name] = value;
                 ("Kuvo.go", params)
             }
+            Command::Zoom { target_id, to } => ("Kuvo.zoom", json!({ "targetId": target_id, "to": match to { Zoom::In => "in", Zoom::Out => "out", Zoom::Actual => "actual", Zoom::Fit => "fit" } })),
             Command::Input { target_id, input } => ("Kuvo.input", input_params(target_id, input)),
             Command::PasswordUse { target_id, prompt_id, item_id, changed } => ("Kuvo.passwordUse", json!({ "targetId": target_id, "promptId": prompt_id, "itemId": item_id, "changed": changed })),
             Command::PasswordSave { target_id, prompt_id, name, only_here } => {
@@ -751,8 +771,9 @@ mod tests {
         let page = pages.page("P").unwrap();
         assert_eq!((page.url.as_str(), page.title.as_str(), page.working, page.can_go_back), ("https://example.com/agent", "Example", true, false));
         assert_eq!(page.session.as_deref(), Some("ses_agent"));
-        assert_eq!(read[1], ViewMessage::Viewport(Viewport { target_id: "P".into(), width: 1280., height: 800., scale: Some(1.), by: Some("agent".into()) }));
-        assert_eq!(read[2], ViewMessage::External { target_id: "P".into(), url: "mailto:hello@example.com".into() });
+        assert_eq!(read[1], ViewMessage::Viewport(Viewport { target_id: "P".into(), width: 1280., height: 800., scale: Some(1.), by: Some("agent".into()), percent: None, chosen: false }));
+        assert_eq!(read[2], ViewMessage::Viewport(Viewport { target_id: "P".into(), width: 1000., height: 1266., scale: Some(1.2), by: Some("viewer".into()), percent: Some(60), chosen: false }));
+        assert_eq!(read[3], ViewMessage::External { target_id: "P".into(), url: "mailto:hello@example.com".into() });
 
         let said = read_text(b"{\"method\":\"Kuvo.hello\",\"params\":{\"targetId\":\"P\"}}\nnot json\n{\"id\":4,\"error\":{\"message\":\"That page is closed.\"}}\n{\"id\":5,\"result\":{}}");
         assert_eq!(said, [
@@ -777,6 +798,7 @@ mod tests {
         assert_eq!(Command::FrameAck(12).message(None), examples[2]);
         assert_eq!(Command::Input { target_id: "P".into(), input: Input::Text("hello".into()) }.message(Some(3)), examples[3]);
         assert_eq!(Command::StopView.message(None), examples[5]);
+        assert_eq!(Command::Zoom { target_id: "P".into(), to: Zoom::Out }.message(Some(5)), examples[6]);
         let view = Command::View { target_id: "P".into(), width: 393, height: 660, scale: 3. }.message(Some(1));
         assert_eq!((view["method"].clone(), view["params"]["width"].clone(), view["params"]["scale"].clone()), (json!("Kuvo.view"), json!(393), json!(3.0)));
 

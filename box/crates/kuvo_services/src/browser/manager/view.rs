@@ -11,6 +11,8 @@ use kuvo_server::socket::{Message, Socket};
 use kuvo_server::{Access, DispatchRequest, Registry, RouteReply, Transport};
 use serde_json::{Value, json};
 mod cast;
+mod fit;
+pub(super) use fit::{CHANGED, LOADED, PageZoom, Shown};
 use std::{
     collections::{HashSet, VecDeque},
     io,
@@ -93,6 +95,8 @@ pub(super) struct ViewKey {
 #[derive(Clone)]
 struct View {
     key: ViewKey,
+    /// As its viewer asked, before anything was made smaller for the relay.
+    asked: ViewKey,
     fps: f64,
     class: Arc<Capture>,
     pictures: tokio::sync::watch::Receiver<Option<Arc<Picture>>>,
@@ -107,6 +111,19 @@ pub(super) struct Capture {
     stop: CancellationToken,
 }
 impl View {
+    // Zoomed out, a picture of the same size has more in it, and its JPEG grows. Over the relay it's
+    // compressed as much more as that takes (measured on a page of text at 50 to 90%).
+    fn at_percent(&mut self, percent: u32, live: &Arc<Living>) {
+        let mut key = self.asked.clone();
+        if !key.local && percent < 100 {
+            key.quality = (key.quality * (90 - (100 - percent) * 2 / 5) / 100).max(20);
+        }
+        if key != self.key {
+            self.key = key;
+            self.class = live.class(&self.key);
+            self.pictures = self.class.latest.clone();
+        }
+    }
     // Fit the relay's single-message limit. Compress the JPEG before
     // sacrificing display pixels, without changing the page's viewport.
     fn smaller_frames(&mut self, live: &Arc<Living>) {
@@ -143,7 +160,7 @@ pub(super) enum Resize {
 impl Living {
     // Serialize the action boundaries with Chrome's resize calls. A viewer can
     // update its request during an action, but the page stays put until it ends.
-    pub(super) async fn resize(&self, target: &str, change: Resize) -> io::Result<()> {
+    pub(super) async fn resize(self: &Arc<Self>, target: &str, change: Resize) -> io::Result<()> {
         let _gate = self.resize_gate.lock().await;
         let mut tabs = self.tabs.lock().await;
         match change {
@@ -163,28 +180,34 @@ impl Living {
             .values()
             .filter(|v| v.target == target)
             .max_by_key(|v| (v.local, v.used));
-        let (size, by) = match viewer {
-            Some(viewer) => (viewer.size, "viewer"),
-            None if matches!(change, Resize::StartAction { .. }) => (Size::default(), "agent"),
+        let (shown, by) = match viewer {
+            Some(viewer) => (Shown::of(viewer.size, tabs.zooms.get(target)), "viewer"),
+            None if matches!(change, Resize::StartAction { .. }) => (Shown::plain(Size::default()), "agent"),
             None => return Ok(()),
         };
-        if tabs.sizes.get(target) == Some(&size) {
+        let before = tabs.sizes.get(target).copied();
+        if before == Some(shown) {
             return Ok(());
         }
         let Some(session) = tabs.attached.get(target).cloned() else {
             return Ok(()); // The action or viewer closed the tab.
         };
         drop(tabs);
-        self.pipe.set_viewport(&session, size).await?;
-        self.pipe
-            .call(
-                "Emulation.setPageScaleFactor",
-                json!({"pageScaleFactor":size.zoom}),
-                Some(&session),
-            )
-            .await?;
-        self.tabs.lock().await.sizes.insert(target.to_owned(), size);
-        self.tell("Kuvo.viewport",json!({"targetId":target,"width":size.width,"height":size.height,"scale":size.scale,"zoom":size.zoom,"by":by}));
+        // (A zoom only chosen now that was fitted before moves nothing in the page.)
+        if before.is_none_or(|before| Shown { chosen: shown.chosen, ..before } != shown) {
+            self.pipe.set_viewport(&session, shown.asked, shown.page()).await?;
+            self.pipe
+                .call(
+                    "Emulation.setPageScaleFactor",
+                    json!({"pageScaleFactor":shown.asked.zoom}),
+                    Some(&session),
+                )
+                .await?;
+        }
+        self.tabs.lock().await.sizes.insert(target.to_owned(), shown);
+        let mut said = shown.said(target);
+        said["by"] = json!(by);
+        self.tell("Kuvo.viewport", said);
         Ok(())
     }
     pub(super) fn dirty(&self, _target: &str) {
@@ -411,6 +434,9 @@ async fn serve(
             },
             said=events.recv()=>match said{Ok(value)=>{
                 if value["method"]=="Kuvo.pages" && panel.is_some() && view.is_some() { prompt_due=true; }
+                if value["method"]=="Kuvo.viewport" && relay && let Some(view)=view.as_mut().filter(|v|value["params"]["targetId"]==v.key.target) {
+                    view.at_percent(value["params"]["percent"].as_u64().unwrap_or(100) as u32, live);
+                }
                 if value["method"]!="Kuvo.external" || view.as_ref().is_some_and(|v|value["params"]["targetId"]==v.key.target) {send(&socket,value).await?;}
             },Err(broadcast::error::RecvError::Lagged(_))=>{prompt_due=panel.is_some()&&view.is_some();send(&socket,event("Kuvo.pages",live.page_facts().await)).await?;},Err(_)=>break Ok(())},
             picture=async {
@@ -605,7 +631,7 @@ async fn command(
             let id = params["targetId"].as_str().ok_or_else(|| bad("Choose a tab."))?;
             let expected = params["url"].as_str().unwrap_or_default();
             let page = live.attach(id).await?;
-            let size = live.tabs.lock().await.sizes.get(id).copied().unwrap_or_default();
+            let size = live.tabs.lock().await.sizes.get(id).map(Shown::page).unwrap_or_default();
             let result = async {
                 if live.address(&page).await != expected {
                     return None;
@@ -885,6 +911,7 @@ async fn command(
                 scale,
                 zoom,
             };
+            live.zoom_known(target).await;
             let old = live.tabs.lock().await.viewer_sizes.insert(
                 connection.into(),
                 ViewerSize {
@@ -900,9 +927,10 @@ async fn command(
                 let _ = live.resize(&old.target, Resize::Viewer).await;
             }
             live.resize(&p.target, Resize::Viewer).await?;
+            live.fit_soon(target, fit::SETTLED);
             let actual = live.tabs.lock().await.sizes.get(target).copied();
-            if let Some(actual) = actual.filter(|s| *s != size) {
-                socket.send(encode(event("Kuvo.viewport",json!({"targetId":target,"width":actual.width,"height":actual.height,"scale":actual.scale,"zoom":actual.zoom})))).await.map_err(|_| bad("The browser view closed."))?;
+            if let Some(actual) = actual.filter(|shown| *shown != Shown::plain(size)) {
+                socket.send(encode(event("Kuvo.viewport", actual.said(target)))).await.map_err(|_| bad("The browser view closed."))?;
             }
             let key = ViewKey {
                 target: target.into(),
@@ -913,7 +941,8 @@ async fn command(
                 local,
             };
             let class = live.class(&key);
-            *view = Some(View {
+            let mut shown = View {
+                asked: key.clone(),
                 key,
                 fps: if local {
                     finite(&params["maxFps"], 60., 1., 60.)
@@ -925,7 +954,9 @@ async fn command(
                 inflight: HashSet::new(),
                 last_sent: None,
                 last_relay_frame: None,
-            });
+            };
+            shown.at_percent(actual.map_or(100, |shown| shown.percent), live);
+            *view = Some(shown);
             return Ok(json!({}));
         }
         _ => {}
@@ -935,7 +966,7 @@ async fn command(
         .to_owned();
     // Input belongs to this socket's installed view. Check before attaching
     // or dispatching, including when there is no view or it was stopped.
-    if matches!(name, "Kuvo.input" | "Kuvo.upload" | "Kuvo.dialogAnswer")
+    if matches!(name, "Kuvo.input" | "Kuvo.zoom" | "Kuvo.upload" | "Kuvo.dialogAnswer")
         && view.as_ref().is_none_or(|current| current.key.target != target)
     {
         return Err(bad("That tab isn’t shown here."));
@@ -977,6 +1008,7 @@ async fn command(
             live.changed.notify_waiters();
             live.publish().await;
         }
+        "Kuvo.zoom" => live.zoom(&target, text(&params["to"])).await?,
         "Kuvo.claim" => {
             let Some(session) = params["session"].as_str() else {
                 return Ok(json!({"ok":false}));
