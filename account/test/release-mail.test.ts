@@ -1,5 +1,5 @@
-// The "Kuvo is out" email, from the owner's page to the inbox: the real service and the real Resend
-// client against a stand-in of Resend that remembers idempotency keys as Resend does.
+// The "Kuvo is out" email, from the owner's page to the inbox: real service and mail clients.
+// Only the Resend stand-in remembers idempotency keys.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +13,9 @@ import { Db } from "../src/db.ts";
 import { ResendMailer } from "../src/mail.ts";
 import { joinReleaseList, unsubscribeLink, type ReleaseList } from "../src/release-lists.ts";
 import { atPace, releaseMailState, sendNext } from "../src/release-mail.ts";
+import { SesMailer } from "../src/ses.ts";
 import { FakeResend, type Outcome } from "./fake-resend.ts";
+import { FakeSes, sesSettings } from "./fake-ses.ts";
 import { call, clock, dataFolder, DAY, db, deps, HOUR, mail, MINUTE, minuteJob, restart, startSignIn, START, testEnv, useService } from "./http.ts";
 
 const OWNER = "owner@example.test";
@@ -37,14 +39,15 @@ const field = (text: string, name: string) => {
 };
 
 /** The owner, signed in to the panel in the browser; from then on mail goes to the stand-in. */
-async function owner() {
+async function owner(ses?: FakeSes) {
   let cookie = "", csrf = "", since = 0;
   const signIn = async () => {
     deps().mailer = mail;
     const asked = await post("/v1/signin/web", { email: OWNER, "cf-turnstile-response": "human" });
     const signed = await post("/v1/signin/web", { challenge: field(asked.text, "challenge"), code: mail.codeFor(OWNER) });
     cookie = signed.headers.get("set-cookie")!.split(";")[0]!;
-    deps().mailer = new ResendMailer("test", deps().config.mailFrom, resend.endpoint);
+    deps().mailer = ses ? new SesMailer(deps().config.ses!, deps().config.mailFrom, ses.origin)
+      : new ResendMailer("test", deps().config.mailFrom, resend.endpoint);
     since = clock.now();
     csrf = field((await call("GET", "/admin/release", { headers: { cookie } })).text, "csrf");
   };
@@ -60,6 +63,11 @@ async function owner() {
     assert.equal((await press("test")).status, 303);
     resend.inbox = [];
     resend.asked = [];
+    if (ses) {
+      assert.deepEqual(ses.inbox, [OWNER, OWNER, OWNER]);
+      ses.inbox = [];
+      ses.asked = [];
+    }
     assert.equal((await press("send", await confirm())).status, 303);
   };
   return { cookie, csrf, page, press, confirm, send };
@@ -319,9 +327,10 @@ describe("the release email: crashes and lost answers", () => {
   useService(env);
 
   /** Sends the next one in a process of its own that's killed at `dies`. */
-  async function crash(dies: string): Promise<void> {
+  async function crash(dies: string, ses?: FakeSes): Promise<void> {
+    const config = testEnv({ CREEM_MODE: "live", ...env, ...(ses ? sesSettings : {}) });
     const child = spawn(process.execPath, ["--experimental-strip-types", "--disable-warning=ExperimentalWarning", join(import.meta.dirname, "release-mail-crash.ts"),
-      dataFolder(), resend.endpoint, String(clock.now()), dies, JSON.stringify(testEnv({ CREEM_MODE: "live", ...env }))], { stdio: ["ignore", "ignore", "inherit"] });
+      dataFolder(), ses?.origin ?? resend.endpoint, String(clock.now()), dies, JSON.stringify(config)], { stdio: ["ignore", "ignore", "inherit"] });
     if (dies === "before Resend's answer arrives") resend.delivered = () => { child.kill("SIGKILL"); };
     const signal = await new Promise((resolve) => child.on("exit", (_, by) => resolve(by)));
     resend.delivered = () => {};
@@ -329,7 +338,7 @@ describe("the release email: crashes and lost answers", () => {
   }
 
   for (const [dies, arrived] of [
-    ["before Resend is asked", 0],
+    ["before the sender is asked", 0],
     ["before Resend's answer arrives", 1],
     ["before the answer is noted", 1],
     ["after it's noted", 1],
@@ -358,11 +367,49 @@ describe("the release email: crashes and lost answers", () => {
       assert.equal(inbox().filter((to) => to === "p0@example.com").length, arrived);
       assert.deepEqual(inbox().slice(-2), ["p1@example.com", "p2@example.com"]);
       assert.deepEqual([state().sent, state().unconfirmed], noted ? [3, 0] : [2, 1]);
-      if (!noted) assert.match((await page()).text, /Resend never confirmed 1 person\. The email may have arrived, so it isn’t sent again\./);
+      if (!noted) assert.match((await page()).text, /The mail service didn’t confirm 1 person\. The email may have arrived, so it isn’t sent again\./);
       // Not even the owner can have it sent again.
       assert.equal(state().canRetry, 0);
     });
   }
+
+  it("a crash after SES accepted the mail cannot deliver it again, even on Resend", async t => {
+    const ses = new FakeSes();
+    await ses.start();
+    t.after(() => ses.stop());
+    const { send } = await owner();
+    people(3).forEach(p => join_(p));
+    await send();
+    await turns(1);
+    await crash("before the answer is noted", ses);
+    assert.deepEqual(ses.inbox, ["p1@example.com"]);
+    await restart();
+    await untilSent();
+    assert.deepEqual(inbox(), ["p0@example.com", "p2@example.com"]);
+    assert.deepEqual([state().sent, state().unconfirmed, state().canRetry], [2, 1, 0]);
+  });
+
+  it("a lost Resend answer stays unconfirmed when SES takes over, even inside the key window", async t => {
+    const ses = new FakeSes();
+    await ses.start();
+    t.after(() => ses.stop());
+    const { send, page } = await owner();
+    people(3).forEach(p => join_(p));
+    await send();
+    resend.usage = { day: 999, month: 9999 };
+    await turns(1);
+    resend.outcome = () => "answer-lost";
+    await turns(1);
+    assert.deepEqual(inbox(), people(2));
+    deps().config = parseConfig(testEnv({ ...settings, ...sesSettings }));
+    deps().mailer = new SesMailer(deps().config.ses!, deps().config.mailFrom, ses.origin);
+    await restart();
+    assert.deepEqual(state().used, { day: 2, month: 2 }, "Resend's quota is irrelevant to SES");
+    await untilSent();
+    assert.deepEqual(ses.inbox, ["p2@example.com"]);
+    assert.deepEqual([state().sent, state().unconfirmed, state().canRetry], [2, 1, 0]);
+    assert.doesNotMatch((await page()).text, /Resend/);
+  });
 
   it("an answer lost on the way back: asked again with the same key, and only one arrives", async () => {
     const { send } = await owner();
@@ -440,6 +487,99 @@ describe("the release email: crashes and lost answers", () => {
   });
 });
 
+describe("the release email through Amazon SES", () => {
+  useService({ ...settings, ...sesSettings });
+  let ses: FakeSes;
+  beforeEach(async () => {
+    ses = new FakeSes();
+    await ses.start();
+  });
+  afterEach(() => ses.stop());
+
+  for (const outcome of ["answer-lost", "missing-id", { status: 500 }, { status: 408 }] as const) {
+    it(`no second attempt after ${typeof outcome === "string" ? outcome : outcome.status}, even after a restart and a manual retry`, async () => {
+      const { page, press, send } = await owner(ses);
+      people(2).forEach(p => join_(p));
+      await send();
+      ses.next = outcome;
+      await turns(1);
+      assert.equal(state().unconfirmed, 1);
+      await restart();
+      clock.advance(MINUTE);
+      ses.next = { status: 400, type: "MessageRejected:http://example.test", body: { message: "Invalid content" } };
+      await turns(2);
+      assert.deepEqual([state().phase, state().canRetry, state().refused, state().unconfirmed], ["sent", 1, 1, 1]);
+      const panel = (await page()).text;
+      assert.match(panel, /The email may have arrived/);
+      assert.doesNotMatch(panel, /Resend/);
+      assert.equal((await press("retry")).status, 303);
+      await turns(2);
+      assert.deepEqual(ses.asked.map(m => m.Destination.ToAddresses[0]), ["p0@example.com", "p1@example.com", "p1@example.com"]);
+      assert.deepEqual([state().sent, state().unconfirmed, state().canRetry], [1, 1, 0]);
+    });
+  }
+
+  it("while SES is answering, the panel counts that person as left", async () => {
+    const { send } = await owner(ses);
+    join_("first@example.test");
+    await send();
+    const sending = sendNext(deps());
+    const during = state();
+    await sending;
+    assert.deepEqual([during.left, during.unconfirmed], [1, 0]);
+    assert.deepEqual([state().left, state().unconfirmed, state().sent], [0, 0, 1]);
+  });
+
+  it("an explicitly invalid recipient doesn't strand the rest of the list", async () => {
+    const { send } = await owner(ses);
+    people(2).forEach(p => join_(p));
+    await send();
+    ses.next = { status: 400, type: "BadRequestException", body: { message: "Invalid recipient address" } };
+    await turns(1);
+    await turns(2);
+    assert.deepEqual(ses.inbox, ["p1@example.com"]);
+    assert.deepEqual([state().sent, state().refused, state().canRetry], [1, 1, 1]);
+  });
+
+  it("account errors wait without losing a person or counting a send", async () => {
+    const { page, send } = await owner(ses);
+    join_("first@example.test");
+    await send();
+    for (const [status, type] of [[400, "SendingPausedException"], [403, "SignatureDoesNotMatch"],
+      [400, "AccountSuspendedException"], [429, "TooManyRequestsException"], [400, "NewError"]] as const) {
+      ses.next = { status, type, body: { message: "secret@example.test EXAMPLE private text" } };
+      await turns(1);
+      assert.deepEqual([state().used.day, state().refused, state().unconfirmed, state().left], [0, 0, 0, 1]);
+      const panel = (await page()).text;
+      assert.match(panel, /Waiting to go on.*Amazon SES/s);
+      assert.doesNotMatch(panel, /secret@example.test|EXAMPLE|private text|Resend/);
+      clock.at = state().waiting!.until;
+    }
+    await restart();
+    await turns(2);
+    assert.deepEqual(ses.inbox, ["first@example.test"]);
+    assert.equal(state().sent, 1);
+  });
+
+  it("the daily cap follows the last 24 hours across midnight and includes unclear sends", async () => {
+    const { send, page } = await owner(ses);
+    deps().config.releaseMail.perDay = 1;
+    people(2).forEach(p => join_(p));
+    await send();
+    const began = clock.now();
+    ses.next = "answer-lost";
+    await turns(1);
+    clock.at = START - START % DAY + DAY;
+    await turns(1);
+    assert.equal(state().waiting!.until, began + DAY);
+    assert.match((await page()).text, /Last 24 hours.*1 of 1/s);
+    assert.deepEqual(ses.inbox, people(1));
+    clock.at = began + DAY;
+    await turns(2);
+    assert.deepEqual(ses.inbox, people(2));
+  });
+});
+
 describe("the release email: refusals", () => {
   useService({ ...settings, ...roomy });
   const bad = { status: 422, name: "validation_error", message: "Invalid `to` field" };
@@ -456,7 +596,7 @@ describe("the release email: refusals", () => {
     assert.deepEqual(inbox(), ["p0@example.com", "p2@example.com"]);
     const text = (await page()).text;
     assert.match(text, /1 failed/);
-    assert.match(text, /Resend refused 1 person\. Nothing was sent to them\./);
+    assert.match(text, /The mail service refused 1 person\. Nothing was sent to them\./);
 
     resend.outcome = () => "ok";
     assert.equal((await press("retry")).status, 303);
