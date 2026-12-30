@@ -580,6 +580,30 @@ describe("migration order", () => {
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   });
 
+  it("before the first live sale, an old licence, checkout, portal and event stay with the test store", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = built(scratch, files().slice(0, files().indexOf(named("payment_stores"))));
+      const old = new DatabaseSync(path);
+      old.exec(`UPDATE accounts SET creem_customer_id='customer';
+        INSERT INTO checkouts(request_id,creem_checkout_id,account_id,kind,billing,ip_hash,created_at)
+          VALUES ('first','order_1','acc_1','licence','monthly','',1), ('open','order_2','acc_1','licence','yearly','',2);
+        INSERT INTO subscriptions(id,account_id,request_id,kind,product_id,status,checked_at,created_at,paid)
+          VALUES ('plan','acc_1','first','licence','old','active',1,1,1);
+        INSERT INTO webhook_events VALUES ('event','checkout.completed',2)`);
+      old.close();
+      const db = new Db(path);
+      try {
+        assert.deepEqual({ ...db.get<object>("SELECT creem_test_customer_id,creem_live_customer_id FROM accounts") },
+          { creem_test_customer_id: "customer", creem_live_customer_id: null });
+        assert.equal(db.get<{n:number}>("SELECT COUNT(*) AS n FROM checkouts WHERE creem_mode='test'")?.n, 2);
+        assert.ok(db.get("SELECT 1 FROM subscriptions WHERE id='plan' AND paid=1 AND status='active'"));
+        assert.ok(db.get("SELECT 1 FROM webhook_events WHERE id='event' AND creem_mode='test'"));
+        assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+      } finally { db.close(); }
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  });
+
   it("every migration has its own number, since its position is what user_version counts", () => {
     const numbers = files().map((f) => f.slice(0, 4));
     assert.deepEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], "no number used twice");

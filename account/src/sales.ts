@@ -16,7 +16,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError, parseErrorCode, type ErrorCode } from "./errors.ts";
 import { heardTotals, salesByDay, type DaySales, type HeardTotal } from "./heard.ts";
-import { listPauses, listProviderPauses, type PauseView, type ProviderPauseView } from "./pauses.ts";
+import { licencePaused, listPauses, listProviderPauses, type PauseView, type ProviderPauseView } from "./pauses.ts";
 import { LICENCE, PLAN_IDS, PLANS, WITH_LICENCE, type Billing, type PlanId } from "./plans.ts";
 import { ERASE, EXPORT_WINDOW, MAIN_HOLD } from "./rental-term.ts";
 import type { Signedin } from "./sessions.ts";
@@ -43,9 +43,9 @@ export const SANDBOXES_PER_ACCOUNT = 10;
 // The SQL pieces every capacity decision shares. `now` is the parameter holding the time now.
 const CAPACITY = "(SELECT capacity_units FROM sales_settings WHERE id = 1)";
 // (With the room of a bigger plan Creem is being asked for.)
-const LIVE_UNITS = "((SELECT COALESCE(SUM(units), 0) FROM sandboxes WHERE state = 'live') + (SELECT COALESCE(SUM(extra_units), 0) FROM subscription_changes))";
+const LIVE_UNITS = "((SELECT COALESCE(SUM(units), 0) FROM sandboxes WHERE state = 'live') + (SELECT COALESCE(SUM(extra_units), 0) FROM subscription_changes ch JOIN store_subscriptions sub ON sub.id=ch.subscription_id))";
 const openHold = (now: string) => `state = 'open' AND expires_at > ${now}`;
-const heldUnits = (now: string) => `(SELECT COALESCE(SUM(units), 0) FROM holds WHERE ${openHold(now)})`;
+const heldUnits = (now: string) => `(SELECT COALESCE(SUM(units), 0) FROM current_holds WHERE ${openHold(now)})`;
 // A paid resubscription keeps its provider and skips placement. It still needs to observe the account-wide pause.
 const FAILURE_RUN = "EXISTS (SELECT 1 FROM provider_pauses WHERE kind = 'failures' AND ended_at IS NULL)";
 const PAUSED = "EXISTS (SELECT 1 FROM pauses WHERE ended_at IS NULL)";
@@ -125,8 +125,8 @@ function mayReserve(deps: Deps, accountId: string, ipHash: string, now: number):
   const kept = `COALESCE(SUM(MIN(COALESCE(h.ended_at, h.expires_at), h.expires_at, h.created_at + ${RESERVATION.lifetimeMs}) - h.created_at), 0)`;
   const unpaid = "h.state <> 'sold' AND h.created_at > ?2";
   return deps.db.get<{ ok: number }>(
-    `SELECT (SELECT ${kept} FROM holds h WHERE h.account_id = ?3 AND ${unpaid}) < ?5
-        AND (SELECT ${kept} FROM holds h WHERE h.ip_hash = ?4 AND ${unpaid}) < ?5
+    `SELECT (SELECT ${kept} FROM current_holds h WHERE h.account_id = ?3 AND ${unpaid}) < ?5
+        AND (SELECT ${kept} FROM current_holds h WHERE h.ip_hash = ?4 AND ${unpaid}) < ?5
         AND NOT EXISTS (SELECT 1 FROM flags WHERE ended_at IS NULL AND expires_at > ?1
           AND ((subject_kind = 'account' AND subject = ?3) OR (subject_kind = 'ip' AND subject = ?4))) AS ok`,
     now, now - DAY, accountId, ipHash, RESERVATION.unpaidPerDay * RESERVATION.lifetimeMs,
@@ -167,14 +167,15 @@ export function resumable(deps: Deps, accountId: string, sandboxId: string, plan
     `SELECT s.plan, s.state, s.ended_reason, s.ends_at, h.grant_id, r.provider, r.machine_id, r.erase_requested,
        r.deleted_at, r.ended_at AS rental_end, sub.status AS billed_by
      FROM sandboxes s JOIN holds h ON h.id = s.hold_id LEFT JOIN rentals r ON r.sandbox_id = s.id
-       LEFT JOIN subscriptions sub ON sub.id = s.subscription_id
+       LEFT JOIN current_subscriptions sub ON sub.id = s.subscription_id
      WHERE s.id = ?1 AND s.account_id = ?2`, sandboxId, accountId);
   if (!row) throw new ApiError("not_found");
+  if (row.billed_by === null) throw new ApiError("not_resumable");
   const provider = row.provider === null ? undefined : deps.providers.get(row.provider);
   // Its old subscription must be over for good: one unpaid or paused can still be collected and
   // come back, and then two subscriptions would bill one sandbox. (One cancelled by itself is no
   // longer billed by it, however long the others go on.)
-  if (row.state !== "ended" || row.ended_reason === "chargeback" || (row.billed_by !== null && row.billed_by !== "canceled" && row.ends_at === null) ||
+  if (row.state !== "ended" || row.ended_reason === "chargeback" || (row.billed_by !== "canceled" && row.ends_at === null) ||
       !provider || row.machine_id === null || row.erase_requested !== 0 ||
       row.deleted_at !== null || (row.rental_end !== null && deps.clock.now() >= row.rental_end + EXPORT_WINDOW)) throw new ApiError("not_resumable");
   if (plan !== row.plan && !provider.capabilities.resize) throw new ApiError("plan_change_unsupported");
@@ -192,7 +193,7 @@ export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Bil
   return deps.db.transaction(() => {
     // One spot at a time: a new checkout gives up the one this account had open (perhaps on another
     // computer, or from before the app closed). Refused, it gives up nothing.
-    deps.db.run(`UPDATE holds SET state = 'released', ended_at = ?1 WHERE account_id = ?2 AND ${openHold("?1")}`, now, who.accountId);
+    deps.db.run(`UPDATE holds SET state = 'released', ended_at = ?1 WHERE account_id = ?2 AND id IN (SELECT id FROM current_holds WHERE account_id=?2) AND ${openHold("?1")}`, now, who.accountId);
     // Where its rental will be made: undefined without providers, null when none can take it.
     // A sandbox coming back stays where its machine is.
     const provider = resumes ? resumes.provider : deps.providers.place(deps.db, plan, grantId !== null);
@@ -237,13 +238,13 @@ export function upgradeRoom(deps: Deps, accountId: string, subscriptionId: strin
 export async function releaseHold(deps: Deps, who: Signedin, holdId: string): Promise<void> {
   const now = deps.clock.now();
   const released = deps.db.run(
-    `UPDATE holds SET state = 'released', ended_at = ?1 WHERE id = ?2 AND account_id = ?3 AND ${openHold("?1")}`,
+    `UPDATE holds SET state = 'released', ended_at = ?1 WHERE id = ?2 AND account_id = ?3 AND EXISTS (SELECT 1 FROM current_holds WHERE id=?2) AND ${openHold("?1")}`,
     now,
     holdId,
     who.accountId,
   );
   if (released === 0) {
-    const mine = deps.db.get("SELECT 1 FROM holds WHERE id = ?1 AND account_id = ?2", holdId, who.accountId);
+    const mine = deps.db.get("SELECT 1 FROM current_holds WHERE id = ?1 AND account_id = ?2", holdId, who.accountId);
     throw new ApiError(mine ? "hold_ended" : "not_found");
   }
   notifyWaitlist(deps);
@@ -385,7 +386,7 @@ export interface Availability {
 
 /** Whether the account can buy the licence now. It takes no capacity and no provider: only a pause of all sales stops it. */
 export function licenceOnSale(deps: Deps, accountId: string | null): boolean {
-  return salesOpen(deps, "licence", accountId) && !salesState(deps).paused;
+  return salesOpen(deps, "licence", accountId) && !licencePaused(deps);
 }
 
 /**
@@ -490,7 +491,8 @@ export function overview(deps: Deps): Overview {
   const salesByPlan = Object.fromEntries(PLAN_IDS.map((id) => [id, { monthly: 0, yearly: 0 }])) as Overview["salesByPlan"];
   let overCapacitySales = 0;
   const sold = deps.db.all<{ plan: PlanId; billing: Billing; n: number; over: number }>(
-    `SELECT plan, billing, COUNT(*) AS n, SUM(over_capacity) AS over FROM sandboxes
+    `SELECT plan, billing, COUNT(*) AS n, SUM(over_capacity) AS over FROM sandboxes s
+     JOIN current_subscriptions b ON b.id=s.subscription_id
      WHERE state = 'live' GROUP BY plan, billing`,
   );
   for (const row of sold) {
@@ -500,7 +502,7 @@ export function overview(deps: Deps): Overview {
   const licences: Record<Billing, number> = { monthly: 0, yearly: 0 };
   const now = deps.clock.now();
   for (const row of deps.db.all<{ product_id: string; status: CreemStatus; period_end: number | null }>(
-    `SELECT product_id, status, period_end FROM subscriptions b JOIN accounts a ON b.account_id = a.id
+    `SELECT product_id, status, period_end FROM store_subscriptions b JOIN accounts a ON b.account_id = a.id
       WHERE b.kind = 'licence' AND a.blocked_at IS NULL AND status <> 'canceled'`,
   )) {
     if (!runs({ status: row.status, periodEnd: row.period_end }, now)) continue;
@@ -514,7 +516,7 @@ export function overview(deps: Deps): Overview {
     openRentals: deps.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM rentals r JOIN sandboxes s ON s.id = r.sandbox_id
       WHERE s.state = 'live' AND r.ended_at IS NULL AND r.deleted_at IS NULL AND r.erase_requested = 0`)!.n,
     includedLicences: deps.db.get<{ n: number }>(`SELECT COUNT(DISTINCT s.account_id) AS n FROM sandboxes s
-      JOIN accounts a ON a.id = s.account_id WHERE s.state = 'live' AND a.blocked_at IS NULL AND ${WITH_LICENCE}`)!.n,
+      JOIN current_subscriptions b ON b.id=s.subscription_id JOIN accounts a ON a.id = s.account_id WHERE s.state = 'live' AND a.blocked_at IS NULL AND ${WITH_LICENCE}`)!.n,
     feedback: deps.db.get<Overview["feedback"]>(`SELECT (SELECT feedback_since FROM owner_settings WHERE id = 1) AS since,
       COALESCE(SUM(count) FILTER (WHERE window_start >= ?1), 0) AS day,
       COALESCE(SUM(count) FILTER (WHERE window_start >= ?2), 0) AS week, COALESCE(SUM(count), 0) AS month
@@ -527,7 +529,7 @@ export function overview(deps: Deps): Overview {
     licences,
     salesByDay: salesByDay(deps),
     heardFrom: heardTotals(deps),
-    chargebacks: deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM disputes")?.n ?? 0,
+    chargebacks: deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM disputes WHERE subscription_id IN (SELECT id FROM store_subscriptions)")?.n ?? 0,
     waitlist: waitlistCounts(deps),
     releaseLists: releaseListCounts(deps),
     waitlistAnswers: answerCounts(deps),

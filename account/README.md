@@ -15,8 +15,9 @@ states, errors and capabilities (can it sleep, does it have a lease, must a stop
 refreshed, can it change size, can it export). Every hold names the provider its rental will be
 made at: the first one, in that list's order, that isn't paused.
 
-Rentals stay off until the broker's settings and every `BOAT_*` setting are valid and `BOAT_LIVE=1`; sales stay paused
-until the acceptance below passes. The owner can test with a grant while paid sales are off.
+Keep paid rentals off until the broker and provider settings are valid, `BOAT_LIVE=1`
+and the acceptance below passes. The owner can test with a grant while paid rentals
+are off. [Work licences can open first](#switching-creem-from-test-to-live).
 
 ## Run it locally
 
@@ -87,6 +88,246 @@ mode, a placeholder key, and a missing or placeholder webhook secret. A placehol
 only what it's for. Other request failures are logged and leave the switches unchanged. After correcting
 the settings, restart the service and turn each back on in the owner panel.
 
+## Switching Creem from test to live
+
+**Wait for the owner's go-ahead. Open work licences first. Leave rentals off.**
+Use the account service's Compose directory on the server. Keep settings, identifiers,
+links and database output in the private operator session. Run one service on the
+same data volume throughout.
+
+### Prepare in test mode
+
+1. In **Sales** (`/admin/rentals`), stop selling the licence and turn off paid rentals.
+   Confirm unsigned `GET /v1/availability` says `sales: paused`, every plan is paused
+   and unavailable, and `licence.onSale` is false. Existing links can still be paid.
+   Finish outstanding test changes, refunds and disputed charges in the test store.
+   Record the current settings privately. Check that there have been **no live sales**
+   on this database. Migration 0039 assigns pre-switch Creem records to test.
+2. Run `docker compose exec -T account npm run backup` and verify the encrypted
+   [backup](#backups) can be restored separately. Keep the data volume and all
+   sign-in, owner, broker, provider and mail settings unchanged. A database backup
+   doesn't contain the files on the rented computers.
+3. With the original **test** key, products and webhook secret, install the new build
+   (`docker compose up -d --build account`). Check `/health`, the startup line for
+   `Creem test`, and both switches. Check migration 0039 ran, the store is recorded
+   and each running owner machine matches its setup, size and paid-through date.
+   If any date is missing, stay in test and reconcile that subscription first.
+   Use this read-only inventory before and after the switch.
+
+```sh
+docker compose exec -T account node --input-type=module - <<'JS'
+import { DatabaseSync } from 'node:sqlite'
+const db = new DatabaseSync('/data/account.sqlite', {readOnly: true})
+console.log(db.prepare('PRAGMA user_version').get(), db.prepare('SELECT mode FROM creem_stores').all())
+console.table(db.prepare(`SELECT b.id AS subscription, s.id AS sandbox, s.plan, s.pending_plan,
+  b.status, datetime(b.period_end/1000,'unixepoch') AS through_utc, s.ends_at, b.grant_id,
+  r.machine_id, r.setup_id, r.phase, r.refund, r.erase_requested
+  FROM accounts a JOIN subscriptions b ON a.id=b.account_id JOIN checkouts c ON c.request_id=b.request_id
+  JOIN sandboxes s ON s.subscription_id=b.id LEFT JOIN rentals r ON r.sandbox_id=s.id
+  WHERE a.email=lower(trim(?)) AND c.creem_mode='test' AND s.state='live'`).all(process.env.OWNER_EMAIL))
+JS
+```
+
+### Change the store and keep the same machines
+
+1. In the protected environment file replace `CREEM_MODE` with `live`, `CREEM_API_KEY`
+   with the live key, `CREEM_PRODUCTS` with all eight live mappings and
+   `CREEM_WEBHOOK_SECRET` with the live endpoint secret together. Set
+   `OWNER_TEST_RENTALS=0`. Check the live event destination is the public account
+   origin plus `/v1/webhooks/creem`. Keep the test secret separate.
+2. Run `docker compose up -d --no-build --force-recreate account`. Check health,
+   `docker compose logs --since 5m account` for `Creem live` and no setup errors,
+   both switches off and public availability still closed. Overlap with the other
+   store's saved product IDs or webhook secret stops startup. Correct the entire set.
+3. The account and sign-in survive. Test subscriptions disappear from Plans in
+   live mode. Pending changes, cancellations and refunds wait for their own store.
+   An existing machine keeps its confirmed time. At the boundary compute stops
+   and the disk is kept. No missing renewal starts deletion. For uninterrupted
+   use, put each plan the owner wants to keep on a grant **before its boundary**.
+   Use the full subscription ID from the inventory, once per subscription.
+   Define the helper below in the private shell. Set `SUBSCRIPTION_ID` before
+   its last line. Save the function separately for licence recovery.
+
+```sh
+account_post() {
+  docker compose exec -T account node --input-type=module - "$1" <<'JS'
+const path = process.argv[2]
+const reply = await fetch('http://127.0.0.1:8791/v1/admin/' + path, {
+  method: 'POST', redirect: 'error',
+  headers: {authorization: 'Bearer ' + process.env.ADMIN_KEY, 'x-real-ip': '127.0.0.1'}
+})
+console.log(reply.status, await reply.text())
+if (!reply.ok) process.exitCode = 1
+JS
+}
+account_post "grants/from-test/$SUBSCRIPTION_ID"
+```
+
+Expect 201 and the same sandbox IDs. Recheck the inventory and Plans. Check the
+grant ID, same machine and setup, no pending change or end, and the files after
+waking. This keeps the whole subscription at its current size, including any
+individually cancelled places still running. It replaces its test cancellation
+and scheduled move with local 30-day renewal. The grant counts toward capacity
+and the provider still bills Kuvo. It survives rollback. A normal new grant
+would leave the old rental untouched. On 404 check the inventory before retrying.
+An existing grant, another account, a missing or ended place, pending change
+request, dispute, refund or deletion can prevent conversion. Don't revoke, erase
+or buy another machine to fix it. Once verified, stop remaining test renewals
+in the test dashboard. Their events cannot change the grant.
+
+### Check without buying
+
+1. Run `docker compose exec -T account node src/check-products.ts`. Require
+   `Creem live key accepted` and eight OK lines. This reads the live catalogue.
+   The startup log alone cannot prove key acceptance on a timeout. Compare each
+   configured ID with its product in the live dashboard. Confirm recurring USD
+   before tax, no trial, and these monthly and yearly amounts.
+
+   | Product | Monthly | Yearly |
+   |---|---:|---:|
+   | Small (`starter`) | $19 | $190 |
+   | Medium (`pro`) | $49 | $490 |
+   | Large (`max`) | $99 | $990 |
+   | Work licence (`licence`) | $12 | $120 |
+
+2. With both switches off, check the deployed client's permission to create and
+   read a checkout. Run this only in a private terminal without session logging.
+   These two payable links have **no buyer account**. Never send them to anyone.
+
+```sh
+docker compose exec -T account node --input-type=module - <<'JS'
+import { parseConfig, productId } from './src/config.ts'
+import { CreemClient, CREEM_BASE_URLS } from './src/creem.ts'
+import { checkProducts } from './src/check-products.ts'
+import { randomId } from './src/crypto.ts'
+const config = parseConfig(process.env)
+const { mode, apiKey, successUrl } = config.creem
+if (mode !== 'live') throw Error('Expected live settings')
+const client = new CreemClient(CREEM_BASE_URLS[mode], apiKey)
+await checkProducts(client, config.creem)
+for (const billing of ['monthly', 'yearly']) {
+  const product = productId(config, {kind: 'licence', billing})
+  const requestId = randomId('probe')
+  const order = await client.createCheckout({
+    productId: product, requestId, successUrl, email: 'probe@example.test',
+    metadata: {kuvoRequestId: requestId, kuvoAccountId: randomId('probe')}
+  })
+  const pending = await client.checkout(order.id)
+  if (pending.id !== order.id || pending.requestId !== requestId ||
+      pending.productId !== product || pending.status !== 'pending' ||
+      pending.subscriptionId) throw Error('Unexpected checkout')
+  console.log(billing, order.id, order.url)
+}
+JS
+```
+
+Open each checkout in a private browser without saved payment details. Confirm
+the work licence, USD subtotal, tax and renewal interval. Close each **unpaid**.
+Verify both IDs stay unpaid in Creem with no new subscription. Track them until
+expiry, including before rollback. Stop if any check fails. A payment on a
+probe could never deliver a licence. Cancel and refund it in Creem immediately.
+
+3. Confirm the live webhook secret against the endpoint independently. Send a
+   harmless event through the public route. Require 401 `bad_signature` first,
+   then 200 `ignored` for the same bytes signed correctly. The probe has no
+   subscription and cannot start a machine or grant a licence.
+
+```sh
+docker compose exec -T account node --input-type=module - <<'JS'
+import { randomId, hmacHex } from './src/crypto.ts'
+const url = new URL('/v1/webhooks/creem', process.env.PUBLIC_BASE_URL)
+const body = JSON.stringify({id: randomId('probe'), eventType: 'kuvo.probe', object: {}})
+const good = hmacHex(process.env.CREEM_WEBHOOK_SECRET, body)
+for (const [signature, expected] of [['0'.repeat(64), 401], [good, 200]]) {
+  const response = await fetch(url, {method: 'POST', body, redirect: 'error',
+    headers: {'content-type': 'application/json', 'creem-signature': signature}})
+  const result = await response.json()
+  console.log(response.status, result.error ?? result.outcome)
+  if (response.status !== expected || (expected === 401 ? result.error !== 'bad_signature' :
+      result.outcome !== 'ignored')) throw Error('Webhook check failed')
+}
+JS
+```
+
+Check the live endpoint's subscribed checkout, subscription, refund and dispute
+events. If the dashboard provides a sample delivery, also verify a signed event
+with no subscription reaches this endpoint and gets a 2xx. The probe proves the
+route and signature check. Only a delivery from Creem proves its configuration.
+
+### Open licences and watch the first purchase
+
+With approval and all checks green, choose **Sell the licence** in Sales. Leave
+paid rentals off. Require public `licence.onSale: true` and `sales: paused` with
+all sizes unavailable. Legacy `licence.available` stays false. Low machine funds,
+provider pauses and full capacity only affect rentals. An admin pause of all
+sales or a dispute pause still stops both. Check the reason before lifting either.
+Rental sales need separate approval after recovery, wallet and top-up, real capacity
+and size limits, key permissions, alerts, pause and refund checks.
+
+Watch the first live checkout through completion. Match Creem's request ID and
+checkout ID to the account rows with this private read. Rerun for each unresolved
+live checkout during rollback. The event IDs in `webhook_events` match delivery
+IDs in the dashboard.
+
+```sh
+docker compose exec -T account node --input-type=module - <<'JS'
+import { DatabaseSync } from 'node:sqlite'
+const db = new DatabaseSync('/data/account.sqlite', {readOnly: true})
+console.table(db.prepare(`SELECT c.request_id, c.creem_checkout_id, c.billing, b.id AS subscription,
+  b.product_id, b.status, b.paid, b.period_end, a.blocked_at,
+  a.creem_live_customer_id IS NOT NULL AS has_customer
+  FROM checkouts c JOIN accounts a ON a.id=c.account_id
+  LEFT JOIN subscriptions b ON b.request_id=c.request_id AND b.account_id=c.account_id
+  WHERE c.creem_mode='live' AND c.kind='licence' ORDER BY c.created_at DESC LIMIT 30`).all())
+console.table(db.prepare(`SELECT id,event_type,received_at FROM webhook_events
+  WHERE creem_mode='live' ORDER BY received_at DESC LIMIT 30`).all())
+JS
+```
+
+- Expect a 200 delivery, one matching active subscription, correct product,
+  `paid=1`, the paid-through date, a live customer and no block. Watch for
+  `Work licence activated (Creem live)`. Access should be active as soon as the
+  verified payment commits. The buyer's `GET /v1/licence` should report
+  `active: true` via `subscription`. Have them reopen Plans to refresh.
+- **Intervene within one minute of confirmed payment** if the licence is missing.
+  This is an operator deadline. The minute job cannot discover a new subscription
+  with no first event. Stop selling the licence. Keep live billing running.
+  Look for 401, 503, `reading back Creem's state`, `isn't one of ours` or
+  `Licence checkout recheck failed`. Verify the charge, account, checkout and
+  product in the live store. Correct any settings, recreate and redeliver the
+  event. A repeated receipt alone does not retry a previously ignored payment.
+- With the local request ID from that checkout, use
+  `account_post "licences/$REQUEST_ID/recheck"`. It reads the checkout and
+  subscription again, even after sales close. Require 200 `paid` **and** active
+  entitlement above. Pending, expired, a mismatch or a missing row needs review.
+  Never ask the buyer to pay again or edit the database. Contact them promptly.
+  If access cannot be restored, cancel renewal and fully refund the verified
+  unserved charge in the live dashboard. Confirm both outcomes before reopening.
+
+### Return to test mode
+
+1. Close both sales and confirm public availability. Leave live credentials
+   installed while checking all issued links, payments and deliveries. Closing
+   sales cannot withdraw a checkout. Match the dashboard against the rows above,
+   including older pages. Add `OFFSET 30`, then `OFFSET 60` and so on after
+   `LIMIT 30` for earlier rows. Check the probe links in Creem separately.
+   Recheck missing purchases. Take a fresh encrypted backup.
+2. **If a live purchase has arrived, keep live mode with sales off** until it is
+   served and its obligations have ended. Returning to test hides live access and
+   cannot service a renewal or refund. Wait for open checkouts to expire or settle
+   in Creem. A local hold timeout proves neither. For a live customer needing
+   continuous service, run tests separately on a disposable database.
+3. With no live obligations, restore the saved test mode, key, eight products and
+   webhook secret together, with `OWNER_TEST_RENTALS=0`. Keep this build and
+   database. Run `docker compose up -d --no-build --force-recreate account`.
+   Check `Creem test`, health, grants, both closed switches and public availability.
+   Never restore the pre-switch backup over newer payments or lower `user_version`.
+4. Keep watching live deliveries during the change. If a charge raced the restart,
+   a live signature will fail in test. Immediately reinstate the four live settings
+   on the same database, recreate with both sales closed and redeliver or recheck
+   as above. Confirm one active licence and contact the buyer. Never depend on
+   automatic redelivery. Return to test only after step 2 holds again.
+
 ## Switching mail providers
 
 Once Amazon grants production access and verifies [the domain](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html)
@@ -152,13 +393,15 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `POST /subscriptions/:id/change` | signed in | `{plan, billing, sandboxes?}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal. It's for every sandbox the subscription bills that goes on: where that's several, `sandboxes` has to name all their ids, else `several_sandboxes` (409), as the app may have shown only one. A bigger plan without room: `sold_out`; while sales are paused: `sales_paused` |
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
-| `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
+| `POST /licence/checkout` | signed in | `{billing}`: opens the licence checkout. An admin pause of all sales or a dispute pause returns `sales_paused` |
 | `GET /admin/overview` | admin | Accounts, open rentals, included work licences, anonymous feedback counts, capacity, used, held and free units, sales by plan, licences, `salesByDay` (paid purchases of the last 90 days: `day` in UTC, `product`, `sales`; a checkout with several sandboxes is one, bringing one back is none), `heardFrom` (how buyers heard about Kuvo: `answer`, `words?`, `product`, `count`), chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts, `failedRentals` (rentals that couldn't be made, and failed ones still owed a refund: `sandboxId`, `accountId`, `provider`, `failure`, `detail`, `failedAt`, `refund`: `due`, `done`, `nothing`, `manual` or null for a grant), and `mainHolds`: rentals past their export window kept because they're still their owner's main computer (`sandboxId`, `accountId`, `provider`, `heldSince`, `erasesAt`, `mailed`) |
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
 | `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause, a provider's too (automatic ones as well) |
 | `POST /admin/providers/:id/pauses` | admin | Stops new rentals at one provider (`boat`) with `{reason}`: they go to another, and sales pause only when none is left. The overview lists these under `providerPauses` |
 | `POST /admin/flags/:id/end` | admin | Lifts a flag before its day is up |
 | `POST /admin/grants` | admin | `{email, plan, count?, note?}`: that email's account may take `count` (1–10, default 1) sandboxes of `plan` with no payment ([grants](#grants-sandboxes-for-the-owner)) |
+| `POST /admin/grants/from-test/:id` | admin | In live mode, move the owner's running test subscription to a grant in place |
+| `POST /admin/licences/:id/recheck` | admin | Recheck this store's licence checkout by Kuvo request ID. Returns the checkout state |
 | `GET /admin/grants` | admin | Every grant, how much of it is used and its sandboxes |
 | `POST /admin/grants/:id/revoke` | admin | Ends the grant and its sandboxes like an ended plan: the export window, then deletion |
 | `POST /rentals/:id/claim`, `POST /rentals/:id/heartbeat` | a rented computer, only through `RENTAL_BROKER_URL` | Its one-time claim, then its signed heartbeat |
@@ -261,7 +504,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
   all live rentals. While `new_rentals` is `test`, it skips the reserve and ignores any open
   balance pause. That pause applies again immediately when testing ends. Only the admin ends it.
   A run of failures pauses every provider (kind `failures`): paid sandboxes that couldn't be made
-  for 2 different accounts within 24 hours (counted once failed for good, after their own tries,
+  for 2 different accounts in the same store within 24 hours (counted once failed for good, after their own tries,
   with a refund owed or made; never a grant, one still being made or slow, or one its buyer
   cancelled; two from one account count once). The admin is mailed them once; sandboxes already
   sold keep running, and failures from before the admin ends it don't count again.
@@ -609,6 +852,11 @@ rm account.sqlite
 
 ## What it stores
 
+Each checkout records its Creem store. IDs alone don't name the store, and a
+subscription can change products. Checkout reservations, payment history and
+customer portal links follow that store. Grants, machine capacity, account
+blocks and existing pauses apply across modes. See [the switch procedure](#switching-creem-from-test-to-live).
+
 Emails; account ids; hashed sessions; Creem customer and subscription ids, products and states;
 plan and sandbox states; HMACs of networks (rate counters, checkouts and flags for a day, plus a
 recipient-specific digest kept with each sign-in challenge for a day); waitlist emails until they buy or leave; release list emails, and the launch list's answers (a system, sandboxes or not), until they
@@ -911,8 +1159,10 @@ unless it says root):
    and no `Provider boat: …` line naming a key that can't do its part.
 7. From outside: `https://sandbox-broker.kuvo.run/v1/admin/overview` and `/health` answer 404;
    `POST https://api.kuvo.run/v1/rentals/sbx_x/claim` and `…/v1/rentals/wake-from-relay` answer 404.
-8. Keep sales paused (`POST /v1/admin/pauses {"reason":"rentals in acceptance"}`), set capacity to
-   1 (`PUT /v1/admin/capacity {"units":1}`) and grant the owner one Small (above).
+8. Leave paid rentals off in **Sales**. An admin pause of all sales would stop
+   licence sales too. Confirm capacity for one more Small, then make a new,
+   disposable Small grant for this check. Record its ID for step 14. Never use
+   a grant carrying over an existing machine for this check.
 
 **Then the owner checks, in the app (a release with this change, signed in to Kuvo Account):**
 

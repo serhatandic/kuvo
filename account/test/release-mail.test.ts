@@ -401,7 +401,7 @@ describe("the release email: crashes and lost answers", () => {
     resend.outcome = () => "answer-lost";
     await turns(1);
     assert.deepEqual(inbox(), people(2));
-    deps().config = parseConfig(testEnv({ ...settings, ...sesSettings }));
+    deps().config = parseConfig(testEnv({ ...settings, ...sesSettings, CREEM_MODE: deps().config.creem.mode }));
     deps().mailer = new SesMailer(deps().config.ses!, deps().config.mailFrom, ses.origin);
     await restart();
     assert.deepEqual(state().used, { day: 2, month: 2 }, "Resend's quota is irrelevant to SES");

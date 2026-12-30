@@ -215,6 +215,21 @@ export class CreemClient implements Creem {
     }
   }
 
+  /** The operator checks all eight configured products before opening sales. */
+  async catalogue(): Promise<Json[]> {
+    const products: Json[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const data = object(await this.#call("GET", `/v1/products/search?page_size=50&page_number=${page}`), "products");
+      if (!Array.isArray(data.items)) throw new Error("Missing product list");
+      products.push(...data.items.map(item => object(item, "product")));
+      const pagination = object(data.pagination, "product pagination");
+      if (pagination.current_page !== page) throw new Error("Unexpected product page");
+      if (pagination.next_page == null) return products;
+      if (pagination.next_page !== page + 1) throw new Error("Missing product page");
+    }
+    throw new Error("Too many product pages");
+  }
+
   #request(method: "GET" | "POST", path: string, body?: Json, timeout = 15_000): Promise<Response> {
     return fetch(new URL(path, this.#base), {
       method,

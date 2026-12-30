@@ -65,7 +65,7 @@ const X25519_PUBLIC = Buffer.from("302a300506032b656e032100", "hex");
 
 type Row = {
   provider: string; id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
-  subscription_id: string; period_end: number | null; sub_status: CreemStatus | null; grant_id: string | null; offered_in: string | null;
+  subscription_id: string; period_end: number | null; sub_status: CreemStatus | null; current_store: number; grant_id: string | null; offered_in: string | null;
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
   paid_at: number; join_alerted: number;
   guest_key: string | null; can_cancel: number; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
@@ -80,7 +80,8 @@ type Row = {
 /** Why a rental couldn't be made (the `failure` column). */
 type Failure = "refused" | "machine_failed";
 type Body = Record<string, unknown>;
-const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.created_at AS paid_at, s.plan, s.state, s.ended_reason, s.subscription_id,
+const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.created_at AS paid_at,
+  EXISTS(SELECT 1 FROM current_subscriptions b WHERE b.id=s.subscription_id) AS current_store, s.plan, s.state, s.ended_reason, s.subscription_id,
   CASE WHEN s.ends_at < sub.period_end THEN s.ends_at ELSE sub.period_end END AS period_end,
   CASE WHEN s.ends_at IS NOT NULL AND sub.status <> 'canceled' THEN 'scheduled_cancel' ELSE sub.status END AS sub_status, sub.grant_id, h.offered_in, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id JOIN holds h ON h.id=s.hold_id
   LEFT JOIN subscriptions sub ON sub.id=s.subscription_id`;
@@ -152,7 +153,8 @@ export class Rentals {
     // couldn't be made again, from scratch, as it does a rental whose machines kept failing: all but
     // those being refunded or refunded (their plan has ended; fixed, the person buys again).
     const retried = deps.db.run(`UPDATE rentals SET phase='getting_ready', failure=NULL, failure_detail=NULL, failed_at=NULL,
-      retry_at=0, making_since=? WHERE phase='failed' AND deleted_at IS NULL AND (refund IS NULL OR refund='manual')`, deps.clock.now());
+      retry_at=0, making_since=? WHERE phase='failed' AND deleted_at IS NULL AND (refund IS NULL OR refund='manual')
+      AND EXISTS (SELECT 1 FROM sandboxes s JOIN current_subscriptions b ON b.id=s.subscription_id WHERE s.id=rentals.sandbox_id)`, deps.clock.now());
     if (retried) console.error(`${retried} rental${retried === 1 ? "" : "s"} that couldn't be made will be tried again`);
   }
   /** The provider the rental's machine is at. One no longer set up stops its rentals' lifecycle, never moves them. */
@@ -198,8 +200,8 @@ export class Rentals {
   private syncRows() {
     const audience = salesAudience(this.deps, "rentals");
     this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id,provider,making_since) SELECT s.id,h.rental_setup,COALESCE(h.provider,?1),?2
-      FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL
-        AND (h.grant_id IS NOT NULL OR ?3 = 'all' OR s.account_id = ?3 OR h.offered_in = ?4)`,
+      FROM sandboxes s JOIN holds h ON h.id=s.hold_id JOIN current_subscriptions b ON b.id=s.subscription_id
+      WHERE (h.grant_id IS NOT NULL OR ?3 = 'all' OR s.account_id = ?3 OR h.offered_in = ?4)`,
       this.providers.all()[0]!.id, this.deps.clock.now(), audience, promisedMode(this.deps));
   }
   view(who: Signedin, id: string, canCancel: string | null = null) {
@@ -760,6 +762,16 @@ export class Rentals {
     let row = this.row(id);
     const now = this.deps.clock.now();
     if (row.deleted_at !== null || (row.erase_requested && row.retry_at > now)) return;
+    // The other store cannot confirm an end. Maintain an existing machine
+    // through its last known term, then keep its disk stopped and refreshed.
+    // No new machine, replacement, export countdown or deletion in this mode.
+    if (!row.current_store) {
+      if (!row.machine_id) return;
+      if (!this.paid(row)) {
+        await this.keepStopped(row, this.provider(row), now);
+        return;
+      }
+    }
     if (this.decision(row) !== "work") {
       if (this.deps.db.get("SELECT 1 FROM rental_checks WHERE sandbox_id=? AND task='disk' AND next_at>?", id, now)) return;
       return this.retain(row, this.provider(row), now);
@@ -767,7 +779,7 @@ export class Rentals {
     // The sandbox is created on payment. Provider attempts and sign-in
     // recovery can start much later, or never reach a machine at all.
     const admin = this.deps.config.adminEmail;
-    if (admin && !row.join_alerted && row.joined_at === null && row.grant_id === null && now - row.paid_at >= DAY) {
+    if (row.current_store && admin && !row.join_alerted && row.joined_at === null && row.grant_id === null && now - row.paid_at >= DAY) {
       const text = `${id} paid at ${new Date(row.paid_at).toISOString()}`;
       this.deps.db.transaction(() => {
         post(this.deps, `kuvo-join-${id}`, adminAlertMail(admin, "A paid sandbox is still waiting to join", text));
@@ -807,6 +819,7 @@ export class Rentals {
       (!row.create_started || (row.claim_until !== null && row.claim_until <= now));
     const failed = info.state === "error" || staleClaim || row.phase === "deleting";
     if (failed || info.state === "gone") {
+      if (!row.current_store) return;
       if (row.joined_at === null) {
         // A capable holder might still confirm membership. Keep the disk
         // until it confirms or the setup main closes the offer.

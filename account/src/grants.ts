@@ -13,7 +13,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { salesOpen } from "./owner-settings.ts";
-import type { Billing, PlanId } from "./plans.ts";
+import { PLANS, type Billing, type PlanId } from "./plans.ts";
 import { createHold, endSandbox, recordSale, type HoldView, type Resume } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
 import { notifyWaitlist } from "./waitlist.ts";
@@ -63,6 +63,43 @@ export function createGrant(deps: Deps, email: string, plan: PlanId, count: numb
   deps.db.run("INSERT INTO grants (id, email, plan, count, note, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
     id, email, plan, count, note, deps.clock.now());
   return view(deps, deps.db.get<GrantRow>("SELECT * FROM grants WHERE id = ?1", id)!);
+}
+
+/**
+ * An explicit handover, once per test subscription, with live payments
+ * configured. Keep the original hold (the setup's enrollment receipt), every
+ * sandbox and the provider machines. Only the source of renewal changes.
+ * Never repurpose a live charge, an ended disk or an unresolved refund.
+ */
+export function grantTestPlan(deps: Deps, id: string): GrantView {
+  const { db, config: { ownerEmail, creem } } = deps;
+  if (!ownerEmail || creem.mode !== "live") throw new ApiError("not_found");
+  return db.transaction(() => {
+    const plan = db.get<{ hold_id: string; plan: PlanId; quantity: number }>(
+      `SELECT h.id AS hold_id, s.plan, h.quantity FROM subscriptions b
+       JOIN checkouts c ON c.request_id=b.request_id JOIN holds h ON h.id=c.hold_id
+       JOIN accounts a ON a.id=b.account_id JOIN sandboxes s ON s.subscription_id=b.id
+       WHERE b.id=? AND b.kind='sandbox' AND b.grant_id IS NULL AND c.creem_mode='test'
+         AND c.grant_id IS NULL AND h.grant_id IS NULL AND h.state='sold'
+         AND a.email=? AND a.blocked_at IS NULL AND b.period_end IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM subscription_changes WHERE subscription_id=b.id)
+         AND NOT EXISTS (SELECT 1 FROM disputes WHERE subscription_id=b.id)
+         AND NOT EXISTS (SELECT 1 FROM sandboxes t LEFT JOIN rentals r ON r.sandbox_id=t.id
+           WHERE t.subscription_id=b.id AND (t.state<>'live' OR t.plan<>s.plan OR t.hold_id<>h.id
+             OR r.erase_requested<>0 OR r.deleted_at IS NOT NULL OR r.refund IS NOT NULL))
+         AND h.quantity=(SELECT COUNT(*) FROM sandboxes WHERE subscription_id=b.id)`, id, ownerEmail);
+    if (!plan) throw new ApiError("not_found");
+    const grant = createGrant(deps, ownerEmail, plan.plan, plan.quantity, null);
+    const now = deps.clock.now();
+    db.run("UPDATE holds SET grant_id=? WHERE id=?", grant.id, plan.hold_id);
+    db.run("UPDATE checkouts SET grant_id=? WHERE hold_id=?", grant.id, plan.hold_id);
+    db.run(`UPDATE subscriptions SET grant_id=?, status='active', period_start=?, period_end=?, checked_at=?
+            WHERE id=?`, grant.id, now, now + PERIOD, now, id);
+    db.run(`UPDATE sandboxes SET ends_at=NULL, pending_plan=NULL, pending_billing=NULL, pending_from=NULL, units=?
+            WHERE subscription_id=?`, PLANS[plan.plan].units, id);
+    db.run("DELETE FROM rental_checks WHERE task='disk' AND sandbox_id IN (SELECT id FROM sandboxes WHERE subscription_id=?)", id);
+    return view(deps, db.get<GrantRow>("SELECT * FROM grants WHERE id=?", grant.id)!);
+  });
 }
 
 export function listGrants(deps: Deps): GrantView[] {

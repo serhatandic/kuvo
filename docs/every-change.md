@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- Work licences can go on sale while rentals are paused for low funds. Switching payment modes keeps test purchases separate and lets the owner keep the same rented computers on grants.
 - When an agent in another conversation uses the browser, your page stays in view and your clicks and typing stay on it.
 - A page you’re viewing stays open when a bot finishes. If the page disappears, you can reload it from the panel.
 - Pictures in a chat on another computer now load at chat size. Opening the chat again or scrolling back reuses unchanged pictures, even after restarting Kuvo.

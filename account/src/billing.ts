@@ -8,6 +8,7 @@
 
 import { addressGroup } from "../../relay/src/address.ts";
 import { promisedMode, salesAudience, salesOpen } from "./owner-settings.ts";
+import { customerColumn } from "./payment-store.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { productFor, productId } from "./config.ts";
 import { CreemError, signatureValid, type CreemStatus, type CreemSubscription } from "./creem.ts";
@@ -38,6 +39,7 @@ type Effect =
   | { kind: "payment_link"; accountId: string; plan: PlanId | null; key: string }
   | { kind: "stop_licence_renewal"; subscriptionId: string }
   | { kind: "room_freed" }
+  | { kind: "licence_active" }
   | { kind: "end_unmatched"; subscriptionId: string }
   | { kind: "end_disputed"; subscriptionId: string; again?: boolean };
 
@@ -53,8 +55,8 @@ function recordCheckout(
   row: { requestId: string; creemCheckoutId: string; url?: string; accountId: string; kind: Kind; holdId: string | null; plan: PlanId | null; billing: Billing; ipHash: string },
 ): void {
   deps.db.run(
-    `INSERT INTO checkouts (request_id, creem_checkout_id, account_id, kind, hold_id, plan, billing, ip_hash, created_at, url)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+    `INSERT INTO checkouts (request_id, creem_checkout_id, account_id, kind, hold_id, plan, billing, ip_hash, created_at, url, creem_mode)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
     row.requestId,
     row.creemCheckoutId,
     row.accountId,
@@ -65,6 +67,7 @@ function recordCheckout(
     row.ipHash,
     deps.clock.now(),
     row.url ?? null,
+    deps.config.creem.mode,
   );
 }
 
@@ -142,6 +145,7 @@ export async function startLicenceCheckout(deps: Deps, who: Signedin, billing: B
     spend(deps, "licence_checkout_ask_account", who.accountId);
     const open = await openLicenceCheckout(deps, who.accountId, billing);
     if (licenceStatus(deps, who.accountId).active) throw new ApiError("licence_active");
+    if (!licenceOnSale(deps, who.accountId)) throw new ApiError("sales_paused");
     if (open) return open;
     spend(deps, "licence_checkout_account", who.accountId);
     const requestId = randomId("lco");
@@ -171,22 +175,17 @@ export async function startLicenceCheckout(deps: Deps, who: Signedin, billing: B
  */
 async function openLicenceCheckout(deps: Deps, accountId: string, billing: Billing): Promise<{ requestId: string; checkoutUrl: string } | null> {
   const rows = deps.db.all<{ request_id: string; creem_checkout_id: string; billing: Billing; url: string }>(
-    `SELECT request_id, creem_checkout_id, billing, url FROM checkouts c WHERE account_id = ?1 AND kind = 'licence' AND url IS NOT NULL AND created_at > ?2
+    `SELECT request_id, creem_checkout_id, billing, url FROM store_checkouts c WHERE account_id = ?1 AND kind = 'licence' AND url IS NOT NULL AND created_at > ?2
      AND NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.request_id = c.request_id) ORDER BY created_at DESC, rowid DESC LIMIT 5`,
     accountId, deps.clock.now() - CHECKOUT_WAIT);
   let open: { requestId: string; checkoutUrl: string } | null = null;
   try {
     for (const row of rows) {
-      const checkout = await deps.creem.checkout(row.creem_checkout_id);
-      if (checkout.status === "completed" && checkout.requestId === row.request_id && checkout.subscriptionId) {
-        const paid = checkout.subscriptionId;
-        await inTurn(deps, paid, async (apply) => apply(await deps.creem.subscription(paid), row.request_id));
-        return null;
-      }
+      const checkout = await readLicenceCheckout(deps, row);
+      if (checkout.status === "completed") return null;
       if (!open && row.billing === billing && (checkout.status === "pending" || checkout.status === "processing")) open = { requestId: row.request_id, checkoutUrl: row.url };
     }
   } catch (error) {
-    // (Creem doesn't know it, as after its mode changed, or can't be asked: a new one is tried.)
     console.error("reading back an open licence checkout failed", error);
   }
   // It's waited for from now.
@@ -194,10 +193,55 @@ async function openLicenceCheckout(deps: Deps, accountId: string, billing: Billi
   return open;
 }
 
+interface LicenceOrder { request_id: string; creem_checkout_id: string; billing: Billing }
+
+/** A checkout can complete without a webhook. Read both objects in the same
+ * store and follow the normal subscription queue and duplicate-payment rules. */
+async function readLicenceCheckout(deps: Deps, row: LicenceOrder) {
+  const checkout = await deps.creem.checkout(row.creem_checkout_id);
+  if (checkout.id !== row.creem_checkout_id || checkout.requestId !== row.request_id ||
+      checkout.productId !== productId(deps.config, { kind: "licence", billing: row.billing })) {
+    throw new Error("Licence checkout mismatch");
+  }
+  if (checkout.status === "completed") {
+    const id = checkout.subscriptionId;
+    if (!id) throw new Error("Missing licence subscription");
+    await inTurn(deps, id, async apply => {
+      const sub = await deps.creem.subscription(id);
+      // A known subscription can since have switched between monthly and yearly.
+      const known = deps.db.get<{ request_id: string }>("SELECT request_id FROM subscriptions WHERE id=?", id);
+      if (sub.id !== id || sub.customerId !== checkout.customerId ||
+          (known ? known.request_id !== row.request_id : sub.productId !== checkout.productId) ||
+          (sub.metadata.kuvoRequestId !== undefined && sub.metadata.kuvoRequestId !== row.request_id)) {
+        throw new Error("Licence subscription mismatch");
+      }
+      apply(sub, row.request_id);
+      if (!deps.db.get("SELECT 1 FROM store_subscriptions WHERE id=? AND request_id=?", id, row.request_id))
+        throw new Error("Licence could not be matched");
+    });
+  }
+  return checkout;
+}
+
+/** Admin recovery even after the app stopped waiting and new sales closed.
+ * The input is our request id. Never take a customer, price or status on trust. */
+export async function recheckLicence(deps: Deps, request: string): Promise<{ state: CheckoutState }> {
+  const row = deps.db.get<LicenceOrder>(
+    "SELECT request_id, creem_checkout_id, billing FROM store_checkouts WHERE request_id=? AND kind='licence'", request);
+  if (!row) throw new ApiError("not_found");
+  try {
+    const checkout = await readLicenceCheckout(deps, row);
+    return { state: charged(deps, request) ? "paid" : checkout.status === "expired" ? "expired" : "pending" };
+  } catch {
+    console.error("Licence checkout recheck failed");
+    throw new ApiError("payments_unavailable");
+  }
+}
+
 export type CheckoutState = "pending" | "paid" | "declined" | "cancelled" | "expired";
 
 interface HoldRow { state: string; units: number; created_at: number; expires_at: number }
-const HOLD_ROW = "SELECT state, units, created_at, expires_at FROM holds WHERE id = ?1 AND account_id = ?2";
+const HOLD_ROW = "SELECT state, units, created_at, expires_at FROM current_holds WHERE id = ?1 AND account_id = ?2";
 
 /**
  * How one of the buyer's checkouts stands, by a sandbox's hold id or a licence's request id. Only
@@ -218,7 +262,7 @@ export function checkoutState(deps: Deps, who: Signedin, id: string): { id: stri
     return { id, state, ...(state === "pending" ? { reservation: reservationOf(deps, held) } : {}), ...(state === "paid" ? mayAsk(deps, who, id) : {}) };
   }
   const licence = deps.db.get<{ created_at: number }>(
-    "SELECT created_at FROM checkouts WHERE request_id = ?1 AND account_id = ?2 AND kind = 'licence'", id, who.accountId);
+    "SELECT created_at FROM store_checkouts WHERE request_id = ?1 AND account_id = ?2 AND kind = 'licence'", id, who.accountId);
   if (!licence) throw new ApiError("not_found");
   if (charged(deps, id)) return { id, state: "paid", ...mayAsk(deps, who, id) };
   return { id, state: licence.created_at + CHECKOUT_WAIT <= deps.clock.now() ? "expired" : "pending" };
@@ -228,7 +272,7 @@ const mayAsk = (deps: Deps, who: Signedin, id: string): { askHeard?: true } => a
 
 /** Whether a checkout was ever paid, by its request id. */
 function charged(deps: Deps, requestId: string): boolean {
-  return !!deps.db.get("SELECT 1 FROM subscriptions WHERE request_id = ?1 AND CASE WHEN kind='sandbox' THEN period_end IS NOT NULL ELSE paid=1 END", requestId);
+  return !!deps.db.get("SELECT 1 FROM store_subscriptions WHERE request_id = ?1 AND CASE WHEN kind='sandbox' THEN period_end IS NOT NULL ELSE paid=1 END", requestId);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -293,7 +337,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
     );
     const claimed = known?.request_id ?? requestId ?? (typeof sub.metadata.kuvoRequestId === "string" ? sub.metadata.kuvoRequestId : null);
     const checkout = claimed
-      ? deps.db.get<CheckoutRow>("SELECT request_id, creem_checkout_id, account_id, kind, hold_id FROM checkouts WHERE request_id = ?1", claimed)
+      ? deps.db.get<CheckoutRow>("SELECT request_id, creem_checkout_id, account_id, kind, hold_id FROM store_checkouts WHERE request_id = ?1", claimed)
       : undefined;
     const product = productFor(deps.config, sub.productId);
     if (!checkout || !product || product.kind !== checkout.kind) {
@@ -335,7 +379,8 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       rental ? Number(rental.periodEnd !== null) : sub.status === "active" || sub.status === "scheduled_cancel" || (sub.status === "canceled" && !known) ? 1 : 0,
       sub.units,
     );
-    deps.db.run("UPDATE accounts SET creem_customer_id = ?2 WHERE id = ?1 AND creem_customer_id IS NULL", checkout.account_id, sub.customerId);
+    const customer = customerColumn(deps);
+    deps.db.run(`UPDATE accounts SET ${customer} = ?2 WHERE id = ?1 AND ${customer} IS NULL`, checkout.account_id, sub.customerId);
 
     const wasRunning = known ? runs({ status: known.status, periodEnd: known.period_end }, now) : false;
     const isRunning = rental ? rental.state !== "ended" : runs(sub, now);
@@ -448,7 +493,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       // Bought or changed to, it comes with the licence, and its buyer was told that the one they have
       // stops renewing: also one they once turned on again.
       if (!hadLicence && licenceNext(deps, sub.id)) {
-        deps.db.run("UPDATE subscriptions SET licence_reactivated = 0 WHERE account_id = ?1 AND kind = 'licence'", checkout.account_id);
+        deps.db.run("UPDATE subscriptions SET licence_reactivated = 0 WHERE account_id = ?1 AND kind = 'licence' AND id IN (SELECT id FROM store_subscriptions)", checkout.account_id);
       }
       // Said once for the subscription, however many sandboxes it bills.
       if (freed) effects.push({ kind: "room_freed" });
@@ -457,6 +502,9 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       post(deps, randomId("plan-ended"), planEndedMail(accountRow(deps, checkout.account_id).email, null), { tells: { of: "licence_ended", account: checkout.account_id } });
     }
 
+    if (product.kind === "licence" && sub.status === "active" && !known?.paid) {
+      effects.push({ kind: "licence_active" });
+    }
     // Two checkouts were open and both got paid: this one is ended and refunded, once Creem says that the
     // other goes on (refunds.ts).
     if (product.kind === "licence" && isPaidUp && !known?.paid && runningLicences(deps, sub.id).some((one) => one.id !== sub.id)) deps.db.run("INSERT OR IGNORE INTO doubled_licences (subscription_id, created_at) VALUES (?1, ?2)", sub.id, now);
@@ -473,7 +521,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       // licence's own first event counts too: a checkout opened before a plan was bought can be
       // paid after it.
       const licences = deps.db.all<{ id: string; period_end: number | null }>(
-        `SELECT id, period_end FROM subscriptions WHERE account_id = ? AND kind = 'licence' AND grant_id IS NULL
+        `SELECT id, period_end FROM store_subscriptions WHERE account_id = ? AND kind = 'licence'
          AND licence_reactivated = 0 AND status IN ('active', 'trialing', 'past_due')`,
         checkout.account_id,
       );
@@ -560,6 +608,9 @@ async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
           await endSubscriptionNow(deps, effect.subscriptionId).catch(() =>
             console.error(`Cancellation of unmatched subscription ${effect.subscriptionId} unconfirmed. Will recheck.`));
           break;
+        case "licence_active":
+          console.info(`Work licence activated (Creem ${deps.config.creem.mode})`);
+          break;
         case "room_freed":
           notifyWaitlist(deps);
           break;
@@ -588,7 +639,7 @@ async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
 }
 
 function accountRow(deps: Deps, accountId: string): { email: string; creem_customer_id: string | null } {
-  const row = deps.db.get<{ email: string; creem_customer_id: string | null }>("SELECT email, creem_customer_id FROM accounts WHERE id = ?1", accountId);
+  const row = deps.db.get<{ email: string; creem_customer_id: string | null }>(`SELECT email, ${customerColumn(deps)} AS creem_customer_id FROM accounts WHERE id = ?1`, accountId);
   if (!row) throw new Error(`account ${accountId} is gone`);
   return row;
 }
@@ -601,7 +652,7 @@ function licenceNext(deps: Deps, subscriptionId: string): boolean {
 /** A dispute or chargeback: the account can't buy again, and the disputed sandbox stops at once. */
 function applyDispute(deps: Deps, disputeId: string, subscriptionId: string): Effect[] {
   return deps.db.transaction(() => {
-    const sub = deps.db.get<{ account_id: string }>("SELECT account_id FROM subscriptions WHERE id = ?1", subscriptionId);
+    const sub = deps.db.get<{ account_id: string }>("SELECT account_id FROM store_subscriptions WHERE id = ?1", subscriptionId);
     if (!sub) {
       console.warn(`dispute ${disputeId} is on subscription ${subscriptionId}, which isn't ours: left alone`);
       return [];
@@ -664,13 +715,22 @@ export async function handleCreemWebhook(deps: Deps, rawBody: string, signature:
   if (typeof eventId !== "string" || typeof eventType !== "string" || typeof object !== "object" || object === null) {
     throw new ApiError("invalid_request");
   }
-  if (deps.db.get("SELECT 1 FROM webhook_events WHERE id = ?1", eventId)) return "repeat";
+  const mode = deps.config.creem.mode;
+  if (deps.db.get("SELECT 1 FROM webhook_events WHERE creem_mode = ? AND id = ?", mode, eventId)) return "repeat";
 
   const about = aboutOf(eventType, object as Json);
   const record = (): boolean =>
-    deps.db.run("INSERT OR IGNORE INTO webhook_events (id, event_type, received_at) VALUES (?1, ?2, ?3)", eventId, eventType, deps.clock.now()) > 0;
+    deps.db.run("INSERT OR IGNORE INTO webhook_events (creem_mode, id, event_type, received_at) VALUES (?, ?, ?, ?)", mode, eventId, eventType, deps.clock.now()) > 0;
   if (!about?.subscriptionId) return record() ? "ignored" : "repeat";
   const { subscriptionId, checkoutId, disputeId } = about;
+  // A delayed event must never target a grant or a subscription outside this
+  // store, even if the provider reuses an opaque id.
+  if (deps.db.get(`SELECT 1 FROM subscriptions WHERE id=?1 AND NOT EXISTS
+        (SELECT 1 FROM store_subscriptions WHERE id=?1)`, subscriptionId) ||
+      (checkoutId && deps.db.get(`SELECT 1 FROM checkouts WHERE creem_checkout_id=?1 AND NOT EXISTS
+        (SELECT 1 FROM store_checkouts WHERE creem_checkout_id=?1)`, checkoutId))) {
+    return record() ? "ignored" : "repeat";
+  }
 
   // Read back first (Creem is the truth, and the signature has no timestamp); a failure here
   // answers 503 and Creem tries again later.
@@ -684,7 +744,7 @@ export async function handleCreemWebhook(deps: Deps, rawBody: string, signature:
       if (eventType !== "refund.created" && eventType !== "dispute.created") payments = await rentalPayments(deps, sub);
       if (checkoutId) {
         const checkout = await deps.creem.checkout(checkoutId);
-        const ours = deps.db.get<{ request_id: string }>("SELECT request_id FROM checkouts WHERE creem_checkout_id = ?1", checkout.id);
+        const ours = deps.db.get<{ request_id: string }>("SELECT request_id FROM store_checkouts WHERE creem_checkout_id = ?1", checkout.id);
         if (checkout.status === "completed" && ours && checkout.requestId === ours.request_id && checkout.subscriptionId === sub.id) {
           requestId = ours.request_id;
         }
@@ -710,7 +770,7 @@ export async function handleCreemWebhook(deps: Deps, rawBody: string, signature:
   // disk. Join that queue first, before any network read. The event only
   // selects a queue. The checkout and subscription are still read back.
   const request = ((object as Json).metadata as Json | undefined)?.kuvoRequestId;
-  const original = deps.db.get<{id:string}>(`SELECT s.subscription_id AS id FROM checkouts c
+  const original = deps.db.get<{id:string}>(`SELECT s.subscription_id AS id FROM store_checkouts c
     JOIN holds h ON h.id=c.hold_id JOIN sandboxes s ON s.id=h.resumes
     WHERE h.state<>'sold' AND (c.creem_checkout_id=? OR c.request_id=?)`,
     checkoutId ?? null, typeof request === "string" ? request : null)?.id;
@@ -752,8 +812,8 @@ async function oneAtATime<T>(deps: Deps, subscriptionId: string, work: (last: ()
  */
 function runningLicences(deps: Deps, id: string): { id: string; ending: number }[] {
   return deps.db.all(
-    `SELECT o.id, o.status = 'scheduled_cancel' AND o.licence_reactivated = 0 AS ending FROM subscriptions s
-     JOIN subscriptions o ON o.account_id = s.account_id AND o.kind = 'licence' AND o.grant_id IS NULL AND (o.status = 'active' OR (o.status = 'scheduled_cancel' AND o.period_end > ?2))
+    `SELECT o.id, o.status = 'scheduled_cancel' AND o.licence_reactivated = 0 AS ending FROM store_subscriptions s
+     JOIN store_subscriptions o ON o.account_id = s.account_id AND o.kind = 'licence' AND o.grant_id IS NULL AND (o.status = 'active' OR (o.status = 'scheduled_cancel' AND o.period_end > ?2))
      WHERE s.id = ?1 AND (o.id = ?1 OR o.id NOT IN (SELECT subscription_id FROM doubled_licences)) ORDER BY o.created_at, o.rowid`, id, deps.clock.now());
 }
 
@@ -935,7 +995,7 @@ async function makeChange(deps: Deps, change: Change, apply: Apply, ask: () => P
 /** Every minute: the changes a lost answer or a restart left. */
 async function settleChanges(deps: Deps, limit: number): Promise<void> {
   const now = deps.clock.now();
-  for (const { id } of deps.db.all<{ id: string }>("SELECT subscription_id AS id FROM subscription_changes WHERE retry_at <= ?1 ORDER BY retry_at LIMIT ?2", now, limit)) {
+  for (const { id } of deps.db.all<{ id: string }>("SELECT subscription_id AS id FROM subscription_changes WHERE subscription_id IN (SELECT id FROM store_subscriptions) AND retry_at <= ?1 ORDER BY retry_at LIMIT ?2", now, limit)) {
     try {
       await inTurn(deps, id, (apply) => settleChange(deps, id, apply));
     } catch (error) {
@@ -1017,7 +1077,8 @@ function resumableNow(deps: Deps, accountId: string, sandboxId: string, plan: Pl
 }
 
 function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
-  const product = productFor(deps.config, row.product_id);
+  const granted = isGranted(deps, row.id);
+  const product = granted ? null : productFor(deps.config, row.product_id);
   const rentals = deps.providers.enabled();
   const sandboxes = deps.db.all<{
     id: string;
@@ -1070,7 +1131,6 @@ function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
         overCapacity: sandbox.over_capacity === 1,
       };
     });
-  const granted = isGranted(deps, row.id);
   return {
     id: row.id,
     kind: row.kind,
@@ -1096,12 +1156,12 @@ const SUBSCRIPTION_COLUMNS = "id, account_id, request_id, kind, product_id, stat
 
 export function listSubscriptions(deps: Deps, who: Signedin): SubscriptionView[] {
   return deps.db
-    .all<SubscriptionRow>(`SELECT ${SUBSCRIPTION_COLUMNS} FROM subscriptions WHERE account_id = ?1 ORDER BY created_at`, who.accountId)
+    .all<SubscriptionRow>(`SELECT ${SUBSCRIPTION_COLUMNS} FROM current_subscriptions WHERE account_id = ?1 ORDER BY created_at`, who.accountId)
     .map((row) => subscriptionView(deps, row));
 }
 
 function ownSubscription(deps: Deps, who: Signedin, id: string): SubscriptionRow {
-  const row = deps.db.get<SubscriptionRow>(`SELECT ${SUBSCRIPTION_COLUMNS} FROM subscriptions WHERE id = ?1 AND account_id = ?2`, id, who.accountId);
+  const row = deps.db.get<SubscriptionRow>(`SELECT ${SUBSCRIPTION_COLUMNS} FROM current_subscriptions WHERE id = ?1 AND account_id = ?2`, id, who.accountId);
   if (!row) throw new ApiError("not_found");
   return row;
 }
@@ -1198,7 +1258,7 @@ export async function cancelSandbox(deps: Deps, who: Signedin, id: string, sandb
 export async function endCancelledSandboxes(deps: Deps): Promise<void> {
   const ended = deps.db.transaction(() => {
     const rows = deps.db.all<{ id: string; account_id: string; plan: PlanId }>(
-      "SELECT id, account_id, plan FROM sandboxes WHERE state = 'live' AND ends_at <= ?1", deps.clock.now());
+      "SELECT id, account_id, plan FROM sandboxes WHERE state = 'live' AND ends_at <= ?1 AND subscription_id IN (SELECT id FROM current_subscriptions)", deps.clock.now());
     for (const row of rows) {
       endSandbox(deps, row.id, "plan_ended");
       tellSandboxEnded(deps, row.account_id, row.id, row.plan);
@@ -1280,7 +1340,7 @@ export interface LicenceStatus {
 
 function licencePlan(deps: Deps, accountId: string) {
   return deps.db.get<{ subscription_id: string | null }>(
-    `SELECT s.subscription_id FROM sandboxes s WHERE s.account_id = ? AND s.state = 'live' AND ${WITH_LICENCE} LIMIT 1`,
+    `SELECT s.subscription_id FROM sandboxes s JOIN current_subscriptions b ON b.id=s.subscription_id WHERE s.account_id = ? AND s.state = 'live' AND ${WITH_LICENCE} LIMIT 1`,
     accountId,
   );
 }
@@ -1290,7 +1350,7 @@ function licencePlan(deps: Deps, accountId: string) {
 // provide access without changing paid subscriptions.
 function coversRenewal(deps: Deps, accountId: string, renewal: number | null): boolean {
   return !!deps.db.get(
-    `SELECT 1 FROM sandboxes s JOIN subscriptions b ON b.id = s.subscription_id AND b.account_id = s.account_id
+    `SELECT 1 FROM sandboxes s JOIN store_subscriptions b ON b.id = s.subscription_id AND b.account_id = s.account_id
      JOIN accounts a ON a.id = s.account_id
      WHERE s.account_id = ?1 AND a.blocked_at IS NULL AND s.state = 'live' AND ${WITH_LICENCE}
        AND b.kind = 'sandbox' AND b.grant_id IS NULL
@@ -1304,7 +1364,7 @@ function coversRenewal(deps: Deps, accountId: string, renewal: number | null): b
 async function stopLicenceRenewal(deps: Deps, id: string): Promise<void> {
   const effects = await oneAtATime(deps, id, async () => {
     const pending = deps.db.get<{ account_id: string }>(
-      `SELECT b.account_id FROM pending_licence_cancellations p JOIN subscriptions b ON b.id = p.subscription_id
+      `SELECT b.account_id FROM pending_licence_cancellations p JOIN store_subscriptions b ON b.id = p.subscription_id
        WHERE p.subscription_id = ? AND b.licence_reactivated = 0`, id,
     );
     if (!pending) return [];
@@ -1334,7 +1394,7 @@ export function licenceStatus(deps: Deps, accountId: string): LicenceStatus {
   }
   const bought = deps.db
     .all<{ id: string; status: CreemStatus; period_end: number | null }>(
-      "SELECT id, status, period_end FROM subscriptions WHERE account_id = ?1 AND kind = 'licence'",
+      "SELECT id, status, period_end FROM store_subscriptions WHERE account_id = ?1 AND kind = 'licence'",
       accountId,
     )
     .find((s) => runs({ status: s.status, periodEnd: s.period_end }, now));
@@ -1363,7 +1423,7 @@ async function rentalPayments(deps: Deps, sub: CreemSubscription) {
 // checkout must have a final answer. After 14 days the operator is alerted.
 async function checkReplacements(deps: Deps, sandbox: string, original: string) {
   const rows = deps.db.all<{id:string; checkout:string|null}>(
-    `SELECT h.id,c.creem_checkout_id AS checkout FROM holds h LEFT JOIN checkouts c ON c.request_id=h.id
+    `SELECT h.id,c.creem_checkout_id AS checkout FROM holds h LEFT JOIN store_checkouts c ON c.request_id=h.id
      WHERE h.resumes=? AND h.state<>'sold' AND h.grant_id IS NULL`, sandbox);
   let clear = true;
   for (const row of rows) {
@@ -1389,7 +1449,7 @@ export async function confirmRentalEnd(deps: Deps, sandbox: string, id: string, 
     const started = deps.clock.now();
     const plan = deps.db.get<{grant_id:string|null; ends_at:number|null; account_id:string; status:CreemStatus; period_end:number|null}>(
       `SELECT sub.grant_id,s.ends_at,s.account_id,sub.status,sub.period_end FROM sandboxes s
-       JOIN subscriptions sub ON sub.id=s.subscription_id WHERE s.id=? AND sub.id=? AND s.state='ended'`, sandbox, id);
+       JOIN current_subscriptions sub ON sub.id=s.subscription_id WHERE s.id=? AND sub.id=? AND s.state='ended'`, sandbox, id);
     if (!plan || !await checkReplacements(deps, sandbox, id)) return false;
     if (plan.grant_id === null) {
       const current = await deps.creem.subscription(id);
@@ -1412,17 +1472,17 @@ export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<vo
   await settleChanges(deps, limit);
   const now = deps.clock.now();
   const pending = deps.db.all<{ subscription_id: string }>(
-    "SELECT subscription_id FROM pending_licence_cancellations ORDER BY rowid LIMIT ?", limit,
+    "SELECT subscription_id FROM pending_licence_cancellations WHERE subscription_id IN (SELECT id FROM store_subscriptions) ORDER BY rowid LIMIT ?", limit,
   );
   await runEffects(deps, pending.map(row => ({ kind: "stop_licence_renewal", subscriptionId: row.subscription_id })));
   // (A disputed one that couldn't be ended when its dispute came.)
   const disputed = deps.db.all<{ id: string }>(
-    `SELECT id FROM subscriptions WHERE status <> 'canceled' AND checked_at < ?1 AND id IN (SELECT subscription_id FROM disputes) LIMIT ?2`, now - HOUR, limit);
+    `SELECT id FROM store_subscriptions WHERE status <> 'canceled' AND checked_at < ?1 AND id IN (SELECT subscription_id FROM disputes) LIMIT ?2`, now - HOUR, limit);
   for (const { id } of disputed) deps.db.run("UPDATE subscriptions SET checked_at = ?2 WHERE id = ?1", id, now);
   await runEffects(deps, disputed.map(({ id }) => ({ kind: "end_disputed", subscriptionId: id, again: true })));
   const due = deps.db.all<{ id: string }>(
-    `SELECT s.id FROM subscriptions s
-     WHERE s.grant_id IS NULL AND (s.kind='sandbox' OR s.status<>'canceled')
+    `SELECT s.id FROM store_subscriptions s
+     WHERE (s.kind='sandbox' OR s.status<>'canceled')
        AND NOT EXISTS (SELECT 1 FROM sandboxes b JOIN rental_checks c ON c.sandbox_id=b.id
          WHERE b.subscription_id=s.id AND c.task='disk' AND c.next_at>?4)
        AND (s.status<>'canceled' OR s.period_end IS NULL OR s.period_end > ?4 OR EXISTS

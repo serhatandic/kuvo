@@ -234,6 +234,8 @@ describe("owner panel", () => {
     assert.equal((await get()).status, 404);
     assert.equal((await toggle("off")).status, 404);
     deps().config.creem.mode = "test";
+    deps().config.creem.products = new Map([...deps().config.creem.products].map(([key, id]) => [key, id + "_test"]));
+    deps().config.creem.webhookSecret = "whsec_other_store_00000000";
     await createService(deps());
     assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
   });

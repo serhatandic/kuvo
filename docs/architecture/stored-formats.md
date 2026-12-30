@@ -1111,6 +1111,16 @@ An absent row means paid sales are off. Grants still work. The row records the o
 A test opening never becomes a live opening. Older account binaries refuse a
 newer database. The desktop and computer protocol are unchanged.
 
+Migration 0039 records the originating store on each Creem checkout. Existing
+Creem purchases and customer IDs predate live sales and belong to test.
+Subscriptions and their pending work inherit the checkout's store. Grants work
+in both modes. A grant taken over from test keeps the original checkout and
+subscription IDs for enrollment, but is never read back from Creem again.
+Accounts have separate test and live customer IDs. Webhook receipts are keyed
+by store and event ID. `creem_stores` keeps at most two rows with the last
+product IDs and a webhook secret digest for each mode. Use the same database
+and build when [returning to test](../../account/README.md#return-to-test-mode).
+
 Existing `rate_counters` rows with rule `feedback_received` have an empty subject,
 a UTC minute and a count, retained for 30 days. Browser challenges use `web_`
 IDs. Browser session hashes use the `web:` prefix, expire after 12 hours and

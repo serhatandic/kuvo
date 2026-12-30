@@ -33,7 +33,7 @@ function stillSo(deps: Deps, tells: Tells): boolean {
         "SELECT 1 FROM rentals WHERE sandbox_id = ?1 AND ended_at = ?2 AND erase_requested = 0 AND deleted_at IS NULL AND (?3 = 0 OR is_main = 1)", tells.sandbox, tells.ended, Number(tells.held ?? false));
     case "sandbox_ended": return !!deps.db.get("SELECT 1 FROM sandboxes WHERE id = ?1 AND state = 'ended'", tells.sandbox);
     case "licence_ended": return !licenceStatus(deps, tells.account).active;
-    case "payment_failed": return !!deps.db.get("SELECT 1 FROM subscriptions WHERE id = ?1 AND status = 'past_due'", tells.subscription);
+    case "payment_failed": return !!deps.db.get("SELECT 1 FROM store_subscriptions WHERE id = ?1 AND status = 'past_due'", tells.subscription);
   }
 }
 

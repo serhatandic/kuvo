@@ -4,6 +4,7 @@
 import { paidPage } from "./paid-page.ts";
 import { html } from "./html.ts";
 import { browserSession, ownerPage, webSignIn } from "./admin.ts";
+import { initPaymentStore } from "./payment-store.ts";
 import { initOwnerSettings } from "./owner-settings.ts";
 import {
   cancelSandbox,
@@ -17,6 +18,7 @@ import {
   listSubscriptions,
   portalLink,
   reconcileSubscriptions,
+  recheckLicence,
   startLicenceCheckout,
   startSandboxCheckout,
 } from "./billing.ts";
@@ -53,7 +55,7 @@ import { authenticate, listSessions, revokeSession, WEB_LIFETIME, type Signedin 
 import { checkIdempotencyKey, normalizeEmail, pruneSignIn, startSignIn, verifySignIn } from "./signin.ts";
 import { endFlag, pruneSpikeData } from "./spikes.ts";
 import { joinWaitlist, leaveWaitlist, notifyWaitlist } from "./waitlist.ts";
-import { createGrant, grantedPlans, listGrants, renewGrants, revokeGrant } from "./grants.ts";
+import { createGrant, grantTestPlan, grantedPlans, listGrants, renewGrants, revokeGrant } from "./grants.ts";
 
 type Body = Record<string, unknown>;
 
@@ -222,6 +224,7 @@ export interface Service {
 }
 
 export async function createService(deps: Deps): Promise<Service> {
+  initPaymentStore(deps);
   await deps.creem.checkKey();
   initOwnerSettings(deps);
   const websiteHosts = Array.from(deps.config.websiteOrigins, origin => new URL(origin).hostname);
@@ -529,6 +532,9 @@ export async function createService(deps: Deps): Promise<Service> {
     if (typeof count !== "number") invalid();
     return json(createGrant(deps, email(input.email), plan(input.plan), count, optionalText(input.note, 200)), 201);
   });
+
+  admin("POST", "/grants/from-test/:id", (c) => json(grantTestPlan(deps, c.param("id")), 201));
+  admin("POST", "/licences/:id/recheck", async (c) => json(await recheckLicence(deps, c.param("id"))));
 
   admin("GET", "/grants", () => json({ grants: listGrants(deps) }));
 

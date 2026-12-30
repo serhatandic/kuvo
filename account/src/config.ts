@@ -99,6 +99,10 @@ export function creemWebhookConfigured(secret: string): boolean {
   return creemWebhookStatus(secret) === "configured";
 }
 
+export function creemProductConfigured(id: string | undefined): id is string {
+  return !!id && !/^prod_unset_|placeholder/i.test(id);
+}
+
 /** Payment settings that can pass parsing but cannot be used for a checkout of this kind. */
 export function creemSetupProblem({ mode, apiKey, products, webhookSecret }: Config["creem"], kind: Product["kind"]): string | null {
   const problems: string[] = [];
@@ -107,7 +111,7 @@ export function creemSetupProblem({ mode, apiKey, products, webhookSecret }: Con
     || (mode === "live" && apiKey.startsWith("creem_test_"))) {
     problems.push(`Set a ${mode} Creem API key.`);
   }
-  if (PRODUCTS.filter(product => product.kind === kind).map(product => products.get(productKey(product)) ?? "").some(id => /^prod_unset_|placeholder/i.test(id))) {
+  if (PRODUCTS.some(product => product.kind === kind && !creemProductConfigured(products.get(productKey(product))))) {
     problems.push("Replace the placeholder Creem product IDs.");
   }
   if (!creemWebhookConfigured(webhookSecret)) problems.push("Set the Creem webhook secret.");
