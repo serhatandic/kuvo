@@ -59,7 +59,7 @@ export const FAILED_MAKES = 3;
 export const SLOW_AFTER = 5 * MINUTE;
 /** How long after its claim expires a create whose answer was lost could still show up. */
 const GIVE_UP = HOUR;
-const FRESH_CREATE = "create_started=0, create_body=NULL, claim_hash=NULL, claim_until=NULL";
+const FRESH_CREATE = "can_cancel=0, create_started=0, create_body=NULL, claim_hash=NULL, claim_until=NULL";
 const X25519_PRIVATE = Buffer.from("302e020100300506032b656e04220420", "hex");
 const X25519_PUBLIC = Buffer.from("302a300506032b656e032100", "hex");
 
@@ -67,7 +67,7 @@ type Row = {
   provider: string; id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
   subscription_id: string; period_end: number | null; sub_status: CreemStatus | null; grant_id: string | null; offered_in: string | null;
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
-  guest_key: string | null; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
+  guest_key: string | null; can_cancel: number; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
   phase: string; stopped_at: number | null; demand: number; demand_revision: number; ready_to_stop: number; heart_at: number | null;
   deadline: number | null; deadline_revision: number; deadline_wake_revision: number; refreshed: number; retry_at: number;
   ended_at: number | null; reminder_day: number; erase_requested: number; deleted_at: number | null;
@@ -201,9 +201,15 @@ export class Rentals {
         AND (h.grant_id IS NOT NULL OR ?3 = 'all' OR s.account_id = ?3 OR h.offered_in = ?4)`,
       this.providers.all()[0]!.id, this.deps.clock.now(), audience, promisedMode(this.deps));
   }
-  view(who: Signedin, id: string) {
+  view(who: Signedin, id: string, canCancel: string | null = null) {
     this.syncRows();
     const row = this.own(who, id);
+    // Remember support before giving out the key. Its invitation may be
+    // in flight when the provider fails. An earlier holder has no way
+    // to close it and must keep the earlier expiry-based replacement.
+    if (canCancel && canCancel === row.setup_id && row.guest_key && row.joined_at === null && !row.can_cancel) {
+      this.update(id, "can_cancel=1");
+    }
     // holdId: the setup's main enrolls only the rentals it took the hold for itself.
     return { phase: row.phase, computerKey: row.guest_key, setupId: row.setup_id, holdId: row.hold_id, brokerKey: this.brokerKey,
       invitationUntil: row.invitation_until, joined: row.joined_at !== null,
@@ -785,14 +791,14 @@ export class Rentals {
     const failed = info.state === "error" || staleClaim || row.phase === "deleting";
     if (failed || info.state === "gone") {
       if (row.joined_at === null) {
-        // Missing /joined is not evidence of absence. Keep both identity and
-        // disk until the holder confirms membership or cancels at the main.
-        // This includes a /bind still in flight. Stop issuing the old offer.
-        if (row.guest_key !== null) {
+        // A capable holder might still confirm membership. Keep the disk
+        // until it confirms or the setup main closes the offer.
+        if (row.guest_key !== null && row.can_cancel) {
           this.update(id, "phase='checking_join', invitation_until=CASE WHEN invitation IS NULL THEN NULL ELSE 0 END");
           return;
         }
-        // No key can still join. Make it again, a few times in a row at most.
+        // Legacy holders keep the original key reserved through expiry.
+        // Never leave one waiting for a cancellation it cannot send.
         if (failed && info.state !== "gone") {
           // Revoke the invitation, guest and claim together BEFORE deletion.
           // Even a restart or a late ready response cannot let this machine join.

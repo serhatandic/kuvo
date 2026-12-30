@@ -606,9 +606,9 @@ or `limit_reached` and `503 no_ready_machine` also pause new sales, until the ad
 (grants go on regardless). A create boat refuses outright (a wrong template, no funds) makes
 nothing, so the next try starts over with a fresh claim; so does one whose answer was lost and
 that hasn't appeared an hour after its claim ran out. A machine in `error` before it joined is
-deleted and made again, at most three in a row (`FAILED_MAKES` in `src/rentals.ts`). Once
-it has registered, the service waits for the setup to settle the invitation first, even
-when the provider says the machine is gone. After three failures the owner sees that
+deleted and made again, at most three in a row (`FAILED_MAKES` in `src/rentals.ts`).
+When the holder supports cancellation, the service waits for the setup to settle
+a registered key first, even when the provider says the machine is gone. After three failures the owner sees that
 the rental could not be made and the admin gets an email. If the machine already
 joined, the service records the failure and leaves the machine in place.
 
@@ -950,9 +950,15 @@ setup and key, including during `checking_join`. This keeps the disk and leaves 
 join pending. While `phase` is `checking_join`, the holder confirms an outstanding
 join as usual or sends `POST .../bind {setupId, computerKey, cancelled:true}` after the
 main has invalidated the unused invitation. Only the exact pending key can be released.
-The service keeps its old identity across restarts until the decision. Deploy the
-service first. Older holders can still confirm membership. Settling a failed invitation
-needs a holder and main that understand cancellation.
+On its regular rental read a capable holder sends `Kuvo-Rental-Cancel` with the
+setup ID. Migration 0037 records support on the registered machine before returning
+the key, covering even an invitation still on the way. The service keeps that
+identity across restarts until the decision. Without this signal, a failed
+unconfirmed machine is remade as before. The older holder can wait up to 25
+hours for its reservation to expire. Deploy the account service first, then
+the guest image that requires activation, then the app. A previous installer
+can start without the activation reply, so a missing reply cannot safely be
+treated as a failed installation on that image.
 
 A bootstrap heartbeat with `joined:false` after the holder confirmed the join
 gets `confirmed:true`. A guest that already saved its signed membership can

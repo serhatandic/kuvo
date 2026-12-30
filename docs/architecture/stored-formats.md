@@ -1018,8 +1018,12 @@ An interrupted activation can repeat that commitment in the existing
 `recoveryCommitment` field. Older installers need an upgrade to resume a
 claim across a change of main.
 
-The account service stores `checking_join` in the existing rentals phase column
-when a claimed machine fails. It stops delivery by expiring `invitation_until`
+Account migration 0037 adds `rentals.can_cancel`, an integer defaulting to zero.
+The authenticated rental read can send `Kuvo-Rental-Cancel` with its setup ID.
+For a matching setup and registered key the service remembers support before
+answering, once per machine. A fresh attempt resets the flag. An older holder
+continues with the original expiry-based replacement. Only a capable holder
+can leave a failed machine waiting in `checking_join`. It stops delivery by expiring `invitation_until`
 and preserves the key and offer until confirmation or cancellation. A holder
 away from the main uses the setup's scoped `addComputer` act with
 `DELETE rentalOffer` and the public key. Only a current main answering
@@ -1031,7 +1035,7 @@ A heartbeat from a still-installing guest can receive `confirmed: true`
 after the holder's `/joined`. This ends a wait for a lost activation reply
 only if the guest itself has already saved its signed membership for that
 setup and boot identity, with no work or credential handoff pending. The
-setup main never consults this field. There is no account database migration.
+setup main never consults this field.
 
 ### Account settings
 

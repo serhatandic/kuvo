@@ -344,6 +344,45 @@ for (const reason of ["late renewal", "resubscription"]) it(`a ${reason} cannot 
   assert.equal(boat().calls.filter(c => c.path.endsWith("/resume")).length, 1);
 });
 
+for (const offered of [false,true]) it(`a failed registered machine with an older holder is remade (offered: ${offered})`, async () => {
+  await setCapacity(1);
+  const token = await signIn("legacy@example.com");
+  const {sandboxId} = await buy(token,"starter");
+  const path = "/v1/rentals/" + sandboxId;
+  const bind = (body: object) => call("POST",path+"/bind",{token,body:{setupId:"owner",...body}});
+  await bind({});
+  await minuteJob();
+  await registerMachine(sandboxId);
+  const {computerKey} = (await call("GET",path,{token})).json;
+  if (offered) assert.equal((await bind({computerKey,invitation:"older"})).status,200);
+  const [machine] = boat().machines.values();
+  machine.state = "error";
+  await restart();
+  await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.computerKey,null);
+  assert.ok(boat().calls.some(c => c.method === "DELETE"));
+  await minuteJob();
+  assert.equal(boat().machines.size,1);
+  assert.ok(!boat().machines.has(machine.id));
+});
+
+it("a failed registered machine waits if an invitation could be on its way", async () => {
+  await setCapacity(1);
+  const token = await signIn("flight@example.com");
+  const {sandboxId} = await buy(token,"starter");
+  const path = "/v1/rentals/" + sandboxId;
+  await call("POST",path+"/bind",{token,body:{setupId:"owner"}});
+  await minuteJob();
+  await registerMachine(sandboxId);
+  const {computerKey} = (await call("GET",path,{token,headers:{"kuvo-rental-cancel":"owner"}})).json;
+  await restart();
+  const [machine] = boat().machines.values();
+  machine.state = "error";
+  await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.phase,"checking_join");
+  assert.equal((await call("POST",path+"/bind",{token,body:{setupId:"owner",computerKey,cancelled:true}})).status,200);
+});
+
 for (const joined of [true, false]) it(`a failed invited machine waits for its setup even across restart (joined: ${joined})`, async () => {
   await setCapacity(1);
   const token = await signIn("join@example.com");
@@ -354,7 +393,7 @@ for (const joined of [true, false]) it(`a failed invited machine waits for its s
   await send("bind",{setupId});
   await minuteJob();
   await registerMachine(sandboxId);
-  const {computerKey} = (await call("GET",path,{token})).json;
+  const {computerKey} = (await call("GET",path,{token,headers:{"kuvo-rental-cancel":setupId}})).json;
   assert.equal((await send("bind",{setupId, computerKey, invitation:"invite"})).status,200);
   const [machine] = boat().machines.values();
   machine.state = "error";
