@@ -405,7 +405,8 @@ pub fn open_payload(path: &Path) -> io::Result<File> {
     single_file(file)
 }
 
-pub(super) fn hold_directory(path: &Path) -> io::Result<File> {
+/// Open the directory itself, without following a link at the leaf.
+pub fn hold_directory(path: &Path) -> io::Result<File> {
     use rustix::fs::{Mode, OFlags, open};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     Ok(open(path, flags, Mode::empty())?.into())

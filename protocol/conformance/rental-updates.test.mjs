@@ -4,8 +4,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, isolatedEnv, launch, scratch, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, launch, readJSON, scratch, until, write } from "./adapter.mjs";
 import { keypair } from "./install-media.mjs";
+import { retireOpenFile } from "./rental-disk.mjs";
 import { releases } from "./installed-app.mjs";
 
 test("a rental's shell keeper runs rescue with a broken resident and no cron", async t => {
@@ -72,3 +73,68 @@ test("restarting a rental preserves its broker but drops its spent claim", async
     "KUVO_RENTAL_BROKER=https://broker.test/", "KUVO_RENTAL_CGROUP_CONFINED=1", "KUVO_RENTAL_ID=sbx_test",
   ]);
 });
+
+// The service runs keep rescue beside keep updates. The clock advances only
+// after the first updater is suspended, so it cannot renew during takeover.
+for (const [moved, expired, earlier] of [
+  ["lock", false], ["program", true], ["both", true], ["lock", false, true],
+  ["both", true, true], ["program during updater replacement", true],
+]) {
+  test(`rescue ${expired ? "replaces a hung" : "leaves a live"} ${earlier ? "previous " : ""}updater after the disk moves ${moved}`, { timeout: 45000 }, async t => {
+    if (process.platform !== "linux") return t.skip("Linux open files and process identities");
+    const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+    if (earlier && !previous) return t.skip("Supply the previous Linux debug box in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.");
+    const root = fs.realpathSync(scratch());
+    const home = path.join(root, ".kuvo-code"), run = path.join(home, "run");
+    const program = path.join(home, "rescue/kuvo-box");
+    const lock = path.join(run, ".keeper-updater.lock");
+    const owner = path.join(run, "keeper-updater-owner");
+    const lease = () => readJSON(lock + ".owner.json");
+    const feed = await releases(t);
+    const env = { ...isolatedEnv(root), KUVO_HOME: home, KUVO_RENTAL_ID: "sbx_test",
+      KUVO_TEST_LEASE_CLOCK: "1", KUVO_TEST_RELEASES: feed.url, KUVO_TEST_RELEASE_KEY: keypair().key };
+    write(path.join(home, "bin/box-version"), "0.8.0\n");
+    write(path.join(home, "folder-version.json"), '{"version":23}');
+    write(path.join(run, "rental-broker.json"), '{"enrolled":true}');
+    fs.mkdirSync(path.dirname(program));
+    const current = process.env.KUVO_CONFORMANCE_KEEPER_BIN || boxBinary().file;
+    const swapping = moved === "program during updater replacement";
+    fs.copyFileSync(earlier ? boxBinary(previous).file : swapping ? boxBinary().file : current, program);
+    const first = launch(program, ["keep", "updates"], env, home);
+    let rescue;
+    try {
+      const identity = await until(() => fs.existsSync(owner) && readJSON(owner), () => first.log());
+      assert.equal(identity.pid, first.child.pid);
+      assert.deepEqual(lease().identity, identity);
+      if (expired) {
+        first.child.kill("SIGSTOP");
+        await until(() => /^State:\s+T/m.test(fs.readFileSync(`/proc/${identity.pid}/status`, "utf8")), "updater did not stop");
+        write(path.join(run, "test-keeper-lease-clock.json"), "61000");
+      }
+      if (moved !== "lock") retireOpenFile(home, identity.pid, program);
+      if (moved === "lock" || moved === "both") retireOpenFile(home, identity.pid, lock);
+      if (swapping) {
+        // Rescue has saved the known-good bytes and published its replacement,
+        // but has yet to let go of the updater lease.
+        fs.renameSync(program, program + "-last-good");
+        fs.copyFileSync(current, program);
+      }
+      rescue = launch(earlier ? current : program, ["keep", "rescue"], env, home);
+      await until(() => rescue.child.exitCode !== null || readJSON(owner).pid !== identity.pid,
+        () => first.log() + rescue.log(), 25000);
+      if (expired) {
+        assert.equal(readJSON(owner).pid, rescue.child.pid, rescue.log());
+        assert.equal(lease().identity.pid, rescue.child.pid);
+        assert.equal(first.child.signalCode, "SIGKILL", "must end the old writer before taking ownership");
+      } else {
+        assert.deepEqual(readJSON(owner), identity);
+        assert.deepEqual(lease().identity, identity);
+        assert.equal(rescue.child.exitCode, 0, rescue.log());
+      }
+    } finally {
+      await rescue?.stop();
+      await first.stop();
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+}

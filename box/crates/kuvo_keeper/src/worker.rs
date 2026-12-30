@@ -7,7 +7,7 @@ use kuvo_os::{
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 
-use crate::Release;
+use crate::{Release, moved};
 
 #[derive(Deserialize, Serialize)]
 struct Record {
@@ -47,7 +47,10 @@ impl Worker {
         let program = release.executable(home).canonicalize()?;
         let adopted = AdoptedProcess::open_resident(
             &identity,
-            |actual| actual.canonicalize().is_ok_and(|actual| actual == program),
+            |actual| {
+                actual.canonicalize().is_ok_and(|actual| actual == program)
+                    || moved::program(home, &identity, moved::Role::Resident).as_ref() == Some(&program)
+            },
             &job,
         )?;
         Ok(adopted.map(|process| Self {
@@ -92,7 +95,12 @@ impl Worker {
                 release = program
                     .canonicalize()
                     .ok()
-                    .and_then(|program| release_of(&root, &program));
+                    .and_then(|program| release_of(&root, &program))
+                    .or_else(|| {
+                        let identity = ProcessIdentity { pid, start_identity: start.clone() };
+                        let installed = moved::program(&root, &identity, moved::Role::Resident)?;
+                        release_of(&root, &installed)
+                    });
                 release.is_some()
             },
             None,

@@ -279,6 +279,15 @@ pub fn legacy_process_runs(_pid: u32, _name: &str) -> bool {
     false
 }
 
+/// The live parent of this Mac process. A sandbox can deny execution of
+/// the setuid ps program even for two processes of the same account.
+#[cfg(target_os = "macos")]
+pub fn parent(pid: u32) -> io::Result<Option<ProcessIdentity>> {
+    let Some(child) = ProcessIdentity::read(pid)? else { return Ok(None) };
+    let Some(parent) = sys::parent_pid(pid)? else { return Ok(None) };
+    Ok(ProcessIdentity::read(parent)?.filter(|_| child.state() == ProcessState::Live))
+}
+
 /// Windows has no process groups: a command's work is its process tree. Each running
 /// process's parent as Windows recorded it; that parent may since have exited and its PID
 /// been reused, so compare start times before trusting a link.

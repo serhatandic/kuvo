@@ -205,26 +205,47 @@ pub fn sweep_abandoned_claims(path: &Path) -> io::Result<usize> {
 /// would leave the lock held till then, so the holder's own next try would find it busy.
 #[derive(Debug)]
 #[must_use = "the lock is let go when this is dropped"]
-pub struct FileLock(File);
+pub struct FileLock {
+    _file: Held,
+    #[cfg(target_os = "linux")]
+    _directory: Option<Held>,
+}
 
-impl Drop for FileLock {
+#[derive(Debug)]
+struct Held(File);
+
+impl Drop for Held {
     fn drop(&mut self) {
         let _ = self.0.unlock();
     }
 }
 
+impl FileLock {
+    fn take(path: &Path, lock: impl Fn(&File) -> io::Result<()>) -> io::Result<Self> {
+        let acquire = |file| lock(&file).map(|()| Held(file));
+        #[cfg(target_os = "linux")]
+        let directory = if let Some(folder) = crate::rental::lock_directory(path) {
+            files::create_private_dirs(&folder)?;
+            Some(acquire(platform::hold_directory(&folder)?)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            _file: acquire(open_lock(path)?)?,
+            #[cfg(target_os = "linux")]
+            _directory: directory,
+        })
+    }
+}
+
 /// Kernel-held lock for Rust-only writers. The lock file remains after release.
 pub fn try_file_lock(path: &Path) -> io::Result<FileLock> {
-    let file = open_lock(path)?;
-    file.try_lock().map_err(io::Error::from)?;
-    Ok(FileLock(file))
+    FileLock::take(path, |file| file.try_lock().map_err(io::Error::from))
 }
 
 /// Wait for all readers of a retiring resource to leave it.
 pub fn file_lock(path: &Path) -> io::Result<FileLock> {
-    let file = open_lock(path)?;
-    file.lock()?;
-    Ok(FileLock(file))
+    FileLock::take(path, File::lock)
 }
 
 /// In `run`: held while bot changes kept for another computer are edited, or sealed anew.
@@ -258,9 +279,7 @@ pub fn tool_limits(run: &Path) -> io::Result<Turn> {
 
 /// Hold a published resource open while readers are still using it.
 pub fn try_shared_file_lock(path: &Path) -> io::Result<FileLock> {
-    let file = open_lock(path)?;
-    file.try_lock_shared().map_err(io::Error::from)?;
-    Ok(FileLock(file))
+    FileLock::take(path, |file| file.try_lock_shared().map_err(io::Error::from))
 }
 
 fn open_lock(path: &Path) -> io::Result<File> {

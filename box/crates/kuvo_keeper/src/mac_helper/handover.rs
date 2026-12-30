@@ -157,13 +157,7 @@ pub fn under_selected_helper(home: &Home, pid: u32) -> Result<(), String> {
 }
 
 fn parent(pid: u32) -> Option<ProcessIdentity> {
-    let parent =
-        output(Command::new("/bin/ps").args(["-o", "ppid=", "-p", &pid.to_string()])).ok()?;
-    let pid = String::from_utf8_lossy(&parent.stdout)
-        .trim()
-        .parse()
-        .ok()?;
-    ProcessIdentity::read(pid).ok()?
+    kuvo_os::process::parent(pid).ok()?
 }
 
 pub fn watch_handover(home: Home) -> Option<JoinHandle<()>> {

@@ -724,6 +724,11 @@ fn listed_record(pid: u32) -> io::Result<Option<MacRecord>> {
 }
 
 #[cfg(target_os = "macos")]
+pub(super) fn parent_pid(pid: u32) -> io::Result<Option<u32>> {
+    Ok(bsd_info(pid)?.map(|info| info.pbi_ppid))
+}
+
+#[cfg(target_os = "macos")]
 fn bsd_info(pid: u32) -> io::Result<Option<libc::proc_bsdinfo>> {
     use std::mem::{MaybeUninit, size_of};
     let pid = i32::try_from(pid)

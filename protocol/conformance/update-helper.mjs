@@ -153,11 +153,12 @@ exec -a "$0" /bin/bash keep "$@"
   };
 }
 
-test("the Mac keeper hands over a disposable Helper only when its release is settled", { timeout: 90000 }, async t => {
+test("the Mac keeper hands over a disposable Helper only when its release is settled", async t => {
   const binary = boxBinary();
   if (process.platform !== "darwin") return t.skip("The handover fixture runs the Rust Mac resident.");
   for (const mode of ["normal", "deferred", "refused", "still-old", "stop-before", "stop-during", "self-renews"]) {
-    await t.test(mode, async t => {
+    if (t.signal.aborted) break;
+    await t.test(mode, { timeout: 90000 }, async t => {
       const box = fixture(t, binary, mode);
       await until(box.resident, "the original Helper should start Rust", 15000);
       let updater;
@@ -165,8 +166,8 @@ test("the Mac keeper hands over a disposable Helper only when its release is set
         const script = path.join(box.home, "kuvo-link.js");
         write(script, 'console.log("ready"); process.stdin.resume();');
         updater = launch(process.execPath, [script, "update"], box.env, box.home, "pipe");
-        await new Promise(resolve => updater.child.stdout.once("data", resolve));
         t.after(() => updater.stop());
+        await new Promise(resolve => updater.child.stdout.once("data", resolve));
         write(path.join(box.run, ".updating/pid"), String(updater.child.pid));
       }
       if (mode === "stop-before") write(path.join(box.run, "paused"), "");
@@ -468,7 +469,8 @@ esac
 test("a real disposable Swift Helper renews its own signed bundle", { timeout: 60000 }, async t => {
   const binary = boxBinary();
   const swift = process.env.KUVO_UPDATE_HELPER_BIN;
-  if (process.platform !== "darwin" || !swift) {
+  if (process.platform !== "darwin") return t.skip("Requires the Mac Helper.");
+  if (!swift) {
     return t.skip("Set KUVO_UPDATE_HELPER_BIN to the debug Mac Helper.");
   }
   const root = fs.realpathSync(scratch());
