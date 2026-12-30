@@ -4,9 +4,9 @@
 
 ## Account container
 
-- Set `PUBLIC_BASE_URL=https://api.kuvo.run`, `TRUST_PROXY=1`, `MAILER=resend`, `RESEND_API_KEY` and `MAIL_FROM` as for the account service. Keep the existing `SIGNIN_SECRET` and `ADMIN_KEY` private.
+- Set `PUBLIC_BASE_URL=https://api.kuvo.run`, `TRUST_PROXY=1`, `MAIL_FROM` and [mail credentials](README.md#switching-mail-providers) for `MAILER=resend` or `MAILER=ses`. Keep the existing `SIGNIN_SECRET` and `ADMIN_KEY` private.
 - Set `OWNER_EMAIL` to the single owner's verified mailbox. `ADMIN_EMAIL` still receives alerts and grants no access. Leaving `OWNER_EMAIL` empty disables browser sign-in. Changing it immediately disqualifies sessions for the previous address on restart.
-- Set `TURNSTILE_SITE_KEY` and the matching `TURNSTILE_SECRET`. Allow `api.kuvo.run` on the existing widget and keep the website hostnames for the waitlist. The browser sign-in page requires both keys and Resend. The [widget CSP](https://developers.cloudflare.com/turnstile/reference/content-security-policy/) applies only to the first step.
+- Set `TURNSTILE_SITE_KEY` and the matching `TURNSTILE_SECRET`. Allow `api.kuvo.run` on the existing widget and keep the website hostnames for the waitlist. The browser sign-in page requires both keys and a mail provider. The [widget CSP](https://developers.cloudflare.com/turnstile/reference/content-security-policy/) applies only to the first step.
 - Keep `OWNER_TEST_RENTALS=0`. With `CREEM_MODE=test` the server refuses to open either switch. Setting `OWNER_TEST_RENTALS=1` explicitly allows the owner to open them **only for that account**. The override itself opens nothing. Test checkout stays closed to everyone else. Grants skip checkout entirely. Even with payments in test mode and the override off, a grant holder can start a real machine for testing. The provider bills Kuvo for that machine. Switching payment modes or removing the override in test mode closes both switches at startup. Losing the provider configuration closes only rentals.
 - Keep the broker and provider environment configured for existing computers. `BOAT_LIVE` controls the provider. The rentals switch closes new sandbox checkouts and never the licence. A checkout given out before it closed can still be paid and gets its sandbox; you’re told by mail each time. The licence switch needs Creem’s live key, its webhook secret and the two licence products, and no provider. An owner-issued grant still works within provider and capacity limits. Only a grant covering the entire request can start a rental while paid sales are off.
 - Back up the database immediately before upgrading. `src/db.ts` applies [migrations](migrations/) in order and advances SQLite's user version with each one. Earlier account builds refuse a newer SQLite user version. Use the matching backup for a rollback before taking writes. After the first sale a restore would lose it: fix forward instead. Never lower the version by hand.
@@ -21,11 +21,12 @@ When paid rentals fail for two different accounts within 24 hours, the service p
 
 **Release email** sends "Kuvo is out" to everyone who signed up for it. How it works and its settings are in [README.md](README.md#the-release-email).
 
-1. In Resend, check the plan, this month's usage and that the sending domain is verified. Set `RELEASE_MAIL_PER_DAY` and `RELEASE_MAIL_PER_MONTH` to fit and restart. The defaults suit the free plan: 50 emails a day.
+1. Check the sending domain and available capacity. For Resend check the plan and current usage. For Amazon SES check production access, the rate per second and the rolling 24-hour quota in the sending region. The SES panel counts only release sends, including unconfirmed attempts. Set `RELEASE_MAIL_PER_MINUTE`, `RELEASE_MAIL_PER_DAY` and `RELEASE_MAIL_PER_MONTH` below the available capacity and leave room for sign-in codes.
 2. Put the release and the website's download pages online first.
 3. **Send me a test** mails all three versions to `OWNER_EMAIL`. Press the button in each: it must lead to a download.
 4. **Send to … people…** shows the number, who gets which email and how long it takes, and asks once more.
 5. While it runs the page shows sent, left and failed. **Pause** and **Go on** work at any time. It goes on by itself after a restart.
+6. **Try again** applies only to definite refusals. An unconfirmed email may have arrived. Switching providers leaves those addresses alone. If SES stops sending, fix the account or key while the service waits to try again.
 
 ## Edge
 

@@ -9,8 +9,14 @@ import { PRODUCTS, productKey, type Product } from "./plans.ts";
 
 export type Env = Record<string, string | undefined>;
 
-export type MailerKind = "console" | "resend";
+export type MailerKind = "console" | "resend" | "ses";
 export type CreemMode = "test" | "live";
+
+export interface SesConfig {
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+}
 
 /** The spike and dispute rules (the lead's 11-28 decisions), each overridable from the environment. */
 export interface Thresholds {
@@ -24,10 +30,10 @@ export interface Thresholds {
   disputesPerDay: number;
 }
 
-/** How fast the "Kuvo is out" email goes, and how much of Resend's limits it may use up. */
+/** How fast the "Kuvo is out" email goes, leaving room for sign-in codes. */
 export interface ReleaseMailPace {
   perMinute: number;
-  /** It stops for the day once this many emails went out since midnight UTC, by Resend's count too. */
+  /** Since midnight UTC with Resend, over the last 24 hours with SES. */
   perDay: number;
   /** The same over 31 days, longer than any billing month. */
   perMonth: number;
@@ -54,6 +60,7 @@ export interface Config {
   mailFrom: string;
   feedbackTo: string | null;
   resendApiKey: string | null;
+  ses: SesConfig | null;
   creem: {
     mode: CreemMode;
     apiKey: string;
@@ -123,13 +130,10 @@ export const DEFAULT_THRESHOLDS: Thresholds = {
   disputesPerDay: 3,
 };
 
-/**
- * Half of what Resend's free plan allows (100 a day, 3,000 a month), so the rest stays for sign-in
- * codes whichever plan is in use. A minute: one a second, of Resend's 10 requests a second.
- */
+/** One a second, with caps based on half of Resend's free plan. SES quotas vary by account and region. */
 export const DEFAULT_RELEASE_MAIL: ReleaseMailPace = { perMinute: 60, perDay: 50, perMonth: 1500 };
 
-/** Half of Resend's 10 requests a second. */
+/** Our ceiling. Also check the regional rate before raising the pace with SES. */
 const MAX_RELEASE_MAIL_PER_MINUTE = 300;
 
 /** Reads `name=prod_…` pairs, separated by commas, for every product we sell. */
@@ -183,12 +187,22 @@ export function parseConfig(env: Env): Config {
   const publicBaseUrl = url("PUBLIC_BASE_URL");
 
   const mailer = env.MAILER;
-  if (mailer !== "console" && mailer !== "resend") problems.push('MAILER must be "console" or "resend"');
+  if (mailer !== "console" && mailer !== "resend" && mailer !== "ses") problems.push('MAILER must be "console", "resend" or "ses"');
   const mailFrom = required("MAIL_FROM");
   const feedbackTo = env.FEEDBACK_TO?.trim() || null;
-  if (feedbackTo && mailer !== "resend") problems.push("FEEDBACK_TO requires MAILER=resend");
+  if (feedbackTo && mailer === "console") problems.push("FEEDBACK_TO requires MAILER=resend or MAILER=ses");
   if (feedbackTo && !mailbox(feedbackTo)) problems.push("FEEDBACK_TO must be one email address");
   const resendApiKey = mailer === "resend" ? required("RESEND_API_KEY") : null;
+  const ses = mailer === "ses" ? {
+    region: required("SES_REGION"),
+    accessKeyId: required("SES_ACCESS_KEY_ID"),
+    secretAccessKey: required("SES_SECRET_ACCESS_KEY"),
+  } : null;
+  if (ses) {
+    if (ses.region && !/^[a-z]{2}(-[a-z]+)+-\d+$/.test(ses.region)) problems.push("SES_REGION must be an AWS region such as eu-north-1");
+    if (/[^a-zA-Z0-9]/.test(ses.accessKeyId)) problems.push("SES_ACCESS_KEY_ID must contain only letters A–Z and numbers");
+    if (/[^!-~]/.test(ses.secretAccessKey)) problems.push("SES_SECRET_ACCESS_KEY must contain only printable ASCII without spaces");
+  }
 
   const creemMode = env.CREEM_MODE ?? "test";
   if (creemMode !== "test" && creemMode !== "live") problems.push('CREEM_MODE must be "test" or "live"');
@@ -262,6 +276,7 @@ export function parseConfig(env: Env): Config {
     mailFrom,
     feedbackTo,
     resendApiKey,
+    ses,
     creem: {
       mode: creemMode as CreemMode,
       apiKey: creemApiKey,

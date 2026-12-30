@@ -25,7 +25,7 @@ it("while no mail gets out, the minute's work goes on without waiting for any", 
   await setCapacity(60);
   // A mail provider that never answers.
   let asked = 0;
-  deps().mailer = { send: () => { asked++; return new Promise(() => {}); } };
+  deps().mailer = { keyLifetimeMs: 0, send: () => { asked++; return new Promise(() => {}); } };
   creem().sub(subscriptionId).status = "canceled";
   clock.at = creem().sub(subscriptionId).periodEnd + 2 * HOUR;
   await minuteJob();
@@ -41,7 +41,7 @@ it("one round asks a provider that doesn't answer once, and sends ten at most", 
   await setCapacity(60);
   assert.equal(waiting(), 15);
   let asked = 0;
-  deps().mailer = { send: async () => { asked++; throw new TypeError("fetch failed"); } };
+  deps().mailer = { keyLifetimeMs: 0, send: async () => { asked++; throw new TypeError("fetch failed"); } };
   post.held = false;
   await sendPost();
   assert.equal(asked, 1);
@@ -94,7 +94,7 @@ it("a mail about a plan is tried again for days, then given up", async () => {
   const token = await signIn("failed@example.com");
   const { subscriptionId } = await buy(token, "starter");
   let asked = 0;
-  deps().mailer = { send: async () => { asked++; throw new TypeError("fetch failed"); } };
+  deps().mailer = { keyLifetimeMs: 0, send: async () => { asked++; throw new TypeError("fetch failed"); } };
   await deliver(creem().setStatus(subscriptionId, "past_due"));
   assert.equal(waiting(), 1);
   for (let hour = 0; hour < 71; hour++) { clock.advance(HOUR); await sendPost(); }

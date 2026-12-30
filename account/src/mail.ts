@@ -1,8 +1,10 @@
 // Sending mail: one small interface, the messages the service sends, and the senders.
 
 import type { Config } from "./config.ts";
+import { DAY } from "./clock.ts";
 import { LICENCE, PLANS, type PlanId } from "./plans.ts";
 import { RELEASE_LISTS, type ReleaseList } from "./release-lists.ts";
+import { SesMailer } from "./ses.ts";
 
 export interface Mail {
   to: string;
@@ -24,26 +26,29 @@ export interface MailUse {
 }
 
 export interface Mailer {
+  /** How long the sender remembers an idempotencyKey. Zero means every call can deliver a copy. */
+  readonly keyLifetimeMs: number;
   /** Resolves once the mail is accepted for delivery; rejects otherwise. */
   send(mail: Mail): Promise<MailUse | void>;
 }
 
-/** The provider answered, and didn't take the mail. Any other failure leaves open whether it did. */
+/** Only "refused" is a permanent failure of this particular address or message.
+ * A timeout, server error or lost connection can mean the message already went out. */
+type Failure = "refused" | "retry" | "pause" | "quota" | "key_reused" | "unclear";
+
 export class MailRefused extends Error {
   readonly status: number;
-  /** Resend's name for it, such as `daily_quota_exceeded`. */
-  readonly code: string;
-  readonly reason: string;
+  readonly kind: Failure;
+  /** Safe to show on the owner panel. */
+  readonly detail: string;
   readonly retryAfterSeconds: number;
 
-  constructor(status: number, body: string, retryAfter: string | null = null) {
-    super(`Resend refused the mail: ${status} ${body.slice(0, 200)}`);
+  constructor(status: number, kind: Failure, detail: string, retryAfter: string | null = null) {
+    super(`Mail provider answered ${status}`);
     this.status = status;
-    let said: { name?: unknown; type?: unknown; message?: unknown } | null = null;
-    try { said = JSON.parse(body); } catch { /* a proxy's page, say */ }
-    this.code = String(said?.name ?? said?.type ?? "");
-    this.reason = String(said?.message ?? "");
-    this.retryAfterSeconds = Math.max(0, Number(retryAfter) || 0);
+    this.kind = kind;
+    this.detail = detail;
+    this.retryAfterSeconds = retryAfter && /^\d{1,8}$/.test(retryAfter) ? Number(retryAfter) : 0;
   }
 }
 
@@ -279,6 +284,7 @@ export function adminAlertMail(to: string, subject: string, text: string): Mail 
 
 /** Prints mail to the log: for running on your own computer only. */
 export class ConsoleMailer implements Mailer {
+  readonly keyLifetimeMs = 0;
   async send(mail: Mail): Promise<void> {
     console.log(`[mail] to ${mail.to}: ${mail.subject}\n${mail.text}`);
   }
@@ -286,6 +292,7 @@ export class ConsoleMailer implements Mailer {
 
 /** Resend's HTTP API (https://resend.com/docs/api-reference/emails/send-email). */
 export class ResendMailer implements Mailer {
+  readonly keyLifetimeMs = DAY;
   readonly #apiKey: string;
   readonly #from: string;
   readonly #endpoint: string;
@@ -304,7 +311,7 @@ export class ResendMailer implements Mailer {
       body: JSON.stringify({ from: this.#from, to: [mail.to], reply_to: mail.replyTo, subject: mail.subject, text: mail.text, html: mail.html, headers: mail.headers }),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) throw new MailRefused(response.status, await response.text(), response.headers.get("retry-after"));
+    if (!response.ok) throw await resendFailure(response);
     const used = (name: string) => {
       const value = response.headers.get(name);
       return value !== null && /^\d{1,12}$/.test(value) ? Number(value) : null;
@@ -313,11 +320,29 @@ export class ResendMailer implements Mailer {
   }
 }
 
+async function resendFailure(response: Response): Promise<MailRefused> {
+  const { status } = response;
+  let body: { name?: unknown; type?: unknown; message?: unknown } | null = null;
+  try { body = JSON.parse(await response.text()); } catch { /* a proxy's page, say */ }
+  const code = String(body?.name ?? body?.type ?? "");
+  const reason = `${status} ${code}: ${body?.message ?? ""}`.replace(/[^\s@"'`(<]+@[^\s@"'`)>]+/g, "(an address)").replace(/\s+/g, " ").trim();
+  const detail = `Resend answered: ${reason.length > 240 ? `${reason.slice(0, 240)}…` : reason}`;
+  if (code === "invalid_idempotent_request") return new MailRefused(status, "key_reused", detail);
+  if (status >= 500 || status === 408 || status === 409) return new MailRefused(status, "unclear", detail);
+  if (status === 429) {
+    if (code.endsWith("_quota_exceeded")) return new MailRefused(status, "quota", `Resend’s limit for the ${code.startsWith("daily") ? "day" : "month"} is reached.`);
+    return new MailRefused(status, "retry", "Resend asked for a slower pace.", response.headers.get("retry-after"));
+  }
+  return new MailRefused(status, status === 401 || status === 403 ? "pause" : "refused", detail);
+}
+
 export function mailerFor(config: Config): Mailer {
   switch (config.mailer) {
     case "console":
       return new ConsoleMailer();
     case "resend":
       return new ResendMailer(config.resendApiKey ?? "", config.mailFrom);
+    case "ses":
+      return new SesMailer(config.ses!, config.mailFrom);
   }
 }

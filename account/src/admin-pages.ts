@@ -209,12 +209,15 @@ function releaseMail(deps: Deps, owner: Signedin, hidden: string, confirming: bo
     ${controls ? `<form method="post" action="/admin/release">${hidden}${controls}</form>` : ""}</section>`;
   const alert = problem ? `<section class="summary" role="alert"><p>${escape(problem)}</p></section>` : "";
 
+  const ses = deps.config.mailer === "ses";
   const limits: [string, string][] = [
-    ["Today (UTC)", `${count(state.used.day)} of ${count(perDay)}`],
+    [ses ? "Last 24 hours" : "Today (UTC)", `${count(state.used.day)} of ${count(perDay)}`],
     ["Last 31 days", `${count(state.used.month)} of ${count(perMonth)}`],
     ["A minute", `up to ${count(perMinute)}`],
   ];
-  const pace = rows("Pace", limits, "The rest of Resend’s limits stays free for sign-in codes. RELEASE_MAIL_PER_DAY and RELEASE_MAIL_PER_MONTH set these.");
+  const pace = rows("Pace", limits, ses
+    ? "These limits count release emails only. Check the sending quota in Amazon SES and leave room for sign-in codes."
+    : "The rest of Resend’s limits stays free for sign-in codes. RELEASE_MAIL_PER_DAY and RELEASE_MAIL_PER_MONTH set these.");
   const who = rows("Who gets which", (Object.keys(RELEASE_LISTS) as ReleaseList[]).map((version) =>
     [`${RELEASE_LISTS[version]} is out<br><small>${escape(downloadLink(version, deps.config.websiteUrl))}</small>`, count(state.next[version])]),
     "One email each, also for people on more than one list.");
@@ -239,8 +242,8 @@ function releaseMail(deps: Deps, owner: Signedin, hidden: string, confirming: bo
   const failed = state.refused + state.unconfirmed;
   const progress = rows("Progress", [["Sent", count(state.sent)], ["Left", count(state.left)], ["Failed", count(failed)]]);
   const failures = failed ? head(`${count(failed)} failed`, [
-    ...(state.refused ? [`Resend refused ${people(state.refused)}. Nothing was sent to them.`] : []),
-    ...(state.unconfirmed ? [`Resend never confirmed ${people(state.unconfirmed)}. The email may have arrived, so it isn’t sent again.`] : []),
+    ...(state.refused ? [`The mail service refused ${people(state.refused)}. Nothing was sent to them.`] : []),
+    ...(state.unconfirmed ? [`The mail service didn’t confirm ${people(state.unconfirmed)}. The email may have arrived, so it isn’t sent again.`] : []),
   ], state.canRetry ? act("retry", `Try ${count(state.canRetry)} again`) : "") : "";
   if (phase === "sent") {
     const since = nextTotal ? head(`${people(nextTotal)} signed up since`, [...note, "They get it only if you send it to them.", testLine], send + test) : "";

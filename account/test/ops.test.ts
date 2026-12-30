@@ -144,7 +144,7 @@ describe("mail through Resend", () => {
       await mailer.send({ to: "ada@example.com", subject: "Kuvo is out", text: "Body", html: "<p>Body</p>", headers });
       assert.deepEqual(received[1]!.body, { from: "Kuvo <no-reply@mail.kuvo.run>", to: ["ada@example.com"], subject: "Kuvo is out", text: "Body", html: "<p>Body</p>", headers });
       status = 422;
-      await assert.rejects(mailer.send({ to: "ada@example.com", subject: "Hello", text: "Body" }), /Resend refused the mail: 422/);
+      await assert.rejects(mailer.send({ to: "ada@example.com", subject: "Hello", text: "Body" }), { status: 422, kind: "refused" });
     } finally {
       server.close();
     }
