@@ -252,6 +252,13 @@ enum RetryState {
     Sent(RetryClock),
 }
 
+// The directory may already have seen a reconnect while this driver
+// still has the previous connection's departure queued.
+fn lost_check(key: ComputerKey, sent: Option<&RetryState>, departed: Option<(ComputerKey, Instant)>) -> bool {
+    matches!((sent, departed), (Some(RetryState::Sent(clock)), Some((peer, at)))
+        if peer == key && clock.since <= at)
+}
+
 struct Driver {
     agents: Arc<OnceLock<AgentMoves>>,
     agent_ready: Arc<tokio::sync::Notify>,
@@ -311,8 +318,9 @@ impl Driver {
         );
         let mut engine = self.engine.states();
         let mut view = self.reader.view();
-        let mut next = self.recover().await;
+        let mut next = self.recover(None).await;
         loop {
+            let mut departed = None;
             let relevant = tokio::select! {
                 command = commands.recv() => {
                     match command {
@@ -330,7 +338,7 @@ impl Driver {
                     let Some(Ok((id, result))) = worker else {
                         // A worker that panicked left the journal at its last durable phase.
                         self.preparing.retain(|_, cancel| !cancel.is_closed());
-                        next = self.recover().await;
+                        next = self.recover(None).await;
                         continue;
                     };
                     self.preparing.remove(&id);
@@ -371,6 +379,14 @@ impl Driver {
                                     false
                                 }
                             }
+                            // A quick restart can replace the away observation in the
+                            // directory before we read it. The old check lost its peer.
+                            RelayEvent::Unreachable { address, received }
+                            | RelayEvent::Gone { address, received, .. }
+                                if !self.owned.is_empty() => {
+                                departed = view.roster.at_address(*address).map(|peer| (peer.key, *received));
+                                departed.is_some()
+                            }
                             RelayEvent::Connected(_) => {
                                 self.relay_connected = Some(true);
                                 true
@@ -403,13 +419,13 @@ impl Driver {
                 _ = wait_round(next) => true,
             };
             if relevant {
-                next = self.recover().await;
+                next = self.recover(departed).await;
             }
         }
     }
 
-    async fn recover(&mut self) -> Option<Instant> {
-        match self.round().await {
+    async fn recover(&mut self, departed: Option<(ComputerKey, Instant)>) -> Option<Instant> {
+        match self.round(departed).await {
             Ok(next) => next,
             Err(error) => {
                 eprintln!("Keeping the move: {error}");
@@ -829,7 +845,7 @@ impl Driver {
         Ok(true)
     }
 
-    async fn round(&mut self) -> io::Result<Option<Instant>> {
+    async fn round(&mut self, departed: Option<(ComputerKey, Instant)>) -> io::Result<Option<Instant>> {
         let view = self.reader.view();
         let now = self.reader.now();
         let ticks = Instant::now();
@@ -880,7 +896,7 @@ impl Driver {
                 continue;
             }
             let result = if row.role == Role::From {
-                self.source_step(&view, &mut row).await
+                self.source_step(&view, &mut row, departed).await
             } else if row.dropping && row.activation.is_none() {
                 self.retry_drop(&view, &mut row, now).await;
                 Ok(())
@@ -1175,7 +1191,7 @@ impl Driver {
         Ok(false)
     }
 
-    async fn source_step(&mut self, view: &View, row: &mut Journal) -> io::Result<()> {
+    async fn source_step(&mut self, view: &View, row: &mut Journal, departed: Option<(ComputerKey, Instant)>) -> io::Result<()> {
         let now = self.reader.now();
         let Some(key) = decode_exact(&row.peer) else {
             return Ok(());
@@ -1339,7 +1355,9 @@ impl Driver {
             row.extra.shift_remove("againAt");
         }
         if row.step.as_deref() == Some("check") {
-            if now >= check_until(row) {
+            if now >= check_until(row) || view.away(&key)
+                || lost_check(key, self.retry.get(&row.id), departed)
+            {
                 let place = listing::place_name(listing::name_of(&view.roster, &row.peer));
                 return self
                     .fail_source(
@@ -1363,12 +1381,13 @@ impl Driver {
                 if let Some(sides) = row.extra.get("sides") {
                     check["sides"] = sides.clone();
                 }
+                let since = Instant::now();
                 if self.tell(view, key, row, "check", check).await {
                     if !row.extra.contains_key("checkSent") {
                         row.extra.insert("checkSent".into(), now.into());
                         row.save(self.run_dir())?;
                     }
-                    self.mark_retry(row);
+                    self.retry.insert(row.id.clone(), RetryState::Sent(RetryClock { wall: now, since }));
                 } else {
                     self.mark_unsent(row);
                 }
@@ -1613,7 +1632,7 @@ impl Driver {
                 row.note = given["note"].as_str().map(str::to_owned);
                 row.step = None;
                 row.save(self.run_dir())?;
-                self.source_step(view, &mut row).await?;
+                self.source_step(view, &mut row, None).await?;
             }
             "ready" if row.step.as_deref() == Some("offer") && self.sending.contains_key(id) => {
                 if given["safeSwitch"] != true
@@ -2233,6 +2252,9 @@ impl Driver {
         message: String,
         status: u16,
     ) -> io::Result<()> {
+        // The check creates no remote copy. Nothing needs a drop receipt
+        // from a computer that may stay offline.
+        let drop_trip = row.extra.contains_key("trip") && row.step.as_deref() != Some("check");
         if row.extra.contains_key("trip") || row.extra.contains_key("turns") {
             // Recovery must finish giving up (including a cut made just before a crash)
             // before clearing the prompt fence. No error here may send it back to copying.
@@ -2246,7 +2268,7 @@ impl Driver {
                 }
             }
             row.extra.shift_remove("givingUp");
-            if row.extra.contains_key("trip") {
+            if drop_trip {
                 row.extra.insert("dropUntilAck".into(), true.into());
             }
         }
@@ -2254,7 +2276,7 @@ impl Driver {
         row.extra.insert("failedStatus".into(), status.into());
         row.extra
             .insert("dropSince".into(), self.reader.now().into());
-        let step = if row.extra.contains_key("trip") || row.bundle.generation.is_some() && row.stage != Stage::Switching {
+        let step = if drop_trip || row.bundle.generation.is_some() && row.stage != Stage::Switching {
             "drop"
         } else {
             "done"
@@ -4289,6 +4311,18 @@ fn retry_state_ready(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queued_departure_cannot_fail_a_check_on_the_new_connection() {
+        let before = Instant::now();
+        let since = before + Duration::from_millis(1);
+        let sent = RetryState::Sent(RetryClock { wall: 0, since });
+        let peer = [1; 32];
+        assert!(!lost_check(peer, Some(&sent), Some((peer, before))));
+        assert!(!lost_check(peer, Some(&sent), Some(([2; 32], since))));
+        assert!(!lost_check(peer, Some(&RetryState::Unsent), Some((peer, since))));
+        assert!(lost_check(peer, Some(&sent), Some((peer, since))));
+    }
 
     #[test]
     fn a_project_names_the_trip_once_and_never_repeats_its_family_in_each_part() {
