@@ -5379,15 +5379,13 @@ async fn nothing_is_suggested_where_it_should_not_be() {
     std::fs::write(file, header.to_string()).unwrap();
     let mut undones = on.suggestions.watch(&undone);
     on.nothing_for(&mut undones).await;
-    // Neither a refusal nor the start of an overlong answer should show.
-    for (request, answer) in [("Fix the menu", "NONE".into()), ("Fix the toolbar", "word ".repeat(25))] {
-        on.case.with(|script| script.judgment = Some(answer));
-        let asked = on.asked();
-        on.case.send(&id, request, Delivery::Steer).await;
-        until("the model is asked", || on.asked() == asked + 1).await;
-        on.case.with(|script| script.judgment = Some("Run the tests again".into()));
-        on.nothing_for(&mut shown).await;
-    }
+    // An answer that isn't a message.
+    on.case.with(|script| script.judgment = Some("NONE".into()));
+    let asked = on.asked();
+    on.case.send(&id, "Fix the menu", Delivery::Steer).await;
+    until("the model is asked", || on.asked() == asked + 1).await;
+    on.case.with(|script| script.judgment = Some("Run the tests again".into()));
+    on.nothing_for(&mut shown).await;
 }
 
 // A newer message stops the one being made, and what it would have said never shows.

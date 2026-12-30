@@ -304,7 +304,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Long conversations use less memory while you read them and while a reply streams in.
 - Kuvo uses less memory when it opens a Work Queue with a long history.
 
-- Suggested messages are shorter and stay within two lines so the conversation stays still. Tab fills in the whole message.
+- Suggested messages can be as long as needed. The preview stays within two lines so the conversation stays still. Tab fills in the whole message.
 - On a new computer, Insights shows totals and rankings from your other computers without waiting for every call to copy. It says when figures are partial.
 
 - Removing Kuvo works again on a Mac where it stopped at “Operation not permitted”. If a removal can’t go on, Kuvo says in plain words what stays, starts again, and goes on from there when you choose Remove again.
