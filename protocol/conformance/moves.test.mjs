@@ -6461,20 +6461,53 @@ async function gitVisit(t) {
   write(path.join(copy, "node_modules/lib/index.js"), "installed");
   write(path.join(copy, "build/generated/main.js"), "compiled");
   write(path.join(copy, "private notes/draft.txt"), "only here");
-  return { id, main, there, source, target, trip, copy, directory, git, to };
+  return { id, main, member, here, there, source, target, trip, copy, directory, git, to };
 }
+
+test("a branch left on a visit survives coming home and visiting again", { timeout: 150000 }, async t => {
+  const { id, main, member, here, there, source, target, trip, copy, directory, git, to } = await gitVisit(t);
+  git(copy, "checkout", "-qb", "side");
+  write(path.join(copy, "build/tracked"), "only on side");
+  git(copy, "commit", "-qam", "Away");
+  git(copy, "checkout", "-q", "main");
+  await tripLeg(there, target, id, main, true);
+  assert.equal((await openTrip(source, id, "landing")).state, "landed");
+  assert.equal(atTrip(here, id), directory);
+  assert.equal(git(directory, "branch", "--list", "side"), "");
+  assert.equal(git(copy, "show", "side:build/tracked"), "only on side");
+  await to.stop();
+  const record = path.join(there.home, "run/trips", trip + ".json");
+  write(record, JSON.stringify({ ...readJSON(record), created: 1 }));
+  const restarted = await there.start().ready();
+  await tripLeg(here, source, id, member);
+  await openTrip(restarted, id, "home");
+  const second = atTrip(there, id);
+  assert.notEqual(second, copy);
+  assert.equal(git(copy, "show", "side:build/tracked"), "only on side");
+  // The original branch can itself be the one left behind.
+  git(second, "commit", "--allow-empty", "-qm", "Only on main");
+  git(second, "checkout", "-qb", "other", "HEAD^");
+  const route = "kuvo/sessions/" + id, desktop = { "x-kuvo-from": "app" };
+  const actions = await request(restarted, "GET", route + "/actions", undefined, desktop);
+  assert.doesNotMatch(actions.json.actions.find(a => a.id === "delete").confirm.message, /trash for seven days/);
+  const gone = await request(restarted, "DELETE", route, undefined, desktop);
+  assert.equal(gone.status, 200, gone.text);
+  assert.equal(git(second, "log", "-1", "--format=%s", "main"), "Only on main");
+});
 
 test("a Git trip brings home untracked files even in build and dist", { timeout: 90000 }, async t => {
   const { id, main, there, source, target, copy, directory, git, trip } = await gitVisit(t);
   const names = ["build/draft", "dist/src/design", "src/target", "node_modules.txt"];
   for (const file of names) write(path.join(copy, file), file);
   write(path.join(copy, "build/tracked"), "edited");
+  git(copy, "commit", "-qam", "On main");
   const untracked = folder => git(folder, "ls-files", "--others", "--exclude-standard").split("\n").sort();
   assert.deepEqual(untracked(copy), names.sort());
   await tripLeg(there, target, id, main, true);
   const landing = await openTrip(source, id, "landing");
   assert.equal(landing.state, "landed", JSON.stringify(landing));
   assert.equal(landing.stays, undefined);
+  assert.equal(git(directory, "log", "-1", "--format=%s"), "On main");
   assert.deepEqual(untracked(directory), names);
   for (const file of names) assert.equal(fs.readFileSync(path.join(directory, file), "utf8"), file);
   assert.equal(fs.readFileSync(path.join(directory, "build/tracked"), "utf8"), "edited");

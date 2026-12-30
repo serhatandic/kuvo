@@ -754,7 +754,11 @@ impl Placements {
         };
         let at = root(&self.home, &id)?;
         let folder = folder.to_owned();
+        let home = self.home.clone();
         blocking(move || {
+            if keep_copy(&home, &at, &folder).unwrap_or(true) {
+                return Ok(None);
+            }
             let stage = tempfile::Builder::new().prefix("trip-").tempdir_in(&at)?;
             let before = Point::at(&at, &origin)?.snapshot(&at, false)?;
             let after = capture(&folder, stage.path(), &Disk::default())?;
@@ -850,9 +854,13 @@ impl Placements {
             }) {
                 continue;
             }
-            let _guard = try_file_lock(&at.join(".transfer"))?;
-            retire_copy(&self.home, &id, &old)?;
-            let _ = self.tell_source(&id, &old);
+            let places = self.clone();
+            blocking(move || {
+                let _guard = try_file_lock(&at.join(".transfer"))?;
+                retire_copy(&places.home, &id, &old)?;
+                let _ = places.tell_source(&id, &old);
+                Ok(())
+            }).await?;
         }
         Ok(())
     }
@@ -861,10 +869,47 @@ impl Placements {
     }
 }
 
+// Only the original checkout travels home. A different branch can hold the
+// only copy of a commit, even after its linked checkout has been removed.
+fn has_local_branch(folder: &Path, base: &Trees) -> io::Result<bool> {
+    let mut args = vec!["for-each-ref", "--count=2", "--format=%(HEAD)%(refname)"];
+    let merged;
+    if let Some(head) = &base.head {
+        merged = format!("--no-merged={head}");
+        args.push(&merged);
+    }
+    args.push("refs/heads/");
+    let branches = Git::at(folder).text(&args)?;
+    // Exempt the original branch only while it is still checked out.
+    Ok(branches.lines().any(|line| !line.starts_with('*') || Some(&line[1..]) != base.branch.as_deref()))
+}
+
+fn keep_copy(home: &Path, at: &Path, folder: &Path) -> io::Result<bool> {
+    let git = folder.join(".git");
+    let Some(base) = read::<Snapshot>(&at.join("base.json"))?.git else {
+        return git.try_exists();
+    };
+    if !fs::symlink_metadata(&git)?.is_dir() {
+        return Ok(true);
+    }
+    let linked = git.join("worktrees");
+    Ok(linked.try_exists()? && fs::read_dir(linked)?.next().is_some()
+        || kuvo_services::git::Worktrees::needs_project(home, folder)
+        || has_local_branch(folder, &base)?)
+}
+
 fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
     let at = root(home, id)?;
     if old.source || old.home || old.folder != at.join("work") {
         return Err(damaged());
+    }
+    // The identity includes .git. If either check is inconclusive, leave
+    // the folder alone without scheduling retries or holding up the move.
+    if old.folder.try_exists()?
+        && (!same_folder(&old.folder, &old.identity).unwrap_or(false)
+            || keep_copy(home, &at, &old.folder).unwrap_or(true))
+    {
+        return Ok(());
     }
     let path = at.join("retired");
     let time = if let Some(bytes) = files::read(&path)? {
