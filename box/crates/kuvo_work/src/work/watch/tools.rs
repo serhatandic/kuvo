@@ -508,15 +508,20 @@ impl Work {
         with_untold(format!("Stopped and archived \"{title}\"."))
     }
 
-    /// stop_command: stops only the stuck command (its process tree) in one of `lead`'s sessions,
+    /// stop_command: stops a named background command here or a command in one of `lead`'s sessions,
     /// not the session, and tells the session's agent to carry on.
     pub async fn stop_command_tool(&self, lead: &str, args: &Map<String, Value>) -> Said {
         let engine = self.list.engine().work_engine();
         let session = args.get("session").and_then(Value::as_str).map(str::trim);
+        let selector = args.get("command").and_then(Value::as_str).map(str::trim);
+        let background = selector.filter(|id| crate::work::background_commands::command_id(id));
+        let parent = session.and_then(|id| self.stalls().live_parent(id));
         // The delegated-session list excludes subagents. For a live child only
         // its actual parent can stop a command, regardless of saved metadata.
-        let data = if let Some(id) = session && let Some(parent) = self.stalls().live_parent(id) {
-            if parent != lead {
+        let data = if let Some(id) = session
+            && (parent.is_some() || (id == lead && background.is_some()))
+        {
+            if parent.is_some_and(|parent| parent != lead) {
                 return refused("Only the session running this subagent can stop its command.");
             }
             match engine.session_data(id).await {
@@ -531,7 +536,12 @@ impl Work {
         };
         let id = data["id"].as_str().unwrap_or_default();
         let title = title_of(&data).to_owned();
-        let selector = args.get("command").and_then(Value::as_str);
+        if let Some(command) = background {
+            return match self.background_commands.stop_one(id, command).await {
+                Ok(()) => said(format!("Stopped background command {command}.")),
+                Err(why) => refused(why),
+            };
+        }
         match self.stalls().stop_command(id, &title, selector).await {
             Ok(text) => said(text),
             Err(why) => refused(why),

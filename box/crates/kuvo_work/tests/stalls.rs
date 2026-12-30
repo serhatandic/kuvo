@@ -162,6 +162,13 @@ impl AgentSessionSource for Agent {
     fn running_changes(&self) -> Option<watch::Receiver<Arc<BTreeSet<String>>>> {
         Some(self.running.subscribe())
     }
+
+    fn approve_command<'a>(
+        &'a self, _: &'a str, _: &'a str, _: &'a str, _: Option<&'a str>,
+        _: Option<&'a str>, _: Option<&'a str>, _: Option<&'a str>, _: CancellationToken,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async { Ok(true) })
+    }
 }
 
 struct TestCommand {
@@ -424,6 +431,111 @@ async fn stop(fixture: &Fixture, lead: &str, session: &str, command: &str) -> Sa
         .agent_tool("stop_command", &args, Some(lead), None, None, &CancellationToken::new())
         .await
         .unwrap()
+}
+
+#[cfg(unix)]
+async fn run_background(fixture: &Fixture, session: &str, command: &str) -> String {
+    {
+        let mut sessions = fixture.agent.sessions.lock().unwrap();
+        let header = sessions.get_mut(session).unwrap();
+        header["location"]["directory"] = json!(fixture._home.path());
+        header["metadata"]["kuvo"]["applied"] = json!("fullAccess");
+    }
+    let args = json!({ "command": command });
+    let answer = fixture.work.agent_tool(
+        "run_in_background", args.as_object().unwrap(), Some(session), None, None,
+        &CancellationToken::new(),
+    ).await.unwrap();
+    assert!(!answer.refused, "{}", answer.text);
+    answer.text.split_whitespace().find(|word| word.starts_with("bg_")).unwrap().to_owned()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_background_checks_the_session_and_id_and_wakes_only_its_owner_once() {
+    let fixture = fixture(None).await;
+    led(&fixture, "ses_worker", "Worker");
+    fixture.agent.add_session("ses_other", "Other", None);
+    let id = run_background(&fixture, "ses_worker", "sleep 30").await;
+    let second = run_background(&fixture, "ses_worker", "sleep 30").await;
+    let foreign = stop(&fixture, "ses_other", "ses_worker", &id).await;
+    let fake = stop(&fixture, "ses_other", "ses_other", &id).await;
+    let still_running = fixture.background.command(&id).unwrap().running;
+    let own = stop(&fixture, "ses_worker", "ses_worker", &id).await;
+    let ended = stop(&fixture, "ses_worker", "ses_worker", &id).await;
+    let left = fixture.background.running("ses_worker", false);
+    let delegated = stop(&fixture, "ses_lead", "ses_worker", &second).await;
+    // Clean up even on a build that refuses to stop the commands.
+    fixture.background.stop(&id).await;
+    fixture.background.stop(&second).await;
+    assert!(foreign.refused && fake.refused && still_running);
+    assert!(!own.refused, "{}", own.text);
+    assert!(ended.refused, "{}", ended.text);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, second);
+    assert!(!delegated.refused, "{}", delegated.text);
+    assert!(fixture.agent.is_running("ses_worker"));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.agent.prompts_for("ses_worker").len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    fixture.work.recover_background_commands().await;
+    let prompts = fixture.agent.prompts_for("ses_worker");
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    for event in [id, second] {
+        assert!(prompts.iter().any(|prompt| {
+            prompt["metadata"]["kuvo"]["wake"]["occurrence"] == format!("background-command:{event}")
+                && prompt["text"].as_str().unwrap().contains("stopped")
+        }), "{prompts:?}");
+    }
+    assert!(fixture.agent.prompts_for("ses_lead").is_empty());
+    assert!(fixture.agent.prompts_for("ses_other").is_empty());
+
+    let completed = run_background(&fixture, "ses_worker", "exit 0").await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.agent.prompts_for("ses_worker").len() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    assert!(stop(&fixture, "ses_worker", "ses_worker", &completed).await.refused);
+    assert_eq!(fixture.agent.prompts_for("ses_worker").len(), 3);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stop_background_by_a_bot_reaches_a_child_in_its_own_group() {
+    use kuvo_os::process::{ProcessState, stop_processes};
+    let fixture = fixture(None).await;
+    let bot = fixture._home.path().join("bots/bot_builder");
+    std::fs::create_dir_all(&bot).unwrap();
+    std::fs::write(bot.join("session"), "ses_bot").unwrap();
+    std::fs::write(bot.join("bot.json"), r#"{"kuvo":1,"id":"bot_builder","name":"Builder"}"#).unwrap();
+    fixture.agent.add_session("ses_bot", "Builder", None);
+    assert!(fixture.work.is_bot_session("ses_bot").await);
+    // As in a build script, the job has its own process group under the shell.
+    let id = run_background(&fixture, "ses_bot",
+        r#"/bin/bash -c 'set -m; /bin/sleep 30 & echo $! > child; wait'"#).await;
+    let child = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(fixture._home.path().join("child"))
+                && let Ok(pid) = text.trim().parse()
+                && let Some(child) = ProcessIdentity::read(pid).unwrap()
+            {
+                break child;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    let answer = stop(&fixture, "ses_bot", "ses_bot", &id).await;
+    fixture.background.stop(&id).await;
+    let state = child.state();
+    if state == ProcessState::Live {
+        stop_processes(&[child], Duration::ZERO).unwrap();
+    }
+    assert_eq!(state, ProcessState::Stale, "child outlived the command");
+    assert!(!answer.refused, "{}", answer.text);
+    assert!(fixture.background.running("ses_bot", false).is_empty());
 }
 
 fn add_foreground(
