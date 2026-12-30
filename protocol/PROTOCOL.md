@@ -2938,11 +2938,15 @@ closes the socket.
   Only that conversation can use the personal page through this view. Switching pages,
   stopping the view or disconnecting ends that access. A task tab stays private to its
   owner even when a different conversation shows it. Tool arguments cannot grant access.
+  Without a prior tab of its own, a conversation can use its single shared personal
+  page even when another page is active. Turn cleanup leaves viewed pages open.
 - With `browser.tab-overview`, each panel keeps its own selection. The computer's `active`
   can change on any tool call. A panel follows its own conversation's agent and popups
   opened by the displayed page. A different conversation’s activation never selects
   a page here. On reconnect use the same target, or the same personal `panelTab`
-  after a browser restart. Pictures, the address and input use this selection. `Kuvo.pages`
+  after a browser restart. Wait for an agent’s blank tab to navigate before following
+  it. If a web page disappears or comes back empty, keep its address in memory for
+  manual reload. Pictures, the address and input use this selection. `Kuvo.pages`
   reports ordered pages with `label`, `placeholder` and `pinned`. Use `Kuvo.newPanelTab` with
   a fresh stable tab ID for each new address from the overview. `Kuvo.view` selects the page
   unless `follow: true` requests pictures without selecting. `Kuvo.preview {targetId, url}`

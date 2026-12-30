@@ -31,6 +31,7 @@ use kuvo_box::browser_view::{
     BrowserViewConnection, BrowserViewError, Command, Dropped, Frame, Go, Input, Mouse, MouseAction, MouseButton, Page, Pages, PasskeyNotices, ViewMessage,
     Viewport, Wheel,
 };
+use kuvo_protocol::browser::Selection;
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
 use kuvo_ui::text_field::Paste;
 use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, TextField, TextFieldEvent, TypeSize, theme::{radius, space}};
@@ -335,7 +336,8 @@ impl BrowserView {
     pub fn page(&self) -> Option<&Page> {
         let pages = &self.pages;
         if let Some(tabs) = &self.overview {
-            return pages.page(tabs.target.as_deref()?);
+            let Selection::Showing(target) = &tabs.selection else { return None };
+            return pages.page(target);
         }
         if let Some(panel) = &self.panel {
             return pages.pages.iter().find(|page| page.panel_tab.as_deref() == Some(panel.id.as_str()));
@@ -723,12 +725,11 @@ impl BrowserView {
                 && let Some(page) = pages.pages.iter().find(|p| p.panel_tab.as_ref() == Some(&creating.tab))
             {
                 self.picked = Some(page.target_id.clone());
-                tabs.target = Some(page.target_id.clone());
+                tabs.selection = Selection::Showing(page.target_id.clone());
                 tabs.creating = None;
-            } else if let Some(target) = &tabs.target {
+            } else {
                 let follow = self.picked.is_none() && self.state == BrowserState::Open;
-                tabs.target = pages.selected(&self.pages, target, tabs.session.as_deref(), follow)
-                    .map(|page| page.target_id.clone());
+                tabs.selection.update(&self.pages, &pages, tabs.session.as_deref(), follow);
             }
         }
         self.pages = pages;
@@ -962,7 +963,7 @@ impl BrowserView {
     pub fn open_address(&mut self, input: String, cx: &mut Context<Self>) {
         self.for_ask = None;
         if let Some(tabs) = &mut self.overview {
-            tabs.target = None;
+            tabs.selection = Selection::Overview;
         }
         self.initial_preview = None;
         self.initial_address = Some(input);
@@ -980,7 +981,7 @@ impl BrowserView {
         }
         self.for_ask = None;
         if let Some(tabs) = &mut self.overview {
-            tabs.target = None;
+            tabs.selection = Selection::Overview;
         }
         self.initial_address = None;
         self.initial_preview = Some(path);
@@ -1025,7 +1026,7 @@ impl BrowserView {
             if tabs.creating.is_some() {
                 return;
             }
-            if tabs.target.is_none() {
+            if tabs.selection == Selection::Overview {
                 self.create_tab();
                 return;
             }
@@ -1093,7 +1094,7 @@ impl BrowserView {
             self.pick(target, cx);
         } else if !seen && self.for_ask.is_none() && let Some(tabs) = &mut self.overview {
             // Opened for it alone: the person picks what else to show.
-            tabs.target = None;
+            tabs.selection = Selection::Overview;
             self.picked = None;
         }
     }
@@ -1102,7 +1103,7 @@ impl BrowserView {
         let Some(asked) = self.for_ask.as_ref().filter(|asked| self.pages.page(&asked.target).is_some()) else { return };
         self.picked = Some(asked.target.clone());
         if let Some(tabs) = &mut self.overview {
-            tabs.target = Some(asked.target.clone());
+            tabs.selection = Selection::Showing(asked.target.clone());
         }
     }
 
@@ -1122,7 +1123,7 @@ impl BrowserView {
             return;
         }
         if let Some(tabs) = &mut self.overview {
-            tabs.target = Some(target_id.clone());
+            tabs.selection = Selection::Showing(target_id.clone());
         }
         self.picked = (self.pages.active.as_ref() != Some(&target_id)).then_some(target_id);
         self.forget_other_pages_picture();
@@ -1167,7 +1168,7 @@ impl BrowserView {
     fn show_address(&mut self, cx: &mut Context<Self>) {
         let page = self.page();
         let disabled = page.is_none() && !self.showing_tabs();
-        let shown = page.map(|page| shown_address(&page.url)).unwrap_or_default();
+        let shown = page.map(|page| page.url.as_str()).or_else(|| self.lost_address()).map(shown_address).unwrap_or_default();
         if !self.editing && self.address.read(cx).text() != shown {
             self.address_set = shown.clone();
             self.address.update(cx, |field, cx| field.set_text(shown, cx));
@@ -1351,7 +1352,7 @@ impl BrowserView {
             .px(space::S2)
             .border_b_1()
             .border_color(c.border)
-            .when(self.overview.is_some() && has_page,|bar|bar.child(self.overview_button(cx)))
+            .when(self.overview.is_some() && !self.showing_tabs(),|bar|bar.child(self.overview_button(cx)))
             .when(!self.showing_tabs(),|bar|bar
             .child(self.nav_button("browser-back", IconName::ArrowLeft, "Back", back, Go::Back, cx))
             .child(self.nav_button("browser-forward", IconName::ArrowRight, "Forward", forward, Go::Forward, cx))
@@ -1582,6 +1583,8 @@ impl Render for BrowserView {
                 let body = if self.overview.as_ref().is_some_and(|tabs| tabs.creating.is_some()) {
                     // Keep the field usable while the new page is on its way.
                     div().flex_1().into_any_element()
+                } else if self.lost_address().is_some() {
+                    self.lost_page(cx)
                 } else if self.showing_tabs() {
                     self.overview_body(window, cx).into_any_element()
                 } else if self.pages.pages.is_empty() {

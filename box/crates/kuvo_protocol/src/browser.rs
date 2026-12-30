@@ -114,6 +114,21 @@ impl Page {
     pub fn name(&self) -> String {
         self.label.clone().unwrap_or_else(|| page_name(&self.title, &self.url))
     }
+
+    fn empty(&self) -> bool {
+        matches!(self.url.as_str(), "" | "about:blank")
+    }
+
+    fn lost(&self, replacement: Option<&Page>) -> Selection {
+        // Never open a local preview as an ordinary tab, or rerun a script.
+        if !url::Url::parse(&self.url).is_ok_and(|url| site_key(&url).is_some()) {
+            return Selection::Overview;
+        }
+        Selection::Lost {
+            address: self.url.clone(),
+            blank: replacement.filter(|p| p.panel_tab.is_some() && p.empty()).map(|p| p.target_id.clone()),
+        }
+    }
 }
 
 /// A tab's name: its nonempty title, else its address's host without `www.`, else "New Tab".
@@ -145,30 +160,75 @@ impl Pages {
         self.pages.iter().find(|page| page.target_id == target_id)
     }
 
-    /// Which page stays beside a conversation across an update to the computer's
-    /// tab list. A tab can be active because another viewer or tool used it.
-    /// A personal tab may even be borrowed by an agent without having an owner.
-    pub fn selected<'a>(
-        &'a self,
-        previous: &Pages,
-        target: &str,
-        session: Option<&str>,
-        follow: bool,
-    ) -> Option<&'a Page> {
-        let before = previous.page(target)?;
-        let same = self.page(target).or_else(|| {
+    fn follow(&self, previous: &Pages, target: &str, session: Option<&str>) -> Option<&Page> {
+        let active = self.page(self.active.as_deref()?)?;
+        // Creation activates an empty tab before navigation. Following it
+        // then would revoke the conversation's access to the shared page.
+        if active.placeholder || active.empty() {
+            return None;
+        }
+        let prior = previous.page(&active.target_id);
+        let just_loaded = self.active == previous.active && prior.is_some_and(Page::empty);
+        if self.active == previous.active && !just_loaded {
+            return None;
+        }
+        // An old popup may now be shared with another conversation.
+        let follow = match active.session.as_deref() {
+            Some(owner) => Some(owner) == session,
+            None => active.opener.as_deref() == Some(target) && (prior.is_none() || just_loaded),
+        };
+        follow.then_some(active)
+    }
+}
+
+/// A lost page has no input destination. Its address is kept in memory only
+/// so the person can choose to open it again, never for automatic replay.
+#[derive(Default, Debug, PartialEq)]
+pub enum Selection {
+    #[default]
+    Overview,
+    Showing(String),
+    Lost { address: String, blank: Option<String> },
+}
+
+impl Selection {
+    /// A tab can be active because another viewer or tool used it. A personal
+    /// tab may even be borrowed by an agent without having an owner.
+    pub fn update(&mut self, previous: &Pages, pages: &Pages, session: Option<&str>, follow: bool) {
+        let target = match self {
+            Self::Overview => return,
+            Self::Lost { blank, .. } => {
+                // Another viewer may already have loaded a page in this tab.
+                if let Some(page) = blank.as_deref().and_then(|id| pages.page(id)) {
+                    if !page.empty() {
+                        *self = Self::Showing(page.target_id.clone());
+                    }
+                } else {
+                    *blank = None;
+                }
+                return;
+            }
+            Self::Showing(target) => target,
+        };
+        let Some(before) = previous.page(target) else { return };
+        let same = pages.page(target).or_else(|| {
             // A Chrome restart can give a personal tab a new target.
             let tab = before.panel_tab.as_deref()?;
-            self.pages.iter().find(|p| p.panel_tab.as_deref() == Some(tab))
+            pages.pages.iter().find(|p| p.panel_tab.as_deref() == Some(tab))
         });
-        if follow && self.active != previous.active
-            && let Some(active) = self.active.as_deref().and_then(|id| self.page(id))
-            && !active.placeholder
-            && (active.session.is_some() && active.session.as_deref() == session
-                || active.session.is_none() && active.opener.as_deref() == Some(target))
-        {
-            return Some(active);
+        if let Some(page) = same {
+            if page.empty() && !before.empty() {
+                *self = before.lost(Some(page));
+                return;
+            }
+            let next = if follow { pages.follow(previous, target, session).unwrap_or(page) } else { page };
+            if *target != next.target_id {
+                target.clone_from(&next.target_id);
+            }
+        } else if let Some(opener) = before.opener.as_deref().and_then(|id| pages.page(id)) {
+            target.clone_from(&opener.target_id);
+        } else {
+            *self = before.lost(None);
         }
-        same.or_else(|| self.page(before.opener.as_deref()?))
     }
 }

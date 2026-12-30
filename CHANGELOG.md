@@ -7,6 +7,7 @@ Every single change is in [docs/every-change.md](docs/every-change.md).
 ## 0.8.1
 
 - When an agent in another conversation uses the browser, your page stays in view and your clicks and typing stay on it.
+- A page you’re viewing stays open when a bot finishes. If the page disappears, you can reload it from the panel.
 
 ## 0.8.0
 

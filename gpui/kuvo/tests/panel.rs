@@ -2075,9 +2075,14 @@ fn browser_search_targets_its_new_page_once_and_follows_only_its_own_agent(cx: &
     assert_eq!(created.len(), 1);
     let id = created[0]["tab"].as_str().unwrap();
     assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
-    for (active, target) in [("P", "P"), ("P", "P"), ("B", "P"), ("Q", "P"), ("A", "A"), ("B", "A")] {
+    let agent = "https://example.test/agent";
+    for (active, target, url) in [
+        ("P", "P", "about:blank"), ("P", "P", "about:blank"),
+        ("B", "P", "about:blank"), ("Q", "P", "about:blank"),
+        ("A", "P", "about:blank"), ("A", "A", agent), ("B", "A", agent),
+    ] {
         stand_in.browser_pages(json!({"active":active,"pages":[
-            {"targetId":"A","session":"ses_signup","url":"https://example.test/agent"},
+            {"targetId":"A","session":"ses_signup","url":url},
             {"targetId":"B","session":"ses_other","url":"https://example.test/other"},
             {"targetId":"Q","panelTab":"another","url":"https://example.test/borrowed"},
             {"targetId":"P","panelTab":id,"url":"about:blank"}

@@ -15,8 +15,8 @@ pub(super) struct Creating {
 #[derive(Default)]
 pub(super) struct Overview {
     pub session: Option<String>,
-    /// None while the tab overview is open. Kept when the socket closes.
-    pub target: Option<String>,
+    /// Kept when the socket closes.
+    pub selection: Selection,
     pub creating: Option<Creating>,
     pub waiting: Option<(u64, String, String)>,
     pub previews: HashMap<String, (String, Option<Arc<Image>>)>,
@@ -66,14 +66,47 @@ impl SiteIcon {
 
 impl BrowserView {
     pub(super) fn showing_tabs(&self) -> bool {
-        self.overview.as_ref().is_some_and(|tabs| tabs.target.is_none())
+        self.overview.as_ref().is_some_and(|tabs| tabs.selection == Selection::Overview)
+    }
+
+    pub(super) fn lost_address(&self) -> Option<&str> {
+        match &self.overview.as_ref()?.selection {
+            Selection::Lost { address, .. } => Some(address),
+            _ => None,
+        }
+    }
+
+    pub(super) fn lost_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if let Some(Selection::Lost { blank: Some(target), .. }) = self.overview.as_ref().map(|tabs| &tabs.selection)
+            && self.pages.page(target).is_some_and(|page| page.loading)
+        {
+            return kuvo_ui::small::LoadingLabel::new("browser-loading", "Loading…").fill().into_any_element();
+        }
+        kuvo_ui::CouldntLoad::new("browser-lost-page", "Couldn’t Show This Page")
+            .then("Reload the page to try again. Unsaved changes may be lost.")
+            .on_retry(cx.listener(|this, _, _, cx| {
+                let Some(tabs) = &mut this.overview else { return };
+                let Selection::Lost { address, blank } = &tabs.selection else { return };
+                let input = address.clone();
+                if let Some(target) = blank {
+                    tabs.selection = Selection::Showing(target.clone());
+                    this.tell_view();
+                    this.go(Go::Address(input), cx);
+                } else {
+                    this.open_address(input, cx);
+                }
+                cx.notify();
+            }))
+            .retry_label("Reload Page")
+            .quiet()
+            .into_any_element()
     }
 
     fn show_tabs(&mut self, cx: &mut Context<Self>) {
         let Some(tabs) = &mut self.overview else {
             return;
         };
-        tabs.target = None;
+        tabs.selection = Selection::Overview;
         tabs.previews.clear();
         self.for_ask = None;
         self.editing = false;
@@ -127,7 +160,7 @@ impl BrowserView {
             return;
         };
         if !self.shown
-            || tabs.target.is_some()
+            || tabs.selection != Selection::Overview
             || tabs.waiting.is_some()
             || tabs.creating.is_some()
             || self.state != BrowserState::Open
@@ -158,7 +191,7 @@ impl BrowserView {
         let (Some(id), Some(url)) = (params["targetId"].as_str(), params["url"].as_str()) else {
             return;
         };
-        if tabs.target.is_some() || !self.pages.page(id).is_some_and(|page| page.url == url) {
+        if tabs.selection != Selection::Overview || !self.pages.page(id).is_some_and(|page| page.url == url) {
             return;
         }
         let image = params["data"]

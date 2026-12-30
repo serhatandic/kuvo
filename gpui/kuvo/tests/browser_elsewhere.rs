@@ -374,4 +374,11 @@ fn another_conversations_browser_tools_leave_the_panel_and_its_input_on_our_page
     });
     input(cx, "c", "Form!a!b!c");
     local.close();
+    // With the other agent still in front, our agent should find the form
+    // shared over the relay. It must not create or switch us to an empty tab.
+    two.agents("B", "agents.browser", json!(["ses_form", "browser_screenshot", {}]));
+    until(cx, "our agent back on the shared form", wait, |cx| {
+        view.read_with(cx, |v, _| v.pages().active.as_ref() == Some(&target))
+    });
+    input(cx, "d", "Form!a!b!c!d");
 }
