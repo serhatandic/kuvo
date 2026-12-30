@@ -142,7 +142,7 @@ impl BoxClient {
         answer["read"].as_bool().ok_or_else(|| Error::BadAnswer("The computer didn’t say whether the conversation was read.".into()))
     }
 
-    /// Mark All as Read on this computer, or only one project's conversations.
+    /// Mark Everything as Read on this computer, or only one project's conversations.
     pub fn read_all(&self, project: Option<&str>) -> Result<ReadAll> {
         let route = match project {
             Some(project) => format!("kuvo/sessions/read?project={}", crate::paths::query_value(project)),
@@ -239,6 +239,9 @@ impl BoxClient {
     pub fn delete_session(&self, session: &str, named: Option<&str>) -> Result<()> {
         let body = named.map(|named| json!({ "named": named }));
         let _: Value = self.value(&Request { body, ..Request::delete(format!("kuvo/sessions/{}", segment(session))) })?;
+        if let Some(copies) = self.transport().picture_copies() {
+            copies.forget(session);
+        }
         Ok(())
     }
 

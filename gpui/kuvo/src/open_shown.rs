@@ -58,6 +58,7 @@ pub fn open_shown_file(client: &BoxClient, shown: &ShownFile) -> Result<(), Open
 
     let root = cache_root()?;
     client.up()?;
+    let client = client.for_shown_file(shown);
     let (bytes, executable) = client.file_for_open(&shown.uri)?;
     let (path, reveal) = {
         let _cache = cache::LOCK
@@ -130,6 +131,7 @@ pub fn prune_download_cache() {
 /// Saves a copy to `dest`, replacing an existing destination only after the copy is complete.
 pub fn save_copy(client: &BoxClient, shown: &ShownFile, dest: &Path) -> Result<(), OpenShownError> {
     if !client.here() {
+        let client = client.for_shown_file(shown);
         let (bytes, _) = client.file_bytes(&shown.uri, FILE_MOST)?;
         return Ok(write_received(&bytes, dest)?);
     }

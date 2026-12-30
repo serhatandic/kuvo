@@ -6,6 +6,16 @@ use kuvo_protocol::route;
 use serde_json::{Value, json};
 
 #[test]
+fn a_parting_title_shortens_only_the_chat_name() {
+    use kuvo_protocol::group_chats::PartingTitle;
+    let names = PartingTitle::new(" 星 ", &"月".repeat(100)).unwrap();
+    assert_eq!(names.member, "星");
+    assert_eq!(names.chat, "月".repeat(76));
+    assert!(PartingTitle::new("Star", "  ").is_none());
+    assert!(PartingTitle::new(&"A".repeat(78), "Wide").is_none());
+}
+
+#[test]
 fn creating_with_only_a_leader_does_not_allow_a_claimed_role() {
     let create = route("POST", "kuvo/group_chats").expect("GroupChats create route");
     let shape = create.body.unwrap();

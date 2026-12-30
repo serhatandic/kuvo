@@ -96,6 +96,7 @@ impl Render for Workspace {
         }
         self.narrow = narrow;
         self.layout = self.layout_widths(viewport, cx);
+        self.step_fill(window, cx);
         self.update_content_visibility(cx);
         let layout = self.layout;
         let compact = layout.compact;
@@ -248,8 +249,20 @@ impl Render for Workspace {
         let heard = (!self.noted && back.is_none()).then(|| self.heard_card(cx)).flatten();
         let docks = layout.docks;
         let activity = self.activity.as_ref().zip(layout.activity).map(|((_, card), width)| crate::work_bars::column(card, width));
-        let panel = (self.panel_shown() && docks).then(|| self.panel_card(cx));
-        let sheet = (self.panel_shown() && !docks).then(|| self.panel_sheet(viewport, window, cx));
+        let filling = self.filling(cx);
+        let (filled, behind) = (self.is_panel_filled(), self.said_behind());
+        self.panel.update(cx, |panel, cx| panel.set_filled(filled, behind, filling.map(|filling| filling.room), cx));
+        // Filled, what it covers isn't drawn: neither the keyboard nor the pointer goes there.
+        let covers = filling.is_some_and(|filling| !filling.moves);
+        let panel = (self.panel_shown() && docks).then(|| match filling {
+            None => self.panel_card(cx),
+            // (The conversation keeps its width while the panel's edge moves over it.)
+            Some(filling) => {
+                let place = filling.moves.then(|| div().flex_none().h_full().w(self.panel_width.min(layout.widest_panel) + px(1.)));
+                div().flex_none().h_full().when(covers, |d| d.absolute().inset_0()).children(place).child(self.filled_panel(filling, cx)).into_any_element()
+            }
+        });
+        let sheet = (self.panel_shown() && !docks).then(|| self.panel_sheet(viewport, filling, window, cx));
         // (Beside the app, not in it: none of its keys act on what the plans cover, and Tab stays in
         // them. As the app closes around Chief it has its keys already.)
         let opening = self.opening().cloned().map(|opening| {
@@ -291,6 +304,12 @@ impl Render for Workspace {
                     this.show_area(Area::Sessions, window, cx);
                 }
                 this.toggle_panel(cx);
+            }))
+            .on_action(cx.listener(|this, _: &FillPanel, window, cx| {
+                if !this.panel_here() {
+                    this.show_area(Area::Sessions, window, cx);
+                }
+                this.toggle_panel_fill(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowChanges, window, cx| {
                 if !this.panel_here() {
@@ -395,10 +414,13 @@ impl Render for Workspace {
                     .overflow_hidden()
                     .relative()
                     .children(column)
-                    .child(div().debug_selector(|| "workspace-content".into()).relative().flex_1().min_w_0().h_full().child(content).children(back).children(heard).children(toast))
-                    .children(activity)
-                    .children(panel)
-                    .children(sheet),
+                    .map(|row| {
+                        let place = || div().debug_selector(|| "workspace-content".into()).relative().flex_1().min_w_0().h_full();
+                        if covers {
+                            return row.child(place().children(panel).children(sheet).children(back).children(heard).children(toast));
+                        }
+                        row.child(place().child(content).children(back).children(heard).children(toast)).children(activity).children(panel).children(sheet)
+                    }),
             )
             .children(self.render_quick_search(window, cx))
             .children(self.create_project.as_ref().map(|(sheet, _)| sheet.clone()))

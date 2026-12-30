@@ -14,7 +14,7 @@ use gpui::{
     StyledImage as _, Window, div, px,
 };
 use kuvo_box::BoxClient;
-use kuvo_box::pictures::{self, PICTURE_MOST, Picture, Source};
+use kuvo_box::pictures::{self, PICTURE_MOST, THUMB_SIDE, Picture, Source};
 use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, StyledType, TypeSize, theme::{radius, space}};
 
 /// What's been read of a picture.
@@ -23,6 +23,8 @@ pub enum Read {
     Reading,
     /// Back on a page whose pixels were released. Keep its previous layout.
     Rereading { width: u32, height: u32 },
+    /// A scaled file from another computer. Only the viewer's original can be copied or saved.
+    Preview { thumb: Arc<Image>, width: u32, height: u32, size: u64 },
     /// `thumb`: the same, made small once as it was read (where it's large), for drawing it in the
     /// conversation; `image` whole, for the viewer.
     Shown { image: Arc<Image>, thumb: Arc<Image>, width: u32, height: u32 },
@@ -30,6 +32,16 @@ pub enum Read {
     Missing,
     /// It couldn't be read (`again`: trying again may bring it), or isn't a kind that shows here.
     Failed { why: String, again: bool },
+}
+
+impl Read {
+    pub fn file_size(&self) -> Option<u64> {
+        match self {
+            Self::Shown { image, .. } => Some(image.bytes().len() as u64),
+            Self::Preview { size, .. } => Some(*size),
+            _ => None,
+        }
+    }
 }
 
 const COULDNT: &str = "Couldn’t load this image.";
@@ -105,25 +117,59 @@ pub fn read(client: &BoxClient, source: &Source) -> Read {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
             Err(_) => return failed(true),
         },
-        Source::File(uri) => return read_file_changed(client, uri, PICTURE_MOST, None).expect("the first read always has a result"),
+        Source::File(uri) => return match client.picture_original(uri, PICTURE_MOST) {
+            Ok(bytes) => shown(bytes),
+            Err(error) => file_error(error),
+        },
     };
     let tile = matches!(source, Source::Inline(data) if matches!(**data, pictures::Inline::Attached { .. }));
     shown_for(bytes, tile)
 }
 
-/// A picture on its owning computer, read again while a file tab is showing it. Return nothing
-/// for the same bytes or state: neither the decoder nor the drawing needs to run again.
+/// In the flow and filmstrip, request only the pixels used there.
+pub fn preview(client: &BoxClient, source: &Source) -> Read {
+    match source {
+        Source::File(uri) => read_file_changed(client, uri, PICTURE_MOST, None).expect("a first read"),
+        _ => read(client, source),
+    }
+}
+
+pub fn viewer_loader(client: BoxClient, source: Source) -> crate::image_viewer::Loader {
+    Arc::new(move |active| if active { read(&client, &source) } else { preview(&client, &source) })
+}
+
+fn file_error(error: kuvo_box::Error) -> Read {
+    match error {
+        kuvo_box::Error::NotFound => Read::Missing,
+        error if error.status() == Some(413) => Read::Failed { why: "This image is too large to show here.".into(), again: false },
+        _ => failed(true),
+    }
+}
+
+/// A file tab can ask again without decoding or drawing unchanged pixels.
 pub fn read_file_changed(client: &BoxClient, uri: &str, max: usize, before: Option<&Read>) -> Option<Read> {
-    let read = match client.file_bytes(uri, max) {
-        Ok((bytes, _)) => {
-            if matches!(before, Some(Read::Shown { image, .. }) if image.bytes == bytes) {
-                return None;
+    let read = match client.picture_preview(uri, max) {
+        Ok(picture) => {
+            let bytes = picture.bytes;
+            if let Some(source) = picture.source {
+                let (width, height, size) = (source.width, source.height, source.size);
+                if matches!(before, Some(Read::Preview { thumb, width: w, height: h, size: n })
+                    if (*w, *h, *n) == (width, height, size) && thumb.bytes == bytes)
+                {
+                    return None;
+                }
+                match format_of(&bytes) {
+                    Some(format) => Read::Preview { thumb: Arc::new(Image::from_bytes(format, bytes)), width, height, size },
+                    None => failed(false),
+                }
+            } else {
+                if matches!(before, Some(Read::Shown { image, .. }) if image.bytes == bytes) {
+                    return None;
+                }
+                shown(bytes)
             }
-            shown(bytes)
         }
-        Err(kuvo_box::Error::NotFound) => Read::Missing,
-        Err(error) if error.status() == Some(413) => Read::Failed { why: "This image is too large to show here.".into(), again: false },
-        Err(_) => failed(true),
+        Err(error) => file_error(error),
     };
     (before != Some(&read)).then_some(read)
 }
@@ -186,35 +232,13 @@ pub fn small(bytes: Vec<u8>, side: u32) -> Option<Arc<Image>> {
     Some(Arc::new(thumbnail(format, &bytes, width, height, side).unwrap_or_else(|| Image::from_bytes(format, bytes))))
 }
 
-/// The longest side a picture is drawn from in the conversation: twice the largest it's drawn there
-/// (an agent's picture, 560 wide), for a sharp Retina screen.
-const THUMB_SIDE: u32 = 1120;
-
-/// A large picture made small for the conversation (as a PNG), so a screenshot of a 5K screen isn't
-/// decoded and kept whole for a tile of a few hundred points; none for one that's small already, or
-/// that can't be made small (an SVG, an animated GIF). Off the UI thread, once, as it's read.
+/// Use the owner's same filter, orientation and encoding for a picture already here.
 fn thumbnail(format: ImageFormat, bytes: &[u8], width: u32, height: u32, side: u32) -> Option<Image> {
     if width.max(height) <= side || matches!(format, ImageFormat::Svg | ImageFormat::Gif) {
         return None;
     }
-    use image::ImageDecoder as _;
-    // Turned as the camera says it was held (a photo's EXIF), as the viewer shows it.
-    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_decoder().ok()?;
-    let orientation = decoder.orientation().ok();
-    let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
-    if let Some(orientation) = orientation {
-        decoded.apply_orientation(orientation);
-    }
-    let small = decoded.thumbnail(side, side);
-    let mut out = std::io::Cursor::new(Vec::new());
-    // A JPEG where nothing shows through (a photo, a screenshot): far smaller than a PNG of it.
-    if small.color().has_alpha() {
-        small.write_to(&mut out, image::ImageFormat::Png).ok()?;
-        Some(Image::from_bytes(ImageFormat::Png, out.into_inner()))
-    } else {
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&small.to_rgb8()).ok()?;
-        Some(Image::from_bytes(ImageFormat::Jpeg, out.into_inner()))
-    }
+    let (bytes, _, _, _) = pictures::thumbnail(bytes, side)?;
+    Some(Image::from_bytes(format_of(&bytes)?, bytes))
 }
 
 fn format_of(bytes: &[u8]) -> Option<ImageFormat> {
@@ -253,7 +277,7 @@ pub fn picture(picture: &Picture, most_w: f32, most_h: f32, looks: &Looks, cx: &
     let name = picture.name.clone().unwrap_or_else(|| "Picture".into());
     let selector = format!("picture-{}", picture.id);
     let body: AnyElement = match looks.read.get(picture.id.as_str()) {
-        Some(Read::Shown { thumb, width, height, .. }) => {
+        Some(Read::Shown { thumb, width, height, .. } | Read::Preview { thumb, width, height, .. }) => {
             let (w, h) = fitted(*width, *height, most_w, most_h);
             div()
                 .id(SharedString::from(format!("picture-{}", picture.id)))
@@ -391,7 +415,7 @@ pub fn flow(list: Vec<Flowed>, cx: &App) -> AnyElement {
 pub fn pictures(list: &[Picture], one: (f32, f32), many: (f32, f32), looks: &Looks, cx: &App) -> AnyElement {
     let (most_w, most_h) = if list.len() == 1 { one } else { many };
     let pieces = list.iter().map(|each| match looks.read.get(each.id.as_str()) {
-        Some(Read::Shown { thumb, width, height, .. }) => {
+        Some(Read::Shown { thumb, width, height, .. } | Read::Preview { thumb, width, height, .. }) => {
             let (id, open) = (each.id.clone(), looks.open.clone());
             let mut piece = in_flow(&each.id, thumb.clone(), *width, *height, move |window, cx| open(&id, window, cx), cx);
             piece.caption = each.caption.clone();

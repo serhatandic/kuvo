@@ -13,6 +13,43 @@ function migrateFrom34() {
   db().sqlite.exec(readFileSync(new URL("../migrations/0035_rental_period.sql", import.meta.url), "utf8"));
 }
 
+it("one private owner alert per paid sandbox still waiting a day, even without the buying computer", async () => {
+  const active = await joined();
+  const token = await signIn("missing-buyer@example.com");
+  const at = clock.now();
+  const lost = await buy(token,"starter");
+  const stalled = await buy(token,"starter");
+  const path = "/v1/rentals/" + stalled.sandboxId;
+  await call("POST",path+"/bind",{token,body:{setupId:"owner"}});
+  await minuteJob();
+  await registerMachine(stalled.sandboxId);
+  const {computerKey} = (await call("GET",path,{token,headers:{"kuvo-rental-cancel":"owner"}})).json;
+  const machine = [...boat().machines.values()].find(m => m.id !== active.machine.id)!;
+  machine.state = "error";
+  await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.phase,"checking_join");
+
+  const alerts = () => mail.to(ADMIN_EMAIL).filter(m => m.subject.includes("waiting to join"));
+  clock.advance(DAY-1);
+  await minuteJob();
+  assert.equal(alerts().length,0);
+  await restart();
+  clock.advance(1);
+  await minuteJob();
+  assert.equal(alerts().length,2);
+  for (const {sandboxId} of [lost,stalled]) {
+    const alert = alerts().find(m => m.text.includes(sandboxId))!;
+    assert.equal(alert.text, sandboxId + " paid at " + new Date(at).toISOString());
+    assert.ok(!alert.text.includes(computerKey));
+    assert.ok(!alert.text.includes("@"));
+  }
+  await restart();
+  clock.advance(DAY);
+  await minuteJob();
+  assert.equal(alerts().length,2);
+  assert.ok(boat().machines.has(machine.id));
+});
+
 async function joined(plan = "starter") {
   await setCapacity(6);
   const email = "tenant@example.com";
@@ -344,7 +381,46 @@ for (const reason of ["late renewal", "resubscription"]) it(`a ${reason} cannot 
   assert.equal(boat().calls.filter(c => c.path.endsWith("/resume")).length, 1);
 });
 
-it("a failed machine marked for release cannot join even across a restart", async () => {
+for (const offered of [false,true]) it(`a failed registered machine with an older holder is remade (offered: ${offered})`, async () => {
+  await setCapacity(1);
+  const token = await signIn("legacy@example.com");
+  const {sandboxId} = await buy(token,"starter");
+  const path = "/v1/rentals/" + sandboxId;
+  const bind = (body: object) => call("POST",path+"/bind",{token,body:{setupId:"owner",...body}});
+  await bind({});
+  await minuteJob();
+  await registerMachine(sandboxId);
+  const {computerKey} = (await call("GET",path,{token})).json;
+  if (offered) assert.equal((await bind({computerKey,invitation:"older"})).status,200);
+  const [machine] = boat().machines.values();
+  machine.state = "error";
+  await restart();
+  await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.computerKey,null);
+  assert.ok(boat().calls.some(c => c.method === "DELETE"));
+  await minuteJob();
+  assert.equal(boat().machines.size,1);
+  assert.ok(!boat().machines.has(machine.id));
+});
+
+it("a failed registered machine waits if an invitation could be on its way", async () => {
+  await setCapacity(1);
+  const token = await signIn("flight@example.com");
+  const {sandboxId} = await buy(token,"starter");
+  const path = "/v1/rentals/" + sandboxId;
+  await call("POST",path+"/bind",{token,body:{setupId:"owner"}});
+  await minuteJob();
+  await registerMachine(sandboxId);
+  const {computerKey} = (await call("GET",path,{token,headers:{"kuvo-rental-cancel":"owner"}})).json;
+  await restart();
+  const [machine] = boat().machines.values();
+  machine.state = "error";
+  await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.phase,"checking_join");
+  assert.equal((await call("POST",path+"/bind",{token,body:{setupId:"owner",computerKey,cancelled:true}})).status,200);
+});
+
+for (const joined of [true, false]) it(`a failed invited machine waits for its setup even across restart (joined: ${joined})`, async () => {
   await setCapacity(1);
   const token = await signIn("join@example.com");
   const { sandboxId } = await buy(token,"starter");
@@ -354,11 +430,45 @@ it("a failed machine marked for release cannot join even across a restart", asyn
   await send("bind",{setupId});
   await minuteJob();
   await registerMachine(sandboxId);
-  const {computerKey} = (await call("GET",path,{token})).json;
+  const {computerKey} = (await call("GET",path,{token,headers:{"kuvo-rental-cancel":setupId}})).json;
   assert.equal((await send("bind",{setupId, computerKey, invitation:"invite"})).status,200);
   const [machine] = boat().machines.values();
   machine.state = "error";
   boat().holdDeletes = true;
+  await minuteJob();
+  assert.equal(boat().calls.some(c => c.method === "DELETE"), false, "the join confirmation may still be on its way");
+  await restart();
+  // On rollback a holder without cancellation would try a fresh
+  // invitation on every read, exhausting Add a Computer.
+  const previous = (await call("GET", path, {token})).json;
+  assert.equal(previous.computerKey, null, "a previous holder cannot reissue this failed guest");
+  const view = (await call("GET", path, {token,headers:{"kuvo-rental-cancel": setupId}})).json;
+  assert.equal(view.computerKey, computerKey);
+  assert.equal(view.phase, "checking_join");
+  const cancel = {setupId, computerKey, cancelled:true};
+  assert.notEqual((await send("bind",{...cancel,setupId:"another"})).status,200);
+  assert.notEqual((await send("bind",{...cancel,computerKey:"another"})).status,200);
+  assert.notEqual((await send("bind",{setupId, computerKey, invitation:"late"})).status,200);
+  if (joined) {
+    // The guest can still be retrying a provisional join at the new main.
+    // Refresh only that invitation. No other key or setup can take it.
+    const resume = {setupId, computerKey, invitation:"resumed", resume:true};
+    assert.notEqual((await send("bind",{...resume,computerKey:"another"})).status,200);
+    assert.notEqual((await send("bind",{...resume,setupId:"another"})).status,200);
+    const offer = await send("bind",resume);
+    assert.equal(offer.status,200);
+    assert.equal(offer.json.phase,"checking_join");
+    assert.equal(offer.json.joined,false);
+    assert.ok(offer.json.invitationUntil > 0);
+    assert.equal((await send("joined",{setupId,computerKey})).status,200);
+    assert.notEqual((await send("bind",resume)).status,200);
+    assert.notEqual((await send("bind",cancel)).status,200);
+    await minuteJob();
+    assert.equal(boat().calls.some(c => c.method === "DELETE"), false);
+    assert.equal((await call("GET",path,{token})).json.joined,true);
+    return;
+  }
+  assert.equal((await send("bind",cancel)).status,200);
   await minuteJob();
   assert.ok(boat().calls.some(c => c.method === "DELETE"));
   await restart();

@@ -63,6 +63,13 @@ pub struct Tell {
     pub ended: Vec<Ending>,
 }
 
+/// A late message can restore an instruction just as a chat is deleted. Only
+/// the host's delivery for this particular member releases its conversation.
+pub enum Parting {
+    InstructionOnly,
+    Deleted(Option<PartingTitle>),
+}
+
 /// Session adapter. Verify identity on the destination again. `lead`: what the
 /// chat's host said of the leader that brings a fresh session. A returned
 /// follower is for one exact prompt. Reattaching must never start a second
@@ -93,7 +100,7 @@ pub trait Voice: Send + Sync {
         tell: Option<Tell>,
     ) -> Pending<'_, ()>;
     /// The chat was deleted. A member that was made for it is listed as any session from then on.
-    fn forget(&self, _group_chat: GroupChatRef, _member: MemberId) -> Pending<'_, ()> {
+    fn forget(&self, _group_chat: GroupChatRef, _member: MemberId, _parting: Parting) -> Pending<'_, ()> {
         Box::pin(async { Ok(()) })
     }
 }

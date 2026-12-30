@@ -405,7 +405,10 @@ test("the original move call takes a project with its edits and leaves finished 
     studio.agents.seed("ses_neighbour", { directory, title: "Leave here" });
   } });
   await asksToMove({ session: id, computer: "Lab" }, "ses_asks");
-  const yes = await answer("ses_asks", await card("ses_asks"), "once");
+  const asked = await card("ses_asks");
+  // Asked in another conversation: "this session" would be that one.
+  assert.equal(asked.shown.title, "Take “Traveller” to Lab?");
+  const yes = await answer("ses_asks", asked, "once");
   assert.equal(yes.status, 200, yes.text);
   await until(() => kept(lab, id) && !kept(studio, id), logs, 60000);
   const folder = readJSON(path.join(lab.home, "agents/sessions", id, "session.json")).location.directory;
@@ -426,6 +429,7 @@ test("a project move carries only the settings and other conversations picked on
   const result = await inTurn(pair, id, { computer: "Lab", user_request: "Move this for me" });
   assert.equal(result.isError, false, result.text);
   const shown = await card(id);
+  assert.equal(shown.shown.title, "Take this session to Lab?");
   assert.deepEqual(shown.proposal.rows.filter(row => row.picked === false).map(row => row.id).sort(), ["env", "ses_along", "ses_left"]);
   assert.match(shown.proposal.rows.find(row => row.id === "env").title, /\.env/);
   const yes = await answer(id, shown, "once", [id, "env", "ses_along"]);

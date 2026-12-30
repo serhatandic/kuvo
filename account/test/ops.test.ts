@@ -144,7 +144,7 @@ describe("mail through Resend", () => {
       await mailer.send({ to: "ada@example.com", subject: "Kuvo is out", text: "Body", html: "<p>Body</p>", headers });
       assert.deepEqual(received[1]!.body, { from: "Kuvo <no-reply@mail.kuvo.run>", to: ["ada@example.com"], subject: "Kuvo is out", text: "Body", html: "<p>Body</p>", headers });
       status = 422;
-      await assert.rejects(mailer.send({ to: "ada@example.com", subject: "Hello", text: "Body" }), /Resend refused the mail: 422/);
+      await assert.rejects(mailer.send({ to: "ada@example.com", subject: "Hello", text: "Body" }), { status: 422, kind: "refused" });
     } finally {
       server.close();
     }
@@ -286,7 +286,7 @@ describe("migrations", () => {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         const after = db.all<Record<string, unknown>>("SELECT * FROM rentals ORDER BY sandbox_id");
         // Columns added by later migrations are left out.
-        assert.deepEqual(after.map(({ provider, is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, refund, refund_payments, refund_retry_at, refund_tries, refunded_at, ...rest }) => ({ ...rest })), rentalsBefore.map((r) => ({ ...r })), "every column kept");
+        assert.deepEqual(after.map(({ provider, is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, refund, refund_payments, refund_retry_at, refund_tries, refunded_at, ...rest }) => ({ ...rest })), rentalsBefore.map((r) => ({ ...r, can_cancel: 0, join_alerted: 0 })), "every column kept");
         assert.deepEqual(after.map((r) => r.provider), ["boat", "boat"]);
         assert.deepEqual(db.all<{ provider: string }>("SELECT provider FROM holds ORDER BY id").map((r) => r.provider), ["boat", "boat"]);
         assert.deepEqual(db.all<{ id: string }>("SELECT id FROM pauses").map((r) => r.id), ["pau_admin"]);
@@ -379,7 +379,7 @@ describe("migrations", () => {
       try {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
         const after = db.all<Record<string, unknown>>("SELECT * FROM rentals").map((r) => ({ ...r }));
-        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, refund, refund_payments, refund_retry_at, refund_tries, refunded_at, ...rest }) => rest), rentalsBefore.map((r) => ({ ...r, ended_at: null, phase: "sleeping" })));
+        assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at, failure, failure_detail, failed_at, making_since, refund, refund_payments, refund_retry_at, refund_tries, refunded_at, ...rest }) => rest), rentalsBefore.map((r) => ({ ...r, can_cancel: 0, join_alerted: 0, ended_at: null, phase: "sleeping" })));
         assert.deepEqual(after.map(({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at }) => ({ is_main, erase_held_at, erase_hold_mailed, handover_until, handover_asked_at })),
           [{ is_main: 0, erase_held_at: null, erase_hold_mailed: 0, handover_until: null, handover_asked_at: null }], "never started to hand main over");
       } finally {
@@ -546,6 +546,62 @@ describe("migration order", () => {
         assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
       } finally { db.close(); }
     } finally { rmSync(scratch, {recursive:true, force:true}); }
+  });
+
+  it("an upgrade removes only waitlist entries that predate a confirmed sandbox purchase, once", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = built(scratch, files().slice(0, 36));
+      const old = new DatabaseSync(path);
+      // 'later' joined at 30, after payment at 20 but before deferred delivery at 40.
+      old.exec(`INSERT INTO grants(id,email,plan,count,created_at) VALUES ('gift','grant@example.com','starter',1,1);
+        INSERT INTO accounts(id,email,created_at) VALUES ('grant','grant@example.com',1), ('failed','failed@example.com',1),
+          ('later','later@example.com',1), ('deferred','deferred@example.com',1);
+        INSERT INTO waitlist(email,plan,created_at) SELECT email,'pro',CASE WHEN id='later' THEN 30 ELSE 10 END FROM accounts;
+        INSERT INTO holds(id,account_id,plan,billing,units,created_at,expires_at,state,ended_at,grant_id)
+          SELECT id,id,'starter','monthly',1,1,5,CASE WHEN id IN ('failed','deferred') THEN 'expired' ELSE 'sold' END,
+            CASE WHEN id='later' THEN 40 ELSE 20 END,CASE WHEN id='grant' THEN 'gift' END FROM accounts;
+        INSERT INTO checkouts(request_id,creem_checkout_id,account_id,kind,hold_id,plan,billing,ip_hash,created_at,grant_id)
+          SELECT id,'co_' || id,account_id,'sandbox',id,plan,billing,'',created_at,grant_id FROM holds;
+        INSERT INTO subscriptions(id,account_id,request_id,kind,product_id,status,period_end,checked_at,created_at,grant_id)
+          SELECT 'sub_' || id,account_id,id,'sandbox','starter',CASE WHEN id='failed' THEN 'unpaid' ELSE 'active' END,
+            CASE WHEN id<>'failed' THEN 100 END,40,20,grant_id FROM holds;`);
+      old.close();
+      const upgraded = new Db(path);
+      try {
+        assert.deepEqual(upgraded.all<{email: string}>("SELECT email FROM waitlist ORDER BY email").map(r => r.email),
+          ["failed@example.com", "grant@example.com", "later@example.com"]);
+        upgraded.run("INSERT INTO waitlist(email,plan,created_at) VALUES ('owner@example.com','starter',50)");
+      } finally { upgraded.close(); }
+      const reopened = new Db(path);
+      try {
+        assert.ok(reopened.get("SELECT 1 FROM waitlist WHERE email='owner@example.com'"));
+      } finally { reopened.close(); }
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  });
+
+  it("before the first live sale, an old licence, checkout, portal and event stay with the test store", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = built(scratch, files().slice(0, files().indexOf(named("payment_stores"))));
+      const old = new DatabaseSync(path);
+      old.exec(`UPDATE accounts SET creem_customer_id='customer';
+        INSERT INTO checkouts(request_id,creem_checkout_id,account_id,kind,billing,ip_hash,created_at)
+          VALUES ('first','order_1','acc_1','licence','monthly','',1), ('open','order_2','acc_1','licence','yearly','',2);
+        INSERT INTO subscriptions(id,account_id,request_id,kind,product_id,status,checked_at,created_at,paid)
+          VALUES ('plan','acc_1','first','licence','old','active',1,1,1);
+        INSERT INTO webhook_events VALUES ('event','checkout.completed',2)`);
+      old.close();
+      const db = new Db(path);
+      try {
+        assert.deepEqual({ ...db.get<object>("SELECT creem_test_customer_id,creem_live_customer_id FROM accounts") },
+          { creem_test_customer_id: "customer", creem_live_customer_id: null });
+        assert.equal(db.get<{n:number}>("SELECT COUNT(*) AS n FROM checkouts WHERE creem_mode='test'")?.n, 2);
+        assert.ok(db.get("SELECT 1 FROM subscriptions WHERE id='plan' AND paid=1 AND status='active'"));
+        assert.ok(db.get("SELECT 1 FROM webhook_events WHERE id='event' AND creem_mode='test'"));
+        assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+      } finally { db.close(); }
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
   });
 
   it("every migration has its own number, since its position is what user_version counts", () => {

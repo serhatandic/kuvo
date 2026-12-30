@@ -1693,6 +1693,12 @@ impl Facts {
     fn project(&self) -> Option<&str> {
         self.extra.get("project").and_then(Value::as_str)
     }
+
+    /// A visitor's project path belongs to its home computer, even when
+    /// this computer has a project at exactly the same path.
+    fn local_project(&self) -> Option<&str> {
+        self.project().filter(|_| !self.extra.contains_key("home"))
+    }
 }
 
 struct MomentFields {
@@ -2773,7 +2779,7 @@ fn project_rows<'a>(
     first: Option<usize>,
 ) -> ProjectRows<'a> {
     let mut rows = sessions
-        .filter(|(_, facts)| facts.project() == Some(project) && !facts.flag("archived") && !facts.flag(GROUP_CHAT))
+        .filter(|(_, facts)| facts.local_project() == Some(project) && !facts.flag("archived") && !facts.flag(GROUP_CHAT))
         .collect::<Vec<_>>();
     let total = rows.len();
     let asking = rows.iter().filter(|(_, facts)| facts.waiting()).count();

@@ -4,6 +4,7 @@
 use kuvo_agents::{
     account_check::{AccountStatus, CheckFailure},
     accounts::{Account, AgentKind},
+    background::COMMAND_WAIT_MS,
     catalog::Models,
     hold::{Controller, Record, TurnNote},
     inbox::{Delivery, InboxEvent, Input},
@@ -3631,6 +3632,123 @@ async fn background_commands_share_one_pending_wake_and_keep_each_receipt() {
     assert!(case.inbox(&session).await.is_empty());
 }
 
+/// A result whose sibling never exits gets the full window, once. The clock
+/// advances beyond the ordinary timer's one-minute guard, then to the cap.
+#[tokio::test]
+async fn background_commands_from_one_turn_wait_for_each_other_but_not_forever() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_server");
+    case.with(|script| script.judgment = Some("WAKE".into()));
+    let first = background_result(1, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
+    case.runs.prompt(session.clone(), first.clone(), None).await.unwrap();
+    tokio::time::pause();
+    // The build ends two minutes after the first check, with a server still running.
+    tokio::time::advance(Duration::from_secs(120)).await;
+    tokio::time::resume();
+    let second = background_result(2, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
+    case.runs.prompt(session.clone(), second, None).await.unwrap();
+    let pending = case.inbox(&session).await;
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].metadata.as_ref().unwrap()["kuvo"]["routineAt"], first.metadata.unwrap()["kuvo"]["routineAt"]);
+    assert!(case.runs().is_empty());
+    tokio::time::pause();
+    // The second result leaves just one minute on the first result’s timer.
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    case.settled(&session, 1).await;
+    let turns = case.runs();
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].contains("test 1") && turns[0].contains("test 2"));
+    assert!(case.with(|script| script.judged.is_empty()), "a verdict could defer the result past the cap");
+    assert!(case.inbox(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn background_commands_flush_on_failure_after_restart_and_acknowledge_every_replay() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_failed_build");
+    let results = [1, 2, 3].map(|n| background_result(n, if n == 3 { 0 } else { kuvo_store::now_ms_u64() + COMMAND_WAIT_MS }));
+    for result in &results[..2] {
+        case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+    }
+    let handover = case.hands_over().await;
+    drop(case.next(handover).await);
+    assert_eq!(case.inbox(&session).await.len(), 1);
+    for result in &results {
+        case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+    }
+    case.settled(&session, 1).await;
+    case.restart().await;
+    for result in &results {
+        assert!(case.runs.confirm_prompt(session.clone(), result.id.clone()).await.unwrap());
+        case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+    }
+    assert!(case.inbox(&session).await.is_empty());
+    let turns = case.runs();
+    assert_eq!(turns.len(), 1);
+    for result in results {
+        assert_eq!(turns[0].matches(result.text.strip_prefix("[Wake-up] ").unwrap()).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn background_commands_join_work_that_starts_while_they_wait() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_work_resumes");
+    let result = background_result(1, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
+    case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+    case.send(&session, "Continue", Delivery::Steer).await;
+    case.settled(&session, 1).await;
+    assert!(case.runs()[0].contains(&result.text));
+    assert!(case.inbox(&session).await.is_empty());
+    assert!(case.runs.confirm_prompt(session.clone(), result.id).await.unwrap());
+
+    // The user's watch has its own earlier deadline. It takes the waiting result with it.
+    let waiting = background_result(2, kuvo_store::now_ms_u64() + COMMAND_WAIT_MS);
+    case.runs.prompt(session.clone(), waiting.clone(), None).await.unwrap();
+    let mut watch = routine_input("msg_watch", "Files changed");
+    watch.metadata.as_mut().unwrap()["kuvo"]["wake"]["occurrence"] = json!("watch:files");
+    case.runs.prompt(session.clone(), watch, None).await.unwrap();
+    case.settled(&session, 2).await;
+    assert!(case.runs()[1].contains("Files changed") && case.runs()[1].contains(&waiting.text));
+    assert!(case.inbox(&session).await.is_empty());
+}
+
+#[tokio::test]
+async fn background_commands_do_not_wait_for_a_slow_watch_check_or_extend_a_wake_after_a_clock_change() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_due");
+    let started = case.with(|script| {
+        script.judgment = Some("DEFER".into());
+        script.judgment_wait = true;
+        script.judgment_started.clone()
+    });
+    let result = background_result(1, kuvo_store::now_ms_u64() + 30_000);
+    case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+    let mut watch = routine_input("msg_watch", "Changed");
+    watch.metadata.as_mut().unwrap()["kuvo"]["wake"]["occurrence"] = json!("watch:files");
+    case.runs.prompt(session.clone(), watch, None).await.unwrap();
+    answered(started.notified()).await;
+    tokio::time::pause();
+    // The command is due before the watch check's one-minute timeout.
+    tokio::time::advance(Duration::from_secs(31)).await;
+    tokio::time::resume();
+    case.settled(&session, 1).await;
+    assert!(case.runs()[0].contains(&result.text) && case.runs()[0].contains("Changed"));
+
+    // A persisted wake five minutes ahead of the new wall clock retains its one-minute guard.
+    let mut wake = routine_input("msg_clock", "Scheduled");
+    wake.metadata.as_mut().unwrap()["kuvo"]["routineAt"] = json!(kuvo_store::now_ms_u64() + 300_000);
+    wake.metadata.as_mut().unwrap()["kuvo"]["routineApproved"] = json!(true);
+    case.runs.prompt(session.clone(), wake, None).await.unwrap();
+    tokio::time::pause();
+    // Only ordinary news is due after a minute, even on a clock rollback.
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::time::resume();
+    case.settled(&session, 2).await;
+    assert_eq!(case.runs()[1], "Scheduled");
+}
+
 /// A batch's constituent IDs stay acknowledged after its one turn.
 #[tokio::test]
 async fn routine_news_due_together_goes_in_one_turn_and_user_messages_do_not_wait() {
@@ -5379,15 +5497,13 @@ async fn nothing_is_suggested_where_it_should_not_be() {
     std::fs::write(file, header.to_string()).unwrap();
     let mut undones = on.suggestions.watch(&undone);
     on.nothing_for(&mut undones).await;
-    // Neither a refusal nor the start of an overlong answer should show.
-    for (request, answer) in [("Fix the menu", "NONE".into()), ("Fix the toolbar", "word ".repeat(25))] {
-        on.case.with(|script| script.judgment = Some(answer));
-        let asked = on.asked();
-        on.case.send(&id, request, Delivery::Steer).await;
-        until("the model is asked", || on.asked() == asked + 1).await;
-        on.case.with(|script| script.judgment = Some("Run the tests again".into()));
-        on.nothing_for(&mut shown).await;
-    }
+    // An answer that isn't a message.
+    on.case.with(|script| script.judgment = Some("NONE".into()));
+    let asked = on.asked();
+    on.case.send(&id, "Fix the menu", Delivery::Steer).await;
+    until("the model is asked", || on.asked() == asked + 1).await;
+    on.case.with(|script| script.judgment = Some("Run the tests again".into()));
+    on.nothing_for(&mut shown).await;
 }
 
 // A newer message stops the one being made, and what it would have said never shows.

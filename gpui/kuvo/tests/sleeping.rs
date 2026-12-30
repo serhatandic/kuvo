@@ -518,12 +518,12 @@ fn opening_the_app_its_pages_and_its_menus_wakes_nothing(cx: &mut TestAppContext
     assert_eq!(owner.seen().len(), before, "and nothing is sent to it");
 }
 
-fn mark_all_as_read(cx: &mut VisualTestContext) {
+fn mark_everything_as_read(cx: &mut VisualTestContext) {
     let row = bounds(cx, "header-Chats").expect("Chats");
     cx.simulate_mouse_move(row.center(), None, Modifiers::default());
     cx.run_until_parked();
     click(cx, "chats-more");
-    click(cx, "menu-item-Mark All as Read");
+    click(cx, "menu-item-Mark Everything as Read");
 }
 
 fn unread_here(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
@@ -537,7 +537,7 @@ fn marking_all_as_read_wakes_nothing_and_goes_along_later(cx: &mut TestAppContex
     owner.unread("ses_invoices", NOW);
     let (workspace, cx) = open(cx, here.clone());
     assert!(unread_here(&workspace, cx));
-    mark_all_as_read(cx);
+    mark_everything_as_read(cx);
     assert!(!unread_here(&workspace, cx) && !shown(cx, "session-action-error"));
     assert_eq!((here.wakes_asked(DEVBOX), owner.seen_at("POST", "kuvo/sessions/read").len()), (0, 0));
     assert!(owner.is_unread("ses_invoices"));
@@ -567,7 +567,7 @@ fn a_box_that_cant_keep_whats_read_leaves_a_sleeping_computer_alone(cx: &mut Tes
     here.set_lacks(&[kuvo_box::session_actions::READ_MARKS]);
     owner.unread("ses_invoices", NOW);
     let (workspace, cx) = open(cx, here.clone());
-    mark_all_as_read(cx);
+    mark_everything_as_read(cx);
     assert!(unread_here(&workspace, cx) && !shown(cx, "session-action-error"));
     assert_eq!(here.seen_at("POST", "kuvo/sessions/read").len(), 1, "only this computer's own");
     assert_eq!((here.wakes_asked(DEVBOX), owner.seen_at("POST", "kuvo/sessions/read").len()), (0, 0));

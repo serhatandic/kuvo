@@ -1,5 +1,5 @@
-//! The line under a conversation while its agent works: whose work it is, what it's doing in a few
-//! words, and in a session how many steps the turn has taken so far.
+//! The line under a conversation while its agent works: whose work it is, and what it's doing in a
+//! few words.
 //!
 //! It's one row of one height from a turn's start to its end: only what's in it changes, so nothing
 //! above it moves. While the agent works a soft light passes over the words; while it waits for you
@@ -12,17 +12,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Bounds, ClickEvent, ContentMask, Context, Div, ElementId, Entity, Font, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    App, AppContext as _, Bounds, ContentMask, Context, Div, ElementId, Entity, Font, FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement,
     Pixels, Render, RenderOnce, Role, ShapedLine, SharedString, StatefulInteractiveElement as _, Styled, TextAlign, TextRun, Window, canvas, div, point,
     prelude::FluentBuilder as _, px, size, svg,
 };
 
 use crate::{
-    Disclosure,
     bot::{Attention, Face, FaceStage, Look, Material, Moment, Shape, Wears, acting::{Acting, Wake, plays_along}},
-    button::line_focus,
     icon::{mark_color, provider_mark},
-    theme::{ActiveTheme, MEDIUM, StyledType, TypeSize, UI_FONT, radius, scaled, space},
+    theme::{ActiveTheme, MEDIUM, TypeSize, UI_FONT, scaled, space},
 };
 
 /// Whose work it is: what the line leads with.
@@ -397,80 +395,6 @@ impl LineStage {
     }
 }
 
-type OnClick = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-
-/// How many steps a turn took ("8 steps ›"), which opens them right above it. None where it isn't known how many:
-/// it says only "Steps".
-#[derive(IntoElement)]
-pub struct StepCount {
-    id: ElementId,
-    words: SharedString,
-    open: bool,
-    on_click: Option<OnClick>,
-}
-
-impl StepCount {
-    pub fn new(id: impl Into<ElementId>, count: Option<usize>, open: bool) -> Self {
-        Self { id: id.into(), words: Self::words(count), open, on_click: None }
-    }
-
-    pub fn on_click(mut self, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
-        self.on_click = Some(Rc::new(click));
-        self
-    }
-
-    /// Its words, where what it opens to isn't steps ("Thought").
-    pub fn saying(mut self, words: impl Into<SharedString>) -> Self {
-        self.words = words.into();
-        self
-    }
-
-    pub fn words(count: Option<usize>) -> SharedString {
-        match count {
-            None => "Steps".into(),
-            Some(1) => "1 step".into(),
-            Some(count) => format!("{count} steps").into(),
-        }
-    }
-}
-
-impl RenderOnce for StepCount {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = &cx.theme().colors;
-        let selector = self.id.to_string();
-        let words = self.words;
-        let (accent, wash) = (c.accent, c.hover);
-        div()
-            .id(self.id)
-            .debug_selector(move || selector)
-            .role(Role::Button)
-            .aria_label(words.clone())
-            .aria_expanded(self.open)
-            .flex_none()
-            .h(working_line_height())
-            .flex()
-            .items_center()
-            .gap(space::S0_5)
-            .text_ui(TypeSize::Small)
-            .text_color(c.text_faint)
-            .child(words)
-            .child(Disclosure::new(self.open).above())
-            .when_some(self.on_click, |d, click| {
-                d.cursor_pointer()
-                    // (Room for the keyboard's edge around the words, which stay in line.)
-                    .mx(-space::S1)
-                    .px(space::S1)
-                    .rounded(radius::SMALL)
-                    .tab_index(0)
-                    .hover(|s| s.opacity(0.8))
-                    .focus_visible(move |s| line_focus(s, accent, wash))
-                    // (A press leaves the keyboard where it was, as `Button::keeps_focus`.)
-                    .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(move |event, window, cx| click(event, window, cx))
-            })
-    }
-}
-
 /// The line: see the module.
 #[derive(IntoElement)]
 pub struct WorkingLine {
@@ -480,7 +404,6 @@ pub struct WorkingLine {
     words: LineWords,
     why: Option<SharedString>,
     since: Option<Instant>,
-    steps: Option<StepCount>,
     lead: Option<Pixels>,
     stage: Option<LineStage>,
     /// What's over the chat's end (its composer): the line isn't drawn on it.
@@ -494,7 +417,7 @@ impl WorkingLine {
 
     /// Several at work at once: their faces, each a little over the next.
     pub fn several(id: impl Into<ElementId>, workers: Vec<Worker>, look: Look, words: LineWords) -> Self {
-        Self { id: id.into(), workers, look, words, why: None, since: None, steps: None, lead: None, stage: None, under: px(0.) }
+        Self { id: id.into(), workers, look, words, why: None, since: None, lead: None, stage: None, under: px(0.) }
     }
 
     /// Its face or logo stands in this much room, and its words a [`space::S2`] after it: as the rows
@@ -513,12 +436,6 @@ impl WorkingLine {
     /// When it began, for how long that has been: said while it's pointed at.
     pub fn since(mut self, since: Option<Instant>) -> Self {
         self.since = since;
-        self
-    }
-
-    /// The turn's steps so far, at the line's end: a session's.
-    pub fn steps(mut self, steps: Option<StepCount>) -> Self {
-        self.steps = steps;
         self
     }
 
@@ -635,7 +552,6 @@ impl RenderOnce for WorkingLine {
                     })),
             )
             .child(div().flex_1())
-            .children(self.steps)
     }
 }
 
@@ -650,7 +566,6 @@ mod tests {
         worker: Worker,
         look: Look,
         words: LineWords,
-        steps: Option<usize>,
         why: Option<SharedString>,
         stage: LineStage,
         /// How far down the line is, in a chat 200 points high, and how much covers its end.
@@ -667,8 +582,7 @@ mod tests {
                 div().w(px(500.)).child(
                     WorkingLine::new("working", self.worker.clone(), self.look, self.words.clone())
                         .why(self.why.clone())
-                        .on(Some(self.stage.clone()), px(self.under))
-                        .steps(self.steps.map(|steps| StepCount::new("steps", Some(steps), false))),
+                        .on(Some(self.stage.clone()), px(self.under)),
                 ),
             )
         }
@@ -692,7 +606,7 @@ mod tests {
         cx.update(|cx| cx.set_global(Theme::new(Appearance::Light)));
         let stage = cx.update(LineStage::new);
         let chat = cx.new(|_| Chat {
-            worker, look: Look::Work, words: LineWords::new("Running the tests"), steps: None, why: None, stage, at: 0., under: 0., drawn: Rc::default(),
+            worker, look: Look::Work, words: LineWords::new("Running the tests"), why: None, stage, at: 0., under: 0., drawn: Rc::default(),
         });
         let (_, cx) = cx.add_window_view(|_, _| Page(chat.clone()));
         cx.simulate_resize(size(px(600.), px(200.)));
@@ -805,19 +719,19 @@ mod tests {
         let (row, word) = (line.bounds("working"), line.bounds("working-word"));
         assert_eq!(row.size.height, working_line_height());
         let long = "Update the relay so a computer that was away for a week gets every message it missed, in order, once";
-        for (look, words, steps) in [
-            (Look::Read, "Reading files", Some(1)),
-            (Look::You, "Needs your answer", Some(1)),
-            (Look::Work, long, Some(12)),
-            (Look::Start, "", Some(12)),
-            (Look::Shut, "No word for 2 min", Some(12)),
+        for (look, words) in [
+            (Look::Read, "Reading files"),
+            (Look::You, "Needs your answer"),
+            (Look::Work, long),
+            (Look::Start, ""),
+            (Look::Shut, "No word for 2 min"),
         ] {
-            line.change(|chat| (chat.look, chat.words, chat.steps) = (look, LineWords::new(words), steps));
+            line.change(|chat| (chat.look, chat.words) = (look, LineWords::new(words)));
             for _ in 0..2 {
                 assert_eq!(line.bounds("working"), row, "{words:?}");
-                let (said, steps) = (line.bounds("working-word"), line.bounds("steps"));
+                let said = line.bounds("working-word");
                 assert_eq!(said.left(), word.left());
-                assert!(said.right() < steps.left() && (steps.right() - row.right()).abs() < px(1.), "the count sits at the line's end");
+                assert!(said.right() <= row.right());
                 line.pass(1.);
             }
         }

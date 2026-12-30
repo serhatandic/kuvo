@@ -473,6 +473,17 @@ fn missing(session: &str) -> io::Error {
     io::Error::new(ErrorKind::NotFound, format!("No session {session}."))
 }
 
+// Compare actual delays as well as saved times. After a clock rollback only
+// a command can wait longer than the ordinary one-minute guard.
+fn next_news<'a>(news: impl Iterator<Item = &'a Input>) -> Option<(u64, u64)> {
+    let now = kuvo_store::now_ms_u64();
+    news.filter_map(|input| {
+        let at = input.routine_at()?;
+        let cap = if input.is_background_result() { crate::background::COMMAND_WAIT_MS } else { 60_000 };
+        Some((at.saturating_sub(now).min(cap), at))
+    }).min()
+}
+
 impl Service {
     pub(super) async fn line_request(&self, state: &mut State, request: Request) {
         let _rental = if matches!(&request, Request::Prompt { .. } | Request::SetDelivery { .. } | Request::StopAndSend { .. } | Request::Compact { .. } | Request::OwnTurn { .. }) {
@@ -1370,10 +1381,10 @@ impl Service {
         });
         if routine {
             state.conversation(session).routine_stopped = false;
-            if let Some(at) = input.routine_at() {
-                self.arm_routine(state, session, at);
-            }
             if into.is_none() {
+                if let Some((delay, at)) = next_news(std::iter::once(&input)) {
+                    self.arm_timer(state, session, at, delay);
+                }
                 return Ok(None);
             }
         }
@@ -3043,8 +3054,8 @@ impl Service {
             state.conversation(session).routine_stopped = false;
             // The box releasing its queue is not a person's Send Now. A routine
             // input still uses its own deadline (or rides a later prompt).
-            if let Some(at) = input.routine_at() {
-                self.arm_routine(state, session, at);
+            if let Some((delay, at)) = next_news(std::iter::once(&input)) {
+                self.arm_timer(state, session, at, delay);
             }
             return Ok(());
         }
@@ -3688,20 +3699,23 @@ impl Service {
     }
 
     pub(super) fn arm_routine(&self, state: &mut State, session: &str, at: u64) {
+        self.arm_timer(state, session, at, at.saturating_sub(kuvo_store::now_ms_u64()).min(60_000));
+    }
+
+    fn arm_timer(&self, state: &mut State, session: &str, at: u64, delay: u64) {
         let conversation = state.conversation(session);
-        if conversation.routine_timer.is_some_and(|other| other <= at) { return; }
-        conversation.routine_timer = Some(at);
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(delay);
+        if conversation.routine_timer.as_ref().is_some_and(|timer| timer.deadline <= deadline) { return; }
         let commands = self.commands.clone();
         let session = session.to_owned();
-        // A clock adjustment or an old/corrupt deadline must not hold work forever
-        // (or overflow Instant). Fail open after at most a minute.
-        let delay = Duration::from_millis(at.saturating_sub(kuvo_store::now_ms_u64()).min(60_000));
-        let deadline = tokio::time::Instant::now() + delay;
-        tokio::spawn(async move {
+        let timer = tokio::spawn(async move {
             tokio::time::sleep_until(deadline).await;
             if let Some(commands) = commands.upgrade() {
                 let _ = commands.send(Command::RoutineDue { session, at }).await;
             }
+        });
+        conversation.routine_timer = Some(super::RoutineTimer {
+            at, deadline, _task: tokio_util::task::AbortOnDropHandle::new(timer),
         });
     }
 
@@ -3851,7 +3865,9 @@ impl Service {
             && !input.edit_hold
             && input.steer_receipt.is_none() && (!in_turn || input.delivery == Delivery::Steer)
             && input.routine_at().is_some_and(|at| at <= ready))
-            .map(|(index, _)| index).next();
+            // A command at its deadline must not wait for a watch's verdict.
+            .min_by_key(|(_, input)| !input.is_background_result())
+            .map(|(index, _)| index);
         let parts: Vec<_> = line.iter().filter(|input| !self.may_begin(session, input)).map(|input| input.id.clone()).collect();
         let handing = |id: &str| handing(id) || parts.iter().any(|part| part == id);
         // Kept until its word comes, whatever is looked at meanwhile. (How a turn ended since counts.)
@@ -3883,10 +3899,9 @@ impl Service {
         let Some(index) = index else {
             // (A part has its word already, and nobody could follow it as that came.)
             let has_word = parked.is_none() && parts.is_empty() && conversation.part_waits.is_some();
-            if let Some(at) = line.iter().filter(|input| !handing(&input.id))
-                .filter_map(Input::routine_at).filter(|at| *at > ready).min()
-            {
-                self.arm_routine(state, session, at);
+            let future = line.iter().filter(|input| !handing(&input.id) && input.routine_at().is_some_and(|at| at > ready));
+            if let Some((delay, at)) = next_news(future) {
+                self.arm_timer(state, session, at, delay);
             } else if line.iter().any(held_letter) {
                 // The adapter may still be deciding on the native grace, or may
                 // have exited meanwhile. Recheck without letting a letter stall.
@@ -3980,13 +3995,19 @@ impl Service {
             return;
         }
         let routine_selected = input.is_routine();
-        if routine_selected && !input.routine_approved() && !input.routine_deferred() {
-            // Routine-only turns need the small pass. No conversation writer
-            // or actor is held while the account answers; a user message can go immediately.
+        if routine_selected && !input.is_background_result() && !input.routine_approved() && !input.routine_deferred() {
+            // A watch check can take a minute. Keep the command deadline
+            // armed while it runs, even if the watch was due first.
+            let waiting = line.iter().filter(|other| other.is_routine()
+                && other.steer_receipt.is_none() && !handing(&other.id));
+            let command = next_news(waiting.clone().filter(|other| other.is_background_result()
+                && other.routine_at().is_some_and(|at| at > ready)));
             if conversation.routine_judging.is_none() {
-                let news: Vec<_> = line.iter().filter(|other| other.is_routine()
-                    && other.steer_receipt.is_none() && !handing(&other.id)).cloned().collect();
+                let news = waiting.filter(|other| !other.is_background_result()).cloned().collect();
                 self.judge_routine(state, session, news);
+            }
+            if let Some((delay, at)) = command {
+                self.arm_timer(state, session, at, delay);
             }
             return;
         }
@@ -3995,7 +4016,7 @@ impl Service {
             // carries a result already known to the agent instead rides its next prompt.
             // The exact aggregate and its constituent IDs are committed before starting it.
             let ids: Vec<String> = line.iter().filter(|other| other.id != input.id
-                && (other.routine_deferred() || input.is_routine() && other.is_routine()
+                && (other.is_background_result() || other.routine_deferred() || input.is_routine() && other.is_routine()
                     || conversation.routine_judging.as_ref().is_some_and(|candidates| candidates.iter().any(|candidate| candidate.matches(other))))
                 && other.steer_receipt.is_none() && !handing(&other.id))
                 .map(|other| other.id.clone()).collect();
@@ -4045,6 +4066,9 @@ impl Service {
                 }).await;
                 let Ok(Some(Some(aggregate))) = merged else { return };
                 input = aggregate;
+                if line.iter().all(|other| other.routine_at().is_none() || other.id == input.id || ids.contains(&other.id)) {
+                    state.conversation(session).routine_timer = None;
+                }
                 state.conversation(session).routine_judging = None;
                 for id in ids {
                     let _ = self.events.send(InboxEvent::Cancelled { session: session.to_owned(), id });
@@ -4506,8 +4530,8 @@ impl Service {
             if line.iter().any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing) || stopped_answer(input)) {
                 self.check_steers_soon(state, &session);
             }
-            if let Some(at) = line.iter().filter_map(Input::routine_at).min() {
-                self.arm_routine(state, &session, at);
+            if let Some((delay, at)) = next_news(line.iter()) {
+                self.arm_timer(state, &session, at, delay);
             }
             // With the queue unread, nobody knows what may start: what waits keeps its restart
             // marker, for the next start that can read it.

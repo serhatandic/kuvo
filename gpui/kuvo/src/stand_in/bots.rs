@@ -25,7 +25,7 @@ const MOST_PINS: usize = 9;
 const COLORS: &[&str] = &["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite", "black", "white"];
 const SHAPES: &[&str] = &["round", "squircle", "pebble", "gem", "bloom", "loaf", "capsule", "dome"];
 const FACES: &[&str] = &["calm", "happy", "sleepy", "wink", "curious", "bright"];
-const MATERIALS: &[&str] = &["flat", "plush", "sticker", "matrix"];
+const MATERIALS: &[&str] = &["flat", "plush", "sticker", "matrix", "yarn"];
 
 /// Every look in `value` that names no material gets one, by its colour.
 pub fn mix_materials(value: &mut Value) {
@@ -37,6 +37,7 @@ pub fn mix_materials(value: &mut Value) {
                     "sky" | "violet" | "amber" => "plush",
                     "coral" | "pink" => "sticker",
                     "lime" | "indigo" | "teal" => "matrix",
+                    "mint" | "orange" => "yarn",
                     _ => return,
                 };
                 fields.insert("material".into(), material.into());

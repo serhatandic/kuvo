@@ -325,6 +325,7 @@ impl Drop for Context<'_> {
             tokio::spawn(async move {
                 guard.close().await;
                 let _ = live.resize(&target, Resize::EndAction).await;
+                live.fit_due(&target).await;
                 live.tell(
                     "Kuvo.status",
                     json!({"working":false,"pages":[],"workers":[]}),
@@ -377,6 +378,7 @@ impl<'a> Context<'a> {
             guard.close().await;
         }
         let _ = self.live.resize(&self.p.target, Resize::EndAction).await;
+        self.live.fit_due(&self.p.target).await;
         self.guard.take();
         // The step may have changed the page's title with no navigation.
         self.live.learn_title(&self.p.target).await;

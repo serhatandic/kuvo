@@ -461,10 +461,7 @@ impl Owner {
         for invite in next.installer_invites.values_mut().filter(|invite| invite.claim.is_none()) {
             invite.expires = 0;
         }
-        let mut recoveries = installer::recoveries(&next, &roster);
-        if recoveries.shift_remove(&key).is_some() {
-            installer::keep_recoveries(&mut next, &mut roster, recoveries)?;
-        }
+        installer::retire_recovery(&mut next, &mut roster, &key)?;
         let mut peer = roster.boxes.remove(at);
         peer.extra.shift_remove("id");
         if let Some(name) = next

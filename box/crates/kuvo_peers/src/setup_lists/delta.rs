@@ -844,7 +844,11 @@ pub(super) fn take(
         if let Some(mut copy) = delta.clone().apply(before, now) {
             let short = partly.then(|| KNOWS.to_owned());
             copy.short = short.clone().or(copy.short);
-            journals.append(run, key, &Entry { seen: now, short, delta: delta.whole(&copy.value) }, &copy)?;
+            let entry = Entry { seen: now, short, delta: delta.whole(&copy.value) };
+            journals.append(run, key, &entry, &copy)?;
+            for id in &entry.delta.gone {
+                kuvo_pictures::Copies::at(&copy_path(run, &key, "")).forget(id);
+            }
             copies.insert(key, Arc::new(copy));
             return Ok(Some(copies[&key].at));
         }

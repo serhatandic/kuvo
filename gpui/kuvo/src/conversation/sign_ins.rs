@@ -16,6 +16,12 @@ pub(crate) struct OpenIntegration {
 
 impl gpui::EventEmitter<OpenIntegration> for ConversationView {}
 
+/// A service's latest call that failed: which, and its step.
+pub(super) struct Failed {
+    pub call: String,
+    pub at: String,
+}
+
 struct Offer {
     line: String,
     computer: String,
@@ -93,19 +99,23 @@ impl ConversationView {
             return None;
         }
         let mut offers = HashMap::new();
-        for (id, call) in &self.failed_integrations {
+        for (id, Failed { call, at }) in &self.failed_integrations {
             let key = SharedString::from(format!("sign-in-{:?}", (cx.entity_id(), id, call)));
             let state = window.use_keyed_state(key, cx, |window, cx| {
                 Check::new(self.nearest.clone(), id.clone(), self.edit_computer.clone(), self.list.clone(), window, cx)
             });
             if state.read(cx).offer.is_some() {
-                offers.insert(id.clone(), state);
+                offers.insert(id.clone(), (state, at.clone()));
             }
         }
         if offers.is_empty() { return None; }
         let view = cx.weak_entity();
+        // (Each step has a row in a session: the service is offered once, under the latest.)
+        let once = self.bot.is_none();
         Some(Rc::new(move |id, key, cx| {
-            let offer = offers.get(id)?.read(cx).offer.as_ref()?;
+            let (check, at) = offers.get(id)?;
+            if once && at != key { return None; }
+            let offer = check.read(cx).offer.as_ref()?;
             let (id, computer, view) = (id.to_owned(), offer.computer.clone(), view.clone());
             let button = Button::new(SharedString::from(format!("integration-sign-in-{key}")), "Sign In")
                 .size(ButtonSize::Small)

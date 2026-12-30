@@ -116,8 +116,18 @@ pub(super) fn make_view(
         }
     }
     let access = paired_access(link, own)?;
+    let mut rental_places = std::collections::BTreeMap::new();
     let ownership = if let Some(setup) = setup {
         let roster = link.member_list()?;
+        if let Some(slots) = roster.extra.get("computerHistory").and_then(|h| h["slots"].as_array()) {
+            for slot in slots {
+                if let (Some(key), Some(place)) = (slot["key"].as_str(), slot["rental"].as_str())
+                    && slot["unactivated"] != true
+                {
+                    rental_places.insert(place.to_owned(), key.to_owned());
+                }
+            }
+        }
         let mut replacements = std::collections::BTreeMap::new();
         for removed in &roster.left {
             let name = format!("replacement:{removed}");
@@ -152,6 +162,7 @@ pub(super) fn make_view(
     };
     Ok(View {
         setup: view,
+        rental_places,
         access,
         ownership,
         insight_origins: link.historical_insight_origins().unwrap_or_default(),

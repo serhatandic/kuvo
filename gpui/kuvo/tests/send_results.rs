@@ -80,21 +80,19 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 #[gpui::test]
 fn a_refused_send_is_quiet_and_only_one_not_delivered_is_red(cx: &mut TestAppContext) {
     let (_, cx) = open(cx, stage());
-    // The refused one: no message line and no warning; folded among its steps, not shown.
+    // The refused one: no message line.
     assert!(bounds(cx, "letter-a_try#2-0").is_none(), "no message line for what wasn't sent");
-    assert!(bounds(cx, "tool-a_try:2").is_none(), "no warning while folded");
     // The retry that got through: its line, no warning.
     assert!(bounds(cx, "letter-a_try#3-0").is_some());
     assert!(bounds(cx, "letter-a_try#3-0-error-icon").is_none());
-    // Shown whole: the refused one is one step line, with nothing under it or to open.
-    click(cx, "steps-a_try");
+    // The refused one is one step line, with nothing under it or to open.
     let line = bounds(cx, "tool-a_try:2").expect("the refused send, among its steps");
     let read = bounds(cx, "tool-a_try:0").expect("the step before it");
     assert_eq!(line.size.height, read.size.height, "one line, as a step");
-    let whole = bounds(cx, "entry-a_try").expect("its steps").size.height;
+    let whole = bounds(cx, "entry-a_try#2").expect("its row").size.height;
     click(cx, "tool-a_try:2");
     assert!(bounds(cx, "step-error").is_none(), "no error under it: never the tool's raw reply");
-    assert_eq!(bounds(cx, "entry-a_try").unwrap().size.height, whole, "nothing opens under it");
+    assert_eq!(bounds(cx, "entry-a_try#2").unwrap().size.height, whole, "nothing opens under it");
     // Sent and not delivered: its box's words under its line, with the one red icon.
     assert!(bounds(cx, "letter-a_fail-0-error-icon").is_some(), "It wasn't delivered.");
     // Two refused in a row, nothing else: each its quiet line among the turn's steps.

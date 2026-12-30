@@ -629,7 +629,7 @@ pub fn local_output_copy(store: &ArtifactStore, sessions: Option<&[String]>) -> 
     store.session_outputs(sessions).into_iter().map(row_of).collect()
 }
 
-fn row_of(s: Summary) -> PeerOutputRow {
+pub(super) fn row_of(s: Summary) -> PeerOutputRow {
     PeerOutputRow {
         id: s.header.id,
         path: s.header.path,
@@ -671,19 +671,7 @@ fn words_of(words: Option<&str>) -> Vec<String> {
 /// `limit` after `ask.before`, and whether there are more.
 pub fn outputs_page(store: &ArtifactStore, ask: &OutputsAsk, limit: usize) -> Result<OutputsPage, StoreError> {
     let words = words_of(ask.words.as_deref());
-    // Start at the beginning so aliases are deduplicated across page boundaries,
-    // and counts describe the selection, not the remainder after the cursor.
-    let (mut rows, mut more, mut total, mut image_total) = (Vec::new(), false, 0, 0);
-    store.ordered_outputs(ask.sessions.as_deref(), &words, ask.kind, |summary| {
-        let row = row_of(summary);
-        total += 1;
-        if matches_output_kind(Kind::Image, row.kind, &row.name) { image_total += 1; }
-        let after = ask.before.as_ref().is_none_or(|before| compare_output_order(&order_of(&row, &ask.computer, ask.kind), before).is_gt());
-        if after {
-            if rows.len() == limit { more = true; } else { rows.push(row); }
-        }
-    })?;
-    Ok(OutputsPage { artifacts: rows, more, total: Some(total), image_total: Some(image_total) })
+    store.outputs_page(ask, &words, limit)
 }
 
 /// A page for `ask` of rows a computer sent whole (an older computer's copy of its outputs, until
@@ -711,7 +699,7 @@ fn parse_outputs_before(raw: Option<&str>) -> Option<OutputOrder> {
     Some((arr[0].as_i64()?, arr[1].as_f64()?, arr[2].as_str()?.to_owned(), arr[3].as_str()?.to_owned()))
 }
 
-fn compare_output_order(a: &OutputOrder, b: &OutputOrder) -> std::cmp::Ordering {
+pub(super) fn compare_output_order(a: &OutputOrder, b: &OutputOrder) -> std::cmp::Ordering {
     b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)).then_with(|| b.2.cmp(&a.2)).then_with(|| b.3.cmp(&a.3))
 }
 

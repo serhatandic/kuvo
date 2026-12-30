@@ -455,7 +455,7 @@ impl Derive {
                 set.insert(id.to_owned());
             }
         }
-        let project = facts.and_then(Facts::project);
+        let project = facts.and_then(Facts::local_project);
         if self.project_of.get(id).map(String::as_str) == project {
             return;
         }
@@ -501,7 +501,7 @@ impl Derive {
                     sessions
                         .values()
                         .filter(|row| !row.facts.flag("archived"))
-                        .filter_map(|row| row.facts.project().map(str::to_owned)),
+                        .filter_map(|row| row.facts.local_project().map(str::to_owned)),
                 );
                 let mut listed = BTreeMap::new();
                 for directory in all {
@@ -818,6 +818,45 @@ fn at_work_of<'a>(
 mod typed_tests {
     use super::*;
     use crate::agent_sessions::AgentListedRow;
+
+    #[test]
+    fn a_visitor_neither_creates_a_local_project_nor_counts_towards_one() {
+        let directory = "/work/app";
+        let mut derive = Derive::default();
+        let mut sessions: super::super::Sessions = serde_json::from_value(json!({
+            "ses_visit": {"seq": 1, "facts": {
+                "kind": "project", "directory": "/trip/work", "created": 1, "updated": 3,
+                "project": directory, "home": {"computer": "A", "name": "Studio", "trip": "trip_1"},
+                "running": true
+            }}
+        })).unwrap();
+        derive.by_project.insert(directory.into(), BTreeSet::from(["ses_visit".into()]));
+        let touched = || Some(BTreeSet::from([directory.to_owned()]));
+        let empty = BTreeMap::new();
+        let mut previous = BTreeMap::from([(directory.to_owned(), json!({"total": 1}))]);
+        for added in [false, true] {
+            let mut projects = Vec::new();
+            if added {
+                derive.listed.insert(directory.to_owned());
+                projects.push(serde_json::from_value(json!({"directory":directory, "name":"Local"})).unwrap());
+            }
+            let full = derive.projects(&sessions, &empty, None, &projects);
+            assert_eq!(full.len(), usize::from(added));
+            assert_eq!(derive.projects(&sessions, &previous, touched(), &projects), full);
+            if added {
+                assert_eq!(full[directory], json!({"name":"Local","shown":[], "asking":0, "working":0, "total":0}));
+            }
+            previous = full;
+        }
+        sessions.insert("ses_here".into(), Arc::new(serde_json::from_value(json!({
+            "seq": 2, "facts": {"kind":"project", "directory":directory, "project":directory, "created":1, "updated":2}
+        })).unwrap()));
+        derive.by_project.get_mut(directory).unwrap().insert("ses_here".into());
+        let mixed = derive.projects(&sessions, &previous, touched(), &[]);
+        assert_eq!(mixed[directory]["shown"], json!(["ses_here"]));
+        assert_eq!(mixed[directory]["working"], 0);
+        assert_eq!(mixed[directory]["updated"], 2);
+    }
 
     #[test]
     fn only_changed_conversation_is_typed_again() {

@@ -104,7 +104,6 @@ impl ProcessIdentity {
 
     /// The executable of this exact live process, not one that reused its PID.
     /// A process whose identity can't be confirmed is an error, not gone.
-    #[cfg(unix)]
     pub fn executable_path(&self) -> io::Result<Option<PathBuf>> {
         match self.state() {
             ProcessState::Stale => return Ok(None),
@@ -285,6 +284,11 @@ pub fn legacy_process_runs(_pid: u32, _name: &str) -> bool {
 #[cfg(windows)]
 pub fn process_parents() -> io::Result<std::collections::HashMap<u32, u32>> {
     sys::parents()
+}
+
+#[cfg(windows)]
+pub fn listed_program(pid: u32) -> io::Result<Option<OsString>> {
+    sys::listed_program(pid)
 }
 
 /// When a running process started (Windows file time), none once it's gone.
@@ -767,15 +771,48 @@ pub(crate) fn invalid_path(path: &Path) -> io::Error {
 /// program also checks its executable.
 pub struct AdoptedProcess(sys::Adopted);
 
+/// The boot's random identifier is independent of clock changes and sleep.
+/// Linux already includes this in each process's start identity.
+pub fn boot_id() -> Option<&'static str> {
+    static BOOT: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BOOT.get_or_init(sys::boot_id).as_deref()
+}
+
 /// Whether process `pid` is another account's: a number noted before the computer lost its power may be
 /// anything's by now, and Kuvo's own are this account's.
+#[cfg(target_os = "linux")]
 pub fn of_another_account(pid: u32) -> bool {
-    let Some(own) = crate::platform::effective_user_id() else { return false };
-    // (Linux only: `Uid:` with the real one, then the effective one. What can't be read counts as Kuvo's.)
-    std::fs::read_to_string(format!("/proc/{pid}/status"))
-        .ok()
-        .and_then(|status| status.lines().find_map(|line| line.strip_prefix("Uid:")?.split_whitespace().next()?.parse::<u32>().ok()))
-        .is_some_and(|user| user != own)
+    sys::users(pid).is_some_and(|(real, _)| real != rustix::process::geteuid().as_raw())
+}
+
+#[cfg(target_os = "macos")]
+pub fn of_another_account(pid: u32) -> bool {
+    sys::users(pid).is_some_and(|(real, effective)| {
+        real != rustix::process::getuid().as_raw() && effective != rustix::process::geteuid().as_raw()
+    })
+}
+
+#[cfg(windows)]
+pub fn of_another_account(pid: u32) -> bool {
+    // PID 4 is System, including when its token is inaccessible.
+    pid == 4 || matches!((crate::windows::user_sid(), crate::windows::user_sid_of(pid)),
+        (Ok(ours), Ok(theirs)) if ours != theirs)
+}
+
+/// An installer may be running as root. Compare the process with the writer of
+/// the record, and keep the claim if either account is unknown.
+pub fn different_file_owner(pid: u32, path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let Some(owner) = path.symlink_metadata().ok().and_then(|m| crate::files::owner(&m)) else {
+            return false;
+        };
+        sys::users(pid).is_some_and(|(real, effective)| real != owner && effective != owner)
+    }
+    #[cfg(windows)]
+    {
+        pid == 4 || crate::windows::different_file_owner(pid, path).unwrap_or(false)
+    }
 }
 
 impl AdoptedProcess {

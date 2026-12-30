@@ -435,7 +435,7 @@ impl LibraryView {
                     let source_tag: SharedString = image.computer.as_ref().filter(|_| self.several_computers()).map(|computer| computer.name.clone()).unwrap_or_else(|| "Library".into()).into();
                     let (id, name) = (image.id.clone(), image.name.clone());
                     let wakes = crate::open_shown::library_owner(&client, &image);
-                    let loader: Arc<dyn Fn() -> crate::pictures::Read + Send + Sync> = Arc::new(move || match client.library_file(&image) {
+                    let loader: crate::image_viewer::Loader = Arc::new(move |_| match client.library_file(&image) {
                         Ok(bytes) => crate::pictures::shown(bytes),
                         Err(kuvo_box::Error::NotFound) => crate::pictures::Read::Missing,
                         Err(_) => crate::pictures::Read::Failed { why: "Couldn’t load this image.".into(), again: true },

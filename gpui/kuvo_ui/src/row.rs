@@ -1583,15 +1583,16 @@ impl TextRow {
                     let secondary_size = self.secondary_size.unwrap_or(self.text_size);
                     // Keep short leading verbs ("Ran", "Read") untruncated while still capping an
                     // unusually long primary label so it can never push the row past its container.
+                    // (None: the second starts the row.)
                     inner = inner
-                        .child(
+                        .children((!self.text.is_empty()).then(|| {
                             div()
                                 .flex_none()
                                 .max_w(relative(0.6))
                                 .min_w_0()
                                 .truncate()
-                                .child(self.text),
-                        )
+                                .child(self.text)
+                        }))
                         .children(self.secondary.map(|(sec, sec_mono, sec_color)| {
                             div()
                                 .when_some(secondary_selector, |d, selector| d.debug_selector(move || selector))
@@ -1610,7 +1611,7 @@ impl TextRow {
                                 .text_color(extra_color.unwrap_or(c.text_faint))
                                 .child(extra)
                         }));
-                } else {
+                } else if !self.text.is_empty() {
                     inner = inner.child(div().min_w_0().truncate().child(self.text));
                 }
 

@@ -6,7 +6,7 @@ import { DAY, MINUTE, iso } from "./clock.ts";
 import { normalizeCode, randomCode, randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError, secondsUntil } from "./errors.ts";
-import { signInCodeMail } from "./mail.ts";
+import { MailRefused, signInCodeMail } from "./mail.ts";
 import { noteSignInMail, spend } from "./rate-limits.ts";
 import { createSession, type SessionInput } from "./sessions.ts";
 
@@ -142,13 +142,19 @@ export async function startSignIn(deps: Deps, input: StartInput): Promise<StartA
   });
   if (inserted.id !== id) return replay(inserted, email);
 
-  try {
-    await deps.mailer.send(signInCodeMail(email, code));
-  } catch (error) {
-    // Nothing was sent: forget the code so a retry (same key or not) sends a fresh one at once.
-    deps.db.run("DELETE FROM signin_challenges WHERE id = ?1", id);
-    if (!input.browserChallenge) console.error("sign-in mail failed", error);
-    throw new ApiError("mail_unavailable");
+  // A second copy of the same one-use code is harmless, even without provider deduplication.
+  const mail = { ...signInCodeMail(email, code), idempotencyKey: `signin-${id}` };
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await deps.mailer.send(mail);
+      break;
+    } catch (error) {
+      if (attempt === 1 && (!(error instanceof MailRefused) || error.kind === "unclear")) continue;
+      // Release the place so a new request can send a fresh code at once.
+      deps.db.run("DELETE FROM signin_challenges WHERE id = ?1", id);
+      if (!input.browserChallenge) console.error("sign-in mail failed");
+      throw new ApiError("mail_unavailable");
+    }
   }
   noteSignInMail(deps);
   return startAnswer(inserted);

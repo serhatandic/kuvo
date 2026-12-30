@@ -40,13 +40,14 @@ use crate::session_menu::{
 use crate::sidebar::Line;
 use crate::panel::{self, Kind, PanelEvent, Place, SidePanel};
 use crate::this_kuvo::{Stands, ThisKuvo, ThisKuvoEvent, Unchecked};
-use crate::{NewSession, OpenFolder, ShowChanges, ShowFiles, ToggleAppearance, TogglePanel, ToggleSidebar, areas, landing, sidebar, time, title_bar};
+use crate::{FillPanel, NewSession, OpenFolder, ShowChanges, ShowFiles, ToggleAppearance, TogglePanel, ToggleSidebar, areas, landing, sidebar, time, title_bar};
 
 mod actions;
 mod bots;
 mod column;
 mod computers;
 mod feedback;
+mod fill;
 mod heard;
 mod help;
 mod start;
@@ -412,6 +413,7 @@ pub struct Workspace {
     /// closed), and where a drag of its edge started (the pointer's x and the width then).
     panel: Entity<SidePanel>,
     panel_open: bool,
+    fill: fill::PanelFill,
     panel_key: Option<String>,
     panels: std::collections::BTreeMap<String, crate::yours::PanelPlace>,
     /// Another card is over the window ([`Workspace::set_noted`]).
@@ -791,6 +793,7 @@ impl Workspace {
                     this.toggle_panel(cx);
                 }
             }
+            PanelEvent::Fill => this.toggle_panel_fill(window, cx),
             PanelEvent::OpenSession(session) => this.open_session_now(session, window, cx),
             PanelEvent::Integration { id, computer } => this.open_integration(id, Some(computer), window, cx),
             PanelEvent::Plans(asked) => this.open_plans_on(asked, cx),
@@ -860,6 +863,7 @@ impl Workspace {
             card: Default::default(),
             panel: side_panel,
             panel_open: false,
+            fill: Default::default(),
             panel_key: None,
             panels: Default::default(),
             noted: false,

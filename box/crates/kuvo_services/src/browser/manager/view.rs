@@ -1,7 +1,7 @@
 //! The app's authenticated live browser view. Only the named view commands
 //! are accepted here; the DevTools pipe isn't a client interface.
 use super::{
-    Browser, Living, PanelTab, preview_target_folder,
+    Browser, Living, Page, PanelTab, Tabs, preview_target_folder,
     prompts::{self, Prompts},
 };
 use crate::vault::Resident;
@@ -11,6 +11,8 @@ use kuvo_server::socket::{Message, Socket};
 use kuvo_server::{Access, DispatchRequest, Registry, RouteReply, Transport};
 use serde_json::{Value, json};
 mod cast;
+mod fit;
+pub(super) use fit::{CHANGED, LOADED, PageZoom, Shown};
 use std::{
     collections::{HashSet, VecDeque},
     io,
@@ -75,15 +77,30 @@ impl Default for Size {
         }
     }
 }
+/// The page layout and the transform Chrome actually installed for it.
+#[derive(Clone, Copy)]
+pub(super) struct Viewport {
+    shown: Shown,
+    surface_scale: f64,
+}
 pub(super) struct ViewerSize {
     pub target: String,
     size: Size,
     local: bool,
     used: Instant,
 }
+impl Tabs {
+    // A zoom step starts from the same viewer's fitted size as the resize.
+    fn viewer_size(&self, target: &str) -> Option<Size> {
+        self.viewer_sizes.values().filter(|v| v.target == target)
+            .max_by_key(|v| (v.local, v.used)).map(|v| v.size)
+    }
+}
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) struct ViewKey {
     target: String,
+    /// Same output pixels, different page layout. Never reuse the old cast's queued frames.
+    viewport: (u32, u32),
     width: u32,
     height: u32,
     scale: u32,
@@ -93,6 +110,8 @@ pub(super) struct ViewKey {
 #[derive(Clone)]
 struct View {
     key: ViewKey,
+    /// As its viewer asked, before anything was made smaller for the relay.
+    asked: ViewKey,
     fps: f64,
     class: Arc<Capture>,
     pictures: tokio::sync::watch::Receiver<Option<Arc<Picture>>>,
@@ -106,7 +125,29 @@ pub(super) struct Capture {
     latest: tokio::sync::watch::Receiver<Option<Arc<Picture>>>,
     stop: CancellationToken,
 }
+impl ViewKey {
+    // Zoomed out there is more text to encode. Zoomed in the enlarged glyphs
+    // also cost more, but need fewer display pixels to stay readable.
+    fn at_percent(&self, percent: u32) -> Self {
+        let mut key = self.clone();
+        if !key.local && percent != 100 {
+            key.quality = (key.quality * 3 / 5).max(20);
+            if percent > 100 {
+                key.scale = key.scale * 3 / 4;
+            }
+        }
+        key
+    }
+}
 impl View {
+    fn viewport(&mut self, params: &Value, live: &Arc<Living>) {
+        let size = (params["width"].as_u64().unwrap_or_default() as u32, params["height"].as_u64().unwrap_or_default() as u32);
+        if size == self.key.viewport { return; }
+        self.asked.viewport = size;
+        self.key = self.asked.at_percent(params["percent"].as_u64().unwrap_or(100) as u32);
+        self.class = live.class(&self.key, true);
+        self.pictures = self.class.latest.clone();
+    }
     // Fit the relay's single-message limit. Compress the JPEG before
     // sacrificing display pixels, without changing the page's viewport.
     fn smaller_frames(&mut self, live: &Arc<Living>) {
@@ -118,7 +159,7 @@ impl View {
             self.key.width = (self.key.width * 4 / 5).max(100);
             self.key.height = (self.key.height * 4 / 5).max(100);
         }
-        self.class = live.class(&self.key);
+        self.class = live.class(&self.key, false);
         self.pictures = self.class.latest.clone();
     }
 }
@@ -143,7 +184,7 @@ pub(super) enum Resize {
 impl Living {
     // Serialize the action boundaries with Chrome's resize calls. A viewer can
     // update its request during an action, but the page stays put until it ends.
-    pub(super) async fn resize(&self, target: &str, change: Resize) -> io::Result<()> {
+    pub(super) async fn resize(self: &Arc<Self>, target: &str, change: Resize) -> io::Result<()> {
         let _gate = self.resize_gate.lock().await;
         let mut tabs = self.tabs.lock().await;
         match change {
@@ -158,34 +199,52 @@ impl Living {
         }
         // Chrome has one viewport per page. Other viewers fit that viewport
         // into their own frames. An unwatched page needs sizing only on use.
-        let viewer = tabs
-            .viewer_sizes
-            .values()
-            .filter(|v| v.target == target)
-            .max_by_key(|v| (v.local, v.used));
-        let (size, by) = match viewer {
-            Some(viewer) => (viewer.size, "viewer"),
-            None if matches!(change, Resize::StartAction { .. }) => (Size::default(), "agent"),
+        let (shown, by) = match tabs.viewer_size(target) {
+            Some(size) => (Shown::of(size, tabs.zooms.get(target)), "viewer"),
+            None if matches!(change, Resize::StartAction { .. }) => (Shown::plain(Size::default()), "agent"),
             None => return Ok(()),
         };
-        if tabs.sizes.get(target) == Some(&size) {
+        let before = tabs.sizes.get(target).copied();
+        if before.map(|v| v.shown) == Some(shown) {
             return Ok(());
         }
         let Some(session) = tabs.attached.get(target).cloned() else {
             return Ok(()); // The action or viewer closed the tab.
         };
         drop(tabs);
-        self.pipe.set_viewport(&session, size).await?;
-        self.pipe
-            .call(
-                "Emulation.setPageScaleFactor",
-                json!({"pageScaleFactor":size.zoom}),
-                Some(&session),
-            )
-            .await?;
-        self.tabs.lock().await.sizes.insert(target.to_owned(), size);
-        self.tell("Kuvo.viewport",json!({"targetId":target,"width":size.width,"height":size.height,"scale":size.scale,"zoom":size.zoom,"by":by}));
+        // (A zoom only chosen now that was fitted before moves nothing in the page.)
+        let surface_scale = if let Some(previous) = before.filter(|v| Shown { chosen: shown.chosen, ..v.shown } == shown) {
+            previous.surface_scale
+        } else {
+            let scale = self.pipe.set_viewport(&session, shown).await?;
+            self.pipe
+                .call(
+                    "Emulation.setPageScaleFactor",
+                    json!({"pageScaleFactor":shown.asked.zoom}),
+                    Some(&session),
+                )
+                .await?;
+            scale
+        };
+        self.tabs.lock().await.sizes.insert(target.to_owned(), Viewport { shown, surface_scale });
+        let mut said = shown.said(target);
+        said["by"] = json!(by);
+        self.tell("Kuvo.viewport", said);
         Ok(())
+    }
+
+    /// The viewer and agent both point in CSS pixels. Chrome takes the
+    /// position on its surface, but scroll distances stay in CSS pixels.
+    pub(super) async fn dispatch_mouse(&self, page: &Page, mut args: Value) -> io::Result<Value> {
+        let scale = self.tabs.lock().await.sizes.get(&page.target).map_or(1., |v| v.surface_scale);
+        if scale != 1. {
+            for axis in ["x", "y"] {
+                if let Some(position) = args[axis].as_f64() {
+                    args[axis] = json!(position * scale);
+                }
+            }
+        }
+        self.pipe.call("Input.dispatchMouseEvent", args, Some(&page.session)).await
     }
     pub(super) fn dirty(&self, _target: &str) {
         self.changed.notify_waiters();
@@ -411,6 +470,9 @@ async fn serve(
             },
             said=events.recv()=>match said{Ok(value)=>{
                 if value["method"]=="Kuvo.pages" && panel.is_some() && view.is_some() { prompt_due=true; }
+                if value["method"]=="Kuvo.viewport" && let Some(view)=view.as_mut().filter(|v|value["params"]["targetId"]==v.key.target) {
+                    view.viewport(&value["params"], live);
+                }
                 if value["method"]!="Kuvo.external" || view.as_ref().is_some_and(|v|value["params"]["targetId"]==v.key.target) {send(&socket,value).await?;}
             },Err(broadcast::error::RecvError::Lagged(_))=>{prompt_due=panel.is_some()&&view.is_some();send(&socket,event("Kuvo.pages",live.page_facts().await)).await?;},Err(_)=>break Ok(())},
             picture=async {
@@ -605,7 +667,7 @@ async fn command(
             let id = params["targetId"].as_str().ok_or_else(|| bad("Choose a tab."))?;
             let expected = params["url"].as_str().unwrap_or_default();
             let page = live.attach(id).await?;
-            let size = live.tabs.lock().await.sizes.get(id).copied().unwrap_or_default();
+            let size = live.tabs.lock().await.sizes.get(id).map(|v| v.shown.page()).unwrap_or_default();
             let result = async {
                 if live.address(&page).await != expected {
                     return None;
@@ -885,6 +947,7 @@ async fn command(
                 scale,
                 zoom,
             };
+            live.zoom_known(target).await?;
             let old = live.tabs.lock().await.viewer_sizes.insert(
                 connection.into(),
                 ViewerSize {
@@ -900,20 +963,25 @@ async fn command(
                 let _ = live.resize(&old.target, Resize::Viewer).await;
             }
             live.resize(&p.target, Resize::Viewer).await?;
-            let actual = live.tabs.lock().await.sizes.get(target).copied();
-            if let Some(actual) = actual.filter(|s| *s != size) {
-                socket.send(encode(event("Kuvo.viewport",json!({"targetId":target,"width":actual.width,"height":actual.height,"scale":actual.scale,"zoom":actual.zoom})))).await.map_err(|_| bad("The browser view closed."))?;
+            live.fit_soon(target, fit::SETTLED);
+            let actual = live.tabs.lock().await.sizes.get(target).map(|v| v.shown);
+            if let Some(actual) = actual.filter(|shown| *shown != Shown::plain(size)) {
+                socket.send(encode(event("Kuvo.viewport", actual.said(target)))).await.map_err(|_| bad("The browser view closed."))?;
             }
-            let key = ViewKey {
+            let page = actual.as_ref().map_or(size, Shown::page);
+            let asked = ViewKey {
                 target: target.into(),
+                viewport: (page.width, page.height),
                 width,
                 height,
                 scale: (scale * 100.).round() as u32,
                 quality,
                 local,
             };
-            let class = live.class(&key);
+            let key = asked.at_percent(actual.map_or(100, |shown| shown.percent));
+            let class = live.class(&key, true);
             *view = Some(View {
+                asked,
                 key,
                 fps: if local {
                     finite(&params["maxFps"], 60., 1., 60.)
@@ -935,7 +1003,7 @@ async fn command(
         .to_owned();
     // Input belongs to this socket's installed view. Check before attaching
     // or dispatching, including when there is no view or it was stopped.
-    if matches!(name, "Kuvo.input" | "Kuvo.upload" | "Kuvo.dialogAnswer")
+    if matches!(name, "Kuvo.input" | "Kuvo.zoom" | "Kuvo.upload" | "Kuvo.dialogAnswer")
         && view.as_ref().is_none_or(|current| current.key.target != target)
     {
         return Err(bad("That tab isn’t shown here."));
@@ -977,6 +1045,7 @@ async fn command(
             live.changed.notify_waiters();
             live.publish().await;
         }
+        "Kuvo.zoom" => live.zoom(&target, text(&params["to"])).await?,
         "Kuvo.claim" => {
             let Some(session) = params["session"].as_str() else {
                 return Ok(json!({"ok":false}));
@@ -1109,10 +1178,11 @@ async fn command(
             } else {
                 None
             };
-            let result = live
-                .pipe
-                .call(method, Value::Object(args), Some(&p.session))
-                .await;
+            let result = if method == "Input.dispatchMouseEvent" {
+                live.dispatch_mouse(&p, Value::Object(args)).await
+            } else {
+                live.pipe.call(method, Value::Object(args), Some(&p.session)).await
+            };
             if let (Some(panel), Some(manual)) = (panel, manual) {
                 let offer = panel
                     .prompts

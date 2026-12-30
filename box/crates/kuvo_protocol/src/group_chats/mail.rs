@@ -55,6 +55,26 @@ pub struct Invitation {
     pub work_source: Option<WorkSource>,
 }
 
+/// Only for a session started for this chat. Its computer checks the original
+/// name against the conversation before it uses the chat's last name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartingTitle {
+    pub member: String,
+    pub chat: String,
+}
+
+impl PartingTitle {
+    /// Keep the whole member name within the same 80 characters as a suggested
+    /// conversation title. Only the part that fits travels with the deletion.
+    pub fn new(member: &str, chat: &str) -> Option<Self> {
+        let member = member.trim();
+        let room = 80usize.saturating_sub(member.chars().count() + " · ".chars().count());
+        let chat: String = chat.trim().chars().take(room).collect();
+        let chat = chat.trim_end();
+        (!member.is_empty() && !chat.is_empty()).then(|| Self { member: member.into(), chat: chat.into() })
+    }
+}
+
 /// A usage limit Kuvo goes on after by itself, and when, if that's known.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limit {
@@ -311,6 +331,8 @@ pub enum MailKind {
         group_chat: GroupChatRef,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         member: Option<MemberId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<PartingTitle>,
     },
     CheckTask {
         part: GroupChatAssignment,

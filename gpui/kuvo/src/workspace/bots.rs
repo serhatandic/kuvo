@@ -16,7 +16,7 @@ impl Workspace {
 
     /// Whose conversation shows: what that bot finished or stopped on is seen, which its box is told.
     pub(super) fn tell_chat_open(&mut self, cx: &mut Context<Self>) {
-        let open = self.bot_chat().map(|(bot, _)| bot.to_owned());
+        let open = self.bot_chat().filter(|_| !self.is_panel_filled()).map(|(bot, _)| bot.to_owned());
         if self.chat_open != open {
             self.chat_open = open.clone();
             if let Some(view) = self.area_view(Area::Bots).cloned() {

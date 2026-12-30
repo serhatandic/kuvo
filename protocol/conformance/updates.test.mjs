@@ -12,16 +12,16 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, openLine, readJSON, request, scratch, startBox, staysAt, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, launchMacHelper, openLine, readJSON, request, scratch, startBox, staysAt, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { announcedBy, mailBetween } from "./paired.mjs";
 import { bench } from "./bench.mjs";
-import { boxPack } from "./installed-app.mjs";
+import { boxPack, fixtureProcess } from "./installed-app.mjs";
 import { askFirst, canUse, claudeEnvironment, headers, heldClaude, result, seedSession, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { digest, encode, engineFeed, envelope as signEnvelope, keypair, releaseProgram, target, targets } from "./install-media.mjs";
 import { saveItems } from "./queue-store.mjs";
-import { envelope, releaseReturnMs, firstPreparationMs, keeperTrialMs, privateWindowsHome, box, fixtureReleaseFeed, pairedUpdateComputers, referenceMailCodec, releaseMailPeer } from "./updates-fixture.mjs";
+import { envelope, releaseReturnMs, firstPreparationMs, keeperTrialMs, keeperTools, privateWindowsHome, box, fixtureReleaseFeed, pairedUpdateComputers, referenceMailCodec, releaseMailPeer } from "./updates-fixture.mjs";
 
 import "./update-helper.mjs";
 
@@ -210,6 +210,19 @@ function signHelper(bundle, program, build, env) {
 const standInServes = ["-c", '/bin/sh "$0" serve; exit $?'];
 const standInKeeps = ["-c", '/bin/sh "$1" keep & keeper=$!; trap "kill $keeper" TERM; wait'];
 
+// A timed-out test can still be waiting for a Helper to exit. Its finally
+// hasn't run when Node starts tearing down the bench, including serve.json.
+// Register first so the same shutdown runs before the home goes away.
+function beforeBenchCleanup(t) {
+  let stop;
+  t.after(() => stop?.());
+  return action => {
+    let done;
+    stop = () => done ??= action();
+    return stop;
+  };
+}
+
 /** A resident on trial that waits for its keeper's verdict, its keys read, and answers nothing until then. */
 async function onTrial(run, earlier, why) {
   const record = await until(() => {
@@ -231,6 +244,7 @@ async function onTrial(run, earlier, why) {
 async function macHelperRelease(t, swift, renew = false, keys = "readable", endsAtOnce = undefined) {
   const binary = boxBinary();
   if (process.platform !== "darwin") return t.skip("This is the Mac Helper's native foreground resident.");
+  const cleanup = beforeBenchCleanup(t);
   const { computer, relay } = await bench(t);
   const here = await computer("Helper signed switch");
   const home = path.join(here.env.HOME, ".kuvo-code");
@@ -328,7 +342,8 @@ else exec /bin/date "$@"; fi
     KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_KEEP_ROUND: round, KUVO_TEST_UNINSTALL_TOOLS: tools };
   const shell = path.join(home, "bin/kuvo-start");
   const startHelperChild = () => {
-    const child = launch(path.join(home, "bin/Kuvo Helper.app", helperExecutable), [...standInServes, shell], env, home);
+    t.signal.throwIfAborted();
+    const child = launchMacHelper(path.join(home, "bin/Kuvo Helper.app", helperExecutable), [...standInServes, shell], env, home);
     child.child.stdin.write(JSON.stringify({ password: "fixture-helper", renews: true }) + "\n");
     return child;
   };
@@ -347,7 +362,10 @@ else exec /bin/date "$@"; fi
   // which stays some seconds after the switch as a real one does (it looks every ten).
   // One before a Helper that ends at once leaves two seconds after it, once the switch is over.
   let looks = keys === "refused" ? "30" : endsAtOnce ? "2" : "0.2";
-  const startRealHelper = () => launch(path.join(home, "bin/Kuvo Helper.app", helperExecutable), ["keep", "--home", home, "--test-keychain", keychain, "--test-keychain-password", given, "--test-look-every", looks], env, home);
+  const startRealHelper = () => {
+    t.signal.throwIfAborted();
+    return launchMacHelper(path.join(home, "bin/Kuvo Helper.app", helperExecutable), ["keep", "--home", home, "--test-keychain", keychain, "--test-keychain-password", given, "--test-look-every", looks], env, home);
+  };
   let keychainCreated = false, helperChild, judge;
   const serve = path.join(run, "serve.json");
   const diagnostics = () => `the Helper's foreground child did not answer\n${helperChild?.log()}\n${fs.existsSync(path.join(run,"serve.log")) ? fs.readFileSync(path.join(run,"serve.log"),"utf8").slice(-3000) : ""}`;
@@ -402,7 +420,7 @@ else exec /bin/date "$@"; fi
     // As launchd does: again a while after an error, after 0 only where it's asked.
     let stopped = false, heard = 0;
     const launchd = (async () => {
-      while (!stopped) {
+      while (!stopped && !t.signal.aborted) {
         const asked = kicks(), { exitCode, signalCode } = helperChild.child;
         if (exitCode !== null || signalCode !== null) {
           if (asked > heard || exitCode !== 0) helperChild = startRealHelper();
@@ -446,6 +464,12 @@ else exec /bin/date "$@"; fi
     helperChild.child.kill("SIGTERM");
     assert.equal((await helperChild.exited).code, 0, diagnostics());
   };
+  const stop = cleanup(async () => {
+    write(path.join(run, "off"), "");
+    if (!swift) helperChild?.child.stdin.end();
+    await Promise.all([helperChild?.stop(), judge?.stop()]);
+    if (keychainCreated) assert.equal(security("delete-keychain", keychain).status, 0);
+  });
   try {
     if (swift) {
       // A debug Helper uses only this explicit disposable keychain, with no launchd job.
@@ -489,7 +513,7 @@ else exec /bin/date "$@"; fi
       const waiting = await onTrial(run, undefined, diagnostics);
       assert.equal(fs.readFileSync(path.join(run, "previous"), "utf8").trim(), old);
       // (Its parent is a Helper to it, as on a Mac's own Kuvo.)
-      judge = launch("/bin/sh", [...standInKeeps, path.join(home, "bin/Kuvo Helper.app", helperExecutable), shell], env, home);
+      judge = launchMacHelper("/bin/sh", [...standInKeeps, path.join(home, "bin/Kuvo Helper.app", helperExecutable), shell], env, home);
       assert.equal((await ready()).pid, waiting.pid);
     }
     const before = await ready();
@@ -579,11 +603,7 @@ else exec /bin/date "$@"; fi
     await until(() => !fs.existsSync(serve), "the exited foreground resident must retire its rendezvous");
     assert.equal(fs.existsSync(path.join(here.env.HOME, "launchd-contacted")), false);
   } finally {
-    write(path.join(run, "off"), "");
-    if (!swift) helperChild?.child.stdin.end();
-    await helperChild?.stop();
-    await judge?.stop();
-    if (keychainCreated) assert.equal(security("delete-keychain", keychain).status, 0);
+    await stop();
   }
 }
 
@@ -618,6 +638,7 @@ test("the previous release updates itself from the signed feed with a held turn 
 async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, quit = undefined) {
   const binary = boxBinary();
   if (process.platform !== "darwin") return t.skip("A signed switch of the native box, with the Mac's engine build.");
+  const cleanup = beforeBenchCleanup(t);
   const { computer, relay } = await bench(t);
   const here = await computer(`Held across a ${keeper} switch`);
   const home = path.join(here.env.HOME, ".kuvo-code");
@@ -683,6 +704,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
   const signed = encode(envelope({ switchAt: new Date(0).toISOString(), kuvo: "box/1", version: next, engine: engineVersion, spreads: true, launch: "rust", pack,
     packs: { [target]: pack }, darwin: { [process.arch === "arm64" ? "aarch64" : "x86_64"]: engine.build } }, key));
   const tools = path.join(here.env.HOME, "tools");
+  if (keeper === "shell") keeperTools(tools, here.env);
   write(path.join(tools, "launchctl"), '#!/bin/sh\ntouch "$HOME/launchd-contacted"\nexit 1\n', { mode: 0o700 });
   write(path.join(tools, "caffeinate"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   const claude = claudeEnvironment(binary, home, here.env, { turns: true });
@@ -706,9 +728,9 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
   const shell = path.join(home, "bin/kuvo-start");
   const serve = path.join(run, "serve.json");
   let started, judge, resident;
-  const residents = [];
   const startHelper = () => {
-    const child = launch(path.join(home, "bin/Kuvo Helper.app", helperExecutable), [...standInServes, shell], env, home);
+    t.signal.throwIfAborted();
+    const child = launchMacHelper(path.join(home, "bin/Kuvo Helper.app", helperExecutable), [...standInServes, shell], env, home);
     child.child.stdin.write(JSON.stringify({ password: "fixture-helper", renews: true }) + "\n");
     return child;
   };
@@ -723,17 +745,27 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
       return (await request(record, "GET", "kuvo/info")).status === 200 && record;
     } catch { return false; }
   }, () => `no resident answered\n${log()}`, 30000);
+  const stop = cleanup(async () => {
+    write(path.join(run, "off"), "");
+    started?.child.stdin.end();
+    // The Helper may still be waiting for this child. Stop them together,
+    // including a replacement that didn't yet answer ready().
+    let record;
+    try { record = readJSON(serve); } catch {}
+    const pids = record && fixtureProcess(home, env, record) ? [record.pid] : [];
+    await Promise.all([started?.stop(), judge?.stop(), stopPids(pids)]);
+    await stopFixtureHolders(home);
+  });
   try {
     if (keeper === "helper") {
       started = startHelper();
-      judge = launch("/bin/sh", [...standInKeeps, path.join(home, "bin/Kuvo Helper.app", helperExecutable), shell], env, home);
+      judge = launchMacHelper("/bin/sh", [...standInKeeps, path.join(home, "bin/Kuvo Helper.app", helperExecutable), shell], env, home);
     } else if (keeper === "shell") {
       judge = launch("/bin/sh", [shell, "keep"], env, home);
     } else {
       judge = boxCommand(predecessor ? boxBinary(predecessor) : binary, home, env, relay, ["keep"]);
     }
     const first = await ready();
-    residents.push(first.pid);
     const asked = await request(first, "POST", route + "/prompt", { id: "msg_held_switch", text: "ask me before the update" }, headers);
     assert.equal(asked.status, 200, asked.text);
     const forms = async listener => (await request(listener, "GET", route + "/form", undefined, headers)).json?.data ?? [];
@@ -792,7 +824,6 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
       }
     }
     const second = await ready(first.pid);
-    residents.push(second.pid);
     const waiting = async () => JSON.stringify((await request(second, "GET", `kuvo/sessions/${session}/queue?items=1`, undefined, headers)).json);
     if (quit === "quit") {
       const rows = await until(async () => { const all = await transcript(second, route); return all.some(row => row.type === "idle") && all; },
@@ -839,11 +870,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
     assert.ok(rows.some(row => row.type === "assistant" && row.content?.some(part => part.text === "After the answer.")));
     resident = second;
   } finally {
-    write(path.join(run, "off"), "");
-    await started?.stop();
-    await judge?.stop();
-    await stopPids(residents);
-    await stopFixtureHolders(home);
+    await stop();
   }
   assert.ok(resident);
 }

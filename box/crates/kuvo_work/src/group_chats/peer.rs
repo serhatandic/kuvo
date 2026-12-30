@@ -114,6 +114,38 @@ fn journal(
     })
 }
 
+fn same_delivery(old: &PeerJournal, new: &PeerJournal) -> Reply<bool> {
+    if old.digest == new.digest {
+        return Ok(true);
+    }
+    // An older receiver dropped the optional names before recording this
+    // delivery. Its acknowledgement may have been lost as it updated.
+    if let MailKind::Forget { group_chat, member, title: Some(_) } = &new.mail.body {
+        let legacy = GroupChatMail {
+            body: MailKind::Forget { group_chat: group_chat.clone(), member: member.clone(), title: None },
+            ..new.mail.clone()
+        };
+        return Ok(old.digest == digest(&legacy)?);
+    }
+    Ok(false)
+}
+
+#[test]
+fn a_forget_recorded_before_updating_accepts_its_retry_with_names() {
+    let recorded = |id: &str, chat: &str| journal("A", GroupChatMail {
+        kuvo: 1, delivery: "forget".into(),
+        body: MailKind::Forget {
+            group_chat: GroupChatRef { host: "A".into(), id: "group_chat_review".parse().unwrap() },
+            member: Some(MemberId::Session(id.into())),
+            title: PartingTitle::new("Neon", chat),
+        },
+    }, Direction::Incoming, false).unwrap();
+    let retry = recorded("ses_a", "Review");
+    assert!(same_delivery(&recorded("ses_a", ""), &retry).unwrap());
+    assert!(!same_delivery(&recorded("ses_b", ""), &retry).unwrap());
+    assert!(!same_delivery(&recorded("ses_a", "Another"), &retry).unwrap());
+}
+
 /// Whether that asks for a page to read. It does nothing twice, so neither it nor its answer is kept.
 fn reads(body: &MailKind) -> bool {
     matches!(body, MailKind::Action { call } if matches!(call.tool, GroupChatTool::GroupChatRead(_)))
@@ -730,6 +762,7 @@ impl GroupChats {
             Grant { grant, .. } => grant.key.group_chat.clone(),
             Settle { key, .. } | Limited { key, .. } => key.group_chat.clone(),
             Invite { invitation } | Start { invitation, .. } => invitation.group_chat.clone(),
+            Forget { group_chat, title: Some(_), .. } => group_chat.clone(),
             CheckTask { part } | StartTask { part } => part.group_chat.clone(),
             Files { group_chat, .. } | Result { group_chat, .. } | TaskReport { group_chat, .. }
                 | CallOff { group_chat, .. } | StillMine { group_chat, .. } => group_chat.clone(),
@@ -782,6 +815,7 @@ impl GroupChats {
                     .map(|j| (j.direction, (j.peer.clone(), j.mail.delivery.clone())))
                     .collect();
                 let others: HashSet<_> = b.sent.values().chain(b.received.values())
+                    .filter(|j| !matches!(j.mail.body, MailKind::Forget { .. }))
                     .filter_map(|j| Some((j.peer.clone(), group_chats.about(j)?)))
                     .filter(|(_, chat)| chat.host == here && chats.contains(chat))
                     .collect();
@@ -803,7 +837,7 @@ impl GroupChats {
 
     fn tell_deleted(&self, peer: String, group_chat: GroupChatRef) -> Reply<()> {
         let id = digest(&("forget", &group_chat))?;
-        match self.enqueue(peer, id, MailKind::Forget { group_chat, member: None }) {
+        match self.enqueue(peer, id, MailKind::Forget { group_chat, member: None, title: None }) {
             // (Or it left, or has no group chats.)
             Err(GroupChatError::Missing | GroupChatError::Unavailable(_)) => Ok(()),
             told => told,
@@ -879,7 +913,14 @@ impl GroupChats {
             let gone = MailKind::Refused { delivery: key.1.clone(), reason: GroupChatError::Missing.to_string() };
             empty(answer, gone)?;
         }
-        empty(asked, MailKind::Ack { delivery: key.1.clone() })
+        // Keep the deletion itself so a late invitation can't restore its instruction.
+        let body = match &asked.mail.body {
+            MailKind::Forget { group_chat, member, .. } => MailKind::Forget {
+                group_chat: group_chat.clone(), member: member.clone(), title: None,
+            },
+            _ => MailKind::Ack { delivery: key.1.clone() },
+        };
+        empty(asked, body)
     }
 
     fn mark_sent(&self, key: &Key) -> Reply<()> {
@@ -1258,7 +1299,7 @@ impl GroupChats {
         let (saved, first) = {
             let mut b = self.0.network.book.lock().unwrap();
             if let Some(old) = b.received.get(&key) {
-                if old.digest != entry.digest {
+                if !same_delivery(old, &entry)? {
                     return Err(GroupChatError::Conflict);
                 }
             } else {
@@ -1533,7 +1574,7 @@ impl GroupChats {
         }
         self.0.voice.inform(group_chat.clone(), member.clone(), tell).await?;
         if self.forgot(group_chat) {
-            self.0.voice.forget(group_chat.clone(), member.clone()).await?;
+            self.0.voice.forget(group_chat.clone(), member.clone(), Parting::InstructionOnly).await?;
         }
         Ok(())
     }
@@ -1700,11 +1741,11 @@ impl GroupChats {
                 }
                 Ok(ack)
             }
-            Forget { group_chat, member } if group_chat.host == sender => {
+            Forget { group_chat, member, title } if group_chat.host == sender => {
                 self.empty_mail([group_chat.clone()].into());
                 if let Some(member) = member {
                     self.require_owner(member, &self.here())?;
-                    self.0.voice.forget(group_chat.clone(), member.clone()).await?;
+                    self.0.voice.forget(group_chat.clone(), member.clone(), Parting::Deleted(title.clone())).await?;
                 }
                 Ok(ack)
             }
