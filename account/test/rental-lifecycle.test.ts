@@ -13,6 +13,43 @@ function migrateFrom34() {
   db().sqlite.exec(readFileSync(new URL("../migrations/0035_rental_period.sql", import.meta.url), "utf8"));
 }
 
+it("one private owner alert per paid sandbox still waiting a day, even without the buying computer", async () => {
+  const active = await joined();
+  const token = await signIn("missing-buyer@example.com");
+  const at = clock.now();
+  const lost = await buy(token,"starter");
+  const stalled = await buy(token,"starter");
+  const path = "/v1/rentals/" + stalled.sandboxId;
+  await call("POST",path+"/bind",{token,body:{setupId:"owner"}});
+  await minuteJob();
+  await registerMachine(stalled.sandboxId);
+  const {computerKey} = (await call("GET",path,{token,headers:{"kuvo-rental-cancel":"owner"}})).json;
+  const machine = [...boat().machines.values()].find(m => m.id !== active.machine.id)!;
+  machine.state = "error";
+  await minuteJob();
+  assert.equal((await call("GET",path,{token})).json.phase,"checking_join");
+
+  const alerts = () => mail.to(ADMIN_EMAIL).filter(m => m.subject.includes("waiting to join"));
+  clock.advance(DAY-1);
+  await minuteJob();
+  assert.equal(alerts().length,0);
+  await restart();
+  clock.advance(1);
+  await minuteJob();
+  assert.equal(alerts().length,2);
+  for (const {sandboxId} of [lost,stalled]) {
+    const alert = alerts().find(m => m.text.includes(sandboxId))!;
+    assert.equal(alert.text, sandboxId + " paid at " + new Date(at).toISOString());
+    assert.ok(!alert.text.includes(computerKey));
+    assert.ok(!alert.text.includes("@"));
+  }
+  await restart();
+  clock.advance(DAY);
+  await minuteJob();
+  assert.equal(alerts().length,2);
+  assert.ok(boat().machines.has(machine.id));
+});
+
 async function joined(plan = "starter") {
   await setCapacity(6);
   const email = "tenant@example.com";

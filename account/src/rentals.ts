@@ -67,6 +67,7 @@ type Row = {
   provider: string; id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
   subscription_id: string; period_end: number | null; sub_status: CreemStatus | null; grant_id: string | null; offered_in: string | null;
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
+  paid_at: number; join_alerted: number;
   guest_key: string | null; can_cancel: number; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
   phase: string; stopped_at: number | null; demand: number; demand_revision: number; ready_to_stop: number; heart_at: number | null;
   deadline: number | null; deadline_revision: number; deadline_wake_revision: number; refreshed: number; retry_at: number;
@@ -79,7 +80,7 @@ type Row = {
 /** Why a rental couldn't be made (the `failure` column). */
 type Failure = "refused" | "machine_failed";
 type Body = Record<string, unknown>;
-const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.subscription_id,
+const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.created_at AS paid_at, s.plan, s.state, s.ended_reason, s.subscription_id,
   CASE WHEN s.ends_at < sub.period_end THEN s.ends_at ELSE sub.period_end END AS period_end,
   CASE WHEN s.ends_at IS NOT NULL AND sub.status <> 'canceled' THEN 'scheduled_cancel' ELSE sub.status END AS sub_status, sub.grant_id, h.offered_in, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id JOIN holds h ON h.id=s.hold_id
   LEFT JOIN subscriptions sub ON sub.id=s.subscription_id`;
@@ -762,6 +763,16 @@ export class Rentals {
     if (this.decision(row) !== "work") {
       if (this.deps.db.get("SELECT 1 FROM rental_checks WHERE sandbox_id=? AND task='disk' AND next_at>?", id, now)) return;
       return this.retain(row, this.provider(row), now);
+    }
+    // The sandbox is created on payment. Provider attempts and sign-in
+    // recovery can start much later, or never reach a machine at all.
+    const admin = this.deps.config.adminEmail;
+    if (admin && !row.join_alerted && row.joined_at === null && row.grant_id === null && now - row.paid_at >= DAY) {
+      const text = `${id} paid at ${new Date(row.paid_at).toISOString()}`;
+      this.deps.db.transaction(() => {
+        post(this.deps, `kuvo-join-${id}`, adminAlertMail(admin, "A paid sandbox is still waiting to join", text));
+        this.update(id, "join_alerted=1");
+      });
     }
     if (row.retry_at > now) return;
     const provider = this.provider(row);

@@ -1046,7 +1046,13 @@ An interrupted activation can repeat that commitment in the existing
 `recoveryCommitment` field. Older installers need an upgrade to resume a
 claim across a change of main.
 
-Account migration 0037 adds `rentals.can_cancel`, an integer defaulting to zero.
+Account migration 0037 adds two integer flags defaulting to zero. The minute
+job sets `rentals.join_alerted` in the same transaction that queues one
+admin email for a paid sandbox still unjoined a day after creation. The
+message gives only the sandbox ID and creation time. This flag lasts for
+the sandbox, including across machine replacements.
+
+The second flag is `rentals.can_cancel`.
 The authenticated rental read can send `Kuvo-Rental-Cancel` with its setup ID.
 For a matching setup and registered key the service remembers support before
 answering, once per machine. A fresh attempt resets the flag. An older holder

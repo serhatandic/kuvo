@@ -244,6 +244,9 @@ Installed boxes read these answers and drop fields they don't know, so add field
   checks, by reads alone, that the account key reads `/limits` and `/me` and the sandbox key lists
   sandboxes and (where boat's list of keys plainly says) has `network.write`, logging one line for
   each gap; the sandbox key's own refusals on the account's reads are expected and say nothing.
+- A paid sandbox still waiting to join after 24 hours sends one alert to the admin, even if
+  the computer that bought it never returns. It contains the sandbox ID and the time Kuvo
+  recorded the purchase. A replacement machine on that plan does not reset the clock.
 - **A rental that can't be made** (`src/rentals.ts`): every failed provider call is logged with the
   provider's HTTP status and error code (`403 api_key_action_forbidden action=network.write`),
   never its body. A refusal trying again won't change (two consecutive 401s, a 403, or a 400 or 422 that isn't a
