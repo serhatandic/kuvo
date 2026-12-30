@@ -911,7 +911,7 @@ async fn command(
                 scale,
                 zoom,
             };
-            live.zoom_known(target).await;
+            live.zoom_known(target).await?;
             let old = live.tabs.lock().await.viewer_sizes.insert(
                 connection.into(),
                 ViewerSize {

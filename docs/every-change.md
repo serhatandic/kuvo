@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- Zooming a page just as it opens in the side panel now keeps the zoom you chose.
 - A page too wide for the side panel's browser is made smaller until it fits, and you can zoom any page with ⌘+, ⌘− and ⌘0 or the percentage beside its address. Kuvo remembers the zoom you choose for each site on that computer. Pages in the panel are also drawn sharper.
 - Expand Panel, beside the side panel's × (⌥⌘Return), gives the panel the whole window and brings it back to the width it had. While the session is covered, a dot on the button says it has a new reply or is waiting on you.
 - Right-click a tab in the side panel for Close, Close Others and Close All.
