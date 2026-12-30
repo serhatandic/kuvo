@@ -29,6 +29,7 @@ const pages = {
   // An app that hides what doesn't fit, as mail and chat apps do, and builds itself after it loads.
   "/app": inbox("html,body{height:100%;overflow:hidden}").replace("<body>", "").replace("</style>", "</style><script>document.documentElement.hidden=false</script>"),
   "/notes": `<!doctype html><title>Notes</title><style>body{margin:0;font:14px Arial}p{margin:0;padding:22px}</style>${Array.from({ length: 80 }, (_, i) => `<p>Note ${i}, a line of its own</p>`).join("")}`,
+  // The page itself is late: its content comes this long after it has loaded.
   "/late": `<!doctype html><title>Late</title><body style="margin:0"><p>One moment<script>setTimeout(() => { document.body.innerHTML = "<main style='width:900px;height:600px;background:#eee'>Here</main>"; }, 900);</script>`,
   // These fit, or can't be helped by zooming out.
   "/article": `<!doctype html><meta name=viewport content="width=device-width"><title>Article</title><p>${"Words that wrap. ".repeat(200)}`,
@@ -85,6 +86,7 @@ async function viewer(t, record) {
   return { view, ask, title, zoomed, picture, active };
 }
 
+// How long nothing may change: a page left as it is says so by staying that way.
 const quiet = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test("a page wider than its place is fitted there, and what's done in it lands", cases, async t => {
