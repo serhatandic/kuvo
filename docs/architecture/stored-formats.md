@@ -642,7 +642,14 @@ once. `grp_x` is `group_chat_grpx` from then on, also where a pin names it.
 - `named` says that the person named the chat, so a leader’s plan doesn’t. `deleted` marks one that was
   deleted: what’s left are its IDs, `brought`, and what still has to reach other computers. Its members are in
   `partings`, each until its computer no longer tells it of the chat. It’s in no list, and is kept so that late mail finds it
-  gone. What was in its rows is overwritten, also in the log, there at the latest when Kuvo next starts.
+  gone. A pending parting for a session started for the chat can carry `title` with its original
+  `member` name and the last `chat` name. For a start still awaiting its receipt, `startingTitles`
+  holds the pair by operation until the member joins or fails. The names go with the existing
+  `forget` mail. Both the parting and its mail drop them when done. Older computers ignore or omit them.
+  A new session keeps its creating chat in `groupChatOrigin` so deleting another chat it joined
+  leaves it hidden. Its computer clears that field, sets `groupChatGone` and, only if the original
+  title still matches, sets its new title in one header change.
+  What was in its rows is overwritten, also in the log, there at the latest when Kuvo next starts.
 - The mail of a deleted chat loses its body once it’s done with, on its host and on the computers of
   its members and those the person wrote from. It keeps its ID and digest, so one that comes again is known. A member’s computer keeps the results and
   parts it was given, as handed out work goes on. Files shared in the chat expire as other attachments do.

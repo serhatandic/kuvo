@@ -522,6 +522,7 @@ async fn headless_residents_forward_one_public_turn_and_merge_its_group_chat_wit
         let delivery = Delivery {
             id: key.grant.clone(),
             effect: Effect::Prompt(grant.clone()),
+            title: None,
             status: DeliveryStatus::Pending,
             reason: None,
         };
@@ -696,6 +697,7 @@ async fn a_busy_remote_member_receives_one_prompt_until_it_reaches_the_conversat
                 Delivery {
                     id: "busy".into(),
                     effect: Effect::Prompt(grant.clone()),
+                    title: None,
                     status: DeliveryStatus::Pending,
                     reason: None,
                 },
@@ -1196,7 +1198,7 @@ async fn the_next_grant_follows_a_moved_leader_but_the_group_chat_stays_on_studi
         group_chat.grant=Some(grant.clone());
         a.script.commit(&group_chat).unwrap();
         let dispatch=a.script.dispatch.lock().unwrap().clone().unwrap();
-        dispatch.deliver(Arc::new(group_chat),Delivery{id:grant.key.grant.clone(),effect:Effect::Prompt(grant.clone()),status:DeliveryStatus::Pending,reason:None}).await.unwrap();
+        dispatch.deliver(Arc::new(group_chat),Delivery{id:grant.key.grant.clone(),effect:Effect::Prompt(grant.clone()),title:None,status:DeliveryStatus::Pending,reason:None}).await.unwrap();
         assert_eq!(b.prompts.recv().await.unwrap().0,grant);
         let detail=b.group_chats.detail(r, 0.into()).await.unwrap();
         assert_eq!(detail.borrow().summary.group_chat.host,host);
@@ -1268,7 +1270,7 @@ async fn a_turn_ends_even_when_its_member_moved_to_another_computer_meanwhile() 
         a.script.saved.lock().unwrap().clear();
         a.script.publish((*snapshot).clone());
         let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
-        let begun = Delivery { id: "turn".into(), effect: Effect::Prompt(ivy.clone()), status: DeliveryStatus::Accepted, reason: None };
+        let begun = Delivery { id: "turn".into(), effect: Effect::Prompt(ivy.clone()), title: None, status: DeliveryStatus::Accepted, reason: None };
         dispatch.deliver(snapshot, begun).await.unwrap();
         assert!(!still(&ivy).await);
         relay.abort();
@@ -1311,7 +1313,7 @@ async fn an_answer_kept_while_its_host_was_away_arrives_before_the_end_of_its_tu
         // Studio starts again before Atlas is back: it doesn't end the turn by itself.
         let snapshot = Arc::new(a.script.store.load(&grant.key.group_chat.id).unwrap());
         let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
-        let begun = Delivery { id: "turn".into(), effect: Effect::Prompt(grant.clone()), status: DeliveryStatus::Accepted, reason: None };
+        let begun = Delivery { id: "turn".into(), effect: Effect::Prompt(grant.clone()), title: None, status: DeliveryStatus::Accepted, reason: None };
         dispatch.deliver(snapshot, begun).await.unwrap();
         let mut saved = a.script.watch(&grant.key.group_chat).unwrap();
         assert!(saved.borrow().grant.is_some());
@@ -1332,7 +1334,7 @@ async fn a_turn_taken_back_before_it_began_leaves_nothing_watching_its_conversat
         let grant = a.asks(MemberId::Session("ses_neon".into()), b.group_chats.here()).await;
         let chat = Arc::new(a.script.store.load(&grant.key.group_chat.id).unwrap());
         let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
-        let delivery = |id: &str, effect| Delivery { id: id.into(), effect, status: DeliveryStatus::Pending, reason: None };
+        let delivery = |id: &str, effect| Delivery { id: id.into(), effect, title: None, status: DeliveryStatus::Pending, reason: None };
         dispatch.deliver(chat.clone(), delivery("turn", Effect::Prompt(grant.clone()))).await.unwrap();
         assert_eq!(b.prompts.recv().await.unwrap().0, grant);
         assert_eq!(*b.script.waiting.borrow(), 1);
@@ -1391,7 +1393,7 @@ async fn a_turn_ends_when_the_computer_that_has_it_leaves() {
         let grant = a.asks(MemberId::Session("ses_neon".into()), b.group_chats.here()).await;
         let chat = Arc::new(a.script.store.load(&grant.key.group_chat.id).unwrap());
         let dispatch = a.script.dispatch.lock().unwrap().clone().unwrap();
-        let turn = Delivery { id: "turn".into(), effect: Effect::Prompt(grant.clone()), status: DeliveryStatus::Pending, reason: None };
+        let turn = Delivery { id: "turn".into(), effect: Effect::Prompt(grant.clone()), title: None, status: DeliveryStatus::Pending, reason: None };
         dispatch.deliver(chat, turn).await.unwrap();
         b.prompts.recv().await.unwrap();
         let sent = || a.script.store.journals().unwrap().into_iter().any(|j| matches!(j.mail.body, MailKind::Grant { .. }) && j.acknowledged);

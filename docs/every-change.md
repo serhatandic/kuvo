@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- When you delete a group chat, sessions started for it appear with the chat’s name, like “Astra · Website launch”. Sessions you renamed or invited keep their titles.
 - Taking a session to a computer that just restarted waits for it to be ready to receive the project. If it disconnects during the check, Kuvo tells you right away and the session stays here.
 - Kuvo suggests what you might ask next even after the agent has fully answered your request.
 - Swiping sideways on a trackpad over code, a table, a command's output or a diff no longer moves the chat up and down with it, and scrolling the chat no longer nudges them sideways.
