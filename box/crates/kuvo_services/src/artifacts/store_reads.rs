@@ -289,39 +289,44 @@ thread_local! {
     static OUTPUTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[tokio::test]
-async fn a_later_outputs_page_reads_only_its_rows_until_a_change() {
+#[cfg(test)]
+mod tests {
+    use super::*;
     use crate::artifacts::outputs_page;
-    let home = tempfile::tempdir().unwrap();
-    let store = ArtifactStore::open(home.path().join("artifacts"), StoreOptions::default()).unwrap();
-    for n in 0..11 {
-        let path = home.path().join(format!("report-{n}.txt"));
-        fs::write(&path, "output").unwrap();
-        let mut made = Made::outside("write");
-        made.where_.session = Some("ses_reports".into());
-        store.change(&path.to_string_lossy(), made).await.unwrap();
-    }
-    let mut ask = OutputsAsk { sessions: Some(vec!["ses_reports".into()]), computer: "lab".into(), ..Default::default() };
-    let mut seen = HashSet::new();
-    for count in [5, 5, 1] {
-        OUTPUTS_READ.set(0);
-        let page = outputs_page(&store, &ask, 5).unwrap();
-        assert_eq!(page.total, Some(11));
-        assert_eq!(page.artifacts.len(), count);
-        assert_eq!(page.more, count == 5);
-        if ask.before.is_some() {
-            assert!(OUTPUTS_READ.get() <= count, "read {} outputs for {count} rows", OUTPUTS_READ.get());
+
+    #[tokio::test]
+    async fn a_later_outputs_page_reads_only_its_rows_until_a_change() {
+        let home = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::open(home.path().join("artifacts"), StoreOptions::default()).unwrap();
+        for n in 0..11 {
+            let path = home.path().join(format!("report-{n}.txt"));
+            fs::write(&path, "output").unwrap();
+            let mut made = Made::outside("write");
+            made.where_.session = Some("ses_reports".into());
+            store.change(&path.to_string_lossy(), made).await.unwrap();
         }
-        for row in &page.artifacts {
-            assert!(seen.insert(row.id.clone()));
+        let mut ask = OutputsAsk { sessions: Some(vec!["ses_reports".into()]), computer: "lab".into(), ..Default::default() };
+        let mut seen = HashSet::new();
+        for count in [5, 5, 1] {
+            OUTPUTS_READ.set(0);
+            let page = outputs_page(&store, &ask, 5).unwrap();
+            assert_eq!(page.total, Some(11));
+            assert_eq!(page.artifacts.len(), count);
+            assert_eq!(page.more, count == 5);
+            if ask.before.is_some() {
+                assert!(OUTPUTS_READ.get() <= count, "read {} outputs for {count} rows", OUTPUTS_READ.get());
+            }
+            for row in &page.artifacts {
+                assert!(seen.insert(row.id.clone()));
+            }
+            ask.before = Some(order_of(page.artifacts.last().unwrap(), "lab", None));
         }
-        ask.before = Some(order_of(page.artifacts.last().unwrap(), "lab", None));
+        let last = ask.before.take().unwrap().2;
+        let last = last.strip_prefix("lab:").unwrap();
+        store.pin(last, Some((PinBy::You, None))).await.unwrap();
+        let first = outputs_page(&store, &ask, 5).unwrap();
+        assert_eq!(first.artifacts[0].id, last);
+        ask.words = Some("report-10".into());
+        assert_eq!(outputs_page(&store, &ask, 5).unwrap().total, Some(1));
     }
-    let last = ask.before.take().unwrap().2;
-    let last = last.strip_prefix("lab:").unwrap();
-    store.pin(last, Some((PinBy::You, None))).await.unwrap();
-    let first = outputs_page(&store, &ask, 5).unwrap();
-    assert_eq!(first.artifacts[0].id, last);
-    ask.words = Some("report-10".into());
-    assert_eq!(outputs_page(&store, &ask, 5).unwrap().total, Some(1));
 }
