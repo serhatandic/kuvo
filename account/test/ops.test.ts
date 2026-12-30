@@ -548,6 +548,38 @@ describe("migration order", () => {
     } finally { rmSync(scratch, {recursive:true, force:true}); }
   });
 
+  it("an upgrade removes only waitlist entries that predate a confirmed sandbox purchase, once", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = built(scratch, files().slice(0, 36));
+      const old = new DatabaseSync(path);
+      // 'later' joined at 30, after payment at 20 but before deferred delivery at 40.
+      old.exec(`INSERT INTO grants(id,email,plan,count,created_at) VALUES ('gift','grant@example.com','starter',1,1);
+        INSERT INTO accounts(id,email,created_at) VALUES ('grant','grant@example.com',1), ('failed','failed@example.com',1),
+          ('later','later@example.com',1), ('deferred','deferred@example.com',1);
+        INSERT INTO waitlist(email,plan,created_at) SELECT email,'pro',CASE WHEN id='later' THEN 30 ELSE 10 END FROM accounts;
+        INSERT INTO holds(id,account_id,plan,billing,units,created_at,expires_at,state,ended_at,grant_id)
+          SELECT id,id,'starter','monthly',1,1,5,CASE WHEN id IN ('failed','deferred') THEN 'expired' ELSE 'sold' END,
+            CASE WHEN id='later' THEN 40 ELSE 20 END,CASE WHEN id='grant' THEN 'gift' END FROM accounts;
+        INSERT INTO checkouts(request_id,creem_checkout_id,account_id,kind,hold_id,plan,billing,ip_hash,created_at,grant_id)
+          SELECT id,'co_' || id,account_id,'sandbox',id,plan,billing,'',created_at,grant_id FROM holds;
+        INSERT INTO subscriptions(id,account_id,request_id,kind,product_id,status,period_end,checked_at,created_at,grant_id)
+          SELECT 'sub_' || id,account_id,id,'sandbox','starter',CASE WHEN id='failed' THEN 'unpaid' ELSE 'active' END,
+            CASE WHEN id<>'failed' THEN 100 END,40,20,grant_id FROM holds;`);
+      old.close();
+      const upgraded = new Db(path);
+      try {
+        assert.deepEqual(upgraded.all<{email: string}>("SELECT email FROM waitlist ORDER BY email").map(r => r.email),
+          ["failed@example.com", "grant@example.com", "later@example.com"]);
+        upgraded.run("INSERT INTO waitlist(email,plan,created_at) VALUES ('owner@example.com','starter',50)");
+      } finally { upgraded.close(); }
+      const reopened = new Db(path);
+      try {
+        assert.ok(reopened.get("SELECT 1 FROM waitlist WHERE email='owner@example.com'"));
+      } finally { reopened.close(); }
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  });
+
   it("every migration has its own number, since its position is what user_version counts", () => {
     const numbers = files().map((f) => f.slice(0, 4));
     assert.deepEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], "no number used twice");
