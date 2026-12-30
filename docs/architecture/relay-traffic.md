@@ -1327,9 +1327,12 @@ in four frames. The test holds the 2,200-byte budget including notifications
 and checks both bells. With a previous executable it also checks an edit
 sent back by that computer. A notice alone still goes immediately.
 
-If keeping the session list fails, the recipient leaves that revision
-unacknowledged. It still takes the question accompanying the edit. A
-retry after the journal becomes writable must leave only one question.
+The recipient handles each field independently. If keeping a list edit
+or an agent announcement fails, it still takes the accompanying question.
+The failed update keeps its previous revision for the next inventory check.
+Retrying after the file becomes writable leaves only one question. The
+same tests block each of the notice and Activity files in turn and check
+that the other update still arrives.
 
 A bot's name or job appears in the agent announcement and no longer repeats
 its unchanged activity. The two-computer tests drop an edit and check repair

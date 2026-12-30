@@ -1482,9 +1482,9 @@ impl Resident {
                 // (Back from a switch to a new release: how long it took says when the next is.)
                 if self.view.announced.get(&id).and_then(Announcement::release).is_some() {
                     let seen = self.view.lists.get(&key).map(|copy| copy.seen);
-                    change_reach(&mut self.view.reach, |reach| reach.switched(&self.run, &id, seen, now))?;
+                    keep_field("release reach", change_reach(&mut self.view.reach, |reach| reach.switched(&self.run, &id, seen, now)));
                 }
-                let back = change_reach(&mut self.view.reach, |reach| reach.heard(&self.run, &id))?;
+                let back = keep_field("reach", change_reach(&mut self.view.reach, |reach| reach.heard(&self.run, &id))).unwrap_or(false);
                 let before = self.view.announced.get(&id);
                 let was_quiet = before
                     .and_then(|entry| entry.heard)
@@ -1522,7 +1522,7 @@ impl Resident {
                 fn bot_names(entry: &Announcement) -> BTreeSet<(&str, &str, &str)> {
                     entry.list.iter().filter_map(AnnouncedAgent::work_bot).collect()
                 }
-                let bot_names_changed = announced.as_ref().is_some_and(|entry| {
+                let mut bot_names_changed = announced.as_ref().is_some_and(|entry| {
                     bot_names(entry) != before.map(bot_names).unwrap_or_default()
                 });
                 if let Some(entry) = announced.or_else(|| {
@@ -1546,26 +1546,23 @@ impl Resident {
                 }) {
                     let mut all = (*self.view.announced).clone();
                     all.insert(id.clone(), entry);
-                    self.announced_kept.keep(&self.run, &all, &id, self.view.announced.get(&id), now)?;
-                    self.view.announced = Arc::new(all);
+                    let kept = self.announced_kept.keep(&self.run, &all, &id, self.view.announced.get(&id), now);
+                    if keep_field("announcement", kept).is_some() {
+                        self.view.announced = Arc::new(all);
+                    } else {
+                        bot_names_changed = false;
+                    }
                 }
                 let before = self.view.lists.get(&key).map(|copy| copy.at);
                 let accounts = self.view.lists.get(&key).and_then(|copy| copy.value.accounts.clone());
-                // A notice can share this mail. If the list cannot be kept,
-                // leave its revision unacknowledged for the next inventory
-                // check, and still deliver the rest of the mail.
-                let list_failed = |error: io::Error| {
-                    eprintln!("Keeping peer lists: {error}");
-                    None
-                };
-                let received = take_copy(
+                let received = keep_field("lists", take_copy(
                     key,
                     payload.remove("setupLists"),
                     now,
                     &mut self.list_parts,
                     &mut self.view.lists,
                     |copy| copy.keep(&copy_path(&self.run, &key, LIST_FILE)),
-                ).unwrap_or_else(list_failed);
+                )).flatten();
                 if received.is_some_and(|at| at > 0) && received != before
                     && let Err(error) = self.list_journals.clear(&self.run, key)
                 {
@@ -1575,8 +1572,9 @@ impl Resident {
                 let mut list_reply = if supports { received } else { None };
                 if let Some(value) = payload.remove("setupListsDelta") {
                     let chained = (value["chain"] == true).then(|| value["at"].as_i64()).flatten();
-                    list_reply = delta::take(&self.run, key, value, now, &mut self.list_parts, &mut self.view.lists, &mut self.list_journals)
-                        .unwrap_or_else(list_failed);
+                    list_reply = keep_field("list change", delta::take(
+                        &self.run, key, value, now, &mut self.list_parts, &mut self.view.lists, &mut self.list_journals,
+                    )).flatten();
                     if chained.is_some_and(|at| at > 0 && list_reply == Some(at)) {
                         list_reply = None;
                     }
@@ -1623,14 +1621,14 @@ impl Resident {
                 if !expand(payload.get_mut("noticeCopy"), self.view.notice_copies.get(&key)) {
                     missing.push("noticeCopy");
                 }
-                let noticed = take_copy(
+                let noticed = keep_field("notices", take_copy(
                     key,
                     payload.remove("noticeCopy"),
                     now,
                     &mut self.notice_parts,
                     &mut self.view.notice_copies,
                     |copy| self.copy_changes.keep(&self.run, key, NOTICE_FILE, copy, notice_since),
-                )?;
+                )).flatten();
                 if noticed.is_some() { self.copies_asked.remove(&(key, "noticeCopy")); }
                 let bell_changed = if let Some(given) = decode_told::<notices::MarkPublication>(
                     key, payload.remove("noticeMarks"), &mut self.bell_parts
@@ -1642,19 +1640,22 @@ impl Resident {
                     } else {
                         let mut marks = (*self.view.bell_marks).clone();
                         marks.merge(&given.value.marks, now);
-                        let changed = keep_bell(&self.run, &mut self.view.bell_marks, marks)?;
-                        self.bell_revisions.insert(key, given.at);
-                        changed
+                        if let Some(changed) = keep_field("bell marks", keep_bell(&self.run, &mut self.view.bell_marks, marks)) {
+                            self.bell_revisions.insert(key, given.at);
+                            changed
+                        } else {
+                            false
+                        }
                     }
                 } else { false };
-                let archived = take_copy(
+                let archived = keep_field("archive", take_copy(
                     key,
                     payload.remove("archiveCopy"),
                     now,
                     &mut self.archive_parts,
                     &mut self.view.archive_copies,
                     |copy| archives::keep(&self.run, key, copy),
-                )?;
+                )).flatten();
                 if archived.is_some() { self.copies_asked.remove(&(key, "archiveCopy")); }
                 if payload.get("noticeMarksAt").and_then(Value::as_i64)
                     .is_some_and(|at| self.bell_revisions.get(&key) != Some(&at)) {
@@ -1667,7 +1668,7 @@ impl Resident {
                     {
                         self.copies_asked.remove(&(key, "noticeCopy"));
                         if self.heard_kept.due((key, NOTICE_FILE), seen, now) || had != at {
-                            self.copy_changes.keep(&self.run, key, NOTICE_FILE, copy, Since::Same)?;
+                            keep_field("notice confirmation", self.copy_changes.keep(&self.run, key, NOTICE_FILE, copy, Since::Same));
                         }
                     } else {
                         missing.push("noticeCopy");
@@ -1679,7 +1680,7 @@ impl Resident {
                         && confirm_copy(copy, at, now, payload.get("copyDigest"))
                     {
                         if had != at {
-                            archives::keep(&self.run, key, copy)?;
+                            keep_field("archive confirmation", archives::keep(&self.run, key, copy));
                         }
                         self.copies_asked.remove(&(key, "archiveCopy"));
                     } else {
@@ -1698,8 +1699,9 @@ impl Resident {
                         // two confirmations in the same millisecond.
                         let latest = self.view.models.values().filter_map(|model| model.received).max();
                         told.value.received = Some(latest.map_or(now, |at| now.max(at.saturating_add(1))));
-                        kept::write(&copy_path(&self.run, &key, MODELS_FILE), &told.value)?;
-                        self.view.models.insert(key, Arc::new(told.value));
+                        if keep_field("models", kept::write(&copy_path(&self.run, &key, MODELS_FILE), &told.value)).is_some() {
+                            self.view.models.insert(key, Arc::new(told.value));
+                        }
                     }
                 }
                 if let Some(named) = payload.get("modelsAre").and_then(Value::as_str)
@@ -1717,27 +1719,28 @@ impl Resident {
                     if let Some(copy) = self.view.activities.get_mut(&key).filter(|copy| copy.at == at) {
                         let heard = std::mem::replace(&mut Arc::make_mut(copy).heard, now);
                         if self.heard_kept.due((key, "activity"), heard, now) {
-                            activity::save(&self.run, &key, copy)?;
+                            keep_field("activity confirmation", activity::save(&self.run, &key, copy));
                         }
                     } else {
                         missing.push("activity");
                     }
                 } else if let Some(value) = payload.remove("activity") {
-                    activity::take(
+                    keep_field("activity", activity::take(
                         &self.run,
                         key,
                         now,
                         value,
                         &mut self.view.activities,
                         &mut self.activity_parts,
-                    )?;
+                    ));
                 }
                 if let Some(moving) = payload.remove("moving") {
-                    if !Arc::make_mut(&mut self.view.move_notices).take(&self.run, &self.view.roster, key, moving, now)? {
+                    let taken = Arc::make_mut(&mut self.view.move_notices).take(&self.run, &self.view.roster, key, moving, now);
+                    if keep_field("moves", taken) == Some(false) {
                         missing.push("moving");
                     }
                 } else if let Some(digest) = payload.get("movingAt").and_then(Value::as_str)
-                    && !self.view.move_notices.confirm(&self.run, &key, digest, now)?
+                    && keep_field("move confirmation", self.view.move_notices.confirm(&self.run, &key, digest, now)) == Some(false)
                 {
                     missing.push("moving");
                 }
@@ -1817,6 +1820,12 @@ fn keep_bell(run: &Path, current: &mut Arc<notices::Marks>, marks: notices::Mark
     marks.save(run)?;
     *current = Arc::new(marks);
     Ok(true)
+}
+
+/// A single mail can carry several independent publications. Leave a failed
+/// write for inventory repair without losing the others or their replies.
+fn keep_field<T>(field: &str, result: io::Result<T>) -> Option<T> {
+    result.inspect_err(|error| eprintln!("Keeping peer {field}: {error}")).ok()
 }
 
 /// Changes what's known of reaching the others, replacing that part of the view only when it
@@ -2414,6 +2423,56 @@ mod announced_tests {
         view.served = ["account.plans"].into();
         Arc::make_mut(&mut view.roster).main = view.roster.here;
         assert_eq!(view.search_holder(), Some([5; 32]));
+    }
+
+    #[test]
+    fn a_failed_notice_or_activity_write_leaves_the_other_copy_intact() {
+        for notice_fails in [true, false] {
+            let run = tempfile::tempdir().unwrap();
+            let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
+            let key = [7; 32];
+            let blocked = if notice_fails {
+                copy_path(run.path(), &key, NOTICE_FILE)
+            } else {
+                run.path().join("activity").join(format!("{}.json", encode(&key)))
+            };
+            fs::create_dir_all(&blocked).unwrap();
+            let mail = || relay::Event::Mail { from: [8; 16], key, envelope: envelope(json!({
+                "activity":{"at":12,"part":0,"total":1,"rows":[]},
+                "noticeCopy":{"at":12,"telling":true,"notices":[]}
+            })) };
+            let received = resident.receive(mail(), 12);
+            assert_eq!(resident.view.activities.contains_key(&key), notice_fails);
+            assert_eq!(resident.view.notice_copies.contains_key(&key), !notice_fails);
+            received.unwrap();
+            fs::remove_dir(blocked).unwrap();
+            resident.receive(mail(), 13).unwrap();
+            assert_eq!(resident.view.activities[&key].at, 12);
+            assert_eq!(resident.view.notice_copies[&key].at, 12);
+        }
+    }
+
+    #[test]
+    fn a_question_arrives_even_when_the_announcement_cannot_be_kept() {
+        let run = tempfile::tempdir().unwrap();
+        let mut resident = Resident::load(run.path().to_owned(), other_computer(), None);
+        let mail = |value| relay::Event::Mail { from: [8; 16], key: [7; 32], envelope: envelope(value) };
+        let file = run.path().join("peer-agents.json");
+        fs::create_dir_all(&file).unwrap();
+        let joined = json!({
+            "agents":{"at":12, "list":[], "computer":{"kuvo":"0.8.0"}},
+            "noticeCopy":{"at":12, "telling":true, "notices":[{"id":"ntc_question","at":12,
+                "notice":{"category":"question","data":{"session":"ses_check","request":"q_check"}}}]}
+        });
+        let received = resident.receive(mail(joined.clone()), 12);
+        let id = encode(&[7; 32]);
+        assert!(!resident.view.announced.contains_key(&id));
+        assert!(resident.view.merged_notices(12).notices.iter().any(|row| row.id == "ntc_question"));
+        received.unwrap();
+        fs::remove_dir(file).unwrap();
+        resident.receive(mail(joined), 13).unwrap();
+        assert_eq!(resident.view.announced[&id].at, 12);
+        assert_eq!(resident.view.merged_notices(13).notices.iter().filter(|row| row.id == "ntc_question").count(), 1);
     }
 
     #[test]

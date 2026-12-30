@@ -7,7 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 - When you move a project session, it stays in its project with the right session count on every computer, including the one it left.
-- A notification can travel with a session update and still arrive if the computer can’t save the session list.
+- A notification can travel with a session or agent update and still arrive if the computer can’t save that update.
 - Kuvo uses less processor time when another computer is busy.
 - An idle sandbox can go to sleep even after its disk moves the files Kuvo’s updater has open.
 - Opening a bot’s Work tab gets its open item count without loading every item in its queue.
