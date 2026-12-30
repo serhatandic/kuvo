@@ -183,7 +183,7 @@ pub(super) fn visit(home: &Path, folder: &Path) -> Option<(String, Origin)> {
     let relative = folder.strip_prefix(home.join("run/trips")).ok()?;
     let id = relative.iter().next()?.to_str()?.to_owned();
     let at = root(home, &id).ok()?;
-    if at.join("work") != folder {
+    if at.join("work") != folder || at.join("retired").try_exists().ok()? {
         return None;
     }
     let r = record(&at).ok()?;
@@ -793,6 +793,9 @@ impl Placements {
             } else {
                 format!(" Changes to {names} haven’t gone back to {}.", origin.name)
             };
+            if after.git.is_some() && has_local_branch(&at, &folder)? {
+                return Ok((!detail.is_empty()).then_some(detail));
+            }
             Ok(Some(format!("{detail} When its last session leaves, this copy stays in the trash for seven days.")))
         })
         .await
@@ -811,7 +814,7 @@ impl Placements {
         };
         // A deleted session supplies its last directory. On a move, the
         // local sending record owns that fact even for a newly begun root.
-        let folders: BTreeSet<_> = if let Some(dir) = folder {
+        let mut folders: BTreeSet<_> = if let Some(dir) = folder {
             BTreeSet::from([dir.to_owned()])
         } else {
             self.records()
@@ -819,16 +822,21 @@ impl Placements {
                 .map(|(_, r)| r.folder)
                 .collect()
         };
+        // A session in a linked worktree has a directory outside the visit.
+        // Its placement still identifies the checkout that owns the Git data.
+        {
+            let kept = self.kept.lock().map_err(|_| damaged())?;
+            folders.extend(kept.placements.iter()
+                .filter(|p| self.visiting(p) && p.sessions.iter().any(|s| s == session))
+                .filter_map(|p| p.directory.as_ref().map(PathBuf::from)));
+        }
         let candidates: Vec<_> = self
             .only_trips()
             .filter(|(_, r)| !r.home && folders.contains(&r.folder))
             .collect();
-        if candidates.is_empty() {
-            return Ok(());
-        }
-        let live = agent.project_sessions().await?;
         for (id, old) in candidates {
             let at = root(&self.home, &id)?;
+            let guard = try_file_lock(&at.join(".transfer"))?;
             if !at.join("admitted").is_file()
                 || self
                     .home
@@ -840,7 +848,19 @@ impl Placements {
             {
                 continue;
             }
+            let live = agent.project_sessions().await?;
+            let sessions = {
+                let kept = self.kept.lock().map_err(|_| damaged())?;
+                kept.placements.iter()
+                    .find(|p| p.directory.as_deref().map(Path::new) == Some(old.folder.as_path()))
+                    .into_iter()
+                    .flat_map(|p| p.sessions.iter().cloned())
+                    .collect::<BTreeSet<_>>()
+            };
             if live.iter().any(|r| {
+                if r.header.get("id").and_then(Value::as_str).is_some_and(|id| sessions.contains(id)) {
+                    return true;
+                }
                 r.header
                     .get("location")
                     .and_then(|v| v.get("directory"))
@@ -850,9 +870,13 @@ impl Placements {
             }) {
                 continue;
             }
-            let _guard = try_file_lock(&at.join(".transfer"))?;
-            retire_copy(&self.home, &id, &old)?;
-            let _ = self.tell_source(&id, &old);
+            let places = self.clone();
+            blocking(move || {
+                let _guard = guard;
+                retire_copy(&places.home, &id, &old)?;
+                let _ = places.tell_source(&id, &old);
+                Ok(())
+            }).await?;
         }
         Ok(())
     }
@@ -861,18 +885,41 @@ impl Placements {
     }
 }
 
+// The worktree may be gone but deleting it never deletes its branch. A trip
+// carries just the original checkout, so commits on another branch can have
+// their only copy here. Keep that visit available to start in again.
+fn has_local_branch(at: &Path, folder: &Path) -> io::Result<bool> {
+    let base = read::<Snapshot>(&at.join("base.json"))?.git;
+    let mut args = vec!["for-each-ref", "--count=2", "--format=%(refname)"];
+    let merged;
+    if let Some(head) = base.as_ref().and_then(|git| git.head.as_ref()) {
+        merged = format!("--no-merged={head}");
+        args.push(&merged);
+    }
+    args.push("refs/heads/");
+    let original = base.as_ref().and_then(|git| git.branch.as_deref());
+    let branches = Git::at(folder).text(&args)?;
+    Ok(branches.lines().any(|name| Some(name) != original))
+}
+
 fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
     let at = root(home, id)?;
     if old.source || old.home || old.folder != at.join("work") {
         return Err(damaged());
     }
+    if old.folder.try_exists()? {
+        if !same_folder(&old.folder, &old.identity)? {
+            return Err(damaged());
+        }
+        if old.folder.join(".git").try_exists()? && has_local_branch(&at, &old.folder)? {
+            return Ok(());
+        }
+    }
     let path = at.join("retired");
     let time = if let Some(bytes) = files::read(&path)? {
         utf8(&bytes)?.parse::<u64>().map_err(|_| damaged())?
     } else {
-        if !same_folder(&old.folder, &old.identity)? {
-            return Err(damaged());
-        }
+        if !old.folder.try_exists()? { return Err(damaged()); }
         let time = now();
         files::write_new(&path, time.to_string().as_bytes())?;
         time
@@ -887,6 +934,16 @@ fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
     }
     if !same_folder(&old.folder, &old.identity)? || target.try_exists()? {
         return Err(damaged());
+    }
+    // The last session can leave before its worktree is put away or expires.
+    // Keep the repository in place. The normal retirement sweep retries it.
+    if old.folder.join(".git").try_exists()? {
+        let linked = old.folder.join(".git/worktrees");
+        if linked.try_exists()? && fs::read_dir(linked)?.next().is_some()
+            || kuvo_services::git::Worktrees::needs_project(home, &old.folder)
+        {
+            return Ok(());
+        }
     }
     files::create_private_dirs(&to)?;
     files::replace_synced(&old.folder, &target)

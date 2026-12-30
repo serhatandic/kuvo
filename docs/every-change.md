@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 - Starting another session in a project while its computer is away keeps showing which computer Kuvo is waiting for. The copy can finish even if cleanup is running when the computer returns.
+- Once a project arrives from another computer, you can start a separate worktree there. Kuvo keeps its branch when the session ends.
 - When a sandbox plan ends, asking an agent to list its models or projects reports that the plan ended.
 - An idle sandbox can go to sleep even after its disk moves the files Kuvo’s updater has open.
 - Opening a bot’s Work tab gets its open item count without loading every item in its queue.

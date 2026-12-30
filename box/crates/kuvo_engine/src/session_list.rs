@@ -2617,7 +2617,10 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
             .and_then(|notes| notes.get(key))
             .unwrap_or(&Value::Null)
     };
-    let away=filing.engine.places.as_ref().and_then(|p|p.trips().home(Path::new(directory)));
+    let away = filing.engine.places.as_ref().and_then(|places| {
+        let project = filing.saved.get(directory).map_or(directory, String::as_str);
+        places.trips().home(Path::new(project))
+    });
     let own_bot = session.own_bot(filing.bot_sessions);
     let mut held = None;
     let kind = if session.parent.as_ref().is_some_and(|id| !id.is_empty()) {

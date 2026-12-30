@@ -1847,23 +1847,32 @@ impl kuvo_engine::ProjectPlaces for Placements {
         Ok(kuvo_engine::Placed { id: placement.id, folder })
     }
 
-    fn ready_for_worktree<'a>(&'a self, placed: &'a kuvo_engine::Placed) -> futures_util::future::BoxFuture<'a, Result<(), kuvo_server::Refusal>> {
+    fn ready_for_worktree<'a>(&'a self, placed: &'a kuvo_engine::Placed) -> futures_util::future::BoxFuture<'a, Result<Option<kuvo_engine::VisitingProject>, kuvo_server::Refusal>> {
         Box::pin(async move {
             let mut changed = self.changed();
             let ready = async {
                 while let Some(p) = self.get(&placed.id) {
                     if !p.state.busy() {
-                        return p.state == State::Ready && p.placed.is_some()
-                            && p.directory.as_deref().map(Path::new) == Some(placed.folder.as_path());
+                        return (p.state == State::Ready && p.placed.is_some()
+                            && p.directory.as_deref().map(Path::new) == Some(placed.folder.as_path())).then_some(p);
                     }
                     if changed.changed().await.is_err() { break; }
                 }
-                false
+                None
             };
             // Keep a long copy running independently. Never create a session after answering
             // that its worktree couldn't be started.
-            if matches!(tokio::time::timeout(FACTS_WITHIN, ready).await, Ok(true)) {
-                return Ok(());
+            if let Ok(Some(p)) = tokio::time::timeout(FACTS_WITHIN, ready).await {
+                if !self.visiting(&p) {
+                    return Ok(None);
+                }
+                if p.reservation()
+                    && let Some(at) = placed.folder.parent()
+                    && let Ok(checkout) = kuvo_store::locks::try_shared_file_lock(&at.join(".transfer"))
+                    && self.live_visit(&p)
+                {
+                    return Ok(Some(kuvo_engine::VisitingProject { name: p.name, checkout }));
+                }
             }
             let why = match self.get(&placed.id) {
                 Some(p) if p.state == State::Waiting && p.waiting.as_ref().is_some_and(|w| w.reason == WaitReason::ComputerAway) => {

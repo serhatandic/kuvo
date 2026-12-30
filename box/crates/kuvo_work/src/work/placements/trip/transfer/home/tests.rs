@@ -160,6 +160,50 @@ fn staged_only_files_are_named_alongside_their_folder() -> io::Result<()> {
     Ok(())
 }
 #[test]
+fn a_branch_commit_survives_the_last_visiting_worktree() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let mut row = record(&t.at)?;
+    row.folder = t.at.join("work");
+    fs::rename(&t.folder, &row.folder)?;
+    row.home = false;
+    let tree = t.temp.path().join("isolated");
+    git(&row.folder, &["worktree", "add", "-b", "side", tree.to_str().unwrap()]);
+    fs::write(tree.join("page"), "work done here")?;
+    git(&tree, &["commit", "-qam", "Keep the work"]);
+    git(&row.folder, &["worktree", "remove", tree.to_str().unwrap()]);
+    retire_copy(t.temp.path(), BACK, &row)?;
+    assert_eq!(git(&row.folder, &["show", "side:page"]), "work done here");
+    Ok(())
+}
+#[test]
+fn a_visiting_checkout_stays_while_a_worktree_uses_its_git_directory() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let mut row = record(&t.at)?;
+    row.folder = t.at.join("work");
+    fs::rename(&t.folder, &row.folder)?;
+    row.home = false;
+    let tree = t.temp.path().join("isolated");
+    git(&row.folder, &["worktree", "add", "--detach", tree.to_str().unwrap()]);
+    let head = git(&tree, &["rev-parse", "HEAD"]);
+    retire_copy(t.temp.path(), BACK, &row)?;
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), head);
+    git(&row.folder, &["worktree", "remove", tree.to_str().unwrap()]);
+    // A put-away tree has no Git backlink. Restoring it still needs the base.
+    let saved = |trees: Value| {
+        kuvo_store::work::WORKTREES.change(&t.temp.path().join("run"), |kept| {
+            *kept = Some(json!({"formatVersion": 1, "restorable": trees}));
+            Ok::<_, kuvo_store::work::Error>(())
+        }).unwrap();
+    };
+    saved(json!([{"project":row.folder,"root":tree,"branch":"side","head":head}]));
+    retire_copy(t.temp.path(), BACK, &row)?;
+    assert!(row.folder.exists());
+    saved(json!([]));
+    retire_copy(t.temp.path(), BACK, &row)?;
+    assert!(!row.folder.exists());
+    Ok(())
+}
+#[test]
 fn retirement_reuses_the_recorded_time() -> io::Result<()> {
     let t = Trip::new(false)?;
     let mut row = record(&t.at)?;

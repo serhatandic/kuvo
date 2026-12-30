@@ -1501,8 +1501,16 @@ test('a session started on the sandbox in a Mac project starts at once, and its 
     assert.equal(isolated.json.info.location.directory,tree.folder);
     assert.equal(tree.project,ready.directory);
     assert.notEqual(tree.folder,ready.directory);
+    const sid=isolated.json.info.id;
+    const listed=await until(async()=>(await guest.ask('GET','kuvo/sessions/list')).json?.sessions?.[sid],
+      'the worktree session was listed',30000);
+    assert.equal(listed.project,made.folder);
+    assert.equal(listed.home?.computer,mainKey);
     assert.equal(run(tree.folder,'rev-parse','HEAD'),run(ready.directory,'rev-parse','HEAD'));
     write(path.join(tree.folder,'README.md'),'isolated edit\n');
+    const actions=await guest.ask('GET',`kuvo/sessions/${sid}/actions`);
+    assert.equal(actions.status,200,actions.text);
+    assert.match(actions.json.actions.find(action=>action.id==='delete').confirm.message,/this copy stays in the trash/);
     for(const folder of [ready.directory,made.folder]){
       assert.equal(fs.readFileSync(path.join(folder,'README.md'),'utf8'),'app, not committed\n');
     }

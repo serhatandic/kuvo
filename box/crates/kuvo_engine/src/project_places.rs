@@ -17,6 +17,13 @@ pub struct Placed {
     pub folder: PathBuf,
 }
 
+/// A visiting project has no permanent entry in this computer's projects.
+/// Keep its checkout here until Git and the session have both registered the worktree.
+pub struct VisitingProject {
+    pub name: String,
+    pub checkout: kuvo_store::locks::FileLock,
+}
+
 /// What puts projects here from your other computers (the box's work).
 pub trait ProjectPlaces: Send + Sync {
     fn trips(&self) -> &dyn ProjectTrips;
@@ -25,8 +32,8 @@ pub trait ProjectPlaces: Send + Sync {
     /// `project` (`{from, source, remote?}`) put here, or the one asked for already, brought up to
     /// date where nothing of its own here would be lost.
     fn place(&self, project: &Value) -> Result<Placed, Refusal>;
-    /// A worktree needs the actual checkout before the session can be created.
-    fn ready_for_worktree<'a>(&'a self, placed: &'a Placed) -> futures_util::future::BoxFuture<'a, Result<(), Refusal>>;
+    /// Wait for the checkout. None means the copy uses the local project list.
+    fn ready_for_worktree<'a>(&'a self, placed: &'a Placed) -> futures_util::future::BoxFuture<'a, Result<Option<VisitingProject>, Refusal>>;
     /// `session` works in placement `id`: what's sent to it waits until that's ready.
     fn hold(&self, id: &str, session: &str);
     /// Whether what's sent to `session` waits for its project now.

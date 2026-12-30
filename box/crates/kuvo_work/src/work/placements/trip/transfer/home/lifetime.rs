@@ -125,6 +125,9 @@ impl Placements {
         if let Some(bytes) = files::read(&at.join("retired"))? {
             let when = utf8(&bytes)?.parse::<u64>().map_err(|_| damaged())?;
             retire_copy(&self.home, id, row)?;
+            if row.folder.try_exists()? {
+                return Ok(false);
+            }
             if !at.join("closed").exists() {
                 let _ = self.tell_source(id, row);
                 return Ok(false);

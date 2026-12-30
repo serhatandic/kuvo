@@ -316,6 +316,7 @@ async fn create_as(
     let elsewhere = given.get("project").filter(|project| project.is_object()).or_else(|| {
         given.get("projectFrom").filter(|from| from.is_object() && remote.is_some() && requested_project.is_some() && resolved.is_none())
     });
+    let mut visit = None;
     let placed = match elsewhere {
         Some(_) if side.is_some() || flag("chat") => return Err(bad("A side chat or a chat has no project.")),
         Some(project) => {
@@ -326,13 +327,20 @@ async fn create_as(
                 .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "This computer is still starting: try again in a moment."))?;
             let placed = places.place(project)?;
             if flag("worktree") {
-                places.ready_for_worktree(&placed).await?;
-                // The first copy registers this project after we read the list above. Use
-                // its own record, never an enclosing project that also contains the folder.
+                visit = places.ready_for_worktree(&placed).await?;
                 if !placed.folder.join(".git").exists() {
                     return Err(Refusal::new(StatusCode::CONFLICT, "That folder isn't in a git repository."));
                 }
-                projects = move_projects(engine).await?;
+                // A visit belongs to this start only. Older copies register a local
+                // project after the first read. Neither can borrow an enclosing project.
+                if let Some(visitor) = &visit {
+                    projects.insert(0, Project {
+                        directory: placed.folder.clone(), name: Some(visitor.name.clone()),
+                        folders: Vec::new(), removed: false,
+                    });
+                } else {
+                    projects = move_projects(engine).await?;
+                }
             }
             Some(placed)
         }
@@ -702,6 +710,7 @@ async fn create_as(
     if let (Some(placed), Some(places)) = (&placed, engine.project_places()) {
         places.hold(&placed.id, id);
     }
+    drop(visit);
     let _ = engine.tell_worktree(id).await;
     // Told in its own instructions which conversation it's beside, and how it reads it.
     if let Some(main) = &side {
