@@ -6353,6 +6353,53 @@ for (const cancel of [false, true]) test("a project tells only the side chat the
   assert.ok(!moved(id).includes("npm run watch"));
 });
 
+test("all three sidebars keep both project sessions on a round trip", { timeout: 110000 }, async t => {
+  const { computer, relay } = await agentBench(t);
+  const boxes = await Promise.all(["Studio", "Lab", "Spare"].map(name => computer(name)));
+  const [{ main, member }] = boxes.map((box, i) => seedPeerSetup(box.home, relay.url, i + 1, 3));
+  const [a, b] = boxes;
+  const directory = path.join(a.env.HOME, "website");
+  const travel = "ses_travel", stay = "ses_home";
+  write(path.join(directory, "page"), "Website");
+  write(path.join(a.home, "box/projects.json"), JSON.stringify({
+    version: 1, projects: [{ directory, name: "Website", id: "prj_web" }]
+  }));
+  for (const id of [travel, stay]) a.agents.seed(id, { directory, title: id });
+  const records = await Promise.all(boxes.map(box => box.start().ready()));
+  const sidebars = await Promise.all(records.map(async (record, i) => {
+    const key = i ? main.key + ":" + directory : directory;
+    const line = await openLine(record, "?changes=rows&started=under&bots=apart",
+      "kuvo/setup/sessions/list/events", { "x-kuvo-from": "app" }, 100000);
+    t.after(() => line.close());
+    const pages = line.frames(), rows = {};
+    return async owner => {
+      for (;;) {
+        const { value, done } = await pages.next();
+        assert.equal(done, false);
+        if (value.full) for (const id of Object.keys(rows)) delete rows[id];
+        for (const id of value.gone ?? []) delete rows[id];
+        Object.assign(rows, value.sessions);
+        const page = value.projects?.[key];
+        if (!page || !rows[stay] || rows[travel]?.computer?.id !== owner || rows[travel].away) continue;
+        const copies = [...Object.values(value.projects), value.chats]
+          .flatMap(list => list?.shown ?? []).filter(id => id === travel).length;
+        return { project: rows[travel].project === key, shown: [...page.shown].sort(), total: page.total, copies };
+      }
+    };
+  }));
+  const read = owner => Promise.all(sidebars.map(see => see(owner)));
+  const initial = await read(main.key);
+  await tripLeg(a, records[0], travel, member);
+  const visiting = await read(member.key);
+  await tripLeg(b, records[1], travel, main, true);
+  const returned = await read(main.key);
+  for (const [phase, pages] of Object.entries({ initial, visiting, returned })) t.diagnostic(phase + " " + JSON.stringify(pages));
+  const both = sidebars.map(() => ({ project: true, shown: [stay, travel], total: 2, copies: 1 }));
+  assert.deepEqual(initial, both);
+  assert.deepEqual(visiting, both);
+  assert.deepEqual(returned, both);
+});
+
 // The original folder is never supplied by the returning computer.
 async function tripLeg(sender, source, id, peer, home = false) {
   await readyToMove(source, id, peer);

@@ -1057,6 +1057,7 @@ impl Owner {
                 && let Ok((payload, _)) =
                     kuvo_wire::noise::open_one_way(message, &self.config.key, key, INSTALLER)
             {
+                self.traffic.record("in", traffic::Kind::INSTALLER, frame_len);
                 let _ = self.observations.send(Arc::new(RelayEvent::Installer {
                     from,
                     key: *key,
@@ -1066,6 +1067,7 @@ impl Owner {
             return Ok(());
         }
         if let Some((hinted_key, envelope)) = Envelope::open_removal(body, &self.config.key) {
+            self.traffic.record("in", traffic::Kind::REMOVAL, frame_len);
             // (The other side may not have heard the last word yet.)
             self.alone = self.alone.map(|_| Instant::now());
             return self.emit(Event::Removal {
@@ -1149,6 +1151,7 @@ impl Owner {
                     return Ok(());
                 }
                 write(socket, relay_send(&to, &frame)).await?;
+                self.traffic.record("out", traffic::Kind::REMOVAL, frame.len());
                 let _ = reply.send(Ok(()));
             }
             Command::Mail(host, envelope, route, reply) => {
@@ -1159,7 +1162,11 @@ impl Owner {
                 match sealed {
                     Ok(payload) => {
                         write(socket, relay_send(&host.address, &payload)).await?;
-                        self.traffic.record("out", traffic::kind(&envelope), payload.len());
+                        let kind = match route {
+                            MailRoute::Member => traffic::kind(&envelope),
+                            MailRoute::Removal => traffic::Kind::REMOVAL,
+                        };
+                        self.traffic.record("out", kind, payload.len());
                     }
                     Err(error) => {
                         let _ = reply.send(Err(error.into()));
@@ -1230,6 +1237,7 @@ impl Owner {
                 }
                 let frame = frames::frame(Kind::Mail, 0, &body);
                 write(socket, relay_send(&host.address, &frame)).await?;
+                self.traffic.record("out", traffic::Kind::INSTALLER, frame.len());
                 let _ = reply.send(Ok(()));
             }
             Command::Start(host, hello, reply) => {
