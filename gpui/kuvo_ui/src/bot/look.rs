@@ -50,10 +50,11 @@ pub enum Material {
     Plush,
     Sticker,
     Matrix,
+    Yarn,
 }
 
 impl Material {
-    pub const ALL: [Material; 4] = [Material::Flat, Material::Plush, Material::Sticker, Material::Matrix];
+    pub const ALL: [Material; 5] = [Material::Flat, Material::Plush, Material::Sticker, Material::Matrix, Material::Yarn];
 
     /// The material the box names: flat for none, or one this doesn't know.
     pub fn of(name: Option<&str>) -> Material {
@@ -66,6 +67,7 @@ impl Material {
             Material::Plush => "plush",
             Material::Sticker => "sticker",
             Material::Matrix => "matrix",
+            Material::Yarn => "yarn",
         }
     }
 }
@@ -255,4 +257,20 @@ pub(crate) fn body(shape: Shape, color: &str, tone: &BotTone, colored: f32) -> H
     }
     // (White and black stand out by their edge, and would be grey if they had to by themselves.)
     if matches!(color, "white" | "black") { paint } else { ensure_minimum_contrast(paint, tone.selected_row, APCA_MARK) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_material_only_a_newer_version_has_is_drawn_flat() {
+        for material in Material::ALL {
+            assert_eq!(Material::of(Some(material.name())), material);
+        }
+        // (As `yarn` was to the versions before it.)
+        for unknown in [None, Some("glass"), Some("Yarn"), Some("")] {
+            assert_eq!(Material::of(unknown), Material::Flat, "{unknown:?}");
+        }
+    }
 }

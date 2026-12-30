@@ -54,7 +54,7 @@
   "looks": {
     "colors": ["mint", "sky", "indigo", "violet", "pink", "coral", "orange", "amber", "lime", "graphite", "black", "white"],
     "faces": ["calm", "happy", "sleepy", "wink", "curious", "bright"],
-    "materials": ["flat", "plush", "sticker", "matrix"],
+    "materials": ["flat", "plush", "sticker", "matrix", "yarn"],
     "shapes": ["round", "squircle", "pebble", "gem", "bloom", "loaf", "capsule", "dome"]
   },
   "instructions": [

@@ -398,6 +398,11 @@ fn avatars(cx: &App) -> impl IntoElement {
             .children(State::ALL.iter().map(|&state| face_of(Material::Matrix, state, "mira", "violet", "round", AvatarSize::Small.pixels())))
             .into_any_element(),
         line()
+            .child(label("Yarn", cx))
+            .children(State::ALL.iter().map(|&state| face_of(Material::Yarn, state, "mira", "violet", "round", px(72.))))
+            .children(State::ALL.iter().map(|&state| face_of(Material::Yarn, state, "mira", "violet", "round", AvatarSize::Small.pixels())))
+            .into_any_element(),
+        line()
             .child(label("Black", cx))
             .children(State::ALL.iter().map(|&state| face_in(state, "mira", "black", "round", px(72.))))
             .children(State::ALL.iter().map(|&state| face_in(state, "mira", "black", "round", AvatarSize::Small.pixels())))

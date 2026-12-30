@@ -112,13 +112,13 @@ fn materials() -> anyhow::Result<()> {
     const SHAPES: [&str; 8] = ["round", "squircle", "pebble", "gem", "bloom", "loaf", "capsule", "dome"];
     // Label, bots, pinned, at work (from the first on), the window's height.
     let scenarios = [("1 pinned, at work", 1, 1, 1, 820.), ("12 in the list, at work", 12, 0, 12, 1100.), ("12 in the list and 1 pinned, at work", 13, 1, 13, 1100.), ("12 in the list, at rest", 12, 0, 0, 1100.), ("40 in the list, at work", 40, 0, 40, 2700.), ("40 in the list, at rest", 40, 0, 0, 2700.)];
-    const MATERIALS: [&str; 4] = ["flat", "plush", "sticker", "matrix"];
+    const MATERIALS: [&str; 5] = ["flat", "plush", "sticker", "matrix", "yarn"];
     const SECONDS: usize = 8;
     println!("| Scenario | Material | Frames/s | Pictures/s | A draw | One core | Over flat | First draw | Kept |\n|---|---|---|---|---|---|---|---|---|");
     // ("materials pinned": only the scenarios that say so, for longer.)
     let only = std::env::args().nth(2);
     for (label, count, pinned, working, height) in scenarios.into_iter().filter(|(label, ..)| only.as_ref().is_none_or(|only| label.contains(only.as_str()))) {
-        let mut rounds: [Vec<Round>; 4] = Default::default();
+        let mut rounds: [Vec<Round>; MATERIALS.len()] = Default::default();
         let many = if count > 13 { 3 } else if only.is_some() { 15 } else { 7 };
         for turn in 0..many * MATERIALS.len() {
             let which = turn % MATERIALS.len();
@@ -223,7 +223,7 @@ fn resting() -> anyhow::Result<()> {
     // Bots, pinned, at work (from the first on), what they're made of. (The last of them is the
     // stand-in's own on another computer, flat and at rest.)
     let scenarios = [(1, 0, 0, "flat"), (5, 0, 0, "flat"), (20, 0, 0, "flat"), (7, 6, 0, "flat"), (2, 0, 1, "flat"), (21, 0, 1, "flat"),
-        (20, 0, 0, "plush"), (20, 0, 0, "sticker"), (20, 0, 0, "matrix")];
+        (20, 0, 0, "plush"), (20, 0, 0, "sticker"), (20, 0, 0, "matrix"), (20, 0, 0, "yarn")];
     println!("| Bots | Window | Frames a minute | Longest still gap | A draw | Processor a minute | One core |\n|---|---|---|---|---|---|---|");
     for (count, pinned, working, material) in scenarios {
         for behind in [false, true] {
