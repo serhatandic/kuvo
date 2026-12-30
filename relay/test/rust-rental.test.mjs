@@ -851,7 +851,7 @@ async function sandboxTakesMain(pair,heartbeats) {
   await until(async()=>lease()?.holder===key&&await role(guest)==='primary','the sandbox became main',180000,500);
   await until(()=>heartbeats.accepted?.isMain===true,'the sandbox tells its broker it is main',30000,200);
 }
-const rentalRow=key=>db().get('SELECT sandbox_id, is_main FROM rentals WHERE guest_key = ?',key);
+const rentalRow=key=>db().get('SELECT sandbox_id, is_main, ended_at FROM rentals WHERE guest_key = ?',key);
 
 test('a sandbox becomes main by the usual rules, tells its broker so, and when its plan won’t renew hands main to the Mac once the Mac answers, before the plan ends', {timeout:420000}, async () => {
   const heartbeats={};
@@ -1649,10 +1649,10 @@ async function standbyTools(check) {
     ]});
   });
   const provider=followProvider(pair);
-  const tool=async(name,args={})=>{
+  const tool=async(name,args={},isError=false)=>{
     const answer=await pair.main.ask('POST','kuvo/agent-tools',{session:lead,name,arguments:args},150000);
     assert.equal(answer.status,200,answer.text);
-    assert.equal(answer.json.isError,false,answer.json.text);
+    assert.equal(answer.json.isError,isError,answer.json.text);
     return answer.json.text;
   };
   const asleep=()=>until(async()=>!pair.guest.running()&&(await pair.row())?.sandbox?.standby,'confirmed standby',90000,300);
@@ -1660,7 +1660,7 @@ async function standbyTools(check) {
   try {
     await until(async()=>/ses_notes/.test(await tool('list_agents')),'the sandbox announced its session',30000,300);
     await asleep();
-    await check({lead,pair,tool,asleep,resumes});
+    await check({pair,tool,asleep,resumes});
   } finally { await provider.stop(); await pair.cleanup(); }
 }
 
@@ -1672,28 +1672,39 @@ test('an agent letter to a session on standby wakes its computer and arrives onc
   assert.equal(messages().length,1);
 }));
 
-test('direct requests on standby wake just the computer asked, while browsing leaves it asleep', {timeout:360000}, () => standbyTools(async ({lead,pair,tool,asleep,resumes}) => {
+test('direct requests on standby use saved lists and only connecting for work wakes the sandbox', {timeout:360000}, () => standbyTools(async ({pair,tool,resumes}) => {
   await tool('list_sessions',{all:true});
   assert.match(await tool('computers_read',{computer:'Sandbox'}),/on standby/);
   assert.match(await tool('list_agents'),/ses_notes.*standby.*(ago|now)/);
+  const models=await tool('list_models',{computer:'Sandbox'});
+  assert.match(models,/on standby/);
+  assert.match(models,/antigravity\/acp-test/);
+  const projects=await tool('list_projects',{computer:'Sandbox'});
+  assert.match(projects,/on standby/);
+  assert.ok(projects.includes(path.join(pair.guest.env.HOME,'notes')),projects);
+  assert.match(await tool('read_conversation',{of:'ses_notes'},true),/on standby/);
   assert.equal(resumes(),0);
-  assert.match(await tool('list_models',{computer:'Sandbox'}),/antigravity\/acp-test/);
-  assert.equal(resumes(),1);
-  await asleep();
-  assert.match(await tool('list_projects',{computer:'Sandbox'}),/notes: /);
-  assert.equal(resumes(),2);
-  await asleep();
+
+  const wake=await pair.main.ask('POST',`kuvo/computers/${pair.key}/connect?wait=work`,{},120000);
+  assert.equal(wake.status,202,wake.text);
+  await until(async()=>pair.guest.running()&&(await pair.row())?.reach==='connected','the sandbox reconnected',60000,250);
   assert.match(await tool('read_conversation',{of:'ses_notes'}),/Write the release notes/);
-  assert.equal(resumes(),3);
+  assert.equal(resumes(),1);
 
   // The account can still list a sandbox after the plan ends. It must stay stopped.
   assert.equal((await admin('POST',`/grants/${pair.grant}/revoke`)).status,200);
-  await until(async()=>!pair.guest.running()&&(await pair.row())?.sandbox?.state==='ended','ended',60000,300);
-  assert.match(await tool('computers_read',{computer:'Sandbox'}),/Ended/);
-  const unavailable=await pair.main.ask('POST','kuvo/agent-tools',{session:lead,name:'list_models',arguments:{computer:'Sandbox'}});
-  assert.equal(unavailable.json.isError,true);
-  assert.doesNotMatch(unavailable.json.text,/Nothing can wake|on standby|off or offline/);
-  assert.equal(resumes(),3);
+  await until(()=>pair.machine.state==='archived'&&!pair.guest.running()&&rentalRow(pair.key)?.ended_at!=null,
+    'the revoked sandbox stopped and the account confirmed its files were saved',60000,300);
+  // Computers uses the last account reading. Open Plans to learn of the
+  // administrative change without waiting for the next periodic check.
+  const plans=await pair.main.ask('GET','kuvo/account/subscriptions');
+  assert.equal(plans.status,200,plans.text);
+  await until(async()=>(await pair.row())?.sandbox?.state==='ended','Computers showed the ended plan',30000,300);
+  assert.match(await tool('computers_read',{computer:'Sandbox'}),/Plan ended/);
+  const unavailable=await tool('list_models',{computer:'Sandbox'},true);
+  assert.match(unavailable,/plan ended/);
+  assert.doesNotMatch(unavailable,/Nothing can wake|on standby|off or offline/);
+  assert.equal(resumes(),1);
 }));
 
 test('changing a session queue on standby wakes its owner before forwarding the change', {timeout:300000}, () => standbyTools(async ({pair,resumes,asleep}) => {
