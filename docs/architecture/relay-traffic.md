@@ -185,16 +185,18 @@ The signed guest history adds 55 JSON bytes for the tag and 19 more
 only for retirement before activation. The temporary installer recovery
 adds 14 bytes. The existing rental read adds the `Kuvo-Rental-Cancel`
 header (48 bytes in HTTP/1.1 with a 26-byte setup ID).
-The two optional broker fields add 14 bytes to a bind
-that resumes installation and 17 bytes to a heartbeat answer after the
-main confirmed a still-waiting installer. Neither is on resting heartbeats.
+Resuming installation adds 14 bytes to a bind. The sealed activation
+receipt is 234 bytes, adding 258 JSON bytes to the holder's `/joined`
+and to a bootstrap answer only if the installer is still waiting.
+Neither field is on resting heartbeats.
 
 Adding 4,000 past purchases, guests and erasures changes none of the
 transfer sizes. With 1,000 open checkouts a minute apart the two frames
 total 21,726 bytes. When the holder is the main, cancelling a failed
 guest's invitation is local. Otherwise `cancelling_a_rental_invitation_only_names_one_key`
-measures 308 bytes to the main and 192 back. Neither change adds traffic
-at rest.
+measures 308 bytes to the main and 192 back. The request takes 318
+bytes when a removed holder had the only record of the invitation.
+Neither change adds traffic at rest.
 
 A lost reply to an explicit account session read costs at most one repeat.
 The test measured 243 bytes for the second request and 270 for its reply

@@ -360,19 +360,41 @@ impl Enrolled {
         Some(order.tag(slot as u64))
     }
 
-    /// Recover an admission made by a removed destination before it
-    /// acknowledged the delivery. The broker cannot supply this tag.
-    pub fn admitted(&mut self, hold: &str, id: &str, key: &str, tag: &str, now: u64) -> bool {
-        if self.invited_for(hold, id, key) { return false; }
+    pub fn open(&self, hold: &str, now: u64) -> bool {
+        self.checkouts.iter().any(|order| order.id == hold && order.open(now))
+    }
+
+    /// A removed holder may have admitted any of this order's guests
+    /// before its receipt arrived. Ready guests never prompt a broker
+    /// lookup of their own, so account for all the signed slots together.
+    pub fn admissions(&mut self, hold: &str, id: &str, key: &str, now: u64,
+        lookup: impl Fn(&str) -> Option<(String, bool)>) -> bool {
         let Some(order) = self.checkouts.iter_mut().find(|order| order.id == hold) else { return false };
-        let Some(slot) = (0..order.count.min(MOST)).find(|slot| order.tag(*slot) == tag) else { return false };
-        let index = slot as usize;
-        order.places.resize_with(order.places.len().max(index + 1),
-            || Place { key: String::new(), until: 0, epoch: None, joined: false });
-        order.places[index] = Place { key: key.into(), until: now.saturating_add(INVITED), epoch: None, joined: false };
-        if !self.invited.iter().any(|prior| prior == key) { self.invited.push(key.into()); }
-        self.keys.insert(id.into(), key.into());
-        true
+        let mut changed = false;
+        for slot in 0..order.count.min(MOST) {
+            let Some((guest, provisional)) = lookup(&order.tag(slot)) else { continue };
+            let index = slot as usize;
+            if order.places.len() <= index {
+                order.places.resize_with(index + 1, || Place { key: String::new(), until: 0, epoch: None, joined: false });
+            }
+            let place = &mut order.places[index];
+            if place.key != guest {
+                *place = Place { key: guest.clone(), until: now.saturating_add(INVITED), epoch: None, joined: !provisional };
+                changed = true;
+            } else if !provisional && !place.joined {
+                place.joined = true;
+                changed = true;
+            }
+            if !self.invited.contains(&guest) {
+                self.invited.push(guest.clone());
+                changed = true;
+            }
+            if guest == key && self.keys.get(id) != Some(&guest) {
+                self.keys.insert(id.into(), guest);
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Takes a place of `hold` for the computer with `key`, to be saved before it's invited (so one
@@ -539,9 +561,10 @@ mod tests {
         assert_eq!(shop.place(first, "three"), Some(a));
         assert_eq!(shop.place(first, "two").as_ref(), Some(&b));
         let mut behind = started(2);
-        assert!(!behind.admitted(first, "sbx_a", "two", "unrelated", NOW));
-        assert!(behind.admitted(first, "sbx_a", "two", &b, NOW));
-        assert!(!behind.admitted(first, "sbx_a", "two", &b, NOW));
+        let history = |tag: &str| (tag == b).then(|| ("two".into(), true));
+        assert!(!behind.admissions(first, "sbx_a", "two", NOW, |_| None));
+        assert!(behind.admissions(first, "sbx_a", "two", NOW, history));
+        assert!(!behind.admissions(first, "sbx_a", "two", NOW, history));
         assert!(behind.note_joined(|key| key == "two"));
         assert!(behind.take_place(first, "other", NOW));
         assert!(!behind.take_place(first, "third", NOW));

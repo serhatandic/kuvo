@@ -122,9 +122,9 @@ pub(super) fn make_view(
         if let Some(slots) = roster.extra.get("computerHistory").and_then(|h| h["slots"].as_array()) {
             for slot in slots {
                 if let (Some(key), Some(place)) = (slot["key"].as_str(), slot["rental"].as_str())
-                    && roster.boxes.iter().any(|member| member.key == key)
+                    && slot["unactivated"] != true
                 {
-                    rental_places.insert(key.to_owned(), place.to_owned());
+                    rental_places.insert(place.to_owned(), key.to_owned());
                 }
             }
         }

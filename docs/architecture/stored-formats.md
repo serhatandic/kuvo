@@ -1024,8 +1024,10 @@ needs an updated main to issue an invitation.
 Admission adds `rental` (the tag) to the guest's existing signed
 `computerHistory.slots` entry. A second invitation for the same place
 cannot admit another key, even after the first was removed. If the removed
-holder already admitted the guest, its successor can match the signed tag
-to the original checkout and resume or confirm the same key. A new guest's
+holder already admitted a guest, its successor matches every signed slot
+of that checkout before offering another. This includes ready and retired
+guests that no longer need an invitation. The successor can resume or
+confirm the same key. A new guest's
 `waitsForActivation: true` allows the setup to mark its installer recovery
 entry with `rental: true`. Activation removes that entry. Retirement with it
 still present adds `unactivated: true` to the historical slot in the same
@@ -1048,20 +1050,30 @@ Account migration 0037 adds `rentals.can_cancel`, an integer defaulting to zero.
 The authenticated rental read can send `Kuvo-Rental-Cancel` with its setup ID.
 For a matching setup and registered key the service remembers support before
 answering, once per machine. A fresh attempt resets the flag. An older holder
-continues with the original expiry-based replacement. Only a capable holder
+continues with the original expiry-based replacement. During a rollback
+with cancellation already pending, the earlier app receives no key to
+reinvite. Settlement resumes when a capable holder returns. Only a capable holder
 can leave a failed machine waiting in `checking_join`. The service expires
 `invitation_until` and preserves the key and offer until confirmation or cancellation. A holder
 away from the main uses the setup's scoped `addComputer` act with
-`DELETE rentalOffer` and the public key. Only a current main answering
+`DELETE rentalOffer` and the public key. If the removed destination held
+the only record of that invitation, the request adds `unbound: true`.
+Then the main can close a rental offer but never remove a current member
+or cancel an ordinary Add a Computer approval. Only a current main answering
 `cancelled: true` lets it release a place. An older main refuses this act.
 The authenticated bind accepts `cancelled: true` for that pending setup and
 key. For a provisional member, `resume: true` can refresh the encrypted
 offer for that exact identity without confirming a join or replacing a disk.
-A heartbeat from a still-installing guest can receive `confirmed: true`
-after the holder's `/joined`. This ends a wait for a lost activation reply
-only if the guest itself has already saved its signed membership for that
-setup and boot identity, with no work or credential handoff pending. The
-setup main never consults this field.
+A holder that sees the activated member adds an optional `activation`
+receipt to `/joined`. It uses the invitation envelope format with
+`{setup, activated: true}` sealed to that boot key. The service reuses
+the invitation column after `joined_at` is set and clears its expiry.
+It returns the receipt only to a still-installing guest and drops it on
+the first joined heartbeat or deletion. Earlier holders send none.
+A guest that missed the final activation reply can finish only after it
+has adopted its signed membership, with no work or credential handoff
+pending. The receipt must come from a computer in that membership.
+The same check applies to a new main resuming activation.
 
 ### Account settings
 

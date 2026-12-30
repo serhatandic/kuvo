@@ -180,9 +180,11 @@ It's set once and never changed:
   admission. It records retirement before activation only for a rental
   that requires activation and still has its recovery commitment. Neither
   a missing acknowledgement nor an old guest's open recovery suffices.
-  The main checks the original
-  recovery commitment and enrolled identity before resuming a provisional
-  installation. No sign-ins or work travel with a replacement offer.
+  The main checks the original recovery commitment and enrolled identity
+  before resuming a provisional installation. Once the guest has adopted
+  membership it accepts activation only from a member of that roster.
+  A lost reply can be replaced by the holder's sealed receipt. The broker
+  cannot attest activation. No sign-ins or work travel with a replacement offer.
 
 An invitation without a record is refused, whoever made it. The refusal comes before the applicant
 binds a claim, so a new code works there at once. Unlinking a computer ends every invitation nobody

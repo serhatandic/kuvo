@@ -614,6 +614,11 @@ pub(crate) struct Request {
     pub reply: oneshot::Sender<Result<Response, Error>>,
 }
 
+pub(crate) enum RentalMail {
+    Offer { code: String, name: Option<String> },
+    Activation,
+}
+
 pub(crate) enum Command {
     /// A step that panics, for the owner's restart to be proven.
     #[cfg(test)]
@@ -641,7 +646,7 @@ pub(crate) enum Command {
     },
     Subagents { before: Value, after: Value },
     QueueUse { enabled: bool },
-    SealRentalOffer { peer: [u8; 32], setup: String, code: String, name: Option<String> },
+    SealRental { peer: [u8; 32], setup: String, mail: RentalMail },
     InstallerCancellation(installer::Cancellation),
     MayAdd,
     BringMachine {
@@ -1177,13 +1182,25 @@ impl Owner {
                 }
                 Ok(Response::ok(json!({})))
             }
-            Command::SealRentalOffer { peer, setup, code, name } => {
+            Command::SealRental { peer, setup, mail } => {
                 if self.link.setup()?.position.id != setup { return Err(Error::Conflict); }
                 let identity = self.own()?;
-                let mut offer = json!({"code":code,"setup":setup});
-                if let Some(name) = name { offer["name"] = name.into(); }
-                let envelope = kuvo_wire::mail::Envelope(offer.as_object().cloned().ok_or(Error::Conflict)?);
-                let sealed = envelope.seal(&identity.key, &peer).map_err(|_| Error::Invalid("rental invitation encryption"))?;
+                let body = match mail {
+                    RentalMail::Offer { code, name } => {
+                        let mut offer = json!({"code":code,"setup":setup});
+                        if let Some(name) = name { offer["name"] = name.into(); }
+                        offer
+                    }
+                    RentalMail::Activation => {
+                        let key = encode(&peer);
+                        if self.provisional(&key) || !self.roster()?.boxes.iter().any(|member| member.key == key) {
+                            return Err(Error::Conflict);
+                        }
+                        json!({"activated":true,"setup":setup})
+                    }
+                };
+                let envelope = kuvo_wire::mail::Envelope(body.as_object().cloned().ok_or(Error::Conflict)?);
+                let sealed = envelope.seal(&identity.key, &peer).map_err(|_| Error::Invalid("rental mail encryption"))?;
                 Ok(Response::ok(json!({"from":identity.public,"sealed":encode(&sealed)})))
             }
             Command::InstallerCancellation(receipt) => self.cancel_installer(receipt).await,

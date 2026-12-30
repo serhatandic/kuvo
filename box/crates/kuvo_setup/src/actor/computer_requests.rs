@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use sha2::Sha256;
 use tokio::{sync::oneshot, task::JoinSet, time::Instant};
 
-use super::{changes, Command, Owner, Response, SetupHandle, Unlink};
+use super::{changes, Command, Owner, RentalMail, Response, SetupHandle, Unlink};
 use crate::{
     Error,
     edits::Submitter,
@@ -42,7 +42,7 @@ type Reply = oneshot::Sender<Result<Response, Error>>;
 
 pub(crate) enum ComputerRequest {
     Checklist,
-    CancelRentalOffer { key: String },
+    CancelRentalOffer { key: String, unbound: bool },
     RentalOffer { invite: String, key: String, place: String },
     Offer {
         invite: String,
@@ -153,7 +153,11 @@ impl ComputerRequest {
             Self::RentalOffer { invite, key, place } => ("POST", "rentalOffer".into(), Some(json!({
                 "invite":invite, "key":key, "place":place
             }))),
-            Self::CancelRentalOffer { key } => ("DELETE", "rentalOffer".into(), Some(json!({"key":key}))),
+            Self::CancelRentalOffer { key, unbound } => {
+                let mut input = json!({"key":key});
+                if *unbound { input["unbound"] = json!(true); }
+                ("DELETE", "rentalOffer".into(), Some(input))
+            }
             Self::Offer { invite, selection, approved } => {
                 let mut input = json!({"invite": invite, "credentials": selection.ids()});
                 if let Some(key) = approved {
@@ -224,9 +228,10 @@ impl Act {
                 Some(ComputerRequest::RentalOffer { invite: field("invite")?, key: field("key")?, place: field("place")? })
             }
             ("DELETE", "rentalOffer") if scope.actor.is_none() => {
-                let key = scope.input.as_ref()?["key"].as_str()?;
+                let input = scope.input.as_ref()?;
+                let key = input["key"].as_str()?;
                 decode_exact::<32>(key)?;
-                Some(ComputerRequest::CancelRentalOffer { key: key.into() })
+                Some(ComputerRequest::CancelRentalOffer { key: key.into(), unbound: input["unbound"] == true })
             }
             ("POST", "code") => {
                 let given = scope.input.as_ref()?;
@@ -398,17 +403,21 @@ impl SetupHandle {
         view.manage.setup.as_ref()?.boxes.iter().find(|peer| peer.key == key).map(|peer| peer.provisional)
     }
 
-    /// The admission can outlive the holder that requested it.
-    pub fn rental_place(&self, key: &str, expected: &str) -> Option<String> {
+    /// Who took this place, and whether it is still provisional. A
+    /// retired admission also counts unless it ended before activation.
+    pub fn rental_admission(&self, place: &str, expected: &str) -> Option<(String, bool)> {
         let view = self.views.borrow();
         if view.work_queue.as_ref()?.id != expected { return None; }
-        view.rental_places.get(key).cloned()
+        let key = view.rental_places.get(place)?;
+        let provisional = view.manage.setup.as_ref()?.boxes.iter()
+            .any(|peer| peer.key == *key && peer.provisional);
+        Some((key.clone(), provisional))
     }
 
     /// Only a positive receipt from the current main frees a rental place.
-    pub async fn cancel_rental_offer(&self, peer: [u8; 32], expected: &str) -> Result<bool, Error> {
+    pub async fn cancel_rental_offer(&self, peer: [u8; 32], expected: &str, unbound: bool) -> Result<bool, Error> {
         if self.queue_setup().is_none_or(|scope| scope.id != expected) { return Err(Error::Conflict); }
-        let request = ComputerRequest::CancelRentalOffer { key: encode(&peer) };
+        let request = ComputerRequest::CancelRentalOffer { key: encode(&peer), unbound };
         let answer = self.request_command(Command::ComputerViaMain(request, Submitter::Computer)).await?;
         Ok(answer.status == 200 && answer.value["cancelled"] == true)
     }
@@ -442,9 +451,19 @@ impl SetupHandle {
         if reply.status != 201 { return Err(Error::Conflict); }
         let code = reply.value["code"].as_str().ok_or(Error::Invalid("rental invitation"))?;
         let expiry = reply.value["expires"].as_u64().ok_or(Error::Invalid("rental invitation expiry"))?;
-        let sealed = self.request_command(Command::SealRentalOffer { peer, setup: expected.into(), code: code.into(), name }).await?;
+        let mail = RentalMail::Offer { code: code.into(), name };
+        Ok((self.seal_rental(peer, expected, mail).await?, expiry))
+    }
+
+    /// Let this boot recover a lost final installer reply through the broker.
+    pub async fn rental_activation(&self, peer: [u8; 32], expected: &str) -> Result<String, Error> {
+        self.seal_rental(peer, expected, RentalMail::Activation).await
+    }
+
+    async fn seal_rental(&self, peer: [u8; 32], expected: &str, mail: RentalMail) -> Result<String, Error> {
+        let sealed = self.request_command(Command::SealRental { peer, setup: expected.into(), mail }).await?;
         if sealed.status != 200 { return Err(Error::Conflict); }
-        Ok((sealed.value.to_string(), expiry))
+        Ok(sealed.value.to_string())
     }
 
     pub(crate) async fn installer_on_main(
@@ -509,8 +528,8 @@ impl Owner {
         }
         let position = setup.position.clone();
         if setup.role == Role::Primary {
-            if let ComputerRequest::CancelRentalOffer { key } = request {
-                let _ = reply.send(self.cancel_rental_offer(&key).await);
+            if let ComputerRequest::CancelRentalOffer { key, unbound } = request {
+                let _ = reply.send(self.cancel_rental_offer(&key, unbound).await);
             } else if let ComputerRequest::Unlink { key, request } = request {
                 let _ = reply.send(self.unlink_computer(key, request, by).await);
             } else if let ComputerRequest::Rename { key, name } = request {
@@ -729,8 +748,8 @@ impl Owner {
             self.add_answer(from, &act.id, refused(403, UNPAIRED)).await;
             return Ok(());
         }
-        if let ComputerRequest::CancelRentalOffer { key } = &request {
-            let answer = self.cancel_rental_offer(key).await?;
+        if let ComputerRequest::CancelRentalOffer { key, unbound } = &request {
+            let answer = self.cancel_rental_offer(key, *unbound).await?;
             self.add_answer(from, &act.id, answer).await;
             return Ok(());
         }
@@ -1162,7 +1181,7 @@ fn cancelling_a_rental_invitation_only_names_one_key() {
         epoch: 42, primary: encode(&Sha256::digest(b"main")),
     };
     let key = encode(&Sha256::digest(b"guest"));
-    let request = ComputerRequest::CancelRentalOffer { key };
+    let request = ComputerRequest::CancelRentalOffer { key: key.clone(), unbound: false };
     let id = format!("wqa_{}", encode(&Sha256::digest(b"request")[..16]));
     let sent = request.outgoing(at, id.clone(), &position, Submitter::Computer);
     let mail = sent.envelope(&position.primary, &crate::model::Link::default());
@@ -1174,7 +1193,11 @@ fn cancelling_a_rental_invitation_only_names_one_key() {
     };
     let asked = size(mail);
     let answered = size(addition_reply(&id, Response::ok(json!({"cancelled":true})), at));
-    println!("cancel invitation: {asked} + {answered} bytes");
+    let request = ComputerRequest::CancelRentalOffer { key, unbound: true };
+    let sent = request.outgoing(at, id.clone(), &position, Submitter::Computer);
+    let unbound = size(sent.envelope(&position.primary, &crate::model::Link::default()));
+    assert!(unbound + answered < 600);
+    println!("cancel invitation: {asked} or {unbound} + {answered} bytes");
     assert!(asked + answered < 600);
     let offer = ComputerRequest::RentalOffer {
         invite: encode(&Sha256::digest(b"token")), key: encode(&Sha256::digest(b"guest")),

@@ -233,7 +233,7 @@ pub async fn join_resolved(home: &Home, name: String, code: &super::ResolvedCode
 }
 
 enum JoiningKey {
-    Rental { key: [u8; 32], confirmed: bool },
+    Rental { key: [u8; 32], witness: Option<[u8; 32]> },
     Approved([u8; 32]),
 }
 
@@ -276,11 +276,11 @@ pub async fn join_kept(home: &Home, name: String, input: &super::ResolvedCode) -
 /// Join a fresh rental using the computer key that was bound to its broker claim.
 /// This is only the identity of the computer, not an account/provider bearer.
 pub async fn join_rental(
-    home: &Home, name: String, input: &str, expected_setup: &str, key: [u8; 32], confirmed: bool,
+    home: &Home, name: String, input: &str, expected_setup: &str, key: [u8; 32], witness: Option<[u8; 32]>,
 ) -> Result<Joined, Error> {
     let (code, _) = read_join_code(input)?;
     if code.setup != expected_setup { return Err(Error::Invalid("rental setup")); }
-    join_and_reinstall(home, name, input, Some(JoiningKey::Rental { key, confirmed })).await
+    join_and_reinstall(home, name, input, Some(JoiningKey::Rental { key, witness })).await
 }
 
 async fn join_and_reinstall(
@@ -404,18 +404,23 @@ async fn join_at(
         .as_ref()
         .is_some_and(|claim| (claim.invite == id || adopted_rental) && claim.adopted);
     check_change(&link)?;
-    // A stop after activation reached the main can lose its final reply.
-    // The broker can tell us that /joined arrived. This only ends waiting
-    // on an already adopted, signed membership for this boot identity.
-    // Neither enrollment nor the setup main's activation uses that hint.
+    // Until the main commits activation it may still retire this guest.
+    // Only a member in our signed roster can attest that it committed,
+    // or take over the exchange after a change of main.
     if already_joined && adopted_rental
-        && matches!(joining_key, Some(JoiningKey::Rental { confirmed: true, .. }))
+        && let Some(JoiningKey::Rental { witness, .. }) = joining_key
         && let Some(saved) = claim.as_mut().filter(|held| held.activation_pending)
     {
-        saved.activation_pending = false;
-        saved.portable_activation = false;
-        saved.sealed_recovery = None;
-        saved_link.keep_claim(&mut link, saved)?;
+        let roster = link.member_list()?;
+        let member = |key: &str| roster.boxes.iter().any(|peer| peer.key == key);
+        if witness.is_some_and(|from| member(&encode(&from))) {
+            saved.activation_pending = false;
+            saved.portable_activation = false;
+            saved.sealed_recovery = None;
+            saved_link.keep_claim(&mut link, saved)?;
+        } else if !member(&code.primary) {
+            return Err(Error::Conflict);
+        }
     }
     let mut cancellation = None;
     if !already_joined {

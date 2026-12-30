@@ -217,7 +217,7 @@ impl Owner {
 
     /// Serialized with receive_installer. Even a confirmed request already
     /// in the mailbox must find its approval here before it can join.
-    pub(super) async fn cancel_rental_offer(&mut self, key: &str) -> Result<Response, Error> {
+    pub(super) async fn cancel_rental_offer(&mut self, key: &str, unbound: bool) -> Result<Response, Error> {
         self.can_write()?;
         let mut roster = self.roster()?;
         let mut next = self.link.clone();
@@ -227,7 +227,7 @@ impl Owner {
             // An older installer can start without the final acknowledgement,
             // so even its open recovery is insufficient evidence.
             let position = self.link.setup()?.position.clone();
-            if position.primary == key || installer::recoveries(&next, &roster)
+            if unbound || position.primary == key || installer::recoveries(&next, &roster)
                 .get(key).is_none_or(|entry| entry["rental"] != true)
                 || roster.extra.get("wipePreparations").is_some_and(|rows| rows.get(key).is_some())
             {
@@ -249,8 +249,14 @@ impl Owner {
         // the hash now would let a delayed repeat of the offer restore it.
         let mut changed = false;
         for invite in next.installer_invites.values_mut() {
-            if matches!(&invite.approved, Some(Approval::Key(approved) | Approval::Rental { key: approved, .. }) if approved == key)
-                && invite.extra.get("cancelled") != Some(&Value::Bool(true))
+            // With a lost ledger there is no local binding for this key.
+            // Leave ordinary Add a Computer approvals alone.
+            let matches = match &invite.approved {
+                Some(Approval::Rental { key: approved, .. }) => approved == key,
+                Some(Approval::Key(approved)) => !unbound && approved == key,
+                None => false,
+            };
+            if matches && invite.extra.get("cancelled") != Some(&Value::Bool(true))
             {
                 invite.extra.insert("cancelled".into(), json!(true));
                 invite.extra.shift_remove("credentialSeed");
@@ -963,9 +969,12 @@ impl Owner {
             member.extra.shift_remove("joiningWork");
             member.extra.insert("joinedWork".into(), json!(carried));
         }
-        let retired_recovery = recoveries
-            .get(&peer.key)
-            .is_some_and(|recovery| recovery["invite"] == id);
+        // A reissued offer moves the recovery to a new invitation. A
+        // delayed activation of the first claim is still from this exact
+        // enrolled key, signing key and address. Close the guest's current
+        // recovery before either activation can let it start work.
+        let retired_recovery = recoveries.get(&peer.key)
+            .is_some_and(|recovery| recovery["invite"] == id || recovery["rental"] == true);
         if retired_recovery {
             recoveries.shift_remove(&peer.key);
             installer::keep_recoveries(&mut next, &mut roster, recoveries)?;

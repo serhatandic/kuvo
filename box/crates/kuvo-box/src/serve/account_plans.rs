@@ -1834,7 +1834,11 @@ impl Account {
 
     async fn rental_call(&self, scope: &str, id: &str, tail: &str, body: Option<Value>) -> Option<Value> {
         let _lock = self.gate.lock().await;
-        self.rental_request(scope, id, tail, body).await
+        let view = self.rental_request(scope, id, tail, body).await?;
+        if tail.is_empty() && view["revoke"] == true {
+            self.record_rental(scope, id, &view, None, kuvo_store::now_ms_u64())?;
+        }
+        Some(view)
     }
 
     // The caller holds the account gate through the corresponding local change.
@@ -1865,19 +1869,31 @@ impl Account {
             bytes.extend(part);
         }
         if (self.setup)() != scope || self.owner() != self.peers.view().roster.here { return None; }
-        let view: Value = serde_json::from_slice(&bytes).ok()?;
-        if tail.is_empty() && view["revoke"] == true {
-            // Record acceptance even when the machine never had a key. Only a
-            // checkout here and our own invitation authorize a local removal.
-            self.update_enrolled(&scope, |enrolled| {
-                let key = view["computerKey"].as_str().filter(|key| view["setupId"].as_str() == scope.as_deref()
-                    && view["holdId"].as_str().is_some_and(|hold| enrolled.invited_for(hold, id, key)));
-                enrolled.erased.insert(id.to_owned(), key.map(str::to_owned));
-                true
-            })?;
-            self.cache(&scope).removing.remove(id);
-        }
-        Some(view)
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// Recover all admissions before recording an erasure. Both the
+    /// binding and any pending removal must survive a failed unlink.
+    fn record_rental(&self, scope: &str, id: &str, view: &Value,
+        setup: Option<&kuvo_setup::SetupHandle>, now: u64) -> Option<Enrolled> {
+        let scoped = Some(scope.to_owned());
+        let hold = view["holdId"].as_str().filter(|_| view["setupId"] == scope);
+        let key = view["computerKey"].as_str();
+        let revoked = view["revoke"] == true;
+        let saved = self.update_enrolled(&scoped, |enrolled| {
+            let changed = if let (Some(setup), Some(hold), Some(key)) = (setup, hold, key) {
+                enrolled.admissions(hold, id, key, now, |tag| setup.rental_admission(tag, scope))
+            } else { false };
+            if !revoked || enrolled.erased.contains_key(id) { return changed; }
+            let bound = key.filter(|key| hold.is_some_and(|hold| enrolled.invited_for(hold, id, key)));
+            // An export check has no setup view. Let enrollment look up
+            // any missing binding before saving a keyless tombstone.
+            if setup.is_none() && key.is_some() && bound.is_none() { return changed; }
+            enrolled.erased.insert(id.to_owned(), bound.map(str::to_owned));
+            true
+        })?;
+        if revoked && saved.erased.contains_key(id) { self.cache(&scoped).removing.remove(id); }
+        Some(saved)
     }
 
     /// Recheck the buying setup and export window on renewal, just as on the first request.
@@ -1921,13 +1937,13 @@ impl Account {
     // holder. Do not stall unrelated account operations while it waits.
     async fn close_offer<'a>(
         &'a self, guard: tokio::sync::MutexGuard<'a, ()>, setup: &kuvo_setup::SetupHandle,
-        scope: &str, key: ComputerKey,
+        scope: &str, key: ComputerKey, unbound: bool,
     ) -> Option<(tokio::sync::MutexGuard<'a, ()>, bool)> {
         let scoped = Some(scope.to_owned());
         let session = || serde_json::from_slice::<Session>(&std::fs::read(self.session_path(&scoped)).ok()?).ok();
         let before = session()?;
         drop(guard);
-        let cancelled = setup.cancel_rental_offer(key, scope).await.ok()?;
+        let cancelled = setup.cancel_rental_offer(key, scope, unbound).await.ok()?;
         let guard = self.gate.lock().await;
         if (self.setup)() != scoped || self.owner() != self.peers.view().roster.here || session()? != before {
             return None;
@@ -1995,6 +2011,8 @@ impl Account {
                 'rental: for id in pending {
                     let mut guard = account.gate.lock().await;
                     let Some(view) = account.rental_request(&scope, &id, "", None).await else { continue };
+                    let now = kuvo_store::now_ms_u64();
+                    let Some(enrolled) = account.record_rental(&scope, &id, &view, Some(&setup), now) else { continue };
                     // Only a computer this setup rented itself: the hold recorded which setup bought
                     // it, and this setup kept the hold. Another setup on the same account, or a
                     // service answering for rentals it never sold here, enrolls nothing.
@@ -2002,13 +2020,8 @@ impl Account {
                         account.cache(&scoped).removing.remove(&id);
                         continue;
                     };
-                    let now = kuvo_store::now_ms_u64();
                     let Some(key) = view["computerKey"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>) else { continue };
                     let public = encode(&key);
-                    let Some(enrolled) = account.update_enrolled(&scoped, |here| {
-                        setup.rental_place(&public, &scope)
-                            .is_some_and(|tag| here.admitted(hold, &id, &public, &tag, now))
-                    }) else { continue };
                     let invited = enrolled.invited_for(hold, &id, &public);
                     if view["revoke"] == true {
                         if invited && account.peers.view().roster.member(&key).is_some() {
@@ -2024,28 +2037,29 @@ impl Account {
                         match setup.rental_provisional(&public, &scope) {
                             None => continue,
                             Some(false) => {
-                                let _ = account.rental_request(&scope, &id, "/joined", Some(json!({"setupId":scope,"computerKey":public}))).await;
+                                let Ok(activation) = setup.rental_activation(key, &scope).await else { continue };
+                                let body = json!({"setupId":scope, "computerKey":public, "activation":activation});
+                                let _ = account.rental_request(&scope, &id, "/joined", Some(body)).await;
                                 continue;
                             }
                             Some(true) => true,
                         }
                     } else { false };
                     if view["phase"] == "checking_join" {
+                        // The original recipient may have issued an offer
+                        // before disappearing with the only local binding.
+                        // Only the main can verify that no guest got in.
+                        if !invited && !enrolled.open(hold, now) { continue; }
+                        let Some((relocked, true)) = account.close_offer(guard, &setup, &scope, key, !invited).await else { continue };
+                        guard = relocked;
                         if invited {
-                            // The account service cannot undo membership. The
-                            // same actor that admits the guest must close every
-                            // outstanding offer before we release its place.
-                            let Some((relocked, true)) = account.close_offer(guard, &setup, &scope, key).await else { continue };
-                            guard = relocked;
                             let mut cancelled = None;
                             let saved = account.update_enrolled(&scoped, |enrolled| {
                                 cancelled = enrolled.cancelled(hold, &id, &public);
                                 cancelled == Some(true)
                             });
                             if saved.is_none() || cancelled.is_none() { continue; }
-                        } else if !view["invitationUntil"].is_null() || !enrolled.holds.iter().any(|known| known == hold) {
-                            continue;
-                        }
+                        } else if !account.enrolled(&scoped).open(hold, now) { continue; }
                         // Also covers a claim that failed before we gave it
                         // any invitation. In that case no place was released.
                         let _ = account.rental_request(&scope, &id, "/bind", Some(json!({"setupId":scope,"computerKey":public,"cancelled":true}))).await;
@@ -2059,7 +2073,7 @@ impl Account {
                         // before the offer exists.
                         for expired in enrolled.expired(hold, &public, now) {
                             let Some(old) = kuvo_wire::keys::decode_exact::<32>(&expired) else { continue };
-                            let Some((relocked, cancelled)) = account.close_offer(guard, &setup, &scope, old).await else { continue 'rental };
+                            let Some((relocked, cancelled)) = account.close_offer(guard, &setup, &scope, old, false).await else { continue 'rental };
                             guard = relocked;
                             if !cancelled { continue; }
                             account.update_enrolled(&scoped, |here| here.release_expired(hold, &expired, now));
