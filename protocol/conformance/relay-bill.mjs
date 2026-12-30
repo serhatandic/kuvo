@@ -1,11 +1,16 @@
 // What the relay is used for in one situation after another: real computers, the relay's own code
 // (`real-relay.mjs`), and everything said counted. docs/architecture/relay-traffic.md says how it's read.
 //   KUVO_BOX_BIN=… node protocol/conformance/relay-bill.mjs <plan> [--size small|real] [--minutes 10] [--out file]
-// Plans: `alone`, `pair`, `three`, `five`, `lost`, `work`, `big`. `real` is about what a busy setup has: 2,000
+// Plans: `alone`, `pair`, `three`, `five`, `lost`, `work`, `big`, `night`. `real` is about what a busy setup has: 2,000
 // sessions and 270 worktrees on the main, 400 and 100 sessions on the others, 1,500 Work Queue items.
+// The night plan uses 5,000 sessions, 3,000 items and 3,000 turns in one history at real size.
+// --busy runs five sessions, two sub-sessions and two bots and tries leaving a conversation followed while away.
+// --extra adds three awake, unattended members to measure the cost of more recipients.
+// --background gives the receiving test process macOS background priority after setup.
+// On macOS set KUVO_TEST_PROFILE to a scratch filename prefix for sample stacks per case.
 // Needs a debug box for what the mail is about. Runs for a while: in the background, never in CI.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -13,40 +18,86 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { openLine, readJSON, relayAddress, until, write } from "./adapter.mjs";
-import { bench } from "./bench.mjs";
+import { bench, installBotWords } from "./bench.mjs";
 import { realRelay } from "./real-relay.mjs";
+import { saveItems } from "./queue-store.mjs";
 
 const { values, positionals: [plan] } = parseArgs({ allowPositionals: true, options: {
-  size: { type: "string", default: "small" }, minutes: { type: "string", default: "10" }, settle: { type: "string", default: "4" }, out: { type: "string" }, quick: { type: "boolean", default: false }, only: { type: "string" } } });
+  size: { type: "string", default: "small" }, minutes: { type: "string", default: "10" }, settle: { type: "string", default: "4" },
+  out: { type: "string" }, quick: { type: "boolean", default: false }, only: { type: "string" },
+  busy: { type: "boolean" }, extra: { type: "boolean" }, background: { type: "boolean" } } });
+if (values.extra || values.busy || values.background) assert.equal(plan, "night");
+if (values.background) assert.equal(process.platform, "darwin");
 // (--quick only tries the plan out: its numbers say nothing.)
 const minute = values.quick ? 6_000 : 60_000, long = Number(values.minutes) * minute, settling = Number(values.settle) * minute;
 const app = { "x-kuvo-from": "app" };
 const real = values.size === "real";
 const counts = { Studio: real ? 2000 : 20, Lab: real ? 400 : 20, Spare: real ? 100 : 20, Attic: 20, Cabin: 20 };
+if (plan === "night" && real) Object.assign(counts, { Studio: 200, Lab: 4600, Spare: 200 });
+if (values.extra) Object.assign(counts, { Loft: 20, ...real && { Lab: 4540 } });
 const cleanups = [];
 const measured = [];
 const boxes = {};
+const helpers = name => values.busy && name === "Lab" ? ["helperLab", "checksLab"] : ["helper" + name];
 
-const { computer, relay } = await bench({ after: fn => cleanups.push(fn) }, { agents: true, relay: data => realRelay({ data }) });
+const scenario = { name: plan, after: fn => cleanups.push(fn) };
+const { computer, relay } = await bench(scenario, { agents: true, relay: data => realRelay({ data }) });
 
 function seed(name, box) {
   const directory = path.join(box.home, "..", "project");
   const folders = [directory];
   fs.mkdirSync(directory, { recursive: true });
-  if (real && name === "Studio") {
+  if (real && name === "Studio" && plan !== "night") {
     const git = (...args) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@example.test", ...args], { cwd: directory, stdio: "ignore", env: { ...box.env } });
     git("init", "-q"); write(path.join(directory, "README.md"), "# Project\n"); git("add", "."); git("commit", "-qm", "Start");
     for (let n = 0; n < 270; n++) { const tree = path.join(box.home, "..", "trees", `work-${n}`); git("worktree", "add", "-q", "-b", `work-${n}`, tree); folders.push(tree); }
   }
   const now = Date.now();
+  // The receiver has local drafts. Supplying legacy messages.json arrays
+  // here would measure its one-time SQLite migration from minute two on.
+  const drafts = plan === "night" && name === "Spare";
+  // Kuvo sessions started by a lead accept work themselves. Agent-native
+  // helpers are read through their parent and only have history here.
+  const relationship = n => {
+    if (!values.busy || name !== "Lab") return {};
+    if (n === 5 || n === 6) {
+      const startedBy = "ses_Lab" + (n - 5);
+      return { metadata: { kuvo: { startedBy, line: [startedBy], depth: 1 } } };
+    }
+    return n >= 7 && n < 12 ? { parent: "ses_Lab" + (n - 7) } : {};
+  };
   for (let n = 0; n < counts[name]; n++) box.agents.seed(`ses_${name}${n}`, { title: `Review the release changes for project ${n}`, directory: folders[n % folders.length],
-    created: now - (n + 2) * 3_600_000, updated: now - (n + 1) * 3_600_000,
-    messages: [{ type: "user", text: `Look at change ${n}.` }, { type: "assistant", content: [{ type: "text", text: "It's right. ".repeat(20) }] }, { type: "idle", outcome: "succeeded" }] });
-  const bot = `bot_helper${name}`, folder = path.join(box.home, "bots", bot), at = new Date(now).toISOString();
-  write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: `Helper ${name}`, job: "Reviews releases", look: { color: "mint", shape: "round", face: "calm" }, created: at, updated: at }));
-  write(path.join(folder, "session"), `ses_helper${name}`); write(path.join(folder, "via"), "bridge"); write(path.join(folder, "directory"), folder); write(path.join(folder, "MEMORY.md"), "# Memory\n");
-  box.agents.seed(`ses_helper${name}`, { title: "Helper", directory: folder, metadata: { kuvo: { bot } } });
-  if (name === "Studio") {
+    ...relationship(n),
+    created: now - (n + 2) * 3_600_000, updated: now - (n + 1) * 3_600_000, finished: plan === "night" && !drafts,
+    messages: drafts ? undefined : [{ type: "user", text: `Look at change ${n}.` }, { type: "assistant", content: [{ type: "text", text: "It's right. ".repeat(20) }] }, { type: "idle", outcome: "succeeded" }] });
+  for (const helper of helpers(name)) {
+    const bot = "bot_" + helper, folder = path.join(box.home, "bots", bot), at = new Date(now).toISOString();
+    write(path.join(folder, "bot.json"), JSON.stringify({ kuvo: 1, id: bot, name: helper === "checksLab" ? "Checks" : `Helper ${name}`, job: "Reviews releases", look: { color: "mint", shape: "round", face: "calm" }, created: at, updated: at }));
+    write(path.join(folder, "session"), "ses_" + helper); write(path.join(folder, "via"), "bridge"); write(path.join(folder, "directory"), folder); write(path.join(folder, "MEMORY.md"), "# Memory\n");
+    box.agents.seed("ses_" + helper, { title: "Helper", directory: folder, metadata: { kuvo: { bot } } });
+  }
+  if (plan === "night") {
+    installBotWords(box);
+    write(path.join(box.home, "box/approval.json"), '{"fullAccess":true,"last":"askFirst","since":10}');
+  }
+  if (plan === "night" && name === "Lab") {
+    box.agents.seed("ses_Lab1", { directory, title: "Check changes", permissions: [],
+      metadata: { kuvo: { applied: "fullAccess", approval: "fullAccess" } } });
+    box.agents.seed("ses_Lab0", { title: "Review the release", directory, created: 1, updated: now, finished: true,
+      messages: Array.from({ length: real ? 3000 : 30 }, (_, n) => [
+        { type: "user", text: `Review the results of run ${n}.` },
+        { type: "assistant", content: [{ type: "text", text: `Read ${n}.` + " All the tests completed successfully.".repeat(30) }] },
+        { type: "idle", outcome: "succeeded" },
+      ]).flat() });
+  }
+  if (plan === "night" && name === "Studio") {
+    const stamp = { at: now, by: { user: true } };
+    saveItems(path.join(box.home, "run/work-queue"), "usr_you", Array.from({ length: real ? 3000 : 30 }, (_, n) => ({
+      id: "wqi_" + String(n).padStart(20, "0"), number: n + 1, title: `Check the release on computer ${n}`, owner: "usr_you",
+      body: "All conversations and projects are there after the update. ".repeat(10), status: n % 6 ? "done" : "todo",
+      sessions: [{ session: "ses_Lab" + n, since: 1, onIt: true }], priority: "normal", order: n, created: stamp, updated: stamp,
+    })));
+  } else if (name === "Studio") {
     const stamp = { at: now, by: { user: true } };
     write(path.join(box.home, "run/work-queue/queues/usr_you.json"), JSON.stringify({ formatVersion: 1, owner: "usr_you", items: Array.from({ length: real ? 1500 : 30 }, (_, i) => ({
       id: "wqi_" + createHash("sha256").update(String(i)).digest("hex").slice(0, 20), number: i + 1, title: `Check the release on computer ${i}`, owner: "usr_you",
@@ -101,9 +152,10 @@ const together = (names, within = 120_000) => Promise.all(names.map(name => unti
   `${name} doesn't see the others.`, within, 500)));
 
 const add = (into, key, bytes) => { const row = into[key] ??= [0, 0]; row[0] += 1; row[1] += bytes; };
+const selected = situation => !values.only || values.only.split(";").some(part => situation.includes(part));
 /** Counts what's said from `action` until `ms` after it. */
-async function measure(situation, ms, action = () => {}) {
-  if (values.only && !values.only.split(";").some(part => situation.includes(part))) return;
+async function measure(situation, ms, action = () => {}, report = () => ({})) {
+  if (!selected(situation)) return;
   const from = Date.now(), before = relay.used();
   const note = await action();
   await delay(Math.max(0, from + ms - Date.now()));
@@ -117,12 +169,13 @@ async function measure(situation, ms, action = () => {}) {
     add(row.up ? one.up : one.down, row.what, row.bytes);
   }
   for (const [name, { mail }] of Object.entries(boxes)) for (const row of mail) if (row.at >= from && row.at < to) add((by[name] ??= { up: {}, down: {}, mail: {} }).mail, row.kind, row.bytes);
-  const result = { situation, seconds: (to - from) / 1000, ...(note ? { note } : {}), by,
+  const result = { situation, seconds: (to - from) / 1000, ...(note ? { note } : {}), by, ...report(from, to),
     relay: { cpu: after.cpu - before.cpu, disk: after.disk - before.disk, writes: after.writes - before.writes, memory: after.memory } };
   measured.push(result);
   const sum = (dir) => Object.values(by).flatMap(one => Object.values(one[dir])).reduce(([n, b], row) => [n + row[0], b + row[1]], [0, 0]);
   console.log(`${situation}: ${result.seconds.toFixed(0)} s, to the relay ${sum("up").join(" / ")}, from it ${sum("down").join(" / ")}, relay ${result.relay.cpu.toFixed(0)} ms`);
-  if (values.out) fs.writeFileSync(values.out, JSON.stringify({ plan, size: values.size, counts, measured }));
+  if (values.out) fs.writeFileSync(values.out, JSON.stringify({ plan, size: values.size, busy: values.busy, extra: values.extra,
+    background: values.background, counts, measured }));
 }
 
 /** The app open on `name`: the window's own line, with nothing in it but the lists. */
@@ -132,15 +185,25 @@ async function opensApp(name, also = {}) {
     chats: "kuvo/group_chats/stream", moves: "kuvo/moves/events", here: "kuvo/at-computer/app/events?app=bill",
     settings: "kuvo/app-settings/events?app=bill", queue: "kuvo/work-queue/events?owner=all&counts=1&rows=20", work: "kuvo/work/events",
     usage: "kuvo/agents/api/kuvo/limits/events", ...also };
+  if (plan === "night") {
+    // The current workspace reads the badge on a waiting count change. It
+    // doesn't subscribe to every edit of the Work Queue or to all bot work.
+    delete topics.queue;
+    delete topics.work;
+    topics.sessions += "&bots=apart";
+    topics.chats += "?created=1";
+    topics.update = "kuvo/box/app/events";
+  }
   const line = await openLine(boxes[name].record, "?watch=" + Buffer.from(JSON.stringify(topics)).toString("base64url"), "kuvo/line", app, 6 * 3_600_000);
   assert.equal(line.status, 200);
   const heard = {};
   let id;
   (async () => { try { for await (const said of line.frames()) { id ??= said.hello?.line ?? said.line; if (said.t) heard[said.t] = (heard[said.t] ?? 0) + 1; } } catch { /* closed */ } })();
-  await boxes[name].ask("POST", "kuvo/at-computer/app", { app: "bill", offset: 0, state: "here" }, app);
+  const here = await boxes[name].ask("POST", "kuvo/at-computer/app", { app: "bill", offset: 0, state: "here" }, app);
+  if (plan === "night") assert.ok(here.status < 300, here.text);
   await until(() => id, "The line said no ID.");
-  return { close: line.close, heard, watch: async more => {
-    const changed = await boxes[name].ask("POST", "kuvo/line/watch", { line: id, watch: { ...topics, ...more } }, app);
+  return { close: line.close, heard, watch: async (more, base = topics) => {
+    const changed = await boxes[name].ask("POST", "kuvo/line/watch", { line: id, watch: { ...base, ...more } }, app);
     assert.ok(changed.status < 300, changed.text);
   } };
 }
@@ -152,13 +215,16 @@ async function reads(from, on, session) {
   }
 }
 
-/** An agent's turn of about `seconds`: words as they come, and every ten seconds a command with 4 KB of output. */
-function working(seconds) {
+/** An agent's turn of about `seconds`. The busy case prints 1,600 lines per command. */
+function working(seconds, busy = false) {
   const steps = [];
+  const every = busy ? (values.quick ? 1 : 6) : 10;
   for (let second = 0; second < seconds; second++) {
     for (let part = 0; part < 5; part++) steps.push({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Reading part ${second}.${part} of the change, which looks right. ` } } }, { wait: 200 });
-    if (second % 10 === 9) steps.push({ update: { sessionUpdate: "tool_call", toolCallId: `call${second}`, kind: "execute", title: "Run the tests", status: "in_progress", rawInput: { command: "npm test" } } },
-      { wait: 50 }, { update: { sessionUpdate: "tool_call_update", toolCallId: `call${second}`, status: "completed", rawOutput: `ok ${second}\n`.repeat(500) } });
+    if ((second + 1) % every) continue;
+    const rawOutput = busy ? Array.from({ length: 1600 }, (_, n) => `test part_${second}::check_${n} passed in ${n % 100} ms\n`).join("") : `ok ${second}\n`.repeat(500);
+    steps.push({ update: { sessionUpdate: "tool_call", toolCallId: `call${second}`, kind: "execute", title: "Run the tests", status: "in_progress", rawInput: { command: "npm test" } } },
+      { wait: 50 }, { update: { sessionUpdate: "tool_call_update", toolCallId: `call${second}`, status: "completed", rawOutput } });
   }
   return steps;
 }
@@ -171,7 +237,116 @@ async function prompts(name, session, steps) {
   await until(() => boxes[name].box.agents.prompts().some(prompt => prompt.includes(text)), "The agent never heard it.", 60_000);
 }
 
+// The relay knows the two ends and frame length. The debug sender knows
+// the kind and payload length. Match each frame once in sender order.
+function directions(from, to) {
+  const paths = {};
+  const names = Object.fromEntries(Object.entries(boxes).map(([name, { address }]) => [address.toString("base64url"), name]));
+  const mail = Object.fromEntries(Object.entries(boxes).map(([name, box]) =>
+    [name, box.mail.filter(row => row.at >= from && row.at < to)]));
+  for (const row of relay.heard) {
+    if (row.at < from || row.at >= to || !row.up || row.what !== "mail") continue;
+    const sender = names[row.who], route = sender + ">" + names[row.to];
+    const at = mail[sender]?.findIndex(m => m.bytes + (m.bytes < 126 ? 6 : m.bytes <= 65535 ? 8 : 14) === row.bytes) ?? -1;
+    const kind = at < 0 ? "unknown" : mail[sender].splice(at, 1)[0].kind;
+    add(paths[route] ??= {}, kind, row.bytes);
+  }
+  return paths;
+}
+
+async function nightWork(index) {
+  const { Lab } = boxes;
+  const send = async (method, route, body) => {
+    const answer = await Lab.ask(method, route, body, app, 60000);
+    assert.ok(answer.status < 300, answer.text.slice(0, 200));
+    assert.ok(!answer.json?.isError, answer.text.slice(0, 200));
+    return answer.json;
+  };
+  const span = values.quick ? 2 : values.busy ? 48 : 40;
+  const sessions = Array.from({ length: values.busy ? 7 : 2 }, (_, n) => "ses_Lab" + n);
+  // Don't let the publisher gather every change into a single burst at
+  // each end of the minute. The sessions overlap for more than 40 seconds.
+  await Promise.all(sessions.map(async (session, n) => {
+    if (values.busy && !values.quick) await delay(n * 750);
+    await prompts("Lab", session, working(span, values.busy));
+  }));
+  for (const helper of helpers("Lab")) {
+    const note = `Check the build for run ${index} on ${helper}`;
+    Lab.box.agents.script(note, working(span / 2, values.busy));
+    const wakes = "kuvo/wakes/ses_" + helper;
+    const added = await send("POST", wakes, { due: Math.floor(Date.now() / 1000) + 3600, note });
+    await send("POST", wakes + "/now", { wake: added.wakes.find(row => row.note === note).id });
+    await until(() => Lab.box.agents.prompts().some(text => text.includes(note)), "The bot never heard its wake.", 30000);
+  }
+  await send("POST", "kuvo/agent-tools", { session: "ses_Lab1", operation: "build" + index, name: "run_in_background",
+    arguments: { command: "printf 'all checks passed\\n'", note: "Build" } });
+  if (values.busy && !values.quick) {
+    const active = (await send("GET", "kuvo/agents/api/session/active")).data;
+    for (const id of [...sessions, ...helpers("Lab").map(name => "ses_" + name)]) assert.ok(active[id], id + " was not running");
+  }
+  for (let n = 0; n < 4; n++) {
+    // One edit every ten seconds during the turns.
+    await delay(values.quick ? 200 : 10000);
+    await send("PATCH", "kuvo/work-queue/items/" + (1 + 6 * index), { operation: `check-${index}-${n}`,
+      comment: { text: `Run ${index}, part ${n}. ` + "All the checks for this part passed. ".repeat(15) } });
+  }
+}
+
 const plans = {
+  async night() {
+    await setUp(["Studio", "Lab", "Spare", ...values.extra ? ["Attic", "Cabin", "Loft"] : []]);
+    const { Spare } = boxes;
+    const last = "kuvo/work-queue/items/" + (real ? 3000 : 30);
+    await until(async () => (await Spare.ask("GET", last, undefined, app)).json?.item, "The queue never arrived.", 120000, 500);
+    const opened = await Spare.ask("GET", "kuvo/sessions/ses_Lab0/open?limit=100&since=&outputs=folded", undefined, app, 60000);
+    assert.equal(opened.status, 200, opened.text.slice(0, 200));
+    const topics = conversation("Lab", "ses_Lab0");
+    topics.events += "?changes=append&outputs=folded";
+    topics["queue/events"] += "?stops=1";
+    const line = await opensApp("Spare");
+    await line.watch(topics);
+    await until(() => ["events", "sessions", "waiting", "notices", "computers"].every(topic => line.heard[topic]),
+      "The conversation and the app's lists never arrived.", 30000);
+    if (values.background) execFileSync("/usr/sbin/taskpolicy", ["-b", "-p", String(Spare.run.child.pid)]);
+    const cpu = () => execFileSync("ps", ["-o", "time=", "-p", String(Spare.record.pid)], { encoding: "utf8" })
+      .trim().split(/[:-]/).reduce((sum, part) => sum * 60 + Number(part), 0);
+    const modes = values.busy ? ["conversation", "computers", "away-followed", "hidden", "closed"] : ["conversation", "computers", "hidden", "closed"];
+    for (const [index, mode] of modes.entries()) {
+      if (mode === "computers" || mode === "hidden") await line.watch({});
+      if (mode === "away-followed") await line.watch(topics);
+      if (mode === (values.busy ? "away-followed" : "hidden")) {
+        const away = await Spare.ask("POST", "kuvo/at-computer/app", { app: "bill", offset: 0, state: "away", since: Date.now() - 600000 }, app);
+        assert.ok(away.status < 300, away.text);
+      }
+      if (mode === "closed") {
+        // Detaching alone retains every topic for a two-minute reconnect window.
+        await line.watch({}, {});
+        line.close();
+      }
+      // Exclude initial lists and the three-second visibility grace period from each sample.
+      await delay(index ? 5000 : settling);
+      if (!selected(mode)) continue;
+      const before = cpu(), heard = { ...line.heard };
+      const sample = process.env.KUVO_TEST_PROFILE;
+      const profile = sample && spawn("sample", [String(Spare.record.pid), String(minute / 1000 - 1), "2", "-file", sample + "-" + mode + ".txt"], { stdio: "inherit" });
+      const end = profile && new Promise((resolve, reject) => {
+        profile.once("error", reject);
+        profile.once("exit", resolve);
+      });
+      await measure(mode, minute, () => nightWork(index), (from, to) => {
+        const cost = cpu() - before;
+        const local = Object.fromEntries(Object.entries(line.heard).map(([topic, n]) => [topic, n - (heard[topic] ?? 0)]));
+        const watching = mode === "conversation" || mode === "away-followed";
+        assert.equal(Boolean(local.events), watching);
+        if (mode !== "closed") assert.ok(local.sessions && local.notices, "The app stopped hearing changes");
+        const report = { cost, directions: directions(from, to), local };
+        if (!watching) assert.ok(!report.directions["Lab>Spare"]?.sessionFollow, "A dropped follow still used the relay");
+        console.log(mode, JSON.stringify(report));
+        return report;
+      });
+      if (end) assert.equal(await end, 0);
+    }
+  },
   async alone() {
     await setUp(["Studio"]);
     await delay(settling);
@@ -306,6 +481,7 @@ let failed;
 try {
   assert.ok(plans[plan], `Plans: ${Object.keys(plans).join(", ")}`);
   await plans[plan]();
+  scenario.passed = true;
 } catch (error) { failed = error; console.error(error, relay.log().slice(-2000)); for (const [name, one] of Object.entries(boxes)) console.error(name, one.run?.log().slice(-3000)); }
 for (const cleanup of cleanups.reverse()) await cleanup();
 process.exit(failed ? 1 : 0);
