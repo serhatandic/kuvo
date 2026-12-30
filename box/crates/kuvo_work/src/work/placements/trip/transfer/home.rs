@@ -869,19 +869,33 @@ impl Placements {
     }
 }
 
-// Only the original checkout travels home. A different branch can hold the
-// only copy of a commit, even after its linked checkout has been removed.
-fn has_local_branch(folder: &Path, base: &Trees) -> io::Result<bool> {
-    let mut args = vec!["for-each-ref", "--count=2", "--format=%(HEAD)%(refname)"];
-    let merged;
-    if let Some(head) = &base.head {
-        merged = format!("--no-merged={head}");
-        args.push(&merged);
+// Include detached HEAD and every ref, including tags and the stash. Exclude
+// history known at home or on a remote. Home can fast-forward only the
+// original branch, and only when that is the checkout coming back.
+fn has_local_commits(folder: &Path, base: &Trees) -> io::Result<bool> {
+    let git = Git::at(folder);
+    let head = base.head.as_deref().ok_or_else(damaged)?;
+    git::check_oid(head)?;
+    let mut args = vec!["rev-list", "-1", "HEAD", "--all"];
+    // Only the newest stash is a ref. Earlier entries can still be local
+    // even when the newest is shared.
+    let stashes = git.text(&["stash", "list", "--format=%H"])?;
+    for stash in stashes.lines() {
+        git::check_oid(stash)?;
+        args.push(stash);
     }
-    args.push("refs/heads/");
-    let branches = Git::at(folder).text(&args)?;
-    // Exempt the original branch only while it is still checked out.
-    Ok(branches.lines().any(|line| !line.starts_with('*') || Some(&line[1..]) != base.branch.as_deref()))
+    args.extend(["--not", "--remotes", head]);
+    let tip;
+    if let Some(original) = &base.branch
+        && git.optional(&["symbolic-ref", "-q", "HEAD"])?.as_ref() == Some(original)
+    {
+        tip = git.text(&["rev-parse", "--verify", "HEAD"])?;
+        if tip != head && git.ancestor(head, &tip)? {
+            args.push(&tip);
+        }
+    }
+    args.push("--");
+    Ok(!git.run(&args)?.is_empty())
 }
 
 fn keep_copy(home: &Path, at: &Path, folder: &Path) -> io::Result<bool> {
@@ -895,7 +909,7 @@ fn keep_copy(home: &Path, at: &Path, folder: &Path) -> io::Result<bool> {
     let linked = git.join("worktrees");
     Ok(linked.try_exists()? && fs::read_dir(linked)?.next().is_some()
         || kuvo_services::git::Worktrees::needs_project(home, folder)
-        || has_local_branch(folder, &base)?)
+        || has_local_commits(folder, &base)?)
 }
 
 fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {

@@ -160,6 +160,61 @@ fn staged_only_files_are_named_alongside_their_folder() -> io::Result<()> {
     Ok(())
 }
 #[test]
+fn retirement_keeps_only_history_missing_at_home_and_on_remotes() -> io::Result<()> {
+    for case in ["detached", "stash", "older stash", "tag", "rewritten", "fetched", "pushed", "ordinary", "missing base"] {
+        let t = Trip::new(true)?;
+        let mut row = record(&t.at)?;
+        row.folder = t.at.join("work");
+        fs::rename(&t.folder, &row.folder)?;
+        row.home = false;
+        let work = &row.folder;
+        match case {
+            "detached" | "tag" => {
+                git(work, &["checkout", "--detach"]);
+                git(work, &["commit", "-qm", "Only here"]);
+                if case == "tag" {
+                    git(work, &["tag", "-a", "saved", "-m", "Saved"]);
+                    git(work, &["checkout", "main"]);
+                }
+            }
+            "stash" | "older stash" => {
+                git(work, &["stash", "push"]);
+                if case == "older stash" {
+                    fs::write(work.join("page"), "second change")?;
+                    git(work, &["stash", "push"]);
+                    git(work, &["update-ref", "refs/remotes/peer/saved", "refs/stash"]);
+                }
+            }
+            "rewritten" => { git(work, &["commit", "--amend", "-qm", "Rewritten"]); }
+            "fetched" | "pushed" => {
+                let peer = repo(t.temp.path());
+                git(&peer, &["commit", "--allow-empty", "-qm", "Upstream"]);
+                git(&peer, &["tag", "release"]);
+                if case == "pushed" {
+                    git(work, &["checkout", "-b", "side"]);
+                    git(work, &["commit", "-qm", "Shared"]);
+                    git(work, &["checkout", "main"]);
+                    git(&peer, &["fetch", work.to_str().unwrap(), "side:side"]);
+                }
+                git(work, &["remote", "add", "peer", peer.to_str().unwrap()]);
+                git(work, &["fetch", "peer"]);
+                assert_eq!(git(work, &["rev-parse", "release"]), git(&peer, &["rev-parse", "HEAD"]));
+            }
+            "missing base" => {
+                let path = t.at.join("base.json");
+                let mut base: Snapshot = read(&path)?;
+                base.git.as_mut().unwrap().head = Some("1".repeat(40));
+                write(&path, &base)?;
+            }
+            _ => { git(work, &["commit", "-qm", "Going home"]); }
+        }
+        retire_copy(t.temp.path(), BACK, &row)?;
+        let shared = matches!(case, "ordinary" | "fetched" | "pushed");
+        assert_eq!(work.exists(), !shared, "{case}");
+    }
+    Ok(())
+}
+#[test]
 fn a_visiting_branch_survives_retirement_and_a_restart() -> io::Result<()> {
     let t = Trip::new(true)?;
     let mut row = record(&t.at)?;
