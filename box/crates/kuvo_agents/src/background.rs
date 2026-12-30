@@ -22,6 +22,9 @@ use tokio::sync::watch;
 /// How long unseen or unending background work can hold a finish (ms).
 pub use kuvo_store::background::AT_WORK_LIMIT;
 
+/// The most a command result waits for other commands from the same turn.
+pub const COMMAND_WAIT_MS: u64 = 10 * 60 * 1000;
+
 /// How long an ended command's output can still be read.
 const KEPT_AFTER: Duration = Duration::from_secs(10 * 60);
 
