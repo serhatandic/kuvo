@@ -3,7 +3,7 @@
 import { saveRunning } from "./running-work.mjs";
 import { doneRow } from "./done-store.mjs";
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -21,7 +21,7 @@ import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { digest, encode, engineFeed, envelope as signEnvelope, keypair, releaseProgram, target, targets } from "./install-media.mjs";
 import { saveItems } from "./queue-store.mjs";
-import { envelope, releaseReturnMs, firstPreparationMs, keeperTrialMs, privateWindowsHome, box, fixtureReleaseFeed, pairedUpdateComputers, referenceMailCodec, releaseMailPeer } from "./updates-fixture.mjs";
+import { envelope, releaseReturnMs, firstPreparationMs, keeperTrialMs, keeperTools, privateWindowsHome, box, fixtureReleaseFeed, pairedUpdateComputers, referenceMailCodec, releaseMailPeer } from "./updates-fixture.mjs";
 
 import "./update-helper.mjs";
 
@@ -209,16 +209,6 @@ function signHelper(bundle, program, build, env) {
 /** What the Helper starts, where a shell stands in for it: the shell stays, as its parent. */
 const standInServes = ["-c", '/bin/sh "$0" serve; exit $?'];
 const standInKeeps = ["-c", '/bin/sh "$1" keep & keeper=$!; trap "kill $keeper" TERM; wait'];
-
-// The loopback sandbox refuses to execute setuid programs. The shell keeper
-// needs ps to identify its own resident. Give just this fixture an ordinary
-// executable, signed locally like the Helper stand-in.
-function keeperTools(tools, env) {
-  if (process.platform !== "darwin") return;
-  const ps = path.join(tools, "ps");
-  write(ps, fs.readFileSync("/bin/ps"), { mode: 0o700 });
-  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", ps], { env, stdio: "pipe" });
-}
 
 // A timed-out test can still be waiting for a Helper to exit. Its finally
 // hasn't run when Node starts tearing down the bench, including serve.json.
