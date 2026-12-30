@@ -103,6 +103,10 @@ fn page_key(address: &str) -> String {
 impl Living {
     /// Another document in the page: its site's zoom, and its width where it was here before.
     pub(in crate::browser::manager) async fn zoom_for(&self, target: &str, address: &str) {
+        let _gate = self.zoom_gate.lock().await;
+        self.load_zoom(target, address).await;
+    }
+    async fn load_zoom(&self, target: &str, address: &str) {
         let site = zoom::site(address);
         let chosen = site.as_deref().and_then(|site| zoom::read(&self.home.join("browser"), site));
         let page = page_key(address);
@@ -111,21 +115,36 @@ impl Living {
         let state = tabs.zooms.entry(target.to_owned()).or_default();
         *state = PageZoom { site, page, chosen, needs, round: state.round + 1, ..PageZoom::default() };
     }
-    /// The same, for a page whose document came before anyone followed it.
-    pub(super) async fn zoom_known(&self, target: &str) {
-        let address = {
+    /// Chrome can announce a tab's address and its document in either order. A viewer may
+    /// already be zooming the new site when the document's event is still on its way.
+    pub(super) async fn zoom_known(&self, target: &str) -> io::Result<()> {
+        let _gate = self.zoom_gate.lock().await;
+        self.match_site(target).await
+    }
+    async fn match_site(&self, target: &str) -> io::Result<()> {
+        let (mut address, known) = {
             let tabs = self.tabs.lock().await;
-            let Some(address) = tabs.targets.iter().find(|t| t.target_id == target).map(|t| t.url.clone()) else { return };
-            if tabs.zooms.get(target).is_some_and(|zoom| zoom.site == zoom::site(&address)) {
-                return;
-            }
-            address
+            let tab = tabs.targets.iter().find(|t| t.target_id == target).ok_or_else(|| bad("That page is closed."))?;
+            (tab.url.clone(), tabs.zooms.get(target).map(|zoom| zoom.site.clone()))
         };
-        self.zoom_for(target, &address).await;
+        if let Some(site) = known {
+            if site == zoom::site(&address) {
+                return Ok(());
+            }
+            // When the two disagree, ask Chrome which site is current before changing either's zoom.
+            address = self.ask_target(target).await?.url;
+            if site == zoom::site(&address) {
+                return Ok(());
+            }
+        }
+        self.load_zoom(target, &address).await;
+        Ok(())
     }
 
     /// Zooms the page as the person asked, and every open page of its site with it.
     pub(super) async fn zoom(self: &Arc<Self>, target: &str, to: &str) -> io::Result<()> {
+        let gate = self.zoom_gate.lock().await;
+        self.match_site(target).await?;
         let (site, chosen, pages) = {
             let mut tabs = self.tabs.lock().await;
             let asked = tabs.viewer_sizes.values().find(|v| v.target == target).map(|v| v.size).unwrap_or_default();
@@ -150,17 +169,22 @@ impl Living {
             }
             (site, chosen, pages)
         };
+        // Finish the choice before a document can reload it. Never hold the gate while
+        // resizing: Chrome may be committing that document as it answers the resize.
+        let saved = if let Some(site) = site {
+            let browser = self.home.join("browser");
+            tokio::task::spawn_blocking(move || zoom::keep(&browser, &site, chosen)).await.map_err(io::Error::other)?
+        } else {
+            Ok(())
+        };
+        drop(gate);
         for page in &pages {
             self.resize(page, Resize::Viewer).await?;
             if chosen.is_none() {
                 self.fit_soon(page, &[0, 300]);
             }
         }
-        if let Some(site) = site {
-            let browser = self.home.join("browser");
-            tokio::task::spawn_blocking(move || zoom::keep(&browser, &site, chosen)).await.map_err(io::Error::other)??;
-        }
-        Ok(())
+        saved
     }
 
     /// Measures the page at each of `after`, and fits it where it's cut off.

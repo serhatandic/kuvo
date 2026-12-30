@@ -1302,6 +1302,30 @@ test("a watched tab keeps its viewport through a click and resizes before the ne
   }finally{await tabs.close();await mcp.close();}
 });
 
+test("a zoom chosen as a page opens survives its document arriving and a panel resize",tabCases,async t=>{
+  const {record,chrome}=await tabsBench(t);
+  const tabs=await watchTabs(record);
+  try{
+    const targetId=(await tabs.told(f=>f.active)).active;
+    const show=width=>tabs.ask("Kuvo.view",{targetId,width,height:760});
+    const zoom=to=>tabs.ask("Kuvo.zoom",{targetId,to});
+    await show(600);
+    const url=site+"/notes";
+    await chrome.step("commitOnResize",{id:targetId,url});
+    await tabs.told(f=>tabs.page(f,targetId).url===url);
+    const closer=zoom("in");
+    await tabs.told(f=>tabs.page(f,targetId).loading);
+    await tabs.told(f=>!tabs.page(f,targetId).loading);
+    await chrome.step("finishResize",{id:targetId});
+    await closer;
+    await show(660);
+    await zoom("actual");
+    const layouts=(await chrome.step("log")).filter(c=>c.method==="Emulation.setDeviceMetricsOverride");
+    assert.deepEqual(layouts.map(({params:p})=>[p.width,p.deviceScaleFactor]),
+      [[600,1],[545,1.1],[600,1.1],[660,1]]);
+  }finally{await tabs.close();}
+});
+
 test("a link followed in a page offers Back, and the page loads until its last frame stops",tabCases,async t=>{
   const {record,chrome}=await tabsBench(t);
   const tabs=await watchTabs(record);

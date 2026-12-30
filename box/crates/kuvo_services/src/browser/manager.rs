@@ -222,6 +222,8 @@ struct Living {
     checkpoint: Arc<Notify>,
     turn: Arc<Semaphore>,
     panel_gate: AsyncMutex<()>,
+    // A document arriving during a zoom must read the person's new choice for its site.
+    zoom_gate: AsyncMutex<()>,
     resize_gate: AsyncMutex<()>,
     changed: Notify,
     events: broadcast::Sender<Value>,
@@ -396,6 +398,7 @@ impl Living {
             checkpoint: Arc::default(),
             turn: Arc::new(Semaphore::new(1)),
             panel_gate: AsyncMutex::new(()),
+            zoom_gate: AsyncMutex::new(()),
             resize_gate: AsyncMutex::new(()),
             changed: Notify::new(),
             events,
