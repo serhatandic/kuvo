@@ -29,7 +29,7 @@ use crate::dots::Dot;
 use crate::pictures::Looks;
 use crate::queue::chat_references::Items;
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineStage, LineWords, LoadingLabel, MessageActions, MessageFace, Notice, PlaceLine, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Worker, WorkingLine,
+    ActiveTheme, Button, ButtonSize, CouldntLoad, Icon, IconName, IconSize, LineStage, LineWords, LoadingLabel, MessageActions, MessageFace, Notice, PlaceLine, ScrollsSideways as _, StepCount, StyledType, TextRole, TextRow, Tone, TypeSize, Worker, WorkingLine,
     bot::Look, bot_message_inset,
     chat_list::{Opened, Reached},
     markdown::{self, Markdown, Selectable},
@@ -2283,8 +2283,6 @@ fn pasted_box(ix: usize, part: usize, text: String, lines: usize, whole: bool, u
                         .id(("pasted-lines", ix * 1000 + part))
                         .flex()
                         .w_full()
-                        .overflow_x_scroll()
-                        .restrict_scroll_to_axis()
                         .text_mono(TypeSize::Small)
                         .whitespace_nowrap()
                         .text_color(c.text)
@@ -2298,7 +2296,8 @@ fn pasted_box(ix: usize, part: usize, text: String, lines: usize, whole: bool, u
                                 .when(folded, |d| d.pb_0())
                                 .child(SelectableText::new(("pasted", ix * 1000 + part), text).selectable(Some(unit)))
                                 .when(whole && unshown > 0, |d| d.child(div().text_color(c.text_faint).child(format!("… and {unshown} more lines")))),
-                        ),
+                        )
+                        .sideways(),
                 )
                 // (Lines that go on past its edge fade into it.)
                 .child(kuvo_ui::ScrollFade::right(c.card)),
