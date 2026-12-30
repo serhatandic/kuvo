@@ -420,14 +420,21 @@ for (const [label, old] of versions) {
   test(`a polling member gets the holder's copy even after a cancellation (${label})`, { skip: !old, timeout: 90000 }, async t => {
     const { member, main, mark, count, buy } = await setup(t, { pollingMember: old });
     const sub = await buy();
+    const features = (await main.rows()).find(row => row.key === member.key).features;
+    assert.ok(features.includes("account.plans"));
     mark();
-    // Give the polling box two ten-second standby intervals.
+    // Give a polling beta two ten-second standby intervals. The 0.8.0
+    // release uses the holder's digest and needs no standby requests.
     await delay(21000);
     const quiet = count("old");
     assert.equal(quiet.lists, 0);
-    assert.ok(quiet.answers >= 2 && quiet.answers <= 3);
     assert.equal(quiet.notices, 0);
-    assert.ok(quiet.answerBytes > 0 && quiet.answerBytes < 4000);
+    if (features.includes("line.plan-hint")) {
+      assert.deepEqual([quiet.answers,quiet.answerBytes],[0,0]);
+    } else {
+      assert.ok(quiet.answers >= 2 && quiet.answers <= 3);
+      assert.ok(quiet.answerBytes > 0 && quiet.answerBytes < 4000);
+    }
     await main.call("POST", "subscriptions/" + sub + "/cancel", {});
     await until(async () => (await member.sandbox())?.status === "scheduled_cancel", "old member sees the cancellation", 15000);
   });
@@ -533,12 +540,12 @@ const ledger = box => {
 };
 const accountFile = box => ledger(box)?.replace(/\.(places|enrolled)\.json$/, ".json");
 
-for (const stage of ["third main", "rollback", "buyer update", "recovered sign-in"]) test(
-  "an interrupted rental delivery survives a " + stage,
-  { timeout:120000, skip:["rollback", "buyer update"].includes(stage) && !previous }, async t => {
+for (const stage of ["third main", "admitted guest", "removed destination", "rolled-back destination", "rollback", "buyer update", "open rollback", "recovered sign-in", "delayed cancellation"]) test(
+  "an interrupted rental delivery survives " + (/^[ao]/.test(stage) ? "an " : "a ") + stage,
+  { timeout:120000, skip:["rollback", "buyer update", "open rollback", "rolled-back destination"].includes(stage) && !previous }, async t => {
     const { mainEnv, guestEnv, rent, rental, service } = await rentedSandbox(t);
     const { computer, leases, relay } = await bench(t, {handover:true});
-    const legacy = ["rollback", "buyer update"].includes(stage) ? await previousDebugBox(previous) : undefined;
+    const legacy = ["rollback", "buyer update", "open rollback", "rolled-back destination"].includes(stage) ? await previousDebugBox(previous) : undefined;
     const config = () => mainEnv;
     const a = await computer("Shop", undefined, config);
     const b = await computer("Home", undefined, config);
@@ -558,7 +565,7 @@ for (const stage of ["third main", "rollback", "buyer update", "recovered sign-i
       return start(pc);
     };
     let home = await add(b);
-    const c = stage === "third main" && await add(await computer("Studio", undefined, config));
+    const c = ["third main", "admitted guest", "removed destination", "rolled-back destination"].includes(stage) && await add(await computer("Studio", undefined, config));
     const handover = async (from, to) => {
       const {epoch} = await from.setup();
       const primary = (await to.setup()).you.key;
@@ -578,7 +585,7 @@ for (const stage of ["third main", "rollback", "buyer update", "recovered sign-i
     const hold = await rent(shop.ask,{pay:false});
     const first = ledger(a);
     const signIn = accountFile(a);
-    if (stage === "recovered sign-in") {
+    if (stage === "recovered sign-in" || stage === "delayed cancellation") {
       await until(async () => (await home.ask("GET","kuvo/account/me",undefined,desktop)).json?.account?.email === "test@example.invalid", "member saw sign-in");
       await shop.run.stop();
       const signin = async (route, body) => (await home.ask("POST","kuvo/account/signin/"+route,body,desktop)).json;
@@ -590,9 +597,41 @@ for (const stage of ["third main", "rollback", "buyer update", "recovered sign-i
       // session and must receive the purchase alone.
       shop = await start(a);
       await until(() => !existsSync(signIn), "buyer retired the invalid session");
+      if (stage === "delayed cancellation") {
+        rental.key = Buffer.alloc(32,9).toString("base64url");
+        await until(() => rental.bound, "the holder asked the main for the offer", 25000);
+        const blocked = [];
+        const release = relay.intercept(address(shop), address(home), packet => blocked.push(packet) > 0);
+        try {
+          rental.checkingJoin = true;
+          const setup = () => readSetup(path.join(a.home,"run/link.json"));
+          await until(() => Object.values(setup().installerInvites ?? {}).some(row => row.cancelled) && blocked.length,
+            "the cancellation reply is still in transit", 20000);
+          const me = await home.ask("GET","kuvo/account/me",undefined,desktop,3000);
+          assert.equal(me.json.sessionId,"session-2");
+          assert.ok(!rental.bound.cancelled);
+        } finally {
+          release();
+          for (const packet of blocked) relay.replay(packet);
+        }
+        await until(() => rental.bound?.cancelled, "the holder completed the cancellation");
+        return;
+      }
       await install(home);
       assert.equal(existsSync(signIn),false);
       return;
+    }
+    if (stage === "open rollback") {
+      await shop.run.stop();
+      const saved = readFileSync(first);
+      shop = await start(a, legacy);
+      await handover(shop, home);
+      await until(() => !existsSync(signIn), "the session moved on rollback");
+      service.pay(hold);
+      await shop.run.stop();
+      assert.deepEqual(readFileSync(first), saved, "rollback preserved the open purchase");
+      await start(a);
+      return install(home);
     }
     if (stage === "buyer update") {
       const before = readFileSync(first);
@@ -609,6 +648,34 @@ for (const stage of ["third main", "rollback", "buyer update", "recovered sign-i
       assert.equal(existsSync(signIn), false);
       return install(home);
     }
+    if (stage === "admitted guest") {
+      // Home received the purchase. Its receipt, its /joined confirmation
+      // and its onward delivery are all lost. Only the setup knows the key.
+      const unblock = relay.intercept(address(home),address(shop),() => !!ledger(b) && !!readJSON(ledger(b)).checkouts?.length);
+      await handover(shop,home);
+      await until(() => !!ledger(b) && readJSON(ledger(b)).checkouts.length, "Home saved the checkout");
+      await shop.run.stop();
+      unblock();
+      service.pay(hold);
+      rental.delayJoin = true;
+      const installed = await guest.command(["install","--rental-join"]);
+      assert.equal(installed.code,0,installed.log);
+      await until(() => rental.checkingJoin, "the old recipient admitted the guest", 20000);
+      const key = (await home.setup()).you.key;
+      const release = relay.intercept(address(home),address(c),() => !!readJSON(ledger(b)).sending);
+      await handover(home,c);
+      await home.run.stop();
+      release();
+      const removed = await c.ask("DELETE","kuvo/computers/"+key,{wipe:false},desktop,30000);
+      assert.ok([200,202].includes(removed.status),removed.text);
+      await until(async () => !(await c.setup()).computers.some(row => row.key === key), "retired Home");
+      rental.delayJoin = false;
+      await start(a);
+      await until(() => rental.joined, "the third main confirmed the same activated guest", 25000);
+      assert.equal(rental.claims,1);
+      assert.equal((await c.setup()).computers.filter(row => row.key === rental.key).length,1);
+      return;
+    }
     if (c) {
       let held = false;
       const release = relay.intercept(address(shop), address(home), () => {
@@ -620,8 +687,26 @@ for (const stage of ["third main", "rollback", "buyer update", "recovered sign-i
       await shop.run.stop();
       release();
       await handover(home, c);
+      if (stage !== "third main") {
+        const key = (await home.setup()).you.key;
+        await home.run.stop();
+        if (stage === "removed destination") {
+          const removed = await c.ask("DELETE","kuvo/computers/"+key,{wipe:false},desktop,30000);
+          assert.ok([200,202].includes(removed.status),removed.text);
+          await until(async () => !(await c.setup()).computers.some(row => row.key === key), "retired the destination");
+        } else {
+          home = await start(b, legacy);
+        }
+      }
       service.pay(hold);
       await start(a);
+      await until(() => !existsSync(signIn), "the session reached the third main independently", 20000);
+      assert.equal((await c.ask("GET","kuvo/account/me",undefined,desktop)).json.account.email,"test@example.invalid");
+      if (stage === "rolled-back destination") {
+        assert.ok(readJSON(first).sending, "no decision from an older destination");
+        await home.run.stop();
+        await start(b);
+      }
       return install(c);
     }
     const release = relay.intercept(address(home), address(shop), () => {
@@ -654,16 +739,16 @@ for (const stage of ["third main", "rollback", "buyer update", "recovered sign-i
     assert.equal(rental.claims, 1);
   });
 
-for (const stage of ["checkout", "paid", "claimed", "provisional", "activating", "activated", "confirming", "joined", "older holder"]) test(
+for (const stage of ["checkout", "paid", "claimed", "provisional", "dead provisional", "removed provisional", "activating", "activated", "confirming", "joined", "older holder", "older guest"]) test(
   "a sandbox follows the account when the main changes at " + stage,
-  {timeout:120000, skip:stage === "older holder" && !previous}, async t => {
+  {timeout:120000, skip:stage.startsWith("older ") && !previous}, async t => {
     const { mainEnv, guestEnv, rent, rental, service } = await rentedSandbox(t);
     const { computer, leases, relay } = await bench(t, { handover:true });
     const config = () => mainEnv;
     const a = await computer("Shop", undefined, config);
     const older = stage === "older holder";
     const b = await computer("Home", older ? await previousDebugBox(previous) : undefined, config);
-    const guest = await computer("Guest", undefined, () => guestEnv, { canonical:true });
+    const guest = await computer("Guest", stage === "older guest" ? await previousDebugBox(previous) : undefined, () => guestEnv, { canonical:true });
     const source = a.start();
     let shop = a.connect(await source.ready());
     const setup = async client => (await client("GET", "kuvo/setup")).json;
@@ -699,7 +784,8 @@ for (const stage of ["checkout", "paid", "claimed", "provisional", "activating",
     const waiting = rental.waiting ? start() : undefined;
     if (waiting) await until(() => rental.bound, "first invitation", 20000);
     if (waiting) rental.missBind = true;
-    if (stage === "provisional" || stage === "activated") {
+    const failed = stage === "dead provisional" || stage === "removed provisional";
+    if (failed || stage === "provisional" || stage === "activated") {
       const issuer = address({box:a});
       const prefix = Buffer.from("kuvo installer v1\0");
       const committed = () => readSetup(path.join(a.home,"run/link.json")).shared.membershipAndAccess.value.boxes.some(peer => peer.key === rental.key);
@@ -708,7 +794,7 @@ for (const stage of ["checkout", "paid", "claimed", "provisional", "activating",
       const release = relay.intercept(null, issuer, ({from,payload}) => {
         if (!resume && payload.includes(prefix)) resume = relay.intercept(issuer, from, packet => {
           if (packet.payload.includes(prefix) && committed()
-              && (stage === "provisional" || readSetup(path.join(guest.home,"run/link.json")).installerClaim?.adopted)) blocked = true;
+              && (failed || stage === "provisional" || readSetup(path.join(guest.home,"run/link.json")).installerClaim?.adopted)) blocked = true;
           return blocked && packet.payload.includes(prefix);
         });
         return false;
@@ -769,6 +855,12 @@ for (const stage of ["checkout", "paid", "claimed", "provisional", "activating",
       assert.equal(installed.code, 0, installed.log);
       await until(() => rental.checkingJoin, "failure during the first confirmation", 20000);
     }
+    const failedKey = rental.key;
+    if (stage === "removed provisional") {
+      const removed = await shop("DELETE","kuvo/computers/"+failedKey,{wipe:false},desktop,30000);
+      assert.ok([200,202].includes(removed.status),removed.text);
+      await until(async () => !(await setup(shop)).computers.some(row => row.key === failedKey), "removed before activation");
+    }
     const firstOffer = rental.bound?.invitation;
     if (stage === "activated") {
       await until(() => rental.joined, "the guest adopted membership and activation reached the main", 15000);
@@ -789,6 +881,21 @@ for (const stage of ["checkout", "paid", "claimed", "provisional", "activating",
       shop = a.connect(await a.start().ready());
       await handover(home, shop, a);
       await target.stop();
+    }
+    if (failed) {
+      rental.checkingJoin = true;
+      await until(() => rental.bound?.cancelled, "the setup released an unactivated guest", 20000);
+      assert.equal(rental.bound.computerKey,failedKey);
+      assert.equal(rental.joined,false);
+      assert.ok(!(await setup(home)).computers.some(row => row.key === failedKey));
+      rental.checkingJoin = false;
+      rental.bound = rental.key = undefined;
+      const replacement = await computer("Replacement", undefined, () => guestEnv, {canonical:true});
+      await install(replacement.command(["install","--rental-join"]));
+      assert.notEqual(rental.key,failedKey);
+      assert.equal(rental.claims,2);
+      assert.equal((await setup(home)).computers.filter(row => row.key === rental.key).length,1);
+      return;
     }
     if (stage === "checkout") service.pay(hold);
     if (stage === "provisional" || stage === "activating") {
@@ -817,6 +924,7 @@ for (const stage of ["checkout", "paid", "claimed", "provisional", "activating",
     } else if (stage !== "joined") await install(waiting);
     if (stage === "activating") {
       t.diagnostic(`Encrypted activation with relay header ${activationBytes} bytes, resumed ${resumedBytes} bytes`);
+      assert.equal(activationBytes,427);
       assert.equal(resumedBytes, activationBytes + 67);
     }
     if (["claimed", "provisional", "activating", "activated"].includes(stage)) {

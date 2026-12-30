@@ -177,8 +177,14 @@ Resolving a delivery with its original recipient after main moves again
 costs 373 bytes for both frames. The `rental.places` capability adds 16 bytes
 to a full peer announcement. Only a resumed activation with a different
 invitation repeats the 43-character recovery commitment. The activating
-case in `account-traffic.test.mjs` measured 401 bytes for the original
-encrypted activation and 468 on resumption, including relay headers.
+case in `account-traffic.test.mjs` measured 427 bytes for the original
+encrypted activation and 494 on resumption, including relay headers.
+The rental installer's `waitsForActivation` field adds 26 bytes. A
+forwarded rental offer including the one-place tag takes 386 bytes.
+The signed guest history adds 55 JSON bytes for the tag and 19 more
+only for retirement before activation. The temporary installer recovery
+adds 14 bytes. The existing rental read adds the `Kuvo-Rental-Cancel`
+header (48 bytes in HTTP/1.1 with a 26-byte setup ID).
 The two optional broker fields add 14 bytes to a bind
 that resumes installation and 17 bytes to a heartbeat answer after the
 main confirmed a still-waiting installer. Neither is on resting heartbeats.

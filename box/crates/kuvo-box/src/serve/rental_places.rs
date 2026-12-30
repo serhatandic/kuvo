@@ -128,6 +128,13 @@ struct Place {
 }
 
 impl Checkout {
+    fn tag(&self, slot: u64) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::new().chain_update(b"kuvo rental place v1\0")
+            .chain_update(self.id.as_bytes()).chain_update(slot.to_be_bytes()).finalize();
+        kuvo_wire::keys::encode(&digest)
+    }
+
     fn open(&self, now: u64) -> bool {
         now < self.at.saturating_add(OPEN)
             && (self.places.iter().filter(|place| place.joined).count() as u64) < self.count
@@ -175,6 +182,22 @@ impl Enrolled {
 
     pub fn for_holder(self, owner: &str) -> Option<Handover> {
         Some(self.sending.filter(|sent| sent.to == owner)?.work)
+    }
+
+    /// A signed retirement prevents the destination from making any more
+    /// setup changes. It may already have used or passed on these places,
+    /// so their original slot numbers must survive the redirect.
+    pub fn retired(&mut self, removed: &[String]) -> bool {
+        let Some(sent) = &self.sending else { return false };
+        if !removed.contains(&sent.to) { return false; }
+        let sent = self.sending.take().expect("retired destination");
+        for checkout in sent.work.checkouts {
+            if !self.checkouts.iter().any(|here| here.id == checkout.id) {
+                self.checkouts.push(checkout);
+            }
+        }
+        self.forward = true;
+        true
     }
 
     /// A session-only receipt never concludes a delivery. A negative
@@ -297,7 +320,7 @@ impl Enrolled {
         true
     }
 
-    /// Each place whose computer is in the setup now is used up. Whether that's news.
+    /// Only activation uses up a place. A provisional admission can still fail.
     pub fn note_joined(&mut self, member: impl Fn(&str) -> bool) -> bool {
         let mut news = false;
         for place in self.checkouts.iter_mut().flat_map(|checkout| &mut checkout.places).filter(|place| !place.joined) {
@@ -325,9 +348,31 @@ impl Enrolled {
 
     pub fn release_expired(&mut self, hold: &str, key: &str, now: u64) -> bool {
         let Some(order) = self.checkouts.iter_mut().find(|order| order.id == hold) else { return false };
-        let before = order.places.len();
-        order.places.retain(|p| p.joined || p.key != key || p.until > now);
-        order.places.len() != before
+        let Some(place) = order.places.iter_mut().find(|p| !p.joined && p.key == key && p.until <= now) else { return false };
+        std::mem::take(&mut place.until) != 0
+    }
+
+    /// Only this opaque identifier goes to the setup. No account or
+    /// checkout identifiers are added to membership.
+    pub fn place(&self, hold: &str, key: &str) -> Option<String> {
+        let order = self.checkouts.iter().find(|order| order.id == hold)?;
+        let slot = order.places.iter().position(|p| p.key == key && !p.joined && p.until != 0)?;
+        Some(order.tag(slot as u64))
+    }
+
+    /// Recover an admission made by a removed destination before it
+    /// acknowledged the delivery. The broker cannot supply this tag.
+    pub fn admitted(&mut self, hold: &str, id: &str, key: &str, tag: &str, now: u64) -> bool {
+        if self.invited_for(hold, id, key) { return false; }
+        let Some(order) = self.checkouts.iter_mut().find(|order| order.id == hold) else { return false };
+        let Some(slot) = (0..order.count.min(MOST)).find(|slot| order.tag(*slot) == tag) else { return false };
+        let index = slot as usize;
+        order.places.resize_with(order.places.len().max(index + 1),
+            || Place { key: String::new(), until: 0, epoch: None, joined: false });
+        order.places[index] = Place { key: key.into(), until: now.saturating_add(INVITED), epoch: None, joined: false };
+        if !self.invited.iter().any(|prior| prior == key) { self.invited.push(key.into()); }
+        self.keys.insert(id.into(), key.into());
+        true
     }
 
     /// Takes a place of `hold` for the computer with `key`, to be saved before it's invited (so one
@@ -338,11 +383,18 @@ impl Enrolled {
             return false;
         }
         let Some(checkout) = self.checkouts.iter_mut().find(|checkout| checkout.id == hold && checkout.open(now)) else { return false };
-        checkout.places.retain(|place| place.joined || place.key != key && place.until != 0);
-        if checkout.places.len() as u64 >= checkout.count {
+        // Slots never shift. A replacement inherits precisely the authority
+        // of its predecessor, even if an earlier delivery turns up later.
+        let place = Place { key: key.to_owned(), until: now.saturating_add(INVITED), epoch, joined: false };
+        if let Some(index) = checkout.places.iter().position(|p| p.key == key)
+            .or_else(|| checkout.places.iter().position(|p| !p.joined && p.until == 0))
+        {
+            checkout.places[index] = place;
+        } else if (checkout.places.len() as u64) < checkout.count {
+            checkout.places.push(place);
+        } else {
             return false;
         }
-        checkout.places.push(Place { key: key.to_owned(), until: now.saturating_add(INVITED), epoch, joined: false });
         self.keys.insert(id.to_owned(), key.to_owned());
         if !self.invited.iter().any(|known| known == key) {
             self.invited.push(key.to_owned());
@@ -467,6 +519,32 @@ mod tests {
         assert!(retry.settle("home", 2, true));
         assert!(!retry.take_place("hld_a", "another", NOW));
         assert!(retry.take_place("hld_b", "second", NOW));
+    }
+
+    #[test]
+    fn a_redirect_and_a_replacement_keep_the_original_places() {
+        let mut shop = started(2);
+        let first = "hld_a";
+        assert!(shop.take_place(first, "one", NOW));
+        assert!(shop.take_place(first, "two", NOW));
+        let a = shop.place(first, "one").unwrap();
+        let b = shop.place(first, "two").unwrap();
+        assert_ne!(a, b);
+        assert!(shop.sending_to("home", 2, NOW, |_| false));
+        assert!(!shop.retired(&["other".into()]));
+        assert!(shop.retired(&["home".into()]));
+        assert!(!shop.settle("home", 2, true));
+        assert!(shop.release_expired(first, "one", NOW + INVITED));
+        assert!(shop.take_place(first, "three", NOW + INVITED));
+        assert_eq!(shop.place(first, "three"), Some(a));
+        assert_eq!(shop.place(first, "two").as_ref(), Some(&b));
+        let mut behind = started(2);
+        assert!(!behind.admitted(first, "sbx_a", "two", "unrelated", NOW));
+        assert!(behind.admitted(first, "sbx_a", "two", &b, NOW));
+        assert!(!behind.admitted(first, "sbx_a", "two", &b, NOW));
+        assert!(behind.note_joined(|key| key == "two"));
+        assert!(behind.take_place(first, "other", NOW));
+        assert!(!behind.take_place(first, "third", NOW));
     }
 
     #[test]

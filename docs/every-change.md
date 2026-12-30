@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 - On older versions, a failed sandbox installation can try again without blocking Add a Computer.
+- Your account can move again if a computer goes offline halfway through receiving a sandbox purchase. If you remove that computer, the purchase follows your account.
 - A sandbox you buy still arrives if you change your main computer during checkout or while the sandbox is joining. If its first machine fails before joining, the replacement can join without waiting a day.
 - Messages waiting for sign-in go one at a time. If the agent rejects the first sign-in, the next message stays queued until you’re signed in again.
 - A sleeping sandbox’s bots keep their color and say “Asleep” while Kuvo updates.

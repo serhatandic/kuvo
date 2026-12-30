@@ -262,11 +262,25 @@ test('an app that quits while a sandbox is paid for gives its spot back, though 
   }
 });
 
-test('a failed invited sandbox is made again and joins without waiting out the old invitation', {timeout:120000}, async t => {
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN;
+for (const older of [false, true]) test(older
+  ? 'a failed invited sandbox on the previous app is replaced and Add a Computer stays available'
+  : 'a failed invited sandbox is made again and joins without waiting out the old invitation',
+  {timeout:120000, skip:older && !previous}, async t => {
   clock.at=Date.now();
   const {computer,relay}=await bench(t);
-  const main=await computer('Main',undefined,()=>({KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1',KUVO_TEST_INVITATIONS:'0'}));
-  const ask=main.connect(await main.start().ready());
+  const env={KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1',KUVO_TEST_INVITATIONS:'0'};
+  if (older) {
+    const {SetupCodes}=await import('../src/setup-code.ts');
+    const codes=new SetupCodes(()=>Date.now());
+    const server=http.createServer((request,response)=>codes.handle(request,response,'127.0.0.1'));
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    t.after(()=>server.close());
+    env.KUVO_TEST_SETUP_PORT=String(server.address().port);
+  }
+  const main=await computer('Main',older ? await previousDebugBox(previous) : undefined,()=>env);
+  const resident=main.start();
+  const ask=main.connect(await resident.ready());
   const post=async (path,body,status)=>{
     const answer=await ask('POST','kuvo/account/'+path,body,{'x-kuvo-from':'app'});
     assert.equal(answer.status,status,answer.text);
@@ -286,10 +300,23 @@ test('a failed invited sandbox is made again and joins without waiting out the o
   await until(()=>row().invitation,'invited before the failure',30000);
   const oldKey=row().guest_key;
   first.state='error';
-  await until(async()=>{
+  const replacement=()=>until(async()=>{
     await minuteJob();
     return boat().machines.size===1 && !boat().machines.has(first.id);
   },'one replacement',30000,500);
+  if (older) {
+    try {
+      await replacement();
+      const add=await ask('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'app'});
+      assert.equal(add.status,201,add.text);
+      assert.equal(row().invitation,null);
+      assert.equal(row().guest_key,null);
+    } finally {
+      await resident.stop();
+    }
+    return;
+  }
+  await replacement();
   const [second]=boat().machines.values();
   assert.equal(second.env.KUVO_RENTAL_ID,id);
   const guest=await computer('Replacement',undefined,()=>({...second.env,KUVO_RENTAL_BROKER:serviceBase()}),{canonical:true});
@@ -689,7 +716,6 @@ function measureCustody(pair, lose = {}) {
 
 // The long run crosses the shared five-minute expiry. The short return happens
 // before it, so it must recover every receipt without sending another body.
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN;
 for (const state of ['asleep','absent','returning','older owner','older sender','restarts','refused']) {
   const duration = process.env.KUVO_TEST_CUSTODY_TEN_MINUTES ? 600_000 : 30_000;
   const mixed = state.startsWith('older');

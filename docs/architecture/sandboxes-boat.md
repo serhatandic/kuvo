@@ -12,13 +12,19 @@ If the main is away, retry. Keep the computer identity on disk; one Computers ro
 with its plan (“Getting ready…” until joined). The service owns provider state; the main owns membership. Only a personal computer can hold
 the account session. Follow the [ownership and handover rules](account-plans.md).
 
-If the provider reports a claimed machine gone or broken before the holder confirms
-membership, the service keeps the identity and stops handing out its invitation.
-The holder sees `checking_join` on the starting rental's usual read. An activated
-member gets its outstanding `/joined` confirmation. A provisional member can
-resume its own installation. For a missing key the main checks current and
-former members and closes every outstanding invitation for the key in one turn
-of the installer. Only then can the holder free that place and acknowledge the
+A holder supporting cancellation names its setup on the usual rental read.
+If the provider reports that claimed machine gone or broken before confirmation,
+the service keeps the identity and stops handing out its invitation. With an
+older holder, the service remakes the unconfirmed machine as before and
+the holder waits for the original reservation to expire.
+
+The updated holder sees `checking_join` on the starting rental's usual read.
+An activated member gets its outstanding `/joined` confirmation. The main
+can retire a failed provisional guest only when its installer requires
+activation and the matching recovery is still open. This is why the service
+and then the new guest image must precede the app. For a missing key the
+main checks current and former members and closes every outstanding
+invitation for the key in one turn of the installer. Only then can the holder free that place and acknowledge the
 cancellation to the broker. A machine that failed before it got an offer needs
 no place freed. A replacement goes through the usual claim and invitation.
 

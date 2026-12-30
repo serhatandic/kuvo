@@ -599,6 +599,7 @@ pub(crate) struct View {
     pending_wipes: Vec<kuvo_protocol::routes::types::GetKuvoComputersStatus200WipePendingItem>,
     removals_left: bool,
     pub(crate) manage: kuvo_peers::manage::ManageFacts,
+    rental_places: std::collections::BTreeMap<String, String>,
     insight_origins: std::collections::BTreeMap<String, String>,
     analytics: analytics::Shared,
     analytics_here: analytics::Here,

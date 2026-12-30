@@ -971,6 +971,10 @@ that file to `*.import.json`, includes any new checkout IDs in one atomic write
 and removes the import. A crash repeats the import by ID. A purchase during a
 rollback leaves another legacy file for the next upgrade. Old hold IDs alone
 never open places. The original count and 30-day deadline still apply.
+Going back to 0.8.0 with an open purchase in `*.places.json` can leave the
+sandbox showing “Getting ready…” until the buyer updates again. The earlier
+app leaves the record intact. The next update can deliver it even if the
+sign-in has since moved.
 
 An open checkout keeps the public key and optional main `epoch` of each offer.
 Missing or changed epochs allow refreshing only that key. Expiry alone never
@@ -998,13 +1002,35 @@ the purchase again. A session receipt alone never releases places. A
 duplicate arriving after sign-out acknowledges only the purchase. The
 sender must validate any remaining session before transferring it alone.
 
-If main changes again, the buyer first sends `rentalResolve {setup, turn}`
-to the previous destination. That peer replies with `rentalSettled` for the
-same setup and turn, adding `accepted`. It saves a refusal before answering
-if it never took the delivery. The buyer can redirect only after that refusal.
-An acceptance means the previous destination owns onward delivery. While
-the answer is uncertain, the buyer waits for that computer to reconnect
-with support for rental places. There is no new resting timer.
+If main changes again, the sign-in can go straight to its new owner. The
+buyer sends `rentalResolve {setup, turn}` to the previous destination for the
+purchase alone. That peer replies with `rentalSettled` for the same setup and
+turn, adding `accepted`. It saves a refusal before answering if it never took
+the delivery. An acceptance makes that peer responsible for onward delivery.
+An absent or downgraded destination still owns its decision until it updates
+or the signed roster records its removal. A refusal or that removal permits
+redirection. There is no new resting timer.
+
+The checkout's `places` array keeps stable positions. Reusing an unused
+position leaves the others where they were. Each place has an opaque tag,
+the unpadded base64url SHA-256 of `kuvo rental place v1`, a zero byte, the
+UTF-8 hold ID and its zero-based array index as an eight-byte big-endian
+integer. The setup's scoped `POST rentalOffer` carries the invitation hash,
+guest key and tag in `invite`, `key` and `place`. The local invitation saves
+`approved.rental {key, place}`. A previous main refuses this request and
+a previous reader of the approval grants no access. A transferred checkout
+needs an updated main to issue an invitation.
+
+Admission adds `rental` (the tag) to the guest's existing signed
+`computerHistory.slots` entry. A second invitation for the same place
+cannot admit another key, even after the first was removed. If the removed
+holder already admitted the guest, its successor can match the signed tag
+to the original checkout and resume or confirm the same key. A new guest's
+`waitsForActivation: true` allows the setup to mark its installer recovery
+entry with `rental: true`. Activation removes that entry. Retirement with it
+still present adds `unactivated: true` to the historical slot in the same
+write, including on manual removal. Only this mark frees a retired slot.
+All fields are optional. Missing evidence keeps the place spent.
 
 A rental installer saves one optional `installerClaim.sealedRecovery` in the
 setup database. It uses the installer credential seal with the local boot
@@ -1023,8 +1049,8 @@ The authenticated rental read can send `Kuvo-Rental-Cancel` with its setup ID.
 For a matching setup and registered key the service remembers support before
 answering, once per machine. A fresh attempt resets the flag. An older holder
 continues with the original expiry-based replacement. Only a capable holder
-can leave a failed machine waiting in `checking_join`. It stops delivery by expiring `invitation_until`
-and preserves the key and offer until confirmation or cancellation. A holder
+can leave a failed machine waiting in `checking_join`. The service expires
+`invitation_until` and preserves the key and offer until confirmation or cancellation. A holder
 away from the main uses the setup's scoped `addComputer` act with
 `DELETE rentalOffer` and the public key. Only a current main answering
 `cancelled: true` lets it release a place. An older main refuses this act.

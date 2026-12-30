@@ -278,8 +278,10 @@ fn known_approval<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Ap
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) enum Approval {
-    /// The one with this key: allowed in Add a Computer, or a sandbox its owner rented.
+    /// The one with this key, including invitations from an older holder.
     Key(String),
+    /// The setup must still have this checkout place when the applicant joins.
+    Rental { key: String, place: String },
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -314,7 +316,7 @@ impl Invitation {
             return true;
         }
         match &self.approved {
-            Some(Approval::Key(approved)) => approved == key,
+            Some(Approval::Key(approved) | Approval::Rental { key: approved, .. }) => approved == key,
             None => false,
         }
     }
@@ -343,6 +345,9 @@ pub(super) struct Applicant {
     pub activation_ack: bool,
     #[serde(default)]
     pub activation_ack_capable: bool,
+    /// This rental installer cannot start until the main commits activation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits_for_activation: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_commitment: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -391,6 +396,23 @@ pub(super) fn recoveries(link: &Link, roster: &Membership) -> Map<String, Value>
             .then(|| (peer.key.clone(), row.clone()))
         })
         .collect()
+}
+
+/// Only retirement with a still-live rental commitment can free a place.
+/// This distinction must survive manual removal and changing setup main.
+pub(super) fn retire_recovery(link: &mut Link, roster: &mut Membership, key: &str) -> Result<(), Error> {
+    let mut entries = recoveries(link, roster);
+    if let Some(entry) = entries.shift_remove(key) {
+        if entry["rental"] == true {
+            let slot = roster.extra.get_mut("computerHistory")
+                .and_then(|history| history["slots"].as_array_mut())
+                .and_then(|slots| slots.iter_mut().find(|slot| slot["key"] == key && slot["rental"].is_string()))
+                .ok_or(Error::Conflict)?;
+            slot["unactivated"] = Value::Bool(true);
+        }
+        keep_recoveries(link, roster, entries)?;
+    }
+    Ok(())
 }
 
 /// Layout 23 carries these commitments in the signed ownership recovery map.

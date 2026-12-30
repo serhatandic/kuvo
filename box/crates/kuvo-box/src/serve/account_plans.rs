@@ -437,7 +437,6 @@ impl Account {
         };
         if this.enabled() {
             this.listen();
-            this.follow_owner();
         }
         Ok(this)
     }
@@ -1287,22 +1286,27 @@ impl Account {
     /// Called on owner or availability changes, also for an upgraded
     /// buyer whose session already moved. Only a delivery in progress
     /// needs a retry. A session receipt doesn't settle a purchase.
-    async fn deliver(&self, relay: &RelayHandle, scope_id: &str, session_due: bool) -> bool {
+    async fn deliver(&self, relay: &RelayHandle, setup: &kuvo_setup::SetupHandle, scope_id: &str, session_due: bool) -> bool {
         let scope = Some(scope_id.to_owned());
         let view = self.peers.view();
         if !view.relay_connected || is_rental(&self.home) { return false; }
-        let Some(saved) = self.update_enrolled(&scope, |_| false) else { return false };
+        let Some(saved) = self.update_enrolled(&scope, |here| {
+            here.destination().is_some() && setup.queue_setup()
+                .is_some_and(|current| current.id == scope_id && here.retired(&current.removed_computers))
+        }) else { return false };
         if !session_due && !saved.forward && saved.destination().is_none() { return false; }
         let Some(owner) = self.delivery_owner(&scope) else { return false };
         let outstanding = saved.destination().and_then(kuvo_wire::keys::decode_exact::<32>);
-        let target = outstanding.unwrap_or(owner);
+        // An outstanding receipt concerns only the places. The new owner
+        // can take the sign-in even if the previous target never answers.
+        let target = if session_due { owner } else { outstanding.unwrap_or(owner) };
         if Some(target) == view.roster.here || view.away(&target) || !view.advertises(&target, FEATURE)
             || view.advertises(&target, "rental.guest") || known_rental(&self.home, scope_id, &target)
             || saved.invited.contains(&encode(&target)) { return false; }
         let Some(host) = view.roster.member(&target).and_then(|m| m.host()) else { return false };
         let resolve = target != owner;
         let capable = view.advertises(&target, kuvo_peers::setup_lists::RENTAL_PLACES);
-        let work = capable && (outstanding.is_some() || saved.forward);
+        let work = capable && outstanding.map_or(saved.forward, |prior| prior == target);
         if !work && (resolve || !session_due) { return false; }
         let Ok(_lock) = self.gate.try_lock() else { return true };
         if (self.setup)() != scope || self.delivery_owner(&scope) != Some(owner) { return false; }
@@ -1318,7 +1322,7 @@ impl Account {
             let epoch = (self.epoch)().unwrap_or_default();
             let Some(saved) = self.update_enrolled(&scope, |here| {
                 here.sending_to(&recipient, epoch, kuvo_store::now_ms_u64(), |key| {
-                    kuvo_wire::keys::decode_exact::<32>(key).is_some_and(|key| view.roster.member(&key).is_some())
+                    setup.rental_provisional(key, scope_id) == Some(false)
                 })
             }) else { return true };
             saved.for_holder(&recipient)
@@ -1377,7 +1381,7 @@ impl Account {
     // Move a saved session when an accepted change makes another computer its owner (including
     // the original main gaining this feature). Keep the source until the destination durably
     // accepts it. Never transfer to a computer outside the accepted setup.
-    fn follow_owner(&self) {
+    fn follow_owner(&self, setup: kuvo_setup::SetupHandle) {
         let Some(relay) = self.relay.clone() else {
             return;
         };
@@ -1423,7 +1427,7 @@ impl Account {
                         else { interval.min(Duration::from_secs(15)) };
                 }
                 let retry = if let Some(scope_id) = scope.as_deref() {
-                    this.deliver(&relay, scope_id, pending && matches!(checked, Some((_, true)))).await
+                    this.deliver(&relay, &setup, scope_id, pending && matches!(checked, Some((_, true)))).await
                 } else { false };
                 tokio::select! {
                     changed = peers.changed() => if changed.is_err() { break },
@@ -1844,6 +1848,9 @@ impl Account {
         let session: Session = serde_json::from_slice(&std::fs::read(self.session_path(&scope)).ok()?).ok()?;
         let url = self.endpoint.as_ref()?.join(&format!("/v1/rentals/{id}{tail}")).ok()?;
         let mut request = match body { Some(body) => self.http.as_ref()?.post(url).json(&body), None => self.http.as_ref()?.get(url) };
+        if tail.is_empty() && self.rental_enrollment_enabled() {
+            request = request.header("kuvo-rental-cancel", scope.as_deref()?);
+        }
         if let Some((name, value)) = self.main_computer(&scope) { request = request.header(name, value); }
         let response = request.bearer_auth(&session.token).send().await.ok()?;
         if tail == EXPORT_TAIL && response.status() == StatusCode::UNPROCESSABLE_ENTITY {
@@ -1910,9 +1917,28 @@ impl Account {
         self.enabled() && (!cfg!(debug_assertions) || std::env::var_os("KUVO_TEST_RENTAL_BROKER").is_some())
     }
 
+    // A forwarded setup request can outlive both the session and its
+    // holder. Do not stall unrelated account operations while it waits.
+    async fn close_offer<'a>(
+        &'a self, guard: tokio::sync::MutexGuard<'a, ()>, setup: &kuvo_setup::SetupHandle,
+        scope: &str, key: ComputerKey,
+    ) -> Option<(tokio::sync::MutexGuard<'a, ()>, bool)> {
+        let scoped = Some(scope.to_owned());
+        let session = || serde_json::from_slice::<Session>(&std::fs::read(self.session_path(&scoped)).ok()?).ok();
+        let before = session()?;
+        drop(guard);
+        let cancelled = setup.cancel_rental_offer(key, scope).await.ok()?;
+        let guard = self.gate.lock().await;
+        if (self.setup)() != scoped || self.owner() != self.peers.view().roster.here || session()? != before {
+            return None;
+        }
+        Some((guard, cancelled))
+    }
+
     /// The main's existing installer flow is the authority for enrollment. The account service
     /// stores only an opaque, guest-key-encrypted offer and the matching membership confirmation.
     pub(super) fn follow_rental_enrollment(&self, setup: kuvo_setup::SetupHandle) {
+        if self.enabled() { self.follow_owner(setup.clone()); }
         if !self.rental_enrollment_enabled() { return; }
         let account = self.clone();
         tokio::spawn(async move {
@@ -1929,7 +1955,9 @@ impl Account {
                 // even by a computer that's removed soon after.)
                 let view = account.peers.view();
                 let member = |key: &str| kuvo_wire::keys::decode_exact::<32>(key).is_some_and(|key| view.roster.member(&key).is_some());
-                let Some(enrolled) = account.update_enrolled(&scoped, |enrolled| enrolled.note_joined(member)) else { continue };
+                let Some(enrolled) = account.update_enrolled(&scoped, |enrolled| {
+                    enrolled.note_joined(|key| setup.rental_provisional(key, &scope) == Some(false))
+                }) else { continue };
                 if account.owner() != account.peers.view().roster.here || !account.session_path(&scoped).is_file() { continue; }
                 // A sandbox took main while this computer was away and has stopped since (asleep, or
                 // its plan ended): only it has what it wrote as main, so it's woken to hand main over.
@@ -1964,8 +1992,8 @@ impl Account {
                         .map(|r| r.id.clone()).collect::<Vec<_>>()
                 };
                 offers.retain(|id, _| pending.contains(id));
-                for id in pending {
-                    let _lock = account.gate.lock().await;
+                'rental: for id in pending {
+                    let mut guard = account.gate.lock().await;
                     let Some(view) = account.rental_request(&scope, &id, "", None).await else { continue };
                     // Only a computer this setup rented itself: the hold recorded which setup bought
                     // it, and this setup kept the hold. Another setup on the same account, or a
@@ -1977,6 +2005,10 @@ impl Account {
                     let now = kuvo_store::now_ms_u64();
                     let Some(key) = view["computerKey"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>) else { continue };
                     let public = encode(&key);
+                    let Some(enrolled) = account.update_enrolled(&scoped, |here| {
+                        setup.rental_place(&public, &scope)
+                            .is_some_and(|tag| here.admitted(hold, &id, &public, &tag, now))
+                    }) else { continue };
                     let invited = enrolled.invited_for(hold, &id, &public);
                     if view["revoke"] == true {
                         if invited && account.peers.view().roster.member(&key).is_some() {
@@ -1998,16 +2030,13 @@ impl Account {
                             Some(true) => true,
                         }
                     } else { false };
-                    if provisional {
-                        // Reissue only to the admitted identity. Never spend
-                        // a second place or cancel provisional membership.
-                        if refreshing && offers.get(&id) == Some(&(key, epoch)) { continue; }
-                    } else if view["phase"] == "checking_join" {
+                    if view["phase"] == "checking_join" {
                         if invited {
                             // The account service cannot undo membership. The
                             // same actor that admits the guest must close every
                             // outstanding offer before we release its place.
-                            if !matches!(setup.cancel_rental_offer(key, &scope).await, Ok(true)) { continue; }
+                            let Some((relocked, true)) = account.close_offer(guard, &setup, &scope, key).await else { continue };
+                            guard = relocked;
                             let mut cancelled = None;
                             let saved = account.update_enrolled(&scoped, |enrolled| {
                                 cancelled = enrolled.cancelled(hold, &id, &public);
@@ -2020,17 +2049,21 @@ impl Account {
                         // Also covers a claim that failed before we gave it
                         // any invitation. In that case no place was released.
                         let _ = account.rental_request(&scope, &id, "/bind", Some(json!({"setupId":scope,"computerKey":public,"cancelled":true}))).await;
+                        drop(guard);
                         continue;
+                    } else if provisional {
+                        if refreshing && offers.get(&id) == Some(&(key, epoch)) { continue; }
                     } else {
                         if refreshing && !(invited && enrolled.needs_offer(hold, &public, epoch)) { continue; }
                         // Paid isn't enough: only a place a checkout here opened, saved as taken
                         // before the offer exists.
                         for expired in enrolled.expired(hold, &public, now) {
                             let Some(old) = kuvo_wire::keys::decode_exact::<32>(&expired) else { continue };
-                            if matches!(setup.cancel_rental_offer(old, &scope).await, Ok(true)) {
-                                account.update_enrolled(&scoped, |here| here.release_expired(hold, &expired, now));
-                                break;
-                            }
+                            let Some((relocked, cancelled)) = account.close_offer(guard, &setup, &scope, old).await else { continue 'rental };
+                            guard = relocked;
+                            if !cancelled { continue; }
+                            account.update_enrolled(&scoped, |here| here.release_expired(hold, &expired, now));
+                            break;
                         }
                         let mut place = false;
                         let saved = account.update_enrolled(&scoped, |enrolled| {
@@ -2040,7 +2073,8 @@ impl Account {
                         if saved.is_none() || !place { continue; }
                     }
                     let name = enrolled.names.get(&id).cloned();
-                    if let Ok((invitation, expiry)) = setup.rental_offer(key, &scope, name).await {
+                    let Some(place) = account.enrolled(&scoped).place(hold, &public) else { continue };
+                    if let Ok((invitation, expiry)) = setup.rental_offer(key, &scope, name, place).await {
                         let mut body = json!({
                             "setupId":scope, "computerKey":public, "invitation":invitation, "invitationUntil":expiry
                         });
@@ -2052,6 +2086,7 @@ impl Account {
                             }
                         }
                     }
+                    drop(guard);
                 }
             }
         });

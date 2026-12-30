@@ -539,6 +539,7 @@ async fn join_at(
     }
     let name = link.name.clone().unwrap_or(name);
     let (mut relay, mut given) = applicant(&link, &identity, KIND, &code, name)?;
+    given.waits_for_activation = rental;
     if let Some(problem) = cancellation {
         let claim = claim.as_mut().ok_or(Error::Conflict)?;
         return cancel_join(
@@ -1106,6 +1107,7 @@ fn applicant(
         confirmed: false,
         activation_ack: false,
         activation_ack_capable: true,
+        waits_for_activation: false,
         recovery_commitment: None,
         credential_receipt: true,
         cancel: false,

@@ -146,6 +146,56 @@ async fn a_request_and_a_join_racing_a_rental_replacement_have_one_winner() {
 }
 
 #[tokio::test]
+async fn a_lost_receipt_and_a_removed_destination_cannot_spend_a_place_again() {
+    let mut setup = Setup::new().await;
+    let (first, late, original, other) = (token(), token(), computer(), computer());
+    let place = hash("one checkout place");
+    // Two holders can prepare invitations before the first reaches the main.
+    for (code, who) in [(&first, &original), (&late, &other)] {
+        let approval = crate::installer::Approval::Rental { key: who.public.clone(), place: place.clone() };
+        let offer = setup.main.issue_installer_offer(hash(code), crate::seed::source::Consent::None,
+            Some(approval), Submitter::Computer).await.unwrap();
+        assert_eq!(offer.status, 201);
+    }
+    assert!(setup.join(&first, &original).await);
+    assert!(!setup.join(&late, &other).await);
+    let answer = setup.main.unlink_computer(original.public.clone(), crate::actor::Unlink::default(), Submitter::Computer).await.unwrap();
+    assert_eq!(answer.status, 202);
+    assert!(!setup.has(&original));
+    assert!(!setup.join(&late, &other).await);
+    assert_eq!(setup.main.cancel_rental_offer(&original.public).await.unwrap().value["cancelled"], false);
+}
+
+#[tokio::test]
+async fn only_a_guest_waiting_for_activation_can_lose_a_provisional_place() {
+    for waits in [true, false] {
+        let mut setup = Setup::new().await;
+        let (code, guest) = (token(), computer());
+        let approval = crate::installer::Approval::Rental { key: guest.public.clone(), place: hash("place") };
+        let offer = setup.main.issue_installer_offer(hash(&code), crate::seed::source::Consent::None,
+            Some(approval), Submitter::Computer).await.unwrap();
+        assert_eq!(offer.status, 201);
+        let from = address_of(&guest.secret);
+        let mut request = json!({
+            "token": code, "nonce": encode(&random::<24>().unwrap()), "address": encode(&from),
+            "sign": guest.sign, "kind": "machine", "name": "Sandbox", "confirmed": true,
+            "activationAckCapable": true, "recoveryCommitment": hash("claim"),
+        });
+        if waits { request["waitsForActivation"] = json!(true); }
+        let key = decode_exact(&guest.public).unwrap();
+        setup.main.receive_installer(from, key, &serde_json::to_vec(&request).unwrap()).await.unwrap();
+        assert!(setup.has(&guest));
+        for _ in 0..2 {
+            let answer = setup.main.cancel_rental_offer(&guest.public).await.unwrap();
+            assert_eq!(answer.value["cancelled"], waits);
+        }
+        request["activationAck"] = json!(true);
+        setup.main.receive_installer(from, key, &serde_json::to_vec(&request).unwrap()).await.unwrap();
+        assert_eq!(setup.has(&guest), !waits);
+    }
+}
+
+#[tokio::test]
 async fn an_approval_ends_when_another_computer_becomes_the_main_one() {
     let mut setup = Setup::new().await;
     let (token, workshop) = (token(), computer());

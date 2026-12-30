@@ -16,6 +16,15 @@ use crate::{
     seed::source::Consent,
 };
 
+// A delivery receipt can be lost and its destination permanently removed.
+// An admission, unlike a receipt, survives both events in the signed history.
+fn spent(roster: &Membership, place: &str, key: &str) -> bool {
+    roster.extra.get("computerHistory").and_then(|history| history["slots"].as_array())
+        .is_some_and(|slots| slots.iter().any(|slot| {
+            slot["rental"] == place && slot["key"] != key && slot["unactivated"] != true
+        }))
+}
+
 impl Owner {
     /// What Add a Computer opens with: whether this computer can add another, and else why. `hosts`
     /// and `tries` are always empty: a released box and app don't read an answer without them.
@@ -91,7 +100,7 @@ impl Owner {
                 json!({"message": "The provisional installer entry was already retired."}),
             ));
         }
-        let mut recoveries = installer::recoveries(&self.link, &roster);
+        let recoveries = installer::recoveries(&self.link, &roster);
         let entry = recoveries.get(&receipt.key);
         if entry.is_none_or(|entry| {
             entry["invite"] != receipt.invite || entry["commitment"] != hash(&receipt.secret)
@@ -123,10 +132,9 @@ impl Owner {
         let Some(index) = roster.boxes.iter().position(|peer| peer.key == receipt.key) else {
             return Ok(refused(409, SAVE_FAILED));
         };
-        let peer = roster.boxes.remove(index);
         let mut next = self.link.clone();
-        recoveries.shift_remove(&receipt.key);
-        installer::keep_recoveries(&mut next, &mut roster, recoveries)?;
+        installer::retire_recovery(&mut next, &mut roster, &receipt.key)?;
+        let peer = roster.boxes.remove(index);
         super::removal::retire_computer(&mut roster, &position.id, &peer, &position.primary)?;
         if let Some(invite) = next.installer_invites.get_mut(&receipt.invite)
             && invite
@@ -211,16 +219,37 @@ impl Owner {
     /// in the mailbox must find its approval here before it can join.
     pub(super) async fn cancel_rental_offer(&mut self, key: &str) -> Result<Response, Error> {
         self.can_write()?;
-        let roster = self.roster()?;
-        if roster.boxes.iter().any(|peer| peer.key == key) || roster.left.iter().any(|left| left == key) {
-            return Ok(Response::ok(json!({"cancelled": false})));
-        }
+        let mut roster = self.roster()?;
         let mut next = self.link.clone();
+        let mut retired = false;
+        if let Some(at) = roster.boxes.iter().position(|peer| peer.key == key) {
+            // Activation removes this commitment in its membership commit.
+            // An older installer can start without the final acknowledgement,
+            // so even its open recovery is insufficient evidence.
+            let position = self.link.setup()?.position.clone();
+            if position.primary == key || installer::recoveries(&next, &roster)
+                .get(key).is_none_or(|entry| entry["rental"] != true)
+                || roster.extra.get("wipePreparations").is_some_and(|rows| rows.get(key).is_some())
+            {
+                return Ok(Response::ok(json!({"cancelled": false})));
+            }
+            installer::retire_recovery(&mut next, &mut roster, key)?;
+            let peer = roster.boxes.remove(at);
+            super::removal::retire_computer(&mut roster, &position.id, &peer, &position.primary)?;
+            roster.end_unvouched();
+            next.put(self.own()?, SharedKind::MembershipAndAccess,
+                serde_json::to_value(roster).expect("membership serializes"), None, None)?;
+            retired = true;
+        } else if roster.left.iter().any(|left| left == key) {
+            let unused = roster.extra.get("computerHistory").and_then(|history| history["slots"].as_array())
+                .is_some_and(|slots| slots.iter().any(|slot| slot["key"] == key && slot["unactivated"] == true));
+            return Ok(Response::ok(json!({"cancelled": unused})));
+        }
         // Keep the ordinary cancellation record through expiry. Forgetting
         // the hash now would let a delayed repeat of the offer restore it.
         let mut changed = false;
         for invite in next.installer_invites.values_mut() {
-            if matches!(&invite.approved, Some(Approval::Key(approved)) if approved == key)
+            if matches!(&invite.approved, Some(Approval::Key(approved) | Approval::Rental { key: approved, .. }) if approved == key)
                 && invite.extra.get("cancelled") != Some(&Value::Bool(true))
             {
                 invite.extra.insert("cancelled".into(), json!(true));
@@ -229,7 +258,8 @@ impl Owner {
                 changed = true;
             }
         }
-        if changed { self.commit(next).await?; }
+        if changed || retired { self.commit(next).await?; }
+        if retired { self.publish(false).await?; }
         Ok(Response::ok(json!({"cancelled": true})))
     }
 
@@ -276,6 +306,12 @@ impl Owner {
         let own = self.own()?;
         let now = lease::wall();
         let prior = self.link.installer_invites.get(&id);
+        if let Some(Approval::Rental { key, place }) = &approval {
+            let roster = self.roster()?;
+            if roster.left.contains(key) || spent(&roster, place, key) {
+                return Ok(refused(409, "This sandbox invitation has already been used."));
+            }
+        }
         let requested = credentials.digest();
         if let Some(prior) = prior
             && (prior.setup != position.id
@@ -587,7 +623,7 @@ impl Owner {
         if !given.activation_ack_capable || given.carrying || given.work.is_some() || given.work_part.is_some()
             || given.credential_ack || invite.actor.is_some() || invite.claim.is_some()
             || invite.extra.contains_key("credentialSeed") || invite.extra.contains_key("credentialSelectionDigest")
-            || !matches!(&invite.approved, Some(Approval::Key(key)) if *key == peer.key)
+            || !matches!(&invite.approved, Some(Approval::Key(key) | Approval::Rental { key, .. }) if *key == peer.key)
             || self.link.shared_outcomes.contains_key(id)
             || roster.boxes.iter().any(|p| p.key == peer.key && p.extra.contains_key("joiningWork"))
         {
@@ -689,7 +725,7 @@ impl Owner {
             .boxes
             .iter()
             .position(|listed| listed.key == peer.key);
-        let mut recoveries = installer::recoveries(&self.link, &roster);
+        let recoveries = installer::recoveries(&self.link, &roster);
         if let Some(at) = listed {
             let previous = &roster.boxes[at];
             if previous.sign != peer.sign
@@ -738,9 +774,8 @@ impl Owner {
         entry.extra.shift_remove("credentialSeed");
         entry.extra.shift_remove("credentialSelectionDigest");
         if let Some(at) = listed {
+            installer::retire_recovery(&mut next, &mut roster, &peer.key)?;
             let peer = roster.boxes.remove(at);
-            recoveries.shift_remove(&peer.key);
-            installer::keep_recoveries(&mut next, &mut roster, recoveries)?;
             let own = self.own()?;
             super::removal::retire_computer(&mut roster, &invite.setup, &peer, &own.public)?;
             next.put(
@@ -770,6 +805,17 @@ impl Owner {
     ) -> Result<Option<String>, Error> {
         let mut roster = self.roster()?;
         let sign = &given.sign;
+        let place = match &self.link.installer_invites.get(id).ok_or(Error::Conflict)?.approved {
+            Some(Approval::Rental { place, .. }) => {
+                // Recheck in the same actor turn as admission. Two offers can
+                // precede either claim when a receipt was lost.
+                if spent(&roster, place, &peer.key) {
+                    return Ok(Some("This sandbox invitation has already been used.".into()));
+                }
+                Some(place.clone())
+            }
+            _ => None,
+        };
         if roster.left.contains(&peer.key)
             || roster
                 .boxes
@@ -837,6 +883,9 @@ impl Owner {
                     "invite": id, "commitment": commitment, "sign": sign, "address": peer.address,
                 }),
             );
+            if place.is_some() && given.waits_for_activation && !given.carrying && given.work.is_none() {
+                recoveries[&peer.key]["rental"] = json!(true);
+            }
             installer::keep_recoveries(&mut next, &mut roster, recoveries)?;
         }
         let own = self.own()?;
@@ -858,6 +907,10 @@ impl Owner {
             if !slots.iter().any(|slot| slot["key"] == *key) {
                 slots.push(json!({"key": key}));
             }
+        }
+        if let Some(place) = place {
+            let slot = slots.iter_mut().find(|slot| slot["key"] == peer.key).ok_or(Error::Conflict)?;
+            slot["rental"] = json!(place);
         }
         if given.carrying {
             peer.extra.insert("joiningWork".into(), true.into());

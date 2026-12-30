@@ -174,8 +174,13 @@ It's set once and never changed:
   reporting a failure cannot free a joined computer's place. Open checkout places
   move with the account over encrypted mail. The previous holder sets them aside
   before sending, so a lost acknowledgement cannot make them usable twice.
-  A session receipt cannot reopen them. Only a durable refusal from that
-  same personal computer allows redirection. The main checks the original
+  A session receipt cannot reopen them. Only a durable refusal or the
+  destination's signed removal allows redirection. The main checks the
+  place tag against signed membership history both at invitation and at
+  admission. It records retirement before activation only for a rental
+  that requires activation and still has its recovery commitment. Neither
+  a missing acknowledgement nor an old guest's open recovery suffices.
+  The main checks the original
   recovery commitment and enrolled identity before resuming a provisional
   installation. No sign-ins or work travel with a replacement offer.
 
