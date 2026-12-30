@@ -2956,6 +2956,15 @@ closes the socket.
   same viewport and applies pending viewer changes between actions. Only an unwatched tab uses
   the agent's default size. A client asks you before it opens another app's URL. Vectors:
   `vectors/browser-view.json`.
+- With `browser.zoom`, a page is shown at its own zoom. A page that needs more room than its viewer
+  asked for is fitted: laid out at the width it needs, up to 1,400 CSS pixels and never under 48%.
+  It's measured once it has loaded, and again after its place changed and stayed so, never while an
+  agent acts in it. `Kuvo.zoom {targetId, to}` (`in`, `out`, `actual` or `fit`) chooses another, from
+  25% to 500%, for the page's site on this computer. A chosen zoom is kept and wins over fitting; `fit`
+  takes it back. `Kuvo.viewport` then carries `percent` and whether it was `chosen`: `width` and `height`
+  are the page's own CSS pixels and `scale` counts the zoom in, so a picture stays as large as its place
+  and coordinates stay the page's. Through the relay, a page under 100% starts at a lower JPEG quality,
+  so it takes no more bytes than at 100%.
 - Passkeys are unsupported: an explicit passkey request sends `Kuvo.passkeyAsked {targetId, host}`
   once per page and site. `Kuvo.hello.params.passkeys` carries the outstanding target-to-host map;
   `Kuvo.passkeyCleared {targetId}` removes the notice when the tab closes or leaves the site.

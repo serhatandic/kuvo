@@ -2090,3 +2090,268 @@ fn browser_search_targets_its_new_page_once_and_follows_an_agent(cx: &mut TestAp
     assert_eq!(commands[0]["targetId"], "P");
     assert_eq!(commands[0]["input"], input);
 }
+
+/// The right click's menu on the tab numbered `tab`.
+fn tab_menu(cx: &mut VisualTestContext, tab: u64) {
+    let at = bounds(cx, &format!("panel-tab-{tab}")).expect("its tab").center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn tabs(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Kind> {
+    workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).strip().unwrap().tabs().iter().map(|tab| tab.kind.clone()).collect())
+}
+
+#[gpui::test]
+fn a_tabs_menu_closes_it_the_others_or_all_as_closing_each_does(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.add_side_chat_example("ses_signup", "ses_side", NOW - 300_000., false, None);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    let put_away = |stand_in: &StandIn| BoxClient::new(stand_in.clone()).side_chats("ses_signup").unwrap().sides.iter().any(|each| each.session == "ses_side" && each.archived);
+    let open_all = |cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| {
+            for kind in [Kind::SideChat(Some("ses_side".into())), Kind::Terminal(0), Kind::Files, Kind::Changes] {
+                workspace.show_panel(kind, cx);
+            }
+        });
+        cx.run_until_parked();
+    };
+    open_all(cx);
+    // (The panel over the window: every tab is in the strip whole.)
+    click(cx, "panel-fill");
+    let terminal = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).strip().unwrap().tabs().iter().find(|tab| matches!(tab.kind, Kind::Terminal(_))).map(|tab| tab.id)).expect("a terminal");
+    click(cx, &format!("panel-tab-{terminal}"));
+    // Something runs in it.
+    let shell = workspace.read_with(cx, |workspace, cx| workspace.panel().read(cx).terminal()).unwrap().downgrade();
+    stand_in.pty_print("pty_1", b"$ bun dev\r\nlistening on 3000\r\n");
+    let changes = tab_of(&workspace, cx, &Kind::Changes);
+    click(cx, &format!("panel-tab-{changes}"));
+
+    // Close, on a tab that isn't the one showing: that one goes, and what shows stays.
+    let files = tab_of(&workspace, cx, &Kind::Files);
+    tab_menu(cx, files);
+    assert_eq!(showing(&workspace, cx), Some(Kind::Changes), "a right click opens its menu, not the tab");
+    click(cx, "menu-item-Close");
+    assert!(!tabs(&workspace, cx).contains(&Kind::Files));
+    assert_eq!(showing(&workspace, cx), Some(Kind::Changes));
+
+    // Close Others keeps the one pressed, and shows it: its shell goes on.
+    tab_menu(cx, terminal);
+    click(cx, "menu-item-Close Others");
+    assert!(matches!(tabs(&workspace, cx)[..], [Kind::Terminal(_)]), "{:?}", tabs(&workspace, cx));
+    assert!(matches!(showing(&workspace, cx), Some(Kind::Terminal(_))));
+    assert!(shell.upgrade().expect("the same terminal").read_with(cx, |view, _| view.screen_text().join("\n")).contains("listening on 3000"));
+    assert!(put_away(&stand_in), "a side chat is put away, as its own × does");
+
+    // Alone, there are no others: that row does nothing, and leaves the menu there.
+    tab_menu(cx, terminal);
+    click(cx, "menu-item-Close Others");
+    assert!(bounds(cx, "menu-item-Close All").is_some());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(bounds(cx, "menu-item-Close All").is_none());
+
+    // Close All, the running terminal among them: the New tab page is left, and the panel stays.
+    open_all(cx);
+    tab_menu(cx, terminal);
+    click(cx, "menu-item-Close All");
+    assert_eq!(tabs(&workspace, cx), [Kind::New]);
+    assert!(bounds(cx, "new-tab").is_some() && bounds(cx, "panel-filled").is_some());
+    assert!(shell.upgrade().is_none(), "the terminal ended with its tab");
+}
+
+#[gpui::test]
+fn the_panel_fills_the_window_and_goes_back_to_the_width_it_had(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    cx.simulate_keystrokes("secondary-alt-i");
+    cx.run_until_parked();
+    let edge = bounds(cx, "panel-edge").unwrap().center();
+    cx.simulate_mouse_down(edge, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(point(edge.x - px(60.), edge.y), Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(point(edge.x - px(60.), edge.y), MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    let had = bounds(cx, "side-panel").unwrap();
+    let content = bounds(cx, "workspace-content").unwrap();
+
+    // All that's beside the sidebar, which stays, and the title bar over it.
+    click(cx, "panel-fill");
+    let filled = bounds(cx, "panel-filled").expect("it fills the window");
+    assert_eq!((filled.left(), filled.top(), filled.right(), filled.bottom()), (content.left(), content.top(), px(1280.), content.bottom()));
+    assert!(bounds(cx, "composer-card").is_none(), "what it covers isn't there to be clicked or typed in");
+    assert!(bounds(cx, "panel-edge").is_none(), "no edge to drag");
+    assert!(bounds(cx, "change-Staged:src/components/SignupForm.tsx").is_some(), "the same tab");
+    click(cx, "panel-fill");
+    assert_eq!(bounds(cx, "side-panel").unwrap(), had);
+    assert!(bounds(cx, "composer-card").is_some());
+
+    // By its keys, closed: it opens over the window, and what's typed goes on where it did after.
+    click(cx, "panel-close");
+    let field = workspace.read_with(cx, |workspace, cx| workspace.conversation().unwrap().read(cx).composer().read(cx).field().clone());
+    cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
+    cx.simulate_keystrokes("secondary-alt-enter");
+    cx.run_until_parked();
+    assert!(bounds(cx, "panel-filled").is_some());
+    cx.simulate_input("lost?");
+    assert!(field.read_with(cx, |field, _| field.text().is_empty()), "nothing is typed in what isn't seen");
+    cx.simulate_keystrokes("secondary-alt-enter");
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "side-panel").unwrap(), had);
+    cx.simulate_input("hello");
+    assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), "hello");
+
+    // The last tab closed leaves the New tab page, as large; the panel closed, the conversation is back.
+    click(cx, "panel-fill");
+    let changes = tab_of(&workspace, cx, &Kind::Changes);
+    click(cx, &format!("panel-tab-close-{changes}"));
+    assert!(bounds(cx, "new-tab").is_some() && bounds(cx, "panel-filled").is_some());
+    click(cx, "panel-close");
+    assert!(bounds(cx, "composer-card").is_some());
+    click(cx, "toggle-panel");
+    assert_eq!(bounds(cx, "side-panel").unwrap(), had, "and opened again it's beside it");
+
+    // Another conversation is what was asked for: it's shown, and so is this one again.
+    click(cx, "panel-fill");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_limits", window, cx));
+    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, |workspace, _| workspace.is_panel_filled()));
+    assert!(bounds(cx, "composer-card").is_some());
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_signup", window, cx));
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "side-panel").unwrap(), had);
+
+    // The same one picked in the sidebar: the panel makes way for it. (Tall enough to have its row.)
+    cx.simulate_resize(size(px(1280.), px(1200.)));
+    click(cx, "panel-fill");
+    click(cx, "session-project-ses_signup");
+    assert_eq!(bounds(cx, "side-panel").map(|panel| panel.size.width), Some(had.size.width));
+    assert!(bounds(cx, "composer-card").is_some());
+}
+
+#[gpui::test]
+fn in_a_narrow_window_the_filled_panel_leaves_nothing_beside_it_but_the_sidebar(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_signup");
+    cx.simulate_resize(size(px(740.), px(760.)));
+    cx.simulate_keystrokes("secondary-alt-i");
+    cx.run_until_parked();
+    let had = bounds(cx, "panel-sheet").unwrap();
+    click(cx, "panel-fill");
+    let (sheet, content) = (bounds(cx, "panel-sheet").unwrap(), bounds(cx, "workspace-content").unwrap());
+    assert_eq!((sheet.left(), sheet.right()), (content.left(), px(740.)));
+    assert!(bounds(cx, "panel-scrim").is_none());
+    // The window made wide meanwhile: still over all of it, and beside the conversation after.
+    cx.simulate_resize(size(px(1280.), px(820.)));
+    cx.run_until_parked();
+    assert_eq!(bounds(cx, "panel-filled").unwrap().right(), px(1280.));
+    cx.simulate_resize(size(px(740.), px(760.)));
+    cx.run_until_parked();
+    click(cx, "panel-fill");
+    assert_eq!(bounds(cx, "panel-sheet").unwrap(), had);
+    assert!(!workspace.read_with(cx, |workspace, _| workspace.is_panel_filled()));
+}
+
+#[gpui::test]
+fn a_conversation_behind_the_filled_panel_says_it_has_a_reply_or_waits_on_you(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = open(cx, stand_in.clone(), "ses_dark");
+    stand_in.set_facts("ses_dark", |facts| { facts.as_object_mut().unwrap().remove("asked"); });
+    cx.simulate_keystrokes("secondary-alt-i");
+    click(cx, "panel-fill");
+    assert!(bounds(cx, "panel-fill-dot").is_none(), "nothing new, nothing said");
+
+    let read_again = |cx: &mut VisualTestContext| {
+        workspace.update(cx, |workspace, cx| workspace.read_at_once(cx));
+        cx.run_until_parked();
+    };
+    stand_in.set_running("ses_dark", false);
+    stand_in.unread("ses_dark", NOW);
+    read_again(cx);
+    assert!(bounds(cx, "session-unread-project-ses_dark").is_some(), "its row, though it's the one open");
+    assert!(bounds(cx, "panel-fill-dot").is_some());
+    assert!(stand_in.is_unread("ses_dark"), "covered, it isn't read: {:?}", stand_in.seen_at("POST", "kuvo/sessions/ses_dark/read").len());
+
+    stand_in.set_facts("ses_dark", |facts| facts["asked"] = json!(NOW));
+    read_again(cx);
+    assert!(bounds(cx, "panel-fill-dot").is_some());
+    assert!(bounds(cx, "session-unread-project-ses_dark").is_none(), "waiting on you comes before a reply");
+
+    stand_in.set_facts("ses_dark", |facts| { facts.as_object_mut().unwrap().remove("asked"); });
+    click(cx, "panel-fill");
+    assert!(!stand_in.is_unread("ses_dark"), "in sight, it's read");
+    read_again(cx);
+    assert!(bounds(cx, "panel-fill-dot").is_none() && bounds(cx, "session-unread-project-ses_dark").is_none(), "in sight again");
+}
+
+/// The edge crosses the window once, a little at every frame and never back, and what's in the
+/// panel is laid out once. With reduced motion it's there at once.
+#[gpui::test]
+fn the_panels_edge_crosses_the_window_once_and_its_tab_is_laid_out_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1280.), px(820.)));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.set_now(NOW, cx);
+        workspace.read_at_once(cx);
+        workspace.open_read_at_once("ses_signup", window, cx);
+        workspace.toggle_panel(cx);
+    });
+    cx.run_until_parked();
+    let had = bounds(cx, "side-panel").unwrap();
+    let content = bounds(cx, "workspace-content").unwrap();
+    let tiles = |cx: &mut VisualTestContext| bounds(cx, "new-tab").unwrap().size.width;
+    let frames = |cx: &mut VisualTestContext| {
+        let (mut widths, mut laid_out) = (Vec::new(), Vec::new());
+        for _ in 0..24 {
+            let Some(now) = bounds(cx, "panel-filled") else { break };
+            widths.push(now.size.width);
+            laid_out.push(tiles(cx));
+            cx.executor().advance_clock(std::time::Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+        laid_out.dedup();
+        (widths, laid_out)
+    };
+
+    click(cx, "panel-fill");
+    let (widths, laid_out) = frames(cx);
+    assert!(widths[0] <= had.size.width + px(1.), "from where it was: {widths:?}");
+    assert!(widths.windows(2).all(|two| two[0] <= two[1]) && widths.iter().filter(|width| **width < px(1280.) - content.left()).count() > 5, "{widths:?}");
+    assert_eq!(*widths.last().unwrap(), px(1280.) - content.left());
+    assert_eq!(laid_out.len(), 1, "{laid_out:?}");
+
+    click(cx, "panel-fill");
+    let (widths, laid_out) = frames(cx);
+    assert!(widths.len() > 5 && widths.windows(2).all(|two| two[0] >= two[1]), "{widths:?}");
+    assert_eq!(laid_out.len(), 1, "{laid_out:?}");
+    assert_eq!(bounds(cx, "side-panel").unwrap(), had);
+
+    // Turned around halfway: from where it is, not from an end.
+    click(cx, "panel-fill");
+    for _ in 0..4 {
+        cx.executor().advance_clock(std::time::Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    }
+    let halfway = bounds(cx, "panel-filled").unwrap().size.width;
+    click(cx, "panel-fill");
+    let turned = bounds(cx, "panel-filled").unwrap().size.width;
+    assert!((turned - halfway).abs() < px(1.), "{halfway:?} then {turned:?}");
+    frames(cx);
+
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    click(cx, "panel-fill");
+    assert_eq!(bounds(cx, "panel-filled").unwrap().size.width, px(1280.) - content.left());
+    click(cx, "panel-fill");
+    assert_eq!(bounds(cx, "side-panel").unwrap(), had);
+}

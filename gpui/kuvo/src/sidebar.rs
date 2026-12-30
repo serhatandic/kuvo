@@ -178,7 +178,7 @@ fn listed_roots(workspace: &Workspace, key: &str, all: &[String]) -> Vec<String>
 /// the mark. (Not the one on screen.)
 fn unread_hidden_under(workspace: &Workspace, key: &str) -> bool {
     let project = (key != CHATS).then_some(key);
-    let opened = workspace.opened_here();
+    let opened = workspace.in_sight();
     let mut targets = workspace.listing().unread_under(project).filter(|target| opened != Some(target.session.as_str())).peekable();
     if targets.peek().is_none() {
         return false;
@@ -204,7 +204,7 @@ fn unlisted_mark(workspace: &Workspace, lead: &str, subs: &[String]) -> Option<(
         Some((Dot::NeedsYou, "A sub-session is waiting on you"))
     } else if any(&|_, facts| facts.is_at_work() && facts.asked.is_none()) {
         Some((Dot::AtWork, "A sub-session is at work"))
-    } else if any(&|id, _| listing.session_unread(id) && workspace.opened_here() != Some(id)) {
+    } else if any(&|id, _| listing.session_unread(id) && workspace.in_sight() != Some(id)) {
         Some((Dot::New, "A sub-session has a new reply"))
     } else {
         None
@@ -1019,7 +1019,7 @@ fn session_row(workspace: &mut Workspace, id: &str, section: &str, cursor: bool,
         Some((div().debug_selector(move || selector).child(dot(Dot::AtWork, cx)).into_any_element(), means))
     } else if let Some((_, words)) = under.filter(|(under, _)| *under == Dot::AtWork) {
         Some((dot(Dot::AtWork, cx), words.into()))
-    } else if unread && !selected && !asked {
+    } else if unread && workspace.in_sight() != Some(id) && !asked {
         let selector = format!("session-unread-{section}-{id}");
         Some((div().debug_selector(move || selector).child(dot(Dot::New, cx)).into_any_element(), "New reply".into()))
     } else {

@@ -80,10 +80,13 @@ impl Pipe {
         Ok(())
     }
 
+    /// A page `page` big in its own pixels, on a surface `size` big on the display: the same, but
+    /// for its zoom.
     pub(in crate::browser::manager) async fn set_viewport(
         &self,
         session: &str,
         size: Size,
+        page: Size,
     ) -> io::Result<()> {
         let d = self.desktop.fit(size);
         // Chrome clamps a narrow native window to its minimum width and can
@@ -116,7 +119,7 @@ impl Pipe {
         let sized = self.call("Emulation.setVisibleSize", surface, Some(session)).await.is_ok();
         self.call("Emulation.setDeviceMetricsOverride",json!({
             "dontSetVisibleSize": sized,
-            "width":size.width,"height":size.height,"deviceScaleFactor":size.scale,"mobile":false,
+            "width":page.width,"height":page.height,"deviceScaleFactor":page.scale,"mobile":false,
             "screenWidth":d.width,"screenHeight":d.height,
         }),Some(session)).await?;
         Ok(())

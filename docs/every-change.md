@@ -6,6 +6,9 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- A page too wide for the side panel's browser is made smaller until it fits, and you can zoom any page with ⌘+, ⌘− and ⌘0 or the percentage beside its address. Kuvo remembers the zoom you choose for each site on that computer. Pages in the panel are also drawn sharper.
+- Expand Panel, beside the side panel's × (⌥⌘Return), gives the panel the whole window and brings it back to the width it had. While the session is covered, a dot on the button says it has a new reply or is waiting on you.
+- Right-click a tab in the side panel for Close, Close Others and Close All.
 - Find in a session also finds what a command printed when that comes in while Find is open.
 - In the sidebar, choose Mark Project as Read for one project or Mark Everything as Read across your computers. The Chats menu also offers Mark Everything as Read.
 - When you delete a group chat, sessions started for it appear with the chat’s name, like “Astra · Website launch”. Sessions you renamed or invited keep their titles.

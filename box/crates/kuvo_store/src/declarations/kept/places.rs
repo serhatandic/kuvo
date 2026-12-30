@@ -235,6 +235,7 @@ pub const KEPT: &[Kept] = &[
     lines("browser/visits.jsonl", MB, "It's folded into history.json"),
     whole("browser/history.json", 2 * MB, "300 sites, or the person clears it"),
     each("browser/icons/*", 256, "Its site is forgotten or the history cleared"),
+    each("browser/zoom/*", 4, "300 sites, its site is forgotten, the history cleared or the zoom taken back"),
     whole("browser/settings.json", 64, ONE),
     theirs("browser/", "The person clears it, or the next version of the browser"),
     rows("data/opencode-migration/kept*.db", &[table("*", "Never: it's what today's database lacks")], ONE),

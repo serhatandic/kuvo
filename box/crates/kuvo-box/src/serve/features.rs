@@ -50,6 +50,7 @@ pub(super) fn advertised(
     features.push("browser.panel-tabs");
     features.push("browser.preview-tabs");
     features.push("browser.tab-overview");
+    features.push("browser.zoom");
     if !is_mac {
         features.push("engine.start");
     }
