@@ -324,7 +324,7 @@ fn adopt_release_keeper_with_keys(
         return Err(error);
     }
     if let Err(reason) = probe(home, &target) {
-        restore_last_good(home)?;
+        restore_last_good(home, true)?;
         kept.refuse(home, &expected)?;
         return Ok(Adoption::Refused(reason));
     }
@@ -335,8 +335,9 @@ fn adopt_release_keeper_with_keys(
     Ok(Adoption::Replaced)
 }
 
-/// Put back the keeper the last adoption replaced, refusing the one it put in place.
-pub(crate) fn restore_last_good(home: &Home) -> io::Result<()> {
+/// Put back the previous keeper. Refuse a failed trial, but let an offline
+/// trial be tried again the next time the updater starts.
+pub(crate) fn restore_last_good(home: &Home, refuse: bool) -> io::Result<()> {
     let target = program(home);
     let last_good = beside(home, "last-good");
     if !fs::symlink_metadata(&last_good).is_ok_and(|meta| meta.is_file()) {
@@ -351,7 +352,7 @@ pub(crate) fn restore_last_good(home: &Home) -> io::Result<()> {
         kept.version = kept.last_good.take();
         kept.sha256 = digest(&target).ok();
     }
-    match failed {
+    match failed.filter(|_| refuse) {
         Some(failed) => kept.refuse(home, &failed),
         None => kept.write(home),
     }

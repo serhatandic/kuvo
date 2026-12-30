@@ -3,6 +3,12 @@
 Rentals are normal Linux computers on boat.dev, not command sandboxes. See
 [account plans](account-plans.md).
 
+**Before sales open**, every sandbox and the image used to start new ones must
+run the release with directory locks for updates and turns, or a later release.
+Upgrade the three existing sandboxes from beta.107 or 0.8.0 while no turn is
+running. Check that the resident and rescue updater have both switched. Older
+programs lock only files, which the disk can replace underneath them.
+
 **Make and join.** When Creem confirms payment, the account service reconciles one
 durable rental with one boat machine (recover incomplete creates before retrying).
 Boot plan-sized Ubuntu with the signed Rust box and keeper enabled by systemd.

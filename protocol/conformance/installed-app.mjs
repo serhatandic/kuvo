@@ -10,6 +10,7 @@ import { gzipSync } from "node:zlib";
 
 import { boxBinary, boxCommand, launch, readJSON, request, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { sandboxService } from "./rental-disk.mjs";
 import { claudeEnvironment, stopFixtureHolders, stopPids } from "./claude.mjs";
 import { digest, encode, envelope, keypair, releaseProgram, target } from "./install-media.mjs";
 
@@ -184,12 +185,13 @@ export async function releases(t) {
  *  updater is run by the starter, as on Windows (which `runs` does, as `launch` would); `rescues`: it has a rescue job's program, as elsewhere,
  *  and `first` has the updates before the keeper starts: the "rescue" program, or the "version"'s own. `env`: more
  *  of its environment, or what gives it for the feed. */
-export async function computer(t, { version = "0.8.0", app: installed = version, agents = false, binary = boxBinary(), starts = false, runs = launch, rescues = false, first, deferStart = false, env: more = {} } = {}) {
+export async function computer(t, { version = "0.8.0", app: installed = version, agents = false, binary = boxBinary(), starts = false, runs = launch, rescues = false, first, rental = false, deferStart = false, env: more = {} } = {}) {
   // (Before the bench's own, which takes the folder away: on Windows nothing in it may be open by then.)
   let ends = () => {};
   t.after(() => ends());
   const { computer: make, relay } = await bench(t);
   const here = await make("App updates");
+  const service = rental && await sandboxService(t, here);
   const home = path.join(here.env.HOME, ".kuvo-code");
   fs.renameSync(here.home, home);
   const run = path.join(home, "run");
@@ -241,7 +243,7 @@ export async function computer(t, { version = "0.8.0", app: installed = version,
   }
   const env = { ...(agents ? claudeEnvironment(binary, home, here.env, { turns: true }) : here.env), KUVO_SANDBOX: "off",
     KUVO_TEST_RELEASE_FEED: `${feed.url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_APP_FOLDER: folder,
-    KUVO_TEST_APP_PROVES: "4000", KUVO_TEST_APP_RETRIES: "600000", KUVO_TEST_APP_SETTLES: "0", KUVO_TEST_UPDATER_STAYS: "1000", ...(typeof more === "function" ? more(feed) : more), HOME: here.env.HOME, KUVO_HOME: home };
+    KUVO_TEST_APP_PROVES: "4000", KUVO_TEST_APP_RETRIES: "600000", KUVO_TEST_APP_SETTLES: "0", KUVO_TEST_UPDATER_STAYS: "1000", ...service, ...(typeof more === "function" ? more(feed) : more), HOME: here.env.HOME, KUVO_HOME: home };
   let keeper, itsFirst, closing = false;
   const keepers = new Set(), residents = new Set(), opened = [], logs = [];
   // (A test starts it as the sign-in task does, or the rescue task.)

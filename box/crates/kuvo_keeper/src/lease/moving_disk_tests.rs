@@ -253,3 +253,62 @@ fn recover_moved_repair_only_with_its_staging_lock() -> io::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn rental_census_counts_neither_side_of_an_updater_handover_as_work() -> io::Result<()> {
+    use super::tests::Started;
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+
+    let scratch = tempfile::tempdir()?;
+    let home = rental_home(&scratch)?;
+    let program = home.root().join("rescue/kuvo-box");
+    fs::create_dir_all(program.parent().unwrap())?;
+    crate::test_program::copy("/bin/sh", &program)?;
+    // The recorded updater is a direct child of the last verified updater.
+    // Hold both open until the census has read the actual process tree.
+    fs::write(
+        home.root().join("keep"),
+        r#"
+if [ "$1" = rescue ]; then
+    exec 3<&0
+    "$KUVO_HOME/rescue/kuvo-box" keep updates <&3 &
+    wait
+else
+    echo $$
+    read -r done
+fi
+"#,
+    )?;
+    let mut first = Started(
+        Command::new(&program)
+            .env_clear()
+            .env("KUVO_HOME", home.root())
+            .current_dir(home.root())
+            .args(["keep", "rescue"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?,
+    );
+    let mut pid = String::new();
+    BufReader::new(first.0.stdout.take().unwrap()).read_line(&mut pid)?;
+    let next = ProcessIdentity::read(pid.trim().parse().unwrap())?.unwrap();
+    let previous = ProcessIdentity::read(first.0.id())?.unwrap();
+    let verified = home.run().join("keeper-verified");
+    files::write_secret(
+        &home.run().join("keeper-updater-owner"),
+        &serde_json::to_vec(&next)?,
+    )?;
+    files::write_secret(&verified, &serde_json::to_vec(&previous)?)?;
+    // The census excludes the returned process and its descendants.
+    assert_eq!(rental_updater(&home), Some(previous.pid));
+    let mut stale = previous;
+    stale.start_identity.push('0');
+    files::write_secret(&verified, &serde_json::to_vec(&stale)?)?;
+    assert_eq!(rental_updater(&home), Some(next.pid));
+    drop(first.0.stdin.take());
+    first.0.wait()?;
+    Ok(())
+}

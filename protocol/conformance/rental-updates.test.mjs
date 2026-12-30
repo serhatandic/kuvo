@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { boxBinary, isolatedEnv, launch, readJSON, scratch, until, write } from "./adapter.mjs";
 import { keypair } from "./install-media.mjs";
 import { retireOpenFile } from "./rental-disk.mjs";
-import { releases } from "./installed-app.mjs";
+import { computer, releases } from "./installed-app.mjs";
 
 test("a rental's shell keeper runs rescue with a broken resident and no cron", async t => {
   if (process.platform === "win32") return t.skip("Unix service launcher");
@@ -76,14 +76,16 @@ test("restarting a rental preserves its broker but drops its spent claim", async
 
 // The service runs keep rescue beside keep updates. The clock advances only
 // after the first updater is suspended, so it cannot renew during takeover.
-for (const [moved, expired, earlier] of [
+const beta107 = process.env.KUVO_CONFORMANCE_BETA107_BOX_BIN;
+for (const [moved, expired, earlier, after] of [
   ["lock", false], ["program", true], ["both", true], ["lock", false, true],
   ["both", true, true], ["program during updater replacement", true],
+  ["both", true, true, "renames"], ["both", true, true, "removes"],
 ]) {
-  test(`rescue ${expired ? "replaces a hung" : "leaves a live"} ${earlier ? "previous " : ""}updater after the disk moves ${moved}`, { timeout: 45000 }, async t => {
+  const change = after ? `${moved} and ${after} the lock` : moved;
+  test(`rescue ${expired ? "replaces a hung" : "leaves a live"} ${earlier ? "previous " : ""}updater after the disk moves ${change}`, { timeout: 45000 }, async t => {
     if (process.platform !== "linux") return t.skip("Linux open files and process identities");
-    const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-    if (earlier && !previous) return t.skip("Supply the previous Linux debug box in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.");
+    if (earlier && !beta107) return t.skip("Supply the beta.107 Linux debug box in KUVO_CONFORMANCE_BETA107_BOX_BIN.");
     const root = fs.realpathSync(scratch());
     const home = path.join(root, ".kuvo-code"), run = path.join(home, "run");
     const program = path.join(home, "rescue/kuvo-box");
@@ -99,7 +101,7 @@ for (const [moved, expired, earlier] of [
     fs.mkdirSync(path.dirname(program));
     const current = process.env.KUVO_CONFORMANCE_KEEPER_BIN || boxBinary().file;
     const swapping = moved === "program during updater replacement";
-    fs.copyFileSync(earlier ? boxBinary(previous).file : swapping ? boxBinary().file : current, program);
+    fs.copyFileSync(earlier ? boxBinary(beta107).file : swapping ? boxBinary().file : current, program);
     const first = launch(program, ["keep", "updates"], env, home);
     let rescue;
     try {
@@ -112,7 +114,11 @@ for (const [moved, expired, earlier] of [
         write(path.join(run, "test-keeper-lease-clock.json"), "61000");
       }
       if (moved !== "lock") retireOpenFile(home, identity.pid, program);
-      if (moved === "lock" || moved === "both") retireOpenFile(home, identity.pid, lock);
+      if (moved === "lock" || moved === "both") {
+        const retired = retireOpenFile(home, identity.pid, lock);
+        if (after === "renames") fs.renameSync(retired, path.join(path.dirname(retired), "inode-71"));
+        if (after === "removes") fs.unlinkSync(retired);
+      }
       if (swapping) {
         // Rescue has saved the known-good bytes and published its replacement,
         // but has yet to let go of the updater lease.
@@ -138,3 +144,77 @@ for (const [moved, expired, earlier] of [
     }
   });
 }
+
+const linux = process.platform !== "linux" && "Linux rental disk";
+const rental = {
+  rental: true, rescues: true, first: "rescue",
+  env: { KUVO_TEST_KEEPER_CLOCK: "1",
+    KUVO_TEST_UPDATER_PROVES: "3000", KUVO_TEST_UPDATER_LAST_CHANCE: "3000" },
+};
+
+test("a running updater can install and roll back once its retired program is gone",
+  { skip: linux, timeout: 300000 }, async t => {
+    const pc = await computer(t, rental);
+    const pid = pc.first.child.pid;
+    const program = path.join(pc.home, "rescue/kuvo-box");
+    const state = () => {
+      try { return readJSON(path.join(pc.home, "rescue/keeper.json")); }
+      catch { return {}; }
+    };
+    // Retirement happens well after boot. Let the updater finish checking
+    // the initial rescue copy before replacing the file under that check.
+    await until(() => state().version === "0.8.0", pc.log, 30000);
+    assert.equal(pc.updater(), pid);
+    fs.unlinkSync(retireOpenFile(pc.home, pid, program));
+    assert.match(fs.readlinkSync(`/proc/${pid}/exe`), / \(deleted\)$/);
+    pc.offer("0.8.1", { updater: "crashes" });
+    pc.look();
+    await pc.on("0.8.1");
+    // The new updater fails its trial. The same running process must be
+    // able to reacquire ownership and install another signed release.
+    await until(() => state().refused?.length && pc.updater() === pid, () => pc.first.log() + pc.log(), 60000);
+    pc.offer("0.8.2", { updater: "works" });
+    pc.look();
+    await pc.on("0.8.2");
+    await until(() => pc.first.child.exitCode === 0 && pc.updater() && pc.updater() !== pid, pc.log, 30000);
+  });
+
+test("an updater handover ends even when neither side can reach the feed",
+  { skip: linux, timeout: 240000 }, async t => {
+    const pc = await computer(t, rental);
+    const first = pc.first.child.pid;
+    pc.offer("0.8.1", { updater: "works", switchAt: new Date(Date.now() + 3600000).toISOString() });
+    pc.look();
+    await until(() => fs.existsSync(path.join(pc.run, "fleet-ready.json")), pc.log, 90000);
+    assert.equal(readJSON(path.join(pc.run, "keeper-verified")).pid, first);
+    pc.feed.faults.set("/boxes.json", { status: 503 });
+    write(path.join(pc.run, "test-keeper-clock.json"), "3700000");
+    const second = await until(() => {
+      try {
+        const owner = readJSON(path.join(pc.run, "keeper-updater-owner")).pid;
+        return owner !== first && owner;
+      } catch { return false; }
+    }, pc.log, 60000);
+    assert.equal(readJSON(path.join(pc.run, "keeper-verified")).pid, first);
+    await until(() => pc.updater() === first && !fs.existsSync(`/proc/${second}`),
+      () => "both updaters still waiting for the feed\n" + pc.log(), 25000);
+    assert.deepEqual(readJSON(path.join(pc.home, "rescue/keeper.json")).refused ?? [], []);
+    pc.feed.faults.clear();
+    pc.offer("0.8.2", { updater: "works" });
+    pc.look();
+    await pc.on("0.8.2");
+  });
+
+test("an idle rental on beta.107 can take the new keeper and update again",
+  { skip: linux, timeout: 300000 }, async t => {
+    if (!beta107) return t.skip("Supply the beta.107 Linux debug box in KUVO_CONFORMANCE_BETA107_BOX_BIN.");
+    const pc = await computer(t, { ...rental, binary: boxBinary(beta107) });
+    const pid = pc.first.child.pid;
+    pc.offer("0.8.1", { updater: "works" });
+    pc.look();
+    await pc.on("0.8.1");
+    await until(() => pc.first.child.exitCode === 0 && pc.updater() && pc.updater() !== pid, pc.log, 60000);
+    pc.offer("0.8.2", { updater: "works" });
+    pc.look();
+    await pc.on("0.8.2");
+  });

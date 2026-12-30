@@ -80,10 +80,10 @@ const AGAIN_MS: i64 = 60_000;
 const PEER_CHECK: &str = "keeper-check-peer";
 const PEER_INTERVAL: Duration = Duration::from_secs(60);
 /// The updater that last read and verified the feed by itself.
-const VERIFIED: &str = "keeper-verified";
+pub(crate) const VERIFIED: &str = "keeper-verified";
 const CHECKING: &str = "keeper-checking";
 /// Which process has the updates.
-const OWNER: &str = "keeper-updater-owner";
+pub(crate) const OWNER: &str = "keeper-updater-owner";
 /// The step it's at with a release, in `run/`: there only while it works on one.
 pub const STEP: &str = "keeper-update-step";
 
@@ -549,6 +549,12 @@ fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
         installed,
         url: private.unwrap_or_else(|| public_feed(&releases, betas, past)),
     })
+}
+
+enum Takeover {
+    Taken,
+    Failed,
+    Offline,
 }
 
 pub struct Updater {
@@ -1170,7 +1176,7 @@ impl Updater {
         match start_updater(home, &crate::rescue::program(home), env) {
             Ok(mut child) => {
                 let until = tokio::time::Instant::now() + TAKE_OVER;
-                loop {
+                let outcome = loop {
                     // (One that has already ended won't take over, unless another updater took the
                     // lock first: given a moment to say so.)
                     let ended = child.has_exited().unwrap_or(true);
@@ -1178,24 +1184,28 @@ impl Updater {
                         tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                     if taken() {
-                        if self.works_too(&mut child).await {
-                            child.leave_running_on_drop();
-                            return None;
-                        }
-                        break;
+                        break self.works_too(&mut child).await;
                     }
                     if ended || tokio::time::Instant::now() >= until {
-                        break;
+                        break Takeover::Failed;
                     }
                     tokio::time::sleep(Duration::from_millis(200)).await;
-                }
-                eprintln!("The new keeper didn't take over: Kuvo goes back to the last good one.");
+                };
+                let refuse = match outcome {
+                    Takeover::Taken => {
+                        child.leave_running_on_drop();
+                        return None;
+                    }
+                    Takeover::Failed => true,
+                    Takeover::Offline => false,
+                };
+                eprintln!("Kuvo couldn't confirm the new updater and goes back to the last good one.");
                 // Only the process started here, by its own handle.
                 let _ =
                     tokio::task::spawn_blocking(move || child.stop(Duration::from_secs(5), |_| {}))
                         .await;
                 let owned = home.clone();
-                match tokio::task::spawn_blocking(move || crate::rescue::restore_last_good(&owned))
+                match tokio::task::spawn_blocking(move || crate::rescue::restore_last_good(&owned, refuse))
                     .await
                 {
                     Ok(Ok(())) => {}
@@ -1230,27 +1240,44 @@ impl Updater {
         Some(lock)
     }
 
-    /// Whether the keeper that took updates over reads and verifies the feed by itself. One that doesn't,
-    /// while this one can, isn't a working updater; where neither can, it's the network's, and waited for.
-    async fn works_too(&self, child: &mut kuvo_os::process::ChildGroup) -> bool {
+    /// Only reject a running updater if we can verify the feed and it can't.
+    /// A rental can go to sleep offline. End the trial there without refusing
+    /// the digest, so the last good updater can carry on and a later start can retry.
+    async fn works_too(&self, child: &mut kuvo_os::process::ChildGroup) -> Takeover {
         let home = &self.home;
+        let rental = cfg!(target_os = "linux") && kuvo_os::rental::rented(home.root());
+        let verified = || {
+            files::read_state::<kuvo_os::process::ProcessIdentity>(&home.run().join(VERIFIED))
+                .ok().flatten().as_ref() == Some(child.identity())
+        };
         let mut until = tokio::time::Instant::now() + crate::own::proves(home);
         let mut last_chance = false;
         loop {
-            let by = files::read_state::<kuvo_os::process::ProcessIdentity>(&home.run().join(VERIFIED));
-            if by.ok().flatten().as_ref() == Some(child.identity()) {
-                return true;
+            if verified() {
+                return Takeover::Taken;
             }
             if child.has_exited().unwrap_or(true) {
                 // (Another took its place, or it was stopped with the box.)
-                return owns_updates(home) || self.finished();
+                return if owns_updates(home) || self.finished() { Takeover::Taken } else { Takeover::Failed };
             }
             if tokio::time::Instant::now() >= until {
-                if !self.reads_feed().await {
+                let readable = if rental {
+                    tokio::time::timeout(crate::own::last_chance(home), self.reads_feed())
+                        .await.unwrap_or(false)
+                } else {
+                    self.reads_feed().await
+                };
+                if verified() {
+                    return Takeover::Taken;
+                }
+                if !readable {
+                    if rental {
+                        return Takeover::Offline;
+                    }
                     last_chance = false;
                     until = tokio::time::Instant::now() + crate::own::proves(home);
                 } else if last_chance {
-                    return false;
+                    return Takeover::Failed;
                 } else {
                     // (It may have looked while the network was away, and wait for its next time: asked now.)
                     last_chance = true;

@@ -58,6 +58,30 @@ fn located(program: &Path) -> io::Result<PathBuf> {
     })
 }
 
+fn role(name: &str) -> moved::Role {
+    match name {
+        STAGING => moved::Role::Staging,
+        SELECTION => moved::Role::Selection,
+        _ => moved::Role::Keeper,
+    }
+}
+
+fn retired(path: &Path) -> bool {
+    path.ancestors().any(|dir| dir.ends_with("ascii-lazy/retired"))
+}
+
+// The disk may unlink a retired name even while this process is staging
+// a release. Record the verified installed program, never that temporary name.
+fn lease_program(home: &Home, name: &str, identity: &ProcessIdentity) -> io::Result<PathBuf> {
+    let current = std::env::current_exe()?;
+    if cfg!(target_os = "linux") && retired(&current)
+        && let Some(installed) = moved::program(home.root(), identity, role(name))
+    {
+        return Ok(installed);
+    }
+    located(&current)
+}
+
 fn record_path(home: &Home, name: &str) -> PathBuf {
     home.run().join(format!("{name}.owner.json"))
 }
@@ -114,8 +138,8 @@ impl Lease {
         let identity = ProcessIdentity::read(std::process::id())?
             .ok_or_else(|| io::Error::other("Couldn't identify the lease owner"))?;
         let record = Record {
+            executable: lease_program(home, name, &identity)?,
             identity,
-            executable: located(&std::env::current_exe()?)?,
             home: home.root().canonicalize()?,
             heartbeat: clock(home)?,
             observed: false,
@@ -177,19 +201,19 @@ fn legacy_holds_lock(home: &Home, name: &str, pid: u32) -> bool {
     let directory = kuvo_store::rental::lock_directory(&path)
         .and_then(|dir| dir.canonicalize().ok());
     let lock = path.canonicalize().ok();
-    holds_write_lock(pid, |p| {
+    holds_write_lock(pid, |p, _| {
         Some(p) == lock.as_deref() || Some(p) == directory.as_deref()
     })
 }
 
 #[cfg(target_os = "linux")]
-fn holds_write_lock(pid: u32, matches: impl Fn(&Path) -> bool) -> bool {
+fn holds_write_lock(pid: u32, matches: impl Fn(&Path, &Path) -> bool) -> bool {
     use std::fs;
     let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
         return false;
     };
     entries.flatten().any(|entry| {
-        fs::read_link(entry.path()).is_ok_and(|p| matches(&p))
+        fs::read_link(entry.path()).is_ok_and(|p| matches(&p, &entry.path()))
             && fs::read_to_string(format!(
                 "/proc/{pid}/fdinfo/{}",
                 entry.file_name().to_string_lossy()
@@ -209,17 +233,18 @@ fn holds_write_lock(pid: u32, matches: impl Fn(&Path) -> bool) -> bool {
     })
 }
 
-// Only the released updater needs this proof. A pre-lease observation, a
-// process merely opening a file, or an unrelated lock cannot authorize a stop.
+// A released updater publishes both records while it holds the file lock.
+// Retired names can be arbitrary or deleted. Check the still-open file and
+// its writer through the same descriptor. Recovery also verifies the program.
 #[cfg(target_os = "linux")]
 fn retired_updater_lock(home: &Home, record: &Record) -> io::Result<bool> {
     Ok(!record.observed
         && kuvo_os::rental::rented(home.root())
-        && files::read_state::<ProcessIdentity>(&home.run().join("keeper-updater-owner"))?
+        && files::read_state::<ProcessIdentity>(&home.run().join(crate::updater::OWNER))?
             .as_ref() == Some(&record.identity)
-        && holds_write_lock(record.identity.pid, |path| {
-            path.file_name().is_some_and(|name| name == UPDATER)
-                && path.ancestors().any(|dir| dir.ends_with("ascii-lazy/retired"))
+        && updater_command(&record.identity)
+        && holds_write_lock(record.identity.pid, |path, fd| {
+            retired(path) && std::fs::metadata(fd).is_ok_and(|info| info.is_file())
         }))
 }
 
@@ -325,20 +350,34 @@ fn legacy_resident(home: &Home, name: &str) -> io::Result<Option<Record>> {
     }))
 }
 
-/// An updater left under init can outlive the paths of both its executable
-/// and its open lock on a rental's lazy disk. Only for the idle census, use
-/// the identity both updater commands publish. command_line checks the boot
-/// and process start on both sides of reading the arguments.
+fn updater_command(owner: &ProcessIdentity) -> bool {
+    owner.command_line().ok().flatten().is_some_and(|line| {
+        matches!(line.args(), [_, keep, verb] if keep == "keep" && (verb == "updates" || verb == "rescue"))
+    })
+}
+
+/// The idle census excludes this updater and its children, even after their
+/// files move. While the next owner proves itself, the last verified updater
+/// is still waiting for it. Only count that exact live parent as part of Kuvo.
 pub fn rental_updater(home: &Home) -> Option<u32> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let owner = files::read_state::<ProcessIdentity>(&home.run().join("keeper-updater-owner")).ok()??;
-    let line = owner.command_line().ok()??;
-    match line.args() {
-        [_, keep, verb] if keep == "keep" && (verb == "updates" || verb == "rescue") => Some(owner.pid),
-        _ => None,
+    let owner = files::read_state::<ProcessIdentity>(&home.run().join(crate::updater::OWNER)).ok()??;
+    if !updater_command(&owner) {
+        return None;
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(Some(previous)) = files::read_state::<ProcessIdentity>(&home.run().join(crate::updater::VERIFIED))
+        && previous != owner
+        && kuvo_os::process::parent(owner.pid).ok().flatten().as_ref() == Some(&previous)
+        && previous.launched_for(home.root()).unwrap_or(false)
+        && updater_command(&previous)
+        && owner.state() == ProcessState::Live
+    {
+        return Some(previous.pid);
+    }
+    Some(owner.pid)
 }
 
 // A pre-lease keeper was recorded with its start identity, but didn't
@@ -464,17 +503,12 @@ fn recover_at(home: &Home, name: &'static str, observe_legacy: bool, now: i64) -
                 == Some(&record.identity)
         })
         .and_then(|row| row["job"].as_str());
-    let role = match name {
-        STAGING => moved::Role::Staging,
-        SELECTION => moved::Role::Selection,
-        _ => moved::Role::Keeper,
-    };
     let Some(mut owner) = AdoptedProcess::open(
         record.identity.pid,
         Some(&record.identity.start_identity),
         |actual| {
             (original && located(actual).is_ok_and(|path| path == record.executable))
-                || moved::program(&record.home, &record.identity, role).as_ref()
+                || moved::program(&record.home, &record.identity, role(name)).as_ref()
                     == Some(&record.executable)
         },
         job,

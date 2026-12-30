@@ -24,7 +24,7 @@ import { saveItems } from "./queue-store.mjs";
 import { envelope, releaseReturnMs, firstPreparationMs, keeperTrialMs, privateWindowsHome, box, fixtureReleaseFeed, pairedUpdateComputers, referenceMailCodec, releaseMailPeer } from "./updates-fixture.mjs";
 
 import "./update-helper.mjs";
-import { retireOpenFile } from "./rental-disk.mjs";
+import { retireOpenFile, sandboxService } from "./rental-disk.mjs";
 
 test("publishing signs the publication time as the switch time without changing packs", t => {
   const { release, key, body } = box(t);
@@ -645,25 +645,6 @@ for (const move of ["resident", "turn"]) {
 }
 
 // Enrol the disposable computer with a loopback broker before the shell takes over.
-async function sandboxService(t, here) {
-  const local = here.start();
-  const { setup, you } = (await request(await local.ready(), "GET", "kuvo/setup")).json;
-  await local.stop();
-  assert.ok(setup && you.key);
-  const broker = createServer((req, res) => {
-    req.resume();
-    res.end(JSON.stringify({ paid: true, mayWork: true, demandRevision: 1, serverAt: 1, paidUntil: 3600001 }));
-  });
-  broker.listen(0, "127.0.0.1");
-  await once(broker, "listening");
-  t.after(() => { broker.close(); broker.closeAllConnections(); });
-  write(path.join(here.home, "run/rental-broker.json"), encode({
-    rental: "sbx_test", computer: you.key, setup, enrolled: true,
-    broker: Buffer.alloc(32, 7).toString("base64url"), nonce: 0, revision: 0, demand_revision: 0,
-  }));
-  return { KUVO_RENTAL_ID: "sbx_test", KUVO_RENTAL_BROKER: `http://127.0.0.1:${broker.address().port}` };
-}
-
 async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, quit = undefined, move = undefined) {
   const binary = boxBinary();
   if (!move && process.platform !== "darwin") return t.skip("A signed switch of the native box, with the Mac's engine build.");

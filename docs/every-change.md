@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- A sandbox can still update after its disk removes the updater’s old file, and can sleep if both updaters lose contact with the release feed.
 - When a sandbox’s disk moves open files, a single updater stays in charge and agents finish their turns before the switch.
 - An idle sandbox can go to sleep even after its disk moves the files Kuvo’s updater has open.
 - Opening a bot’s Work tab gets its open item count without loading every item in its queue.
