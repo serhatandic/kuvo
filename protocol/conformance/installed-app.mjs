@@ -21,7 +21,7 @@ const root = new URL("../../", import.meta.url);
 
 // Worker records can outlive their processes. A power cut may signal only a
 // process from this disposable installation, never a later owner of its PID.
-function fixtureProcess(home, env, { pid, startIdentity }) {
+export function fixtureProcess(home, env, { pid, startIdentity }) {
   if (!Number.isInteger(pid) || pid <= 1) return false;
   let command, started;
   if (windows) {
