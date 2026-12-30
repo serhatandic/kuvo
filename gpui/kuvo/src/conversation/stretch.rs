@@ -39,17 +39,14 @@ fn messages_of(entry: &Entry) -> Option<(&str, &str)> {
         Entry::TurnEnd { id, .. } | Entry::Limit { id, .. } | Entry::Proposed { id, .. } => Some((id, id)),
         Entry::Words { step, .. } | Entry::Sent { step, .. } => Some((&step.id, &step.id)),
         Entry::Steps { items, .. } => Some((&items.first()?.0.id, &items.last()?.0.id)),
-        Entry::Count(_) | Entry::Working(_) => {
-            let (_, did) = entry.line()?;
-            Some((&did.get(0)?.0.id, &did.get(did.len().checked_sub(1)?)?.0.id))
-        }
         _ => None,
     }
 }
 
 /// The message row `key` is of ([`Entry::key`]).
 pub(super) fn message_of(key: &str) -> &str {
-    let key = key.strip_prefix("count-").unwrap_or(key);
+    // (`count-`: a place kept by a version from before 0.8, at the line of a turn's steps.)
+    let key = ["files-", "count-"].iter().find_map(|line| key.strip_prefix(line)).unwrap_or(key);
     key.split_once('#').map_or(key, |(message, _)| message)
 }
 

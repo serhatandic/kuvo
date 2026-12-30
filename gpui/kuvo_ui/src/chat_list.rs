@@ -60,8 +60,6 @@ pub struct ChatListState {
     inset: Rc<Cell<Pixels>>,
     /// How much of that height the last message doesn't make way for ([`ChatListState::docked_holding`]).
     covered: Rc<Cell<Pixels>>,
-    /// The message whose end stays where it is at the next layout, and how far down the view that is.
-    held: Rc<Cell<Option<(usize, Pixels)>>>,
     /// Room over the first message, so one held in a conversation shorter than the view stays where
     /// it is. Gone once the reader's back at the latest.
     lead: Rc<Cell<Pixels>>,
@@ -105,7 +103,7 @@ impl ChatListState {
             }
             view.update(cx, |_, cx| cx.notify()).ok();
         });
-        Self { list, unseen, reading: Rc::default(), moved, apart: Rc::default(), pending, line, at_line, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), fills: Rc::default(), first: Rc::default(), _sized: sized }
+        Self { list, unseen, reading: Rc::default(), moved, apart: Rc::default(), pending, line, at_line, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), fills: Rc::default(), first: Rc::default(), _sized: sized }
     }
 
     /// Put inside what floats over the list's bottom, filling it: measures its height as it's laid
@@ -193,18 +191,9 @@ impl ChatListState {
         }
     }
 
-    /// Message `ix` was pressed at its end, and it or those above it are about to change height: keep
-    /// its end where it is. Call it before [`Self::changed`]. (At the latest it stays by itself: the
-    /// list keeps to its end.)
-    pub fn hold(&self, ix: usize) {
-        if let Some(place) = self.place(ix) {
-            self.hold_at(ix, place.end);
-        }
-    }
-
     /// Where message `ix` is, down the view from its top; none while following the latest, or where
     /// it isn't laid out.
-    pub fn place(&self, ix: usize) -> Option<Range<Pixels>> {
+    fn place(&self, ix: usize) -> Option<Range<Pixels>> {
         if self.list.is_following_tail() {
             return None;
         }
@@ -214,14 +203,8 @@ impl ChatListState {
     }
 
     /// How far down the view its messages show: to what floats over its bottom.
-    pub fn shown_height(&self) -> Pixels {
+    fn shown_height(&self) -> Pixels {
         self.list.viewport_bounds().size.height - self.spaces.get().0 - self.inset.get()
-    }
-
-    /// Message `ix`'s end goes `end` down the view (as [`Self::place`] says it) at the next layout:
-    /// for one held through [`Self::sync_rows`].
-    pub fn hold_at(&self, ix: usize, end: Pixels) {
-        self.held.set(Some((ix, end)));
     }
 
     /// Something in a message was pressed and what's under it is about to change height: keep it,
@@ -264,20 +247,18 @@ impl ChatListState {
         Some(Reading { top, row, spot, y, pressed: press.is_some() })
     }
 
-    /// Lay out only from the held line back to the top. A fold holds a row's end,
-    /// a width change holds the pressed line or the text at the top of the view.
+    /// A width change holds the pressed line, or the text at the top of the view: lay out only from
+    /// there back to the top.
     fn keep_held(&self, bounds: Bounds<Pixels>, text: Option<&SelectionState>, render: &mut RenderItem, window: &mut Window, cx: &mut App) {
         let space = gpui::size(gpui::AvailableSpace::Definite(bounds.size.width), gpui::AvailableSpace::MinContent);
         let mut reading = self.reading.borrow_mut();
         let resized = bounds.size.width != self.list.viewport_bounds().size.width;
-        if self.is_following() || self.held.get().is_some() || reading.as_ref().is_some_and(|r| {
+        if self.is_following() || reading.as_ref().is_some_and(|r| {
             r.top != self.list.logical_scroll_top() || r.row >= self.item_count() || r.pressed && !resized
         }) {
             *reading = None;
         }
-        let (mut top, mut above) = if let Some((ix, end)) = self.held.take().filter(|(ix, _)| *ix < self.item_count()) {
-            (ix, end - render(ix, window, cx).layout_as_root(space, window, cx).height)
-        } else if resized && let (Some(r), Some(text)) = (reading.as_mut(), text) {
+        let (mut top, mut above) = if resized && let (Some(r), Some(text)) = (reading.as_mut(), text) {
             r.pressed = false;
             let mut above = r.y;
             if let Some(spot) = &r.spot {
@@ -461,7 +442,6 @@ impl ChatListState {
             }
         };
         if prefix != end || prefix != next {
-            self.held.take();
             if (prefix..end).contains(&top)
                 && let Some(at) = (prefix..next).find(|&i| key(&new[i]) == key(&old[top]))
             {

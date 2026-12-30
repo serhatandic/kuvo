@@ -158,7 +158,6 @@ impl Shown<'_> {
             }
             view.entries()[list].iter().any(|entry| match entry {
                 Entry::Words { step, .. } => step.id == id,
-                Entry::Count(_) => entry.line().is_some_and(|(_, did)| did.iter().any(|(step, _)| step.id == id)),
                 entry => entry.key() == id,
             })
         })
@@ -423,7 +422,7 @@ fn reading_on_down_to_the_newest_goes_on_following_it(cx: &mut TestAppContext) {
         until(it.cx, "what's next", |_| true);
     }
     assert!(!it.is_back());
-    assert_eq!(it.keys().last().map(String::as_str), Some(format!("count-{}", id(ROWS - 3)).as_str()));
+    assert_eq!(it.keys().last().map(String::as_str), Some(id(ROWS - 2).as_str()));
 }
 
 #[gpui::test]

@@ -63,7 +63,7 @@ mod group_rows;
 #[path = "shots/readme.rs"]
 mod readme;
 
-/// A turn's steps opened above its line, in every state (`steps-*`).
+/// A turn's steps between its words, in every state (`steps-*`).
 #[path = "shots/turn_steps.rs"]
 mod turn_steps;
 
@@ -240,13 +240,6 @@ fn ui1127_create_project(workspace: &mut Workspace, window: &mut Window, cx: &mu
             sheet.add_folder("/Users/sam/Projects/website".into(), cx);
             sheet.add_folder("/Users/sam/Projects/api".into(), cx);
         });
-    }
-}
-
-/// The Work Queue steps, opened: each row with its item's chip.
-fn ui1127_chip_row(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    if let Some(view) = workspace.conversation() {
-        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn("msg_q_a".to_owned()), cx));
     }
 }
 
@@ -857,7 +850,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "limit5631-opened", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(limit_opened) },
     Screen { slug: "from5631-waiting", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "failed5631-run", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "failed5631-run-open", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(failed_run_open) },
+    Screen { slug: "failed5631-run-open", width: 1280., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-failed-step", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "conversation-failed-step-open", width: 1280., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_fail_a", 1), ("msg_fail_b", 0)], walks: 0, attach: &[], panel: None },
     // #950: a subagent under its session, opened: its model and approval said, no choice; one that takes no messages.
@@ -913,7 +906,7 @@ const SCREENS: &[Screen] = &[
     // What the agent did between its words, grouped: folded to a line (one that failed shows
     // anyway; the one under way on its line), then opened; and messages from other agents as cards.
     Screen { slug: "tool-groups", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "tool-groups-open", width: 1280., height: 1100., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(tool_groups_open) },
+    Screen { slug: "tool-groups-open", width: 1280., height: 1100., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     // Pictures in a conversation: yours as thumbnails on your messages (one, three, a tall one, a wide
     // one), the agent's larger; and one opened in the viewer.
     Screen { slug: "pictures-yours", width: 1280., height: 1500., session: Some("ses_recipes"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -925,10 +918,14 @@ const SCREENS: &[Screen] = &[
     // A command's output as it prints (#5566), opened by hand: early, busy, just finished; and
     // busy in a folded group of steps, where nothing opens for it (#5812): the line says it runs.
     // The line at a conversation's end while its agent works, and the count a finished turn leaves.
-    Screen { slug: "steps-closed", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-closed-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-open", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-open-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-between", width: 1080., height: 1200., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-between-narrow", width: 520., height: 1200., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-between-working", width: 1080., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-between-working-narrow", width: 520., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-changes", width: 1080., height: 1200., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-changes-narrow", width: 520., height: 1200., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-asks", width: 1080., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "steps-asks-narrow", width: 520., height: 1000., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-step", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-step-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-working", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -941,16 +938,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "steps-service-off-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-thought", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-thought-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-loading", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-loading-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-failed", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-failed-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-away", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-away-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-keyboard", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-keyboard-row", width: 1080., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "steps-keyboard-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
-    Screen { slug: "steps-keyboard-row-narrow", width: 520., height: 720., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-early", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-busy", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], walks: 0, attach: &[], panel: None },
     Screen { slug: "running-output-done", width: 1280., height: 900., session: Some("ses_dark"), typed: None, empty: false, opens: &[("msg_lo_a1", 1)], walks: 0, attach: &[], panel: None },
@@ -967,7 +956,7 @@ const SCREENS: &[Screen] = &[
     // waiting; and the same with one opened.
     Screen { slug: "message-lines", width: 1280., height: 1180., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(message_lines_asking) },
     Screen { slug: "message-lines-opened", width: 1280., height: 1180., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(message_lines_opened) },
-    Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(text_overflow_open) },
+    Screen { slug: "text-overflow", width: 1080., height: 820., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "work-item-hover", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "reply-items", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(hover_reply) },
     // Items named in bold, italic and struck words, in a paragraph and a table.
@@ -2411,7 +2400,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "ui1127-create-project", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_create_project) },
     Screen { slug: "ui1127-create-project-empty", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_create_project_empty) },
     Screen { slug: "ui1127-create-project-browse", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_create_project_empty) },
-    Screen { slug: "ui1127-chip-row", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_chip_row) },
+    Screen { slug: "ui1127-chip-row", width: 1080., height: 760., session: Some("ses_dark"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "ui1127-sidebar-times", width: 1080., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "ui1127-settings-back", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_settings_back) },
     Screen { slug: "ui1127-bot-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(ui1127_bot_elsewhere) },
@@ -6620,12 +6609,6 @@ fn stage_single_picture(stand_in: &StandIn) {
     }));
 }
 
-fn tool_groups_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    if let Some(view) = workspace.conversation() {
-        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn("msg_s5".to_owned()), cx));
-    }
-}
-
 /// Real conversation with a long steps-group summary line and a question card with long options
 /// (reproducing `.feedback/text-overflow.png` and option overflow in light and dark).
 fn stage_text_overflow(stand_in: &StandIn) {
@@ -6675,14 +6658,6 @@ fn stage_text_overflow(stand_in: &StandIn) {
             "multiple": false, "custom": true, "required": true
         }]
     })]);
-}
-
-fn text_overflow_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    if let Some(view) = workspace.conversation() {
-        view.update(cx, |view, cx| {
-            view.toggle(kuvo::entries::Fold::Turn("msg_ov_a1".to_owned()), cx);
-        });
-    }
 }
 
 /// Real conversation with a `#840` work-item reference chip near the bottom, long title, and
@@ -6917,13 +6892,6 @@ fn stage_message_lines(stand_in: &StandIn) {
 fn limit_opened(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(view) = workspace.conversation() {
         view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Group("limit-msg_lim_i".to_owned()), cx));
-    }
-}
-
-/// The run of failed reads opened to each read and why it failed (#5631).
-fn failed_run_open(workspace: &mut Workspace, _window: &mut Window, cx: &mut Context<Workspace>) {
-    if let Some(view) = workspace.conversation() {
-        view.update(cx, |view, cx| view.toggle(kuvo::entries::Fold::Turn("msg_run_a#1".to_owned()), cx));
     }
 }
 
@@ -9754,8 +9722,8 @@ fn main() -> anyhow::Result<()> {
                         workspace.update(cx, |workspace, cx| turn_steps::write(workspace, window, cx));
                     })?;
                     cx.run_until_parked();
-                    // (Back past the changed files to the steps; then open, and back to the last of them.)
-                    let keys: &[&str] = if screen.slug.starts_with("steps-keyboard-row") { &["shift-tab", "shift-tab", "enter", "shift-tab"] } else { &["shift-tab", "shift-tab"] };
+                    // (Back past the changed files, Quote and Copy to the last step.)
+                    let keys = ["shift-tab"; 4];
                     for key in keys {
                         let keystroke = gpui::Keystroke::parse(key).unwrap();
                         cx.update_window(any, |_, window, cx| {

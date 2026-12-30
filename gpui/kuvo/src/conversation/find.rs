@@ -328,10 +328,8 @@ impl ConversationView {
             let shown: HashSet<&str> = self.entries.iter().map(Entry::key).collect();
             search.rows.retain(|row, _| shown.contains(row.as_ref()));
             for (entry, &revision) in self.entries.iter().zip(&self.revisions) {
-                // (A bot's line while it works opens nothing: what it did is found once it's done.)
-                if self.bot.is_some() && matches!(entry, Entry::Working(_)) { continue; }
                 let row = SharedString::from(entry.key().to_owned());
-                if !search.rows.get(&row).is_some_and(|cached| cached.revision == revision) || matches!(entry, Entry::Outgoing { .. } | Entry::Working(_) | Entry::Count(_)) {
+                if !search.rows.get(&row).is_some_and(|cached| cached.revision == revision) || matches!(entry, Entry::Outgoing { .. }) {
                     let opened = entries::search_folds(entry, None);
                     let text = entries::units(entry, &opened, search.items.as_deref()).into_iter()
                         .map(|unit| (entries::message_at(entry, &unit.path).to_owned().into(), UnitId::new(row.clone(), &unit.path), unit.text)).collect();
