@@ -1361,7 +1361,7 @@ mod tests {
         use kuvo_engine::{LetterPrompt, LetterText, LetterTiming};
         for origin in ["Manager", "Manager on Atlas"] {
             for user_first in [None, Some(true), Some(false)] {
-                let (root, _peers, work, agent, store) = setup().await;
+                let (_root, _peers, work, agent, store) = setup().await;
                 let lead = Some("ses_lead");
                 let cancel = tokio_util::sync::CancellationToken::new();
                 let asked = async |at: u64| {
