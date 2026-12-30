@@ -240,10 +240,7 @@ impl BrowserView {
         .detach();
         let overview = client
             .advertises(kuvo_box::browser_view::OVERVIEW)
-            .then(|| overview::Overview {
-                visible: true,
-                ..Default::default()
-            });
+            .then(overview::Overview::default);
         let mut view = BrowserView {
             overview,
             client,
@@ -334,12 +331,12 @@ impl BrowserView {
         &self.pages
     }
 
-    /// The page shown: the one picked here, else the one the box says is in use, else the first.
+    /// One selection for the bar, pictures, input and sharing with the conversation.
     pub fn page(&self) -> Option<&Page> {
-        if self.showing_tabs() {
-            return None;
-        }
         let pages = &self.pages;
+        if let Some(tabs) = &self.overview {
+            return pages.page(tabs.target.as_deref()?);
+        }
         if let Some(panel) = &self.panel {
             return pages.pages.iter().find(|page| page.panel_tab.as_deref() == Some(panel.id.as_str()));
         }
@@ -718,29 +715,23 @@ impl BrowserView {
 
     fn took_pages(&mut self, pages: Pages, cx: &Context<Self>) {
         self.passkeys.retain_pages(&pages);
-        self.pages = pages;
         if let Some(tabs) = &mut self.overview {
             tabs.previews.retain(|target, (url, _)| {
-                self.pages
-                    .page(target)
-                    .is_some_and(|page| page.url == *url && !page.loading)
+                pages.page(target).is_some_and(|page| page.url == *url && !page.loading)
             });
             if let Some(creating) = &tabs.creating
-                && let Some(page) = self.pages.pages.iter().find(|p| p.panel_tab.as_ref() == Some(&creating.tab))
+                && let Some(page) = pages.pages.iter().find(|p| p.panel_tab.as_ref() == Some(&creating.tab))
             {
                 self.picked = Some(page.target_id.clone());
+                tabs.target = Some(page.target_id.clone());
                 tabs.creating = None;
-                tabs.visible = false;
-            } else if self
-                .pages
-                .active
-                .as_deref()
-                .and_then(|id| self.pages.page(id))
-                .is_none_or(|p| p.placeholder)
-            {
-                tabs.visible = true;
+            } else if let Some(target) = &tabs.target {
+                let follow = self.picked.is_none() && self.state == BrowserState::Open;
+                tabs.target = pages.selected(&self.pages, target, tabs.session.as_deref(), follow)
+                    .map(|page| page.target_id.clone());
             }
         }
+        self.pages = pages;
         if self.picked.as_deref().is_some_and(|picked| (self.panel.is_none() && self.pages.active.as_deref() == Some(picked)) || self.pages.page(picked).is_none()) {
             self.picked = None;
         }
@@ -782,6 +773,9 @@ impl BrowserView {
         if self.picture.as_ref().is_some_and(|picture| Some(&picture.target_id) != showing.as_ref())
             && let Some(picture) = self.picture.take()
         {
+            self.pressed = None;
+            self.next_move = None;
+            self.next_wheel = None;
             self.retire(picture, Dropped::Unsent);
         }
     }
@@ -968,7 +962,7 @@ impl BrowserView {
     pub fn open_address(&mut self, input: String, cx: &mut Context<Self>) {
         self.for_ask = None;
         if let Some(tabs) = &mut self.overview {
-            tabs.visible = true;
+            tabs.target = None;
         }
         self.initial_preview = None;
         self.initial_address = Some(input);
@@ -986,7 +980,7 @@ impl BrowserView {
         }
         self.for_ask = None;
         if let Some(tabs) = &mut self.overview {
-            tabs.visible = true;
+            tabs.target = None;
         }
         self.initial_address = None;
         self.initial_preview = Some(path);
@@ -1031,7 +1025,7 @@ impl BrowserView {
             if tabs.creating.is_some() {
                 return;
             }
-            if tabs.visible {
+            if tabs.target.is_none() {
                 self.create_tab();
                 return;
             }
@@ -1099,7 +1093,7 @@ impl BrowserView {
             self.pick(target, cx);
         } else if !seen && self.for_ask.is_none() && let Some(tabs) = &mut self.overview {
             // Opened for it alone: the person picks what else to show.
-            tabs.visible = true;
+            tabs.target = None;
             self.picked = None;
         }
     }
@@ -1108,7 +1102,7 @@ impl BrowserView {
         let Some(asked) = self.for_ask.as_ref().filter(|asked| self.pages.page(&asked.target).is_some()) else { return };
         self.picked = Some(asked.target.clone());
         if let Some(tabs) = &mut self.overview {
-            tabs.visible = false;
+            tabs.target = Some(asked.target.clone());
         }
     }
 
@@ -1128,7 +1122,7 @@ impl BrowserView {
             return;
         }
         if let Some(tabs) = &mut self.overview {
-            tabs.visible = false;
+            tabs.target = Some(target_id.clone());
         }
         self.picked = (self.pages.active.as_ref() != Some(&target_id)).then_some(target_id);
         self.forget_other_pages_picture();

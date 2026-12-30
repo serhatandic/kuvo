@@ -15,7 +15,8 @@ pub(super) struct Creating {
 #[derive(Default)]
 pub(super) struct Overview {
     pub session: Option<String>,
-    pub visible: bool,
+    /// None while the tab overview is open. Kept when the socket closes.
+    pub target: Option<String>,
     pub creating: Option<Creating>,
     pub waiting: Option<(u64, String, String)>,
     pub previews: HashMap<String, (String, Option<Arc<Image>>)>,
@@ -65,14 +66,14 @@ impl SiteIcon {
 
 impl BrowserView {
     pub(super) fn showing_tabs(&self) -> bool {
-        self.overview.as_ref().is_some_and(|tabs| tabs.visible)
+        self.overview.as_ref().is_some_and(|tabs| tabs.target.is_none())
     }
 
     fn show_tabs(&mut self, cx: &mut Context<Self>) {
         let Some(tabs) = &mut self.overview else {
             return;
         };
-        tabs.visible = true;
+        tabs.target = None;
         tabs.previews.clear();
         self.for_ask = None;
         self.editing = false;
@@ -126,7 +127,7 @@ impl BrowserView {
             return;
         };
         if !self.shown
-            || !tabs.visible
+            || tabs.target.is_some()
             || tabs.waiting.is_some()
             || tabs.creating.is_some()
             || self.state != BrowserState::Open
@@ -157,7 +158,7 @@ impl BrowserView {
         let (Some(id), Some(url)) = (params["targetId"].as_str(), params["url"].as_str()) else {
             return;
         };
-        if !tabs.visible || !self.pages.page(id).is_some_and(|page| page.url == url) {
+        if tabs.target.is_some() || !self.pages.page(id).is_some_and(|page| page.url == url) {
             return;
         }
         let image = params["data"]

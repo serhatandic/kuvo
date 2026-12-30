@@ -4,6 +4,10 @@ What's new in each version of Kuvo, for people using it. The app's What's New pa
 release on GitHub all show these words. [docs/releases.md](docs/releases.md) says how to write them.
 Every single change is in [docs/every-change.md](docs/every-change.md).
 
+## 0.8.1
+
+- When an agent in another conversation uses the browser, your page stays in view and your clicks and typing stay on it.
+
 ## 0.8.0
 
 Your sessions, bots, projects and settings came along. Some things have a new place.
