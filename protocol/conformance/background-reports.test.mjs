@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { boxBinary, isolatedEnv, localRelay, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 import * as claude from "./claude.mjs";
 import * as codex from "./codex.mjs";
 import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
@@ -84,28 +84,32 @@ const agents = {
   OpenCode: openCode,
 };
 
+async function conversation(lab) {
+  const ask = (method, route, body) => request(lab.listener(), method, route, body, claude.headers, 45000);
+  let calls = 0;
+  const tool = async (session, name, args, tries = 1) => {
+    const answer = await ask("POST", "kuvo/agent-tools", { name, arguments: args, session, operation: `${session}-${name}-${++calls}` });
+    assert.equal(answer.status, 200, answer.text);
+    if (answer.json.isError && tries > 1) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      return tool(session, name, args, tries - 1);
+    }
+    assert.ok(!answer.json.isError, answer.text);
+    return answer.json.text;
+  };
+  const made = await ask("POST", "kuvo/sessions", { folder: lab.home, model: lab.model, approval: "fullAccess" });
+  assert.equal(made.status, 200, made.text);
+  return { ask, tool, session: made.json.info?.id ?? made.json.id };
+}
+
 for (const [name, open] of Object.entries(agents)) {
   test(`${name}: a command's end that wakes its session late is told its lead once, with what it says then`, {
     timeout: 300000, skip: process.platform === "win32" && "The command is a POSIX one.",
   }, async t => {
     const lab = await open();
     t.after(() => lab.close());
-    const ask = (method, route, body) => request(lab.listener(), method, route, body, claude.headers, 45000);
-    let calls = 0;
-    const tool = async (session, name, args, tries = 1) => {
-      const answer = await ask("POST", "kuvo/agent-tools", { name, arguments: args, session, operation: `${session}-${name}-${++calls}` });
-      assert.equal(answer.status, 200, answer.text);
-      if (answer.json.isError && tries > 1) {
-        await new Promise(resolve => setTimeout(resolve, 500));
-        return tool(session, name, args, tries - 1);
-      }
-      assert.ok(!answer.json.isError, answer.text);
-      return answer.json.text;
-    };
+    const { ask, tool, session: lead } = await conversation(lab);
     const rows = async session => (await ask("GET", `kuvo/agents/api/session/${session}/message?order=asc`)).json?.data ?? [];
-    const made = await ask("POST", "kuvo/sessions", { folder: lab.home, model: lab.model, approval: "fullAccess" });
-    assert.equal(made.status, 200, made.text);
-    const lead = made.json.info?.id ?? made.json.id;
     const started = await tool(lead, "start_session", { task: TASK, title: "Parts", chat: true, wake: "both" });
     const session = /\(address (ses_\w+)\)/.exec(started)[1];
     const told = async () => (await rows(lead)).filter(row => row.type === "user" && row.text?.includes(`(address ${session})`)).map(row => row.text);
@@ -162,3 +166,39 @@ for (const [name, open] of Object.entries(agents)) {
     assert.ok(heard[0].endsWith(`:\n${lab.next.join("\n\n")}`), `${heard[0]}\n${await why()}`);
   });
 }
+
+test("a session stopping its last command wakes once with the two successes and the stop", {
+  timeout: 90000, skip: process.platform === "win32" && "The commands are POSIX ones.",
+}, async t => {
+  const lab = await agents["Claude Code"]();
+  t.after(() => lab.close());
+  const { session, tool } = await conversation(lab);
+  const heading = "[Wake-up] 3 background commands ended";
+  lab.script(heading, [claude.result(["$UUID"])]);
+  await lab.prompt(session, TASK);
+  const run = async (note, command) => {
+    const started = await tool(session, "run_in_background", { note, command }, 40);
+    return /bg_[0-9a-f]+/.exec(started)[0];
+  };
+  const gate = path.join(lab.home, "finish");
+  const success = `while [ ! -e '${gate}' ]; do sleep 0.1; done`;
+  const first = await run("Compile", success);
+  const second = await run("Check", success);
+  const last = await run("Preview", "sleep 120");
+  await lab.end(TASK);
+  await lab.idles(session);
+
+  // Both results are in the idle session's inbox before it stops the remaining command.
+  write(gate, "");
+  const record = id => readJSON(path.join(lab.home, "run/background-commands", id + ".json"));
+  await until(() => record(first).woken && record(second).woken, "The two results never reached the inbox.");
+  await tool(session, "stop_command", { session, command: last });
+  const rows = await lab.idles(session, 2);
+  const wakes = rows.filter(row => row.type === "user" && row.text?.startsWith("[Wake-up]"));
+  assert.equal(wakes.length, 1);
+  const text = wakes[0].text;
+  assert.ok(text.startsWith(heading), text);
+  for (const note of ["Compile", "Check"]) assert.ok(text.includes(`Background command ended.\nNote: ${note}\nCommand: ${success}\nExit status: 0`), text);
+  assert.ok(text.includes("Background command stopped.\nNote: Preview"), text);
+  for (const id of [first, second, last]) assert.equal(text.split(id).length, 2, text);
+});

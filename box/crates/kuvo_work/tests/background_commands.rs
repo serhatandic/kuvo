@@ -353,6 +353,42 @@ async fn a_stopped_conversation_gets_no_wake() {
 }
 
 #[tokio::test]
+async fn a_stopped_commands_pending_wake_survives_a_restart_once() {
+    let home = tempfile::tempdir().unwrap();
+    let agent = Agent::new();
+    let engine = Engine::new(home.path().to_owned(), Default::default())
+        .unwrap()
+        .with_agent_sessions(agent.clone());
+    let background = Background::default();
+    let commands = BackgroundCommands::new(home.path());
+    commands.attach(background.clone());
+    let started = commands.run_tool(
+        &engine, &args("sleep 30", "Build"), "ses_test", "ses_test",
+        &full_access_data(home.path()), false, &CancellationToken::new(),
+    ).await.unwrap();
+    // Stop just this command through the background work list while delivery is unavailable.
+    agent.away.store(true, Ordering::SeqCst);
+    assert!(background.stop(&started.id).await);
+    until(|| agent.misses.load(Ordering::SeqCst) > 0, "no wake attempted").await;
+    let kept = record(home.path(), &started.id);
+    assert_eq!(kept["state"], "stopped");
+    assert_eq!(kept["woken"], false);
+    assert!(agent.prompts().is_empty());
+
+    agent.away.store(false, Ordering::SeqCst);
+    let restarted = BackgroundCommands::new(home.path());
+    restarted.expect_wakes();
+    assert!(restarted.wake_comes(&engine, "ses_test").await);
+    restarted.recover(&engine).await;
+    BackgroundCommands::new(home.path()).recover(&engine).await;
+    assert!(settled(home.path(), &started.id, "stopped"));
+    let prompts = agent.prompts();
+    assert_eq!(prompts.len(), 1, "{prompts:?}");
+    assert_eq!(prompts[0]["metadata"]["kuvo"]["wake"]["occurrence"], format!("background-command:{}", started.id));
+    assert!(prompts[0]["text"].as_str().unwrap().contains("stopped"), "{prompts:?}");
+}
+
+#[tokio::test]
 async fn an_interrupted_command_after_a_restart_wakes_once_and_is_not_listed_as_running() {
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("project");

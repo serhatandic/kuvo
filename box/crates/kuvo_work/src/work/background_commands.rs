@@ -94,7 +94,7 @@ struct Record {
 }
 
 struct Running {
-    finished: watch::Receiver<bool>,
+    finished: watch::Receiver<State>,
     turn: Option<String>,
     sibling_ended: bool,
     // Concurrent exits in this conversation reach its inbox in order.
@@ -307,7 +307,7 @@ impl BackgroundCommands {
 
         let cancel_child = CancellationToken::new();
         let suppress = Arc::new(AtomicBool::new(false));
-        let (done, done_rx) = watch::channel(false);
+        let (done, done_rx) = watch::channel(State::Running);
         let source = Arc::new(FileCommand {
             log: log.clone(),
             cancel: cancel_child.clone(),
@@ -354,23 +354,24 @@ impl BackgroundCommands {
         }
         let commands = self.clone();
         let engine = engine.clone();
-        let cancel_wait = cancel_child.clone();
         tokio::spawn(async move {
             let waited =
                 kuvo_os::threads::own_thread("kuvo-background-command", move || {
-                    wait_child(child, cancel_wait)
+                    wait_child(child, cancel_child)
                 })
                 .await;
             drop(inside);
-            let exit = match waited {
-                Ok((exit, _stopped)) => exit,
+            let (exit, stopped) = match waited {
+                Ok(result) => result,
                 Err(error) => {
                     eprintln!("Kuvo could not wait for a background command: {error}");
-                    None
+                    (None, false)
                 }
             };
+            record.exit = exit;
+            record.state = if stopped { State::Stopped } else { State::Done };
             commands
-                .finish(engine, record, delivery, exit, suppress, done)
+                .finish(engine, record, record_path, delivery, suppress, done)
                 .await;
         });
         Ok(Started { id, log })
@@ -380,32 +381,28 @@ impl BackgroundCommands {
         &self,
         engine: Engine,
         mut record: Record,
+        record_path: PathBuf,
         delivery: Arc<tokio::sync::Mutex<()>>,
-        exit: Option<i32>,
         suppress: Arc<AtomicBool>,
-        done: watch::Sender<bool>,
+        done: watch::Sender<State>,
     ) {
-        let record_path = self.inner.dir.join(format!("{}.json", record.id));
-        record.exit = exit;
         record.duration_ms = Some(now().saturating_sub(record.started));
         // (Before it's no longer listed as running: its conversation is never at rest in between.)
         if !suppress.load(Ordering::SeqCst) {
             self.waking(&record, false);
         }
         if let Some(background) = self.inner.background.get() {
-            background.end(&record.id, exit);
+            background.end(&record.id, record.exit);
         }
         if suppress.load(Ordering::SeqCst) {
             self.all_waking().remove(&record.id);
             record.state = State::Stopped;
             record.woken = true;
-            let _ = write_record(&record_path, &record);
-        } else {
-            record.state = State::Done;
-            record.woken = false;
-            let _ = write_record(&record_path, &record);
-            let _turn = delivery.lock().await;
-            done.send_replace(true);
+        }
+        let _ = write_record(&record_path, &record);
+        let _turn = delivery.lock().await;
+        done.send_replace(record.state);
+        if !record.woken {
             let woke = self.wake(&engine, &record).await;
             record.woken = woke;
             let _ = write_record(&record_path, &record);
@@ -426,7 +423,28 @@ impl BackgroundCommands {
                 running.remove(&record.id);
             }
         }
-        let _ = done.send(true);
+    }
+
+    /// Only the live handle created for this session and command can stop it.
+    /// The waiter owns the children and sends the one completion wake.
+    pub(super) async fn stop_one(&self, session: &str, id: &str) -> Result<(), &'static str> {
+        let mut finished = {
+            let running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(command) = running.get(id).filter(|command| command.session == session) else {
+                return Err("No such background command is running in that session.");
+            };
+            if command.cancel.is_cancelled() || *command.finished.borrow() != State::Running {
+                return Err("That command already ended or is stopping.");
+            }
+            command.cancel.cancel();
+            command.finished.clone()
+        };
+        let ended = finished.wait_for(|state| *state != State::Running);
+        match tokio::time::timeout(Duration::from_secs(10), ended).await {
+            Ok(Ok(state)) if *state == State::Stopped => Ok(()),
+            Ok(Ok(_)) => Err("The command ended before it could be stopped."),
+            _ => Err("Kuvo asked the command to stop but couldn't confirm it had ended."),
+        }
     }
 
     /// Stops every command running for `session`; none of them wakes the conversation.
@@ -482,7 +500,7 @@ impl BackgroundCommands {
                         self.wake_again(engine.clone(), record, path);
                     }
                 }
-                State::Done | State::Interrupted if !record.woken => {
+                State::Done | State::Interrupted | State::Stopped if !record.woken => {
                     if self.wake(engine, &record).await {
                         record.woken = true;
                         let _ = write_record(&path, &record);
@@ -528,7 +546,7 @@ impl BackgroundCommands {
             let waits = match record.state {
                 State::Running => true,
                 State::Done | State::Interrupted => !record.woken || now().saturating_sub(ended) < WAKE_WAITS_MS,
-                State::Stopped => false,
+                State::Stopped => !record.woken,
             };
             if waits && !self.is_running(&record.id) {
                 self.waking(record, record.woken);
@@ -610,7 +628,7 @@ impl BackgroundCommands {
         let mut another = false;
         let mut sibling = false;
         for other in running.values_mut() {
-            if other.session != record.session || *other.finished.borrow() {
+            if other.session != record.session || *other.finished.borrow() != State::Running {
                 continue;
             }
             another = true;
@@ -637,6 +655,7 @@ impl BackgroundCommands {
         }
         let (message, summary) = match record.state {
             State::Interrupted => (interrupted_message(record), "Background command interrupted"),
+            State::Stopped => (finished_message(record), "Background command stopped"),
             _ => (finished_message(record), "Background command ended"),
         };
         match wake
@@ -663,7 +682,7 @@ fn occurrence(id: &str) -> String {
 struct FileCommand {
     log: PathBuf,
     cancel: CancellationToken,
-    done: watch::Receiver<bool>,
+    done: watch::Receiver<State>,
 }
 
 impl CommandSource for FileCommand {
@@ -683,7 +702,7 @@ impl CommandSource for FileCommand {
             let mut done = self.done.clone();
             let _ = tokio::time::timeout(
                 Duration::from_secs(5),
-                done.wait_for(|done| *done),
+                done.wait_for(|state| *state != State::Running),
             )
             .await;
         })
@@ -698,8 +717,13 @@ fn wait_child(mut child: ChildGroup, cancel: CancellationToken) -> (Option<i32>,
             Err(_) => return (None, false),
         }
         if cancel.is_cancelled() {
-            let status = child.stop(Duration::from_secs(3), |_| {}).ok();
-            return (status.map(exit_code), true);
+            // A build can give children their own groups. Identify the tree
+            // before the shell exits and they are reparented. Windows owns a job.
+            let grace = Duration::from_secs(3);
+            #[cfg(unix)]
+            let _ = kuvo_os::process::stop_processes(std::slice::from_ref(child.identity()), grace);
+            let status = child.stop(grace, |_| {}).ok();
+            return (status.map(exit_code), status.is_some());
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -707,6 +731,8 @@ fn wait_child(mut child: ChildGroup, cancel: CancellationToken) -> (Option<i32>,
 
 fn stop_leftover(identity: ProcessIdentity) {
     if let Ok(Some(mut process)) = AdoptedProcess::open_identity(&identity) {
+        #[cfg(unix)]
+        let _ = kuvo_os::process::stop_processes(&[identity], Duration::from_secs(2));
         let _ = process.stop_group(Duration::from_secs(2));
     }
 }
@@ -772,13 +798,14 @@ fn duration_words(ms: u64) -> String {
 }
 
 fn finished_message(record: &Record) -> String {
+    let outcome = if record.state == State::Stopped { "stopped" } else { "ended" };
     let exit = record
         .exit
         .map_or_else(|| "unknown".to_owned(), |code| code.to_string());
     let duration = duration_words(record.duration_ms.unwrap_or(0));
     let tail = tail_lines(Path::new(&record.log), 40);
     let mut text = format!(
-        "Background command ended.\nNote: {}\nCommand: {}\nExit status: {}\nDuration: {}\nLog: {}\n",
+        "Background command {outcome}.\nNote: {}\nCommand: {}\nExit status: {}\nDuration: {}\nLog: {}\n",
         record.note, record.command, exit, duration, record.log
     );
     if tail.trim().is_empty() {
@@ -798,6 +825,10 @@ fn interrupted_message(record: &Record) -> String {
     )
 }
 
+pub(super) fn command_id(id: &str) -> bool {
+    id.strip_prefix("bg_").is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 impl super::Work {
     pub fn group_chat_checks(&self) -> BackgroundCommands {
         self.background_commands.clone()
@@ -808,7 +839,7 @@ impl BackgroundCommands {
     /// Require the live command and its owning conversation at binding.
     pub fn group_chat_running(&self, session: &str, event: &str) -> bool {
         self.inner.running.lock().unwrap_or_else(|e| e.into_inner())
-            .get(event).is_some_and(|running| running.session == session && !*running.finished.borrow())
+            .get(event).is_some_and(|running| running.session == session && *running.finished.borrow() == State::Running)
     }
 
     /// Subscribe before rereading the record. A completion between validation
@@ -816,7 +847,7 @@ impl BackgroundCommands {
     /// text, paths or log output can cross this boundary.
     pub async fn group_chat_outcome(&self, session: &str, event: &str) -> crate::group_chats::CheckOutcome {
         use crate::group_chats::CheckOutcome;
-        if !event.strip_prefix("bg_").is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())) {
+        if !command_id(event) {
             return CheckOutcome::Lost;
         }
         let mut finished = self.inner.running.lock().unwrap_or_else(|e| e.into_inner())
@@ -835,7 +866,7 @@ impl BackgroundCommands {
                 State::Interrupted => return CheckOutcome::Lost,
                 State::Running => {
                     let Some(mut signal) = finished.take() else {return CheckOutcome::Lost};
-                    if signal.wait_for(|done| *done).await.is_err() {return CheckOutcome::Lost}
+                    if signal.wait_for(|state| *state != State::Running).await.is_err() {return CheckOutcome::Lost}
                 }
             }
         }
@@ -861,7 +892,7 @@ mod group_chat_tests {
             exit: None, duration_ms: None, woken: false,
         };
         write_record(&path, &command).unwrap();
-        let (done, finished) = watch::channel(false);
+        let (done, finished) = watch::channel(State::Running);
         commands.inner.running.lock().unwrap().insert(event.into(), Running {
             session: command.session.clone(), finished, turn: None, sibling_ended: false,
             delivery: Default::default(), cancel: CancellationToken::new(),
@@ -874,7 +905,7 @@ mod group_chat_tests {
         command.state = State::Done;
         command.exit = Some(9);
         write_record(&path, &command).unwrap();
-        done.send_replace(true);
+        done.send_replace(State::Done);
         let result = waiting.await;
         assert!(matches!(&result, CheckOutcome::Failed(words) if words.contains('9') && !words.contains("private")));
         let recovered = BackgroundCommands::new(home.path());

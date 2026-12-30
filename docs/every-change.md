@@ -11,6 +11,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Once a project arrives from another computer, you can start a separate worktree there. Kuvo keeps its branch when the session ends.
 - When a sandbox plan ends, asking an agent to list its models or projects reports that the plan ended.
 - Work licences can go on sale while rentals are paused for low funds. Switching payment modes keeps test purchases separate and lets the owner keep the same rented computers on grants.
+- A session or bot can stop a background command it started, including its children, and hears once that it stopped.
 - When an agent in another conversation uses the browser, your page stays in view and your clicks and typing stay on it.
 - A page you’re viewing stays open when a bot finishes. If the page disappears, you can reload it from the panel.
 - Pictures in a chat on another computer now load at chat size. Opening the chat again or scrolling back reuses unchanged pictures, even after restarting Kuvo.
