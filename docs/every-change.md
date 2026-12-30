@@ -6,7 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
-- When a session comes home, the other computer keeps its project copy if another branch has commits of its own or a worktree still needs it.
+- When a session comes home, the other computer keeps its project copy if a worktree still needs it or it holds commits found nowhere else, including stashes and commits saved only by a tag.
 - A card about taking another session to a computer names that session.
 - Kuvo can start again after a power cut even when another program gets the process number Kuvo had before.
 - When you move a project session, it appears once in its home project with the right session count on every computer. The move no longer adds an empty project on the other computer.
