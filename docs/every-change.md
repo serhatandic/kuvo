@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- An agent’s first call to a connected service no longer fails when the service has been idle for a while.
 - A sandbox can still update after its disk removes the updater’s old file, and can sleep if both updaters lose contact with the release feed.
 - When a sandbox’s disk moves open files, a single updater stays in charge and agents finish their turns before the switch.
 - If you stage another change while Kuvo puts a worktree away, both staged versions survive a restart. A stopped move also leaves other worktrees available if you go back to 0.8.0.

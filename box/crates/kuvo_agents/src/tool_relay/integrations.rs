@@ -3,6 +3,7 @@
 //! call a removed or signed-out integration.
 use super::{ComputerServer, ENGINE_SESSION, ServerKind, ToolRelay, integration_recovery::Recoveries};
 use futures_util::{StreamExt, stream};
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -23,6 +24,8 @@ const MAX_CATALOG: usize = 8 << 20;
 // and calls. A late service finishes on its own conversation's connection.
 const DISCOVERY: Duration = Duration::from_millis(750);
 const RELIST: Duration = Duration::from_secs(60);
+// How long a refusal may take to say what it has to say.
+const REFUSAL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct Slot {
@@ -448,14 +451,17 @@ impl ToolRelay {
         .await
         .ok()
         .flatten();
-        // A remote operation is never replayed; a later request can establish
-        // a new connection if this one stopped answering.
+        // A remote operation that may have been done is never sent again; a later
+        // request can establish a new connection if this one stopped answering.
         if result.is_none() {
             *slot = None;
         }
         result
     }
 }
+
+/// The service no longer knows the session a request was made in, so it did nothing.
+struct SessionOver;
 
 /// The integration endpoint is private to the resident. Keep the remote
 /// session and protocol headers here, never pass them to the coding agent.
@@ -480,12 +486,19 @@ impl IntegrationClient {
             version: VERSION.into(),
             next_id: 0,
         };
-        let initialized = client.request("initialize", json!({"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"Kuvo","version":"1"}})).await?;
-        client.version = initialized["protocolVersion"].as_str()?.to_owned();
-        client
-            .post(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
-            .await?;
+        client.start().await?;
         Some(client)
+    }
+    async fn start(&mut self) -> Option<()> {
+        self.session = None;
+        self.version = VERSION.into();
+        let initialized = self.ask("initialize", &json!({"protocolVersion":VERSION,"capabilities":{},"clientInfo":{"name":"Kuvo","version":"1"}})).await.ok()??;
+        self.version = initialized["protocolVersion"].as_str()?.to_owned();
+        self.post(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+            .await?
+            .status()
+            .is_success()
+            .then_some(())
     }
     fn builder(&self, method: reqwest::Method) -> reqwest::RequestBuilder {
         let mut request = self
@@ -501,17 +514,14 @@ impl IntegrationClient {
         }
         request
     }
-    async fn post(&mut self, body: Value) -> Option<reqwest::Response> {
+    async fn post(&mut self, body: &Value) -> Option<reqwest::Response> {
         let answer = self
             .builder(reqwest::Method::POST)
-            .json(&body)
+            .json(body)
             .send()
             .await
             .ok()?;
-        if !answer.status().is_success() {
-            return None;
-        }
-        if let Some(session) = answer
+        if answer.status().is_success() && let Some(session) = answer
             .headers()
             .get("mcp-session-id")
             .and_then(|v| v.to_str().ok())
@@ -520,12 +530,38 @@ impl IntegrationClient {
         }
         Some(answer)
     }
+    /// Asks once. A service forgets a session it hasn't heard from in a while: then the request
+    /// wasn't carried out, and it's asked in a new session. What that one refuses too is refused.
     async fn request(&mut self, method: &str, params: Value) -> Option<Value> {
+        if let Ok(result) = self.ask(method, &params).await {
+            return result;
+        }
+        self.start().await?;
+        self.ask(method, &params).await.ok().flatten()
+    }
+    async fn ask(&mut self, method: &str, params: &Value) -> Result<Option<Value>, SessionOver> {
         self.next_id += 1;
         let id = self.next_id;
-        let answer = self
-            .post(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-            .await?;
+        let Some(answer) = self
+            .post(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+            .await
+        else {
+            return Ok(None);
+        };
+        match answer.status() {
+            // (MCP gives 404 this one meaning, whatever else the answer says. One with a result
+            // was carried out all the same.)
+            StatusCode::NOT_FOUND if self.session.is_some() => {
+                match tokio::time::timeout(REFUSAL, Self::result(answer, id)).await {
+                    Ok(Some(result)) => Ok(Some(result)),
+                    _ => Err(SessionOver),
+                }
+            }
+            status if status.is_success() => Ok(Self::result(answer, id).await),
+            _ => Ok(None),
+        }
+    }
+    async fn result(answer: reqwest::Response, id: u64) -> Option<Value> {
         let events = answer
             .headers()
             .get("content-type")
