@@ -469,7 +469,8 @@ esac
 test("a real disposable Swift Helper renews its own signed bundle", { timeout: 60000 }, async t => {
   const binary = boxBinary();
   const swift = process.env.KUVO_UPDATE_HELPER_BIN;
-  if (process.platform !== "darwin" || !swift) {
+  if (process.platform !== "darwin") return t.skip("Requires the Mac Helper.");
+  if (!swift) {
     return t.skip("Set KUVO_UPDATE_HELPER_BIN to the debug Mac Helper.");
   }
   const root = fs.realpathSync(scratch());

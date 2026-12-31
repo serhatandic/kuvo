@@ -10,14 +10,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::moved;
 use kuvo_os::process::{AdoptedProcess, ProcessIdentity, ProcessState};
 use kuvo_store::{files, home::Home, locks};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const KEEPER: &str = ".keeper.lock";
-pub(crate) const UPDATER: &str = ".keeper-updater.lock";
-pub(crate) const STAGING: &str = ".release-staging.lock";
-pub(crate) const SELECTION: &str = ".keeper-selection.lock";
+pub(crate) use kuvo_store::rental::{KEEPER, SELECTION, STAGING, UPDATER};
 pub(crate) const PULSE: Duration = Duration::from_secs(5);
 const EXPIRES_MS: i64 = 60_000;
 
@@ -60,6 +58,30 @@ fn located(program: &Path) -> io::Result<PathBuf> {
     })
 }
 
+fn role(name: &str) -> moved::Role {
+    match name {
+        STAGING => moved::Role::Staging,
+        SELECTION => moved::Role::Selection,
+        _ => moved::Role::Keeper,
+    }
+}
+
+fn retired(path: &Path) -> bool {
+    path.ancestors().any(|dir| dir.ends_with("ascii-lazy/retired"))
+}
+
+// The disk may unlink a retired name even while this process is staging
+// a release. Record the verified installed program, never that temporary name.
+fn lease_program(home: &Home, name: &str, identity: &ProcessIdentity) -> io::Result<PathBuf> {
+    let current = std::env::current_exe()?;
+    if cfg!(target_os = "linux") && retired(&current)
+        && let Some(installed) = moved::program(home.root(), identity, role(name))
+    {
+        return Ok(installed);
+    }
+    located(&current)
+}
+
 fn record_path(home: &Home, name: &str) -> PathBuf {
     home.run().join(format!("{name}.owner.json"))
 }
@@ -92,15 +114,32 @@ pub(crate) struct Lease {
     record: Mutex<(Record, Instant)>,
 }
 
+// A released updater holds only the file. When that file has been retired
+// we can get both new locks while it is still writing. Respect its live
+// lease both before clearing a record and before publishing a new one.
+fn try_lock(home: &Home, name: &str) -> io::Result<locks::FileLock> {
+    let lock = locks::try_file_lock(&home.run().join(name))?;
+    #[cfg(target_os = "linux")]
+    if name == UPDATER
+        && kuvo_os::rental::rented(home.root())
+        && let Some(saved) = files::read_state::<Record>(&record_path(home, name))?
+        && saved.home == home.root().canonicalize()?
+        && saved.identity.state() == ProcessState::Live
+    {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    Ok(lock)
+}
+
 impl Lease {
     pub(crate) fn take(home: &Home, name: &'static str) -> io::Result<Self> {
-        let file = locks::try_file_lock(&home.run().join(name))?;
+        let file = try_lock(home, name)?;
         clear_observations(home, name)?;
         let identity = ProcessIdentity::read(std::process::id())?
             .ok_or_else(|| io::Error::other("Couldn't identify the lease owner"))?;
         let record = Record {
+            executable: lease_program(home, name, &identity)?,
             identity,
-            executable: located(&std::env::current_exe()?)?,
             home: home.root().canonicalize()?,
             heartbeat: clock(home)?,
             observed: false,
@@ -158,15 +197,23 @@ impl Drop for Lease {
 // starting a grace interval. Never infer it merely from a PID file.
 #[cfg(target_os = "linux")]
 fn legacy_holds_lock(home: &Home, name: &str, pid: u32) -> bool {
+    let path = home.run().join(name);
+    let directory = kuvo_store::rental::lock_directory(&path)
+        .and_then(|dir| dir.canonicalize().ok());
+    let lock = path.canonicalize().ok();
+    holds_write_lock(pid, |p, _| {
+        Some(p) == lock.as_deref() || Some(p) == directory.as_deref()
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn holds_write_lock(pid: u32, matches: impl Fn(&Path, &Path) -> bool) -> bool {
     use std::fs;
-    let Ok(lock) = home.run().join(name).canonicalize() else {
-        return false;
-    };
     let Ok(entries) = fs::read_dir(format!("/proc/{pid}/fd")) else {
         return false;
     };
     entries.flatten().any(|entry| {
-        fs::read_link(entry.path()).is_ok_and(|p| p == lock)
+        fs::read_link(entry.path()).is_ok_and(|p| matches(&p, &entry.path()))
             && fs::read_to_string(format!(
                 "/proc/{pid}/fdinfo/{}",
                 entry.file_name().to_string_lossy()
@@ -177,12 +224,28 @@ fn legacy_holds_lock(home: &Home, name: &str, pid: u32) -> bool {
                         return false;
                     }
                     let parts = line.split_whitespace().collect::<Vec<_>>();
-                    parts
-                        .windows(2)
-                        .any(|pair| pair[0] == "WRITE" && pair[1].parse::<u32>() == Ok(pid))
+                    parts.windows(4).any(|entry| {
+                        entry[..3] == ["FLOCK", "ADVISORY", "WRITE"]
+                            && entry[3].parse::<u32>() == Ok(pid)
+                    })
                 })
             })
     })
+}
+
+// A released updater publishes both records while it holds the file lock.
+// Retired names can be arbitrary or deleted. Check the still-open file and
+// its writer through the same descriptor. Recovery also verifies the program.
+#[cfg(target_os = "linux")]
+fn retired_updater_lock(home: &Home, record: &Record) -> io::Result<bool> {
+    Ok(!record.observed
+        && kuvo_os::rental::rented(home.root())
+        && files::read_state::<ProcessIdentity>(&home.run().join(crate::updater::OWNER))?
+            .as_ref() == Some(&record.identity)
+        && updater_command(&record.identity)
+        && holds_write_lock(record.identity.pid, |path, fd| {
+            retired(path) && std::fs::metadata(fd).is_ok_and(|info| info.is_file())
+        }))
 }
 
 #[cfg(target_os = "macos")]
@@ -287,20 +350,34 @@ fn legacy_resident(home: &Home, name: &str) -> io::Result<Option<Record>> {
     }))
 }
 
-/// An updater left under init can outlive the paths of both its executable
-/// and its open lock on a rental's lazy disk. Only for the idle census, use
-/// the identity both updater commands publish. command_line checks the boot
-/// and process start on both sides of reading the arguments.
+fn updater_command(owner: &ProcessIdentity) -> bool {
+    owner.command_line().ok().flatten().is_some_and(|line| {
+        matches!(line.args(), [_, keep, verb] if keep == "keep" && (verb == "updates" || verb == "rescue"))
+    })
+}
+
+/// The idle census excludes this updater and its children, even after their
+/// files move. While the next owner proves itself, the last verified updater
+/// is still waiting for it. Only count that exact live parent as part of Kuvo.
 pub fn rental_updater(home: &Home) -> Option<u32> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    let owner = files::read_state::<ProcessIdentity>(&home.run().join("keeper-updater-owner")).ok()??;
-    let line = owner.command_line().ok()??;
-    match line.args() {
-        [_, keep, verb] if keep == "keep" && (verb == "updates" || verb == "rescue") => Some(owner.pid),
-        _ => None,
+    let owner = files::read_state::<ProcessIdentity>(&home.run().join(crate::updater::OWNER)).ok()??;
+    if !updater_command(&owner) {
+        return None;
     }
+    #[cfg(target_os = "linux")]
+    if let Ok(Some(previous)) = files::read_state::<ProcessIdentity>(&home.run().join(crate::updater::VERIFIED))
+        && previous != owner
+        && kuvo_os::process::parent(owner.pid).ok().flatten().as_ref() == Some(&previous)
+        && previous.launched_for(home.root()).unwrap_or(false)
+        && updater_command(&previous)
+        && owner.state() == ProcessState::Live
+    {
+        return Some(previous.pid);
+    }
+    Some(owner.pid)
 }
 
 // A pre-lease keeper was recorded with its start identity, but didn't
@@ -353,9 +430,8 @@ pub(crate) fn recover(home: &Home, name: &'static str, observe_legacy: bool) -> 
 }
 
 fn recover_at(home: &Home, name: &'static str, observe_legacy: bool, now: i64) -> io::Result<bool> {
-    let path = home.run().join(name);
     let record_path = record_path(home, name);
-    match locks::try_file_lock(&path) {
+    match try_lock(home, name) {
         Ok(_lock) => {
             files::remove_file_synced(&record_path)?;
             clear_observations(home, name)?;
@@ -406,7 +482,13 @@ fn recover_at(home: &Home, name: &'static str, observe_legacy: bool, now: i64) -
     {
         return Ok(false);
     }
-    if cfg!(unix) && !legacy_holds_lock(home, name, record.identity.pid) {
+    let original = !cfg!(unix) || legacy_holds_lock(home, name, record.identity.pid);
+    if !original {
+        #[cfg(target_os = "linux")]
+        if name != UPDATER || !retired_updater_lock(home, &record)? {
+            return Ok(false);
+        }
+        #[cfg(not(target_os = "linux"))]
         return Ok(false);
     }
     // A resident's job is separately named; retaining it permits the same
@@ -424,12 +506,20 @@ fn recover_at(home: &Home, name: &'static str, observe_legacy: bool, now: i64) -
     let Some(mut owner) = AdoptedProcess::open(
         record.identity.pid,
         Some(&record.identity.start_identity),
-        |actual| located(actual).is_ok_and(|path| path == record.executable),
+        |actual| {
+            (original && located(actual).is_ok_and(|path| path == record.executable))
+                || moved::program(&record.home, &record.identity, role(name)).as_ref()
+                    == Some(&record.executable)
+        },
         job,
     )?
     else {
         return Ok(false);
     };
+    #[cfg(target_os = "linux")]
+    if !original && !retired_updater_lock(home, &record)? {
+        return Ok(false);
+    }
     // COMPAT(2027-03-11): A renewed or replaced lease invalidates this recovery decision. Legacy
     // observations never overwrite the active owner's record.
     // Goes when supported upgrades, restores and rollbacks no longer need the old records.
@@ -454,7 +544,7 @@ fn recover_at(home: &Home, name: &'static str, observe_legacy: bool, now: i64) -
     // its descriptors. Wait for the original lock, not just the PID.
     let until = Instant::now() + Duration::from_secs(5);
     loop {
-        match locks::try_file_lock(&path) {
+        match try_lock(home, name) {
             Ok(_lock) => {
                 files::remove_file_synced(&record_path)?;
                 clear_observations(home, name)?;
@@ -478,7 +568,7 @@ mod tests {
         process::{Child, Command, Stdio},
     };
 
-    struct Started(Child);
+    pub(super) struct Started(pub(super) Child);
     impl Drop for Started {
         fn drop(&mut self) {
             let _ = self.0.kill();
@@ -704,3 +794,6 @@ mod tests {
         rehearse_hung_stage(true, SELECTION);
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod moving_disk_tests;

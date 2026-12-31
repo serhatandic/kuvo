@@ -13,6 +13,8 @@ use kuvo_os::{
 use kuvo_server::ServeRecord;
 use kuvo_store::{files, home::Home};
 
+use crate::{Release, moved};
+
 /// Whether this home's keeper is the shell one: not the native keeper's, nor a Mac's own, which
 /// Kuvo Helper runs. Both stop their resident themselves.
 pub fn here(home: &Home) -> bool {
@@ -75,20 +77,62 @@ pub(crate) fn make_way(home: &Home, pid: u32, grace: Duration) -> io::Result<boo
     Ok(true)
 }
 
+/// The shell stops the outgoing resident by command line. A rental must
+/// identify it for handover first, even if the disk has moved the executable.
+pub(crate) fn outgoing(home: &Home, current: &Release) -> io::Result<Option<ProcessIdentity>> {
+    let rental = cfg!(target_os = "linux") && kuvo_os::rental::rented(home.root());
+    let record = match files::read_process::<ServeRecord>(&home.run().join("serve.json")) {
+        Ok(Some(record)) => record,
+        Err(error) if rental => return Err(error),
+        _ => return Ok(None),
+    };
+    let resident = match ProcessIdentity::read(record.pid) {
+        Ok(Some(resident)) => resident,
+        Err(error) if rental => return Err(error),
+        _ => return Ok(None),
+    };
+    if let Ok(expected) = current.executable(home.root()).canonicalize() {
+        let actual = resident.executable_path().ok().flatten()
+            .and_then(|path| path.canonicalize().ok());
+        if actual.as_ref() == Some(&expected) {
+            return Ok(Some(resident));
+        }
+        if rental && record.start_identity.as_ref().is_none_or(|start| start == &resident.start_identity)
+            && moved::program(home.root(), &resident, moved::Role::Resident).as_ref() == Some(&expected)
+        {
+            return Ok(Some(resident));
+        }
+    }
+    if rental && holds_home(home.root(), record.pid) {
+        return Err(io::Error::other("Couldn't verify the running resident for handover"));
+    }
+    Ok(None)
+}
+
+fn holds_home(root: &std::path::Path, pid: u32) -> bool {
+    let owner = format!("owner-{pid}-");
+    std::fs::read_dir(root.join("run/.client-owner"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| entry.file_name().to_string_lossy().starts_with(&owner))
+}
+
 fn opened(home: &Home, pid: u32) -> io::Result<Option<AdoptedProcess>> {
     let root = home.root().canonicalize()?;
-    let owner = format!("owner-{pid}-");
     AdoptedProcess::open(
         pid,
         None,
         |program| {
-            program.starts_with(&root)
-                && program.file_name().is_some_and(|name| name.to_string_lossy().starts_with("kuvo-box"))
-                && std::fs::read_dir(root.join("run/.client-owner"))
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .any(|entry| entry.file_name().to_string_lossy().starts_with(&owner))
+            let original = program.starts_with(&root)
+                && program.file_name().is_some_and(|name| name.to_string_lossy().starts_with("kuvo-box"));
+            let moved = || {
+                let record = files::read_process::<ServeRecord>(&home.run().join("serve.json")).ok()??;
+                if record.pid != pid { return None; }
+                let identity = ProcessIdentity { pid, start_identity: record.start_identity? };
+                moved::program(&root, &identity, moved::Role::Resident)
+            };
+            holds_home(&root, pid) && (original || moved().is_some())
         },
         None,
     )

@@ -3,7 +3,7 @@
 import { saveRunning } from "./running-work.mjs";
 import { doneRow } from "./done-store.mjs";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
@@ -24,6 +24,7 @@ import { saveItems } from "./queue-store.mjs";
 import { envelope, releaseReturnMs, firstPreparationMs, keeperTrialMs, keeperTools, privateWindowsHome, box, fixtureReleaseFeed, pairedUpdateComputers, referenceMailCodec, releaseMailPeer } from "./updates-fixture.mjs";
 
 import "./update-helper.mjs";
+import { retireOpenFile, sandboxService } from "./rental-disk.mjs";
 
 test("publishing signs the publication time as the switch time without changing packs", t => {
   const { release, key, body } = box(t);
@@ -154,36 +155,23 @@ test("legacy backup cleanup does not follow a linked backup directory", { timeou
 
 test("the Mac Helper's foreground resident waits for its keeper's trial verdict and restarts on the selected release", { timeout: releaseReturnMs + firstPreparationMs }, t => macHelperRelease(t));
 
-test("the disposable Mac Helper itself restarts the foreground resident after a signed release switch", { timeout: releaseReturnMs + firstPreparationMs }, t => {
+function swiftHelperRelease(t, ...options) {
+  if (process.platform !== "darwin") return t.skip("Requires the Mac Helper.");
   const swift = process.env.KUVO_UPDATE_HELPER_BIN;
   if (!swift) return t.skip("Set KUVO_UPDATE_HELPER_BIN to the debug Mac Helper.");
-  return macHelperRelease(t, swift);
-});
+  return macHelperRelease(t, swift, ...options);
+}
 
-test("a replaced signed Mac Helper leaves for its selected bundle and the next Helper confirms", { timeout: releaseReturnMs + firstPreparationMs }, t => {
-  const swift = process.env.KUVO_UPDATE_HELPER_BIN;
-  if (!swift) return t.skip("Set KUVO_UPDATE_HELPER_BIN to the debug Mac Helper.");
-  return macHelperRelease(t, swift, true);
-});
+test("the disposable Mac Helper itself restarts the foreground resident after a signed release switch", { timeout: releaseReturnMs + firstPreparationMs }, t => swiftHelperRelease(t));
 
-test("a release whose Mac Helper can't read the Keychain items goes back by itself with the keys kept", { timeout: releaseReturnMs + 3 * keeperTrialMs + firstPreparationMs }, t => {
-  const swift = process.env.KUVO_UPDATE_HELPER_BIN;
-  if (!swift) return t.skip("Set KUVO_UPDATE_HELPER_BIN to the debug Mac Helper.");
-  return macHelperRelease(t, swift, true, "refused");
-});
+test("a replaced signed Mac Helper leaves for its selected bundle and the next Helper confirms", { timeout: releaseReturnMs + firstPreparationMs }, t => swiftHelperRelease(t, true));
 
-test("a release tried while the Mac's Keychain is locked is confirmed once it's unlocked", { timeout: releaseReturnMs + keeperTrialMs + firstPreparationMs }, t => {
-  const swift = process.env.KUVO_UPDATE_HELPER_BIN;
-  if (!swift) return t.skip("Set KUVO_UPDATE_HELPER_BIN to the debug Mac Helper.");
-  return macHelperRelease(t, swift, true, "locked");
-});
+test("a release whose Mac Helper can't read the Keychain items goes back by itself with the keys kept", { timeout: releaseReturnMs + 3 * keeperTrialMs + firstPreparationMs }, t => swiftHelperRelease(t, true, "refused"));
+
+test("a release tried while the Mac's Keychain is locked is confirmed once it's unlocked", { timeout: releaseReturnMs + keeperTrialMs + firstPreparationMs }, t => swiftHelperRelease(t, true, "locked"));
 
 for (const [ends, program] of [["without an error", "/usr/bin/true"], ["with an error", "/usr/bin/false"]]) {
-  test(`a release whose Mac Helper ends at once ${ends} goes back by itself, and a later one still installs`, { timeout: 2 * releaseReturnMs + 2 * keeperTrialMs + firstPreparationMs }, t => {
-    const swift = process.env.KUVO_UPDATE_HELPER_BIN;
-    if (!swift) return t.skip("Set KUVO_UPDATE_HELPER_BIN to the debug Mac Helper.");
-    return macHelperRelease(t, swift, true, "readable", program);
-  });
+  test(`a release whose Mac Helper ends at once ${ends} goes back by itself, and a later one still installs`, { timeout: 2 * releaseReturnMs + 2 * keeperTrialMs + firstPreparationMs }, t => swiftHelperRelease(t, true, "readable", program));
 }
 
 const helperExecutable = "Contents/MacOS/Kuvo Helper";
@@ -318,6 +306,7 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable", ends
     packs: { [target]: pack }, darwin: { [process.arch === "arm64" ? "aarch64" : "x86_64"]: engine.build } }, key));
   signed = offer(next, pack);
   const tools = path.join(here.env.HOME, "tools");
+  keeperTools(tools, here.env);
   // The test is launchd: it starts the Helper. Where it's asked to, it hears of it in this file.
   const kicked = path.join(here.env.HOME, "launchd-kicked"), warped = path.join(here.env.HOME, "clock-warped");
   write(path.join(tools, "launchctl"), endsAtOnce
@@ -635,12 +624,24 @@ test("the previous release updates itself from the signed feed with a held turn 
   return heldAcrossSwitch(t, "rust", predecessor);
 });
 
-async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, quit = undefined) {
+for (const move of ["resident", "turn"]) {
+  test(move === "resident"
+    ? "a sandbox hands its agent over when the disk moves the running resident"
+    : "a sandbox finishes a long turn before switching even when the disk replaces the turn lock",
+    { timeout: releaseReturnMs + firstPreparationMs }, t => {
+      if (process.platform !== "linux") return t.skip("Linux rental disk");
+      return heldAcrossSwitch(t, "shell", undefined, false, undefined, move);
+    });
+}
+
+// Enrol the disposable computer with a loopback broker before the shell takes over.
+async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, quit = undefined, move = undefined) {
   const binary = boxBinary();
-  if (process.platform !== "darwin") return t.skip("A signed switch of the native box, with the Mac's engine build.");
+  if (!move && process.platform !== "darwin") return t.skip("A signed switch of the native box, with the Mac's engine build.");
   const cleanup = beforeBenchCleanup(t);
   const { computer, relay } = await bench(t);
   const here = await computer(`Held across a ${keeper} switch`);
+  const service = move && await sandboxService(t, here);
   const home = path.join(here.env.HOME, ".kuvo-code");
   fs.renameSync(here.home, home);
   const run = path.join(home, "run");
@@ -702,7 +703,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
   const url = `http://127.0.0.1:${feed.address().port}`;
   const pack = { url: `${url}/next.tar.gz`, sha256: digest(packBytes) };
   const signed = encode(envelope({ switchAt: new Date(0).toISOString(), kuvo: "box/1", version: next, engine: engineVersion, spreads: true, launch: "rust", pack,
-    packs: { [target]: pack }, darwin: { [process.arch === "arm64" ? "aarch64" : "x86_64"]: engine.build } }, key));
+    packs: { [target]: pack }, [process.platform]: { [process.arch === "arm64" ? "aarch64" : "x86_64"]: engine.build } }, key));
   const tools = path.join(here.env.HOME, "tools");
   if (keeper === "shell") keeperTools(tools, here.env);
   write(path.join(tools, "launchctl"), '#!/bin/sh\ntouch "$HOME/launchd-contacted"\nexit 1\n', { mode: 0o700 });
@@ -711,7 +712,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
   const test = { KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1", PATH: `${tools}:${claude.PATH}`, KUVO_TEST_KEEP_ROUND: "1",
     KUVO_TEST_RELAY: relay.url, KUVO_RELAY_URL: relay.url, KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`,
     KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_UNINSTALL_TOOLS: tools };
-  const env = { ...claude, ...test, HOME: here.env.HOME, KUVO_HOME: home };
+  const env = { ...claude, ...test, ...service, HOME: here.env.HOME, KUVO_HOME: home };
   const session = "ses_claude_held_switch", route = `kuvo/agents/api/session/${session}`;
   seedSession(home, session);
   const questions = [{ question: "Tea or coffee?", header: "Drink", options: [{ label: "Tea" }, { label: "Coffee" }], multiSelect: false }];
@@ -799,6 +800,18 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
       await until(async () => checks > 0 && fs.existsSync(state) && readJSON(state).round &&
         (await request(first, "GET", "kuvo/update")).json.updating === null, "its first automatic check should finish");
     }
+    const finishTurn = async (listener, form) => {
+      const replied = await request(listener, "POST", `${route}/form/${encodeURIComponent(form.id)}/reply`, { answer: { q0: "Tea" } }, headers);
+      assert.equal(replied.status, 200, replied.text);
+      return until(async () => { const all = await transcript(listener, route); return all.at(-1)?.outcome === "succeeded" && all; },
+        () => `the turn should finish after its answer\n${log()}`, 20000);
+    };
+    if (move) {
+      assert.ok(!fs.existsSync(path.join(run, "keeper-resident.json")));
+      retireOpenFile(home, first.pid, path.join(home, move === "resident" ? "bin/kuvo-box" : "run/.rental-turns.lock"));
+      // An agent stays under its holder between turns. Isolate handover from turn exclusion.
+      if (move === "resident") await finishTurn(first, question);
+    }
     const began = performance.now();
     if (quit) {
       const behind = await request(first, "POST", route + "/prompt", { id: "msg_behind", text: "and this after", delivery: "queue" }, headers);
@@ -816,6 +829,12 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
       }
       const selects = `versions/${next}-${pack.sha256.slice(0, 12)}/bin`;
       const selected = () => keeper === "rust" ? fs.readFileSync(path.join(home, "active-release"), "utf8").trim() : fs.readlinkSync(path.join(home, "bin"));
+      if (move === "turn") {
+        await until(() => fs.existsSync(path.join(run, "fleet-ready.json")), log, firstPreparationMs);
+        await staysAt(`versions/${current}-222222222222/bin`, selected, "the update switched during a held turn");
+        await finishTurn(first, question);
+        await request(first, "POST", "kuvo/update", { now: true });
+      }
       await until(() => selected() === selects, () => `the switch should select ${next}\n${log()}`, releaseReturnMs);
       if (keeper === "helper") {
         // What Kuvo Helper does when its server ends: it starts the selected one.
@@ -854,13 +873,15 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
     const kept = await until(() => { const record = heldClaude(home, session); return record?.generation > held.generation && record; },
       () => `the new resident should take up Claude's holder\n${JSON.stringify(heldClaude(home, session))}\n${log()}`, 20000);
     assert.deepEqual([kept.pid, kept.child], [held.pid, held.child]);
+    if (move) {
+      assert.equal((await transcript(second, route)).at(-1).outcome, "succeeded");
+      resident = second;
+      return;
+    }
     let seen;
     const still = await until(async () => { seen = { forms: await forms(second), rows: await transcript(second, route) }; return seen.forms.find(form => form.id === question.id); },
       () => `its question should still be waiting\n${JSON.stringify(seen).slice(0, 3000)}\n${log()}`, 60000);
-    const replied = await request(second, "POST", `${route}/form/${encodeURIComponent(still.id)}/reply`, { answer: { q0: "Tea" } }, headers);
-    assert.equal(replied.status, 200, replied.text);
-    const rows = await until(async () => { const all = await transcript(second, route); return all.at(-1)?.outcome === "succeeded" && all; },
-      () => `the turn should finish after its answer\n${log()}`, 20000);
+    const rows = await finishTurn(second, still);
     if (quit) {
       await until(async () => (await transcript(second, route)).some(row => row.type === "user" && row.text === "and this after"),
         () => `the waiting message should go out after the turn\n${log()}`, 20000);

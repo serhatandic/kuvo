@@ -44,7 +44,7 @@ impl Admission {
 
     /// The legacy settings client can keep stdin open across a switch.
     /// Exclude selection for the short write, never for that input wait.
-    pub fn direct_write(home: &Home) -> io::Result<impl Drop> {
+    pub fn direct_write(home: &Home) -> io::Result<kuvo_store::locks::FileLock> {
         files::create_private_dirs(&home.run())?;
         let lock = kuvo_store::locks::try_file_lock(&home.run().join(crate::lease::SELECTION))?;
         Self::require_open(home.root())?;

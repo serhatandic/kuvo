@@ -573,6 +573,7 @@ fn group_has_live_members(group: u32) -> io::Result<bool> {
 
 #[cfg(target_os = "linux")]
 struct LinuxStat {
+    parent: u32,
     group: u32,
     start: u64,
     /// Its processor time, its own and the system's for it.
@@ -612,8 +613,13 @@ fn linux_stat(pid: u32) -> io::Result<Option<LinuxStat>> {
     let state = fields
         .next()
         .ok_or_else(|| io::Error::other("missing process state"))?;
+    let parent = fields
+        .next()
+        .and_then(|field| std::str::from_utf8(field).ok())
+        .and_then(|field| field.parse().ok())
+        .ok_or_else(|| io::Error::other("missing parent process ID"))?;
     let group = fields
-        .nth(1)
+        .next()
         .and_then(|field| std::str::from_utf8(field).ok())
         .and_then(|field| field.parse().ok())
         .ok_or_else(|| io::Error::other("missing process group ID"))?;
@@ -627,12 +633,18 @@ fn linux_stat(pid: u32) -> io::Result<Option<LinuxStat>> {
         .and_then(|field| field.parse().ok())
         .ok_or_else(|| io::Error::other("missing process start time"))?;
     Ok(Some(LinuxStat {
+        parent,
         group,
         start,
         cpu_ticks,
         live: !matches!(state, b"Z" | b"X" | b"x"),
         stopped: matches!(state, b"T" | b"t"),
     }))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn parent_pid(pid: u32) -> io::Result<Option<u32>> {
+    Ok(linux_stat(pid)?.map(|stat| stat.parent).filter(|pid| *pid != 0))
 }
 
 #[cfg(target_os = "linux")]
@@ -752,6 +764,11 @@ fn listed_record(pid: u32) -> io::Result<Option<MacRecord>> {
         user: word(USER),
         real_user: word(REAL_USER),
     }))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn parent_pid(pid: u32) -> io::Result<Option<u32>> {
+    Ok(bsd_info(pid)?.map(|info| info.pbi_ppid))
 }
 
 #[cfg(target_os = "macos")]
