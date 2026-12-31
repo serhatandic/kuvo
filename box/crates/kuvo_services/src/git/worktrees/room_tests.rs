@@ -1569,7 +1569,7 @@ async fn saved_files_from_an_interrupted_beta_save_lose_the_project_ref_on_rollb
         let id = here.records().moving[0].id.clone();
         let name = room::reference(&here.root, &id);
         let store = super::super::put_away::Store::new(here.home.path(), &here.project, &id);
-        let (commit, _) = store.unfinished().unwrap().unwrap();
+        let (commit, _) = store.unfinished(super::super::put_away::Git { low: false }).await.unwrap().unwrap();
         for entry in std::fs::read_dir(here.private().join("objects/pack")).unwrap() {
             let entry = entry.unwrap();
             std::fs::copy(entry.path(), here.project.join(".git/objects/pack").join(entry.file_name())).unwrap();
@@ -1817,6 +1817,7 @@ async fn saved_files_in_shallow_and_partial_clones_do_not_copy_history() {
         git_in(&source, &["clone", "-q", "--no-local", kind, source.to_str().unwrap(), project.to_str().unwrap()]);
         git_in(project, &["worktree", "add", "-q", "-b", "kuvo/one", root]);
         kuvo_engine::set_mark(Path::new(git_in(&here.root, &["rev-parse", "--absolute-git-dir"]).trim()), &mark).unwrap();
+        let shared = git_in(project, &["rev-parse", "HEAD"]);
         git_in(&here.root, &["commit", "-qm", "unique base", "--allow-empty"]);
         std::fs::rename(&source, source.with_file_name("offline")).unwrap();
         work(&here.root);
@@ -1828,15 +1829,16 @@ async fn saved_files_in_shallow_and_partial_clones_do_not_copy_history() {
             let path = entry.unwrap().path();
             if path.extension().unwrap() == "idx" {
                 let listed = git_in(project, &["verify-pack", "-v", path.to_str().unwrap()]);
-                assert!(!listed.contains(head.trim()) && !listed.contains(old.trim()), "{kind} copied history");
+                assert!(!listed.contains(shared.trim()) && !listed.contains(old.trim()), "{kind} copied shared history");
+                assert!(listed.contains(head.trim()), "{kind} lost the unpublished commit");
             }
         }
         let bases = git_in(project, &["for-each-ref", "--format=%(refname)", "refs/kuvo/bases"]);
-        let base = bases.lines().find(|name| name.ends_with(head.trim())).unwrap();
-        assert_eq!(git_in(project, &["rev-parse", base]), head);
+        let base = bases.lines().find(|name| name.ends_with(shared.trim())).unwrap();
+        assert_eq!(git_in(project, &["rev-parse", base]), shared);
         git_in(project, &["update-ref", "-d", base.trim()]);
         here.sweep().await;
-        assert_eq!(git_in(project, &["rev-parse", base.trim()]), head);
+        assert_eq!(git_in(project, &["rev-parse", base.trim()]), shared);
         git_in(project, &["branch", "-D", "kuvo/one"]);
         git_in(project, &["reflog", "expire", "--expire=now", "--all"]);
         git_in(project, &["gc", "-q", "--prune=now"]);
@@ -1965,3 +1967,5 @@ async fn a_session_start_keeps_the_reason_when_git_cannot_make_the_first_commit(
     assert!(message.contains("worktree") && message.contains("main.lock"), "{message}");
     assert_eq!(std::fs::read_to_string(project.join(".git/refs/heads/main.lock")).unwrap(), "held");
 }
+
+mod recovery;

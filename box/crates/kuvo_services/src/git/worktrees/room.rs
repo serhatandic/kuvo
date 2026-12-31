@@ -4,7 +4,10 @@
 //! in it, and whoever is about to waits, then has it brought back. Its folder is renamed before it
 //! goes, and looked at once more: whatever a program outside Kuvo changed until then brings the
 //! name back, and the worktree stays. The record saying it's put away is what decides: before it,
-//! a stop halfway leaves the worktree as it was; after it, what's left of it is deleted.
+//! a stop halfway leaves the worktree as it was. After it, only a verified
+//! unchanged folder can be deleted.
+
+mod rebuild;
 
 use super::{
     super::put_away::{self, Back, Git, State, Stays, Survey},
@@ -39,6 +42,12 @@ pub(super) struct Moving {
     /// Kuvo's mark in its Git folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) mark: Option<String>,
+    /// Only an exact match allows cleanup, including after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contents: Option<String>,
+    /// Identity of the folder we reserved, independent of its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -46,9 +55,16 @@ pub(super) struct Moving {
 pub(super) enum To {
     /// Put away, once the records say it is.
     Away,
+    /// The worktree tip may itself be in the pack. Readers which use
+    /// the manifest anchor as the tip must leave this rollback to us.
+    Saving,
+    /// Disposable checkout from a live index, with no new registration.
+    Resume,
     Back,
     /// Its last session was deleted, and the person agreed to what goes with it: nothing is kept.
     Gone,
+    /// Even a previously agreed deletion must check for later edits.
+    Removing,
 }
 
 /// Which worktrees one round takes, and how.
@@ -74,6 +90,7 @@ pub(super) enum Step {
     Renamed,
     Recorded,
     Deleted,
+    Rebuilt,
     MadeAside,
     Moved,
     RecordedBack,
@@ -149,6 +166,12 @@ pub(super) fn unused_sessions(rows: &[&WorktreeConversation], unused: Duration, 
     }
 }
 
+impl Moving {
+    fn owns(&self, folder: &Path) -> bool {
+        self.identity.as_ref().is_none_or(|expected| identity(folder).as_ref().ok() == Some(expected))
+    }
+}
+
 impl Saved {
     pub(super) fn pin(&self) -> String {
         self.id.clone().unwrap_or_else(|| {
@@ -182,8 +205,9 @@ impl Owner {
             .ok_or_else(|| Stays::for_now("Something works in it."))?;
         self.set_right(&tree.root).await?;
         if left_empty(&tree.root) {
-            return self.tidy_leftover(&tree, tree.has_session(rows)).await.map(|()| 0);
+            return self.tidy_leftover(&tree, tree.has_session(rows), false).await.map(|()| 0);
         }
+        let _parent = put_away::checkout_parent(&tree.root)?;
         // (Read again: one can have started here since `rows` were, and from now on none can.)
         let rows = self.conversations().await.map_err(|_| Stays::for_now("Its sessions can’t be read right now."))?;
         let here = tree.among(&rows);
@@ -215,6 +239,9 @@ impl Owner {
             }
             _ => false,
         };
+        if !goes {
+            put_away::check_fetch(git, &tree.project).await?;
+        }
 
         let id = new_id()?;
         let moving = Moving {
@@ -223,7 +250,8 @@ impl Owner {
             root: tree.root.clone(),
             project: tree.project.clone(),
             id,
-            to: To::Away,
+            to: To::Saving,
+            contents: None, identity: Some(identity(&tree.root).map_err(unread)?),
             mark: tree.mark.clone(),
         };
         let noted = moving.clone();
@@ -239,7 +267,7 @@ impl Owner {
         };
         let admin = put_away::allocated(&state.gitdir).unwrap_or_default();
         self.at(Step::Recorded).await;
-        put_away::unregister(git, &gone.project, &gone.root, gone.mark.as_deref()).await;
+        if !self.release(&gone).await { return Ok(0); }
         // (Whoever waits for it can have it back now: the rest is about the folder set aside.)
         drop(closed);
         self.delete(&gone).await;
@@ -270,6 +298,16 @@ impl Owner {
         };
         self.at(Step::Kept).await;
         still()?;
+        let contents = put_away::contents(git, &tree.root, survey).await?;
+        let mut noted = false;
+        change(&self.home, |records| {
+            if let Some(row) = records.moving.iter_mut().find(|row| **row == *moving) {
+                row.contents = Some(contents.clone());
+                noted = true;
+            }
+        }).await.map_err(|_| unread(()))?;
+        if !noted || !moving.owns(&tree.root) { return Err(unread(())); }
+        still()?;
         rename(&tree.root, &moving.aside).map_err(|_| Stays::for_now("A program has it open."))?;
         self.at(Step::Renamed).await;
         // Until now a program outside Kuvo could still have written in it.
@@ -278,8 +316,9 @@ impl Owner {
         still()?;
 
         let mut gone = moving.clone();
+        gone.contents = Some(contents);
         if !keep {
-            gone.to = To::Gone;
+            gone.to = To::Removing;
         }
         let mut saved = tree.clone();
         saved.detached = state.on.is_none().then_some(true);
@@ -372,50 +411,58 @@ impl Owner {
             eprintln!("A worktree was put away and its row can't be read: {} stays as it is.", moving.aside.display());
             return;
         }
-        if not_there(&moving.aside) {
-            if left_empty(&moving.root) {
-                if self.undo_beta_ref(moving).await.is_err() { return; }
-                // The surviving index can have been pruned since the stop.
-                // Recover the verified copy even if there is no longer a registration.
-                let store = put_away::Store::new(&self.home, &moving.project, &moving.id);
-                let git = Git { low: true };
-                let Ok(kept) = store.unfinished() else { return };
-                if let Some((commit, _)) = &kept
-                    && store.pin(git, commit, None).await.is_err()
-                {
-                    return;
+        let Ok(parent) = put_away::checkout_parent(&moving.root) else { return };
+        let git = Git { low: true };
+        let store = put_away::Store::new(&self.home, &moving.project, &moving.id);
+        if self.undo_beta_ref(moving).await.is_err() { return; }
+        let Ok(kept) = store.unfinished(git).await else { return };
+        let aside = !not_there(&moving.aside);
+        let checkout = if aside { &moving.aside } else { &moving.root };
+        if let Some((snapshot, head)) = &kept {
+            // A rename preserves working files, but the index lives in
+            // the registration. Git may have pruned it during the stop.
+            let dir = put_away::aside_dir(git, &moving.project, &moving.root, checkout, moving.mark.as_deref()).await;
+            let Ok(objects) = store.reading() else { return };
+            let intact = if let Some(dir) = dir && moving.owns(checkout) && put_away::underway(&dir).is_ok() {
+                put_away::same_index(git, &moving.project, &dir, &format!("{snapshot}^2^{{tree}}"), &objects).await
+            } else { false };
+            let complete = if aside && intact {
+                match &moving.contents {
+                    Some(expected) => put_away::still_same(git, checkout, expected).await,
+                    // The live caller can roll back an outside edit.
+                    // Earlier versions recorded no proof for recovery.
+                    None => moving.to == To::Saving,
                 }
-                if kept.is_none() && (store.drop_pin(git, None).await.is_err()
-                    || put_away::forget(&self.home, &moving.id).is_err())
-                {
-                    return;
+            } else { !aside };
+            if !intact || !complete {
+                if !left_empty(&moving.root) || store.pin(git, snapshot, None).await.is_err() { return; }
+                // Keep the move until any surviving aside has been checked.
+                if change(&self.home, |records| {
+                    let Some(tree) = records.worktrees.iter()
+                        .find(|tree| tree.root == moving.root && tree.mark == moving.mark).cloned() else { return };
+                    records.let_go(&tree);
+                    records.restorable.push(Saved {
+                        tree, head: head.clone(), private: true, snapshot: Some(snapshot.clone()), id: Some(moving.id.clone()),
+                        at: Some(kuvo_store::now_ms_u64()), bytes: Some(0), alone_since: None,
+                    });
+                    if !aside { records.over(moving); }
+                }).await.is_ok() && aside {
+                    self.finish(moving).await;
                 }
-                let _ = change(&self.home, |records| {
-                    if let Some((snapshot, head)) = kept {
-                        let Some(tree) = records.worktrees.iter()
-                            .find(|tree| tree.root == moving.root && tree.mark == moving.mark).cloned() else { return };
-                        records.let_go(&tree);
-                        records.restorable.push(Saved {
-                            tree, head, private: true, snapshot: Some(snapshot), id: Some(moving.id.clone()),
-                            at: Some(kuvo_store::now_ms_u64()), bytes: Some(0), alone_since: None,
-                        });
-                    }
-                    records.over(moving);
-                }).await;
-                return;
-            }
-        } else {
-            // (Something can have made its folder again meanwhile, empty.)
-            let _ = std::fs::remove_dir(&moving.root);
-            if !not_there(&moving.root) || rename(&moving.aside, &moving.root).is_err() {
-                // It's noted, so it's tried again: nothing of it is lost where it is.
-                eprintln!("A worktree set aside couldn't have its name back: {}", moving.aside.display());
                 return;
             }
         }
-        if self.undo_beta_ref(moving).await.is_err() { return; }
-        let store = put_away::Store::new(&self.home, &moving.project, &moving.id);
-        if store.drop_pin(Git { low: true }, None).await.is_err()
+        if aside {
+            if !moving.owns(&moving.aside) || parent.check().is_err() { return; }
+            // (Something can have made its folder again meanwhile, empty.)
+            let _ = std::fs::remove_dir(&moving.root);
+            if !not_there(&moving.root) || rename(&moving.aside, &moving.root).is_err() {
+                eprintln!("A worktree set aside couldn't have its name back: {}", moving.aside.display());
+                return;
+            }
+            if kuvo_os::files::sync_dir(moving.root.parent().unwrap()).is_err() { return; }
+        }
+        if store.drop_pin(git, kept.as_ref().map(|(commit, _)| commit.as_str())).await.is_err()
             || put_away::forget(&self.home, &moving.id).is_err()
         {
             return;
@@ -429,8 +476,8 @@ impl Owner {
         let halfway = || -> Result<_, Stays> {
             let records = read(&self.home).map_err(|_| unread(()))?;
             let here = records.worktrees.iter().any(|tree| tree.root == root);
-            let moving = records.moving.iter().find(|moving| here && moving.to == To::Away && moving.root == root).cloned();
-            if here && moving.is_none() && !records.all_read("moving") && left_empty(root) {
+            let moving = records.moving.iter().find(|moving| here && matches!(moving.to, To::Away | To::Saving | To::Resume) && moving.root == root).cloned();
+            if here && moving.is_none() && !records.moves_read(root) && left_empty(root) {
                 return Err(unread(()));
             }
             Ok(moving.map(|moving| (records, moving)))
@@ -490,10 +537,10 @@ impl Owner {
         let records = read(&self.home)?;
         // Its project might have been offline at startup.
         for moving in &records.moving {
-            if moving.to == To::Away && records.worktrees.iter().any(|tree| tree.root == moving.root)
+            if matches!(moving.to, To::Away | To::Saving | To::Resume) && records.worktrees.iter().any(|tree| tree.root == moving.root)
                 && moving.project.is_dir() && moving.root.parent().is_some_and(Path::is_dir)
             {
-                self.undo(moving).await;
+                self.recover_one(&records, moving).await;
             }
         }
         // Check every base in a project with a single Git invocation.
@@ -536,8 +583,8 @@ impl Owner {
         };
         let store = put_away::Store::new(&self.home, project, &saved.pin());
         store.pin(git, commit, None).await?;
-        let current = git.text(project, &["for-each-ref", "--format=%(objectname)", &name]).await?;
-        if current == *commit {
+        let current = git.text(project, &["for-each-ref", "--format=%(refname) %(objectname) %(symref)", &name]).await?;
+        if current == format!("{name} {commit}") {
             git.write(project, &["update-ref", "--no-deref", "-d", &name, commit], &[]).await?;
         }
         change(&self.home, |records| {
@@ -579,13 +626,53 @@ impl Owner {
         stays.get(root).filter(|(at, _)| at.elapsed() < super::auto::AGAIN).map(|(_, stays)| stays.why.clone())
     }
 
-    /// What's left of a worktree the records no longer have goes.
+    /// The recorded snapshot survives regardless of what happened to
+    /// the old folder. A changed or unreadable folder is additional work,
+    /// never a substitute for the complete saved checkout.
+    async fn release(&self, moving: &Moving) -> bool {
+        let git = Git { low: true };
+        let Ok(parent) = put_away::checkout_parent(&moving.root) else { return false };
+        if let Some(expected) = &moving.contents
+            && moving.owns(&moving.aside)
+            && put_away::aside_dir(git, &moving.project, &moving.root, &moving.aside, moving.mark.as_deref()).await.is_some()
+            && put_away::still_same(git, &moving.aside, expected).await
+            && parent.check().is_ok()
+        {
+            let index = match moving.to {
+                To::Gone | To::Removing => Ok(put_away::Index::AgreedDeletion),
+                _ => put_away::Store::new(&self.home, &moving.project, &moving.id).saved_index(),
+            };
+            if let Ok(index) = index
+                && put_away::unregister(git, &moving.project, &moving.root, moving.mark.as_deref(), index).await.is_ok()
+            {
+                return parent.check().is_ok();
+            }
+        }
+        // A late staged edit may exist only in the old registration.
+        // Reconnect it at the new name before allowing a fresh checkout.
+        let recovered = recovered(moving);
+        if !not_there(&moving.aside) && moving.owns(&moving.aside)
+            && (parent.check().is_err() || preserve(&moving.aside, &recovered).is_err())
+        {
+            return false;
+        }
+        if !not_there(&recovered) && moving.owns(&recovered)
+            && let Some(mark) = moving.mark.as_deref()
+            && put_away::aside_dir(git, &moving.project, &moving.root, &recovered, Some(mark)).await.is_some()
+            && put_away::keep_aside(git, &moving.project, &moving.root, &recovered, mark).await.is_err()
+        {
+            return false;
+        }
+        let _ = change(&self.home, |records| records.over(moving)).await;
+        false
+    }
+
     async fn finish(&self, moving: &Moving) {
-        put_away::unregister(Git { low: true }, &moving.project, &moving.root, moving.mark.as_deref()).await;
-        self.delete(moving).await;
+        if self.release(moving).await { self.delete(moving).await; }
     }
 
     async fn delete(&self, moving: &Moving) {
+        if !moving.owns(&moving.aside) { return; }
         let aside = moving.aside.clone();
         let deleted = put_away::on_own_thread(true, move || put_away::remove(&aside)).await;
         self.at(Step::Deleted).await;
@@ -596,12 +683,14 @@ impl Owner {
         let _ = change(&self.home, |records| records.over(moving)).await;
     }
 
-    /// A worktree whose folder is gone or empty. It can come back as its last commit.
-    async fn tidy_leftover(&self, tree: &Tree, has_session: bool) -> Result<(), Stays> {
+    /// A missing folder can still have an index and an operation in Git.
+    /// Only someone entering the worktree needs its files back now.
+    async fn tidy_leftover(&self, tree: &Tree, has_session: bool, enter: bool) -> Result<(), Stays> {
         // (Its disk isn't connected, say. With no session left, nobody misses its project either.)
         if !tree.root.parent().is_some_and(Path::is_dir) || has_session && !tree.project.is_dir() {
             return Err(Stays::until_changed("Its folder isn’t there now."));
         }
+        let parent = put_away::checkout_parent(&tree.root)?;
         let git = Git { low: true };
         let mut saved = tree.clone();
         let mut head = None;
@@ -640,13 +729,20 @@ impl Owner {
         }
         let mut snapshot = None;
         let mut id = None;
-        if let (Some(gitdir), Some(_), Some(head)) = (&registered, &saved.mark, &head) {
+        if let (Some(gitdir), Some(mark), Some(head)) = (&registered, &saved.mark, &head) {
             if kuvo_store::kuvo_updates::on_trial(&self.home) { return Err(unread(())); }
+            if let Some(resume) = put_away::resume(git, &tree.project, gitdir, enter).await? {
+                parent.check().map_err(unread)?;
+                self.rebuild(resume, &saved, gitdir, mark).await?;
+                self.tell_back(tree, &put_away::Came::default(), None, true).await;
+                return Ok(());
+            }
             let state = State::leftover(gitdir, head)?;
+            put_away::check_fetch(git, &tree.project).await?;
             let key = new_id()?;
             let moving = Moving {
-                root: tree.root.clone(), project: tree.project.clone(), id: key.clone(), to: To::Away,
-                aside: aside(&tree.root, "away", &key), ready: false, mark: saved.mark.clone(),
+                root: tree.root.clone(), project: tree.project.clone(), id: key.clone(), to: To::Saving,
+                aside: aside(&tree.root, "away", &key), ready: false, mark: saved.mark.clone(), contents: None, identity: None,
             };
             change(&self.home, |records| records.moving.push(moving)).await.map_err(|_| unread(()))?;
             let kept = put_away::keep(git, &self.home, &tree.project, &tree.root, &key, &state, None).await?;
@@ -659,6 +755,8 @@ impl Owner {
         }
         let _ = std::fs::remove_dir(&tree.root);
         let mark = saved.mark.clone();
+        let index = id.as_ref().map(|id| put_away::Store::new(&self.home, &tree.project, id).saved_index())
+            .transpose().map_err(unread)?;
         change(&self.home, move |records| {
             records.let_go(&saved);
             if let Some(id) = &id {
@@ -671,7 +769,9 @@ impl Owner {
         })
         .await
         .map_err(|_| unread(()))?;
-        put_away::unregister(git, &tree.project, &tree.root, mark.as_deref()).await;
+        if let Some(index) = index {
+            put_away::unregister(git, &tree.project, &tree.root, mark.as_deref(), index).await.map_err(Stays::for_now)?;
+        }
         Ok(())
     }
 
@@ -690,14 +790,14 @@ impl Owner {
 
     async fn recover_one(&self, records: &Records, moving: &Moving) {
         // (Its disk isn't connected: nobody knows yet what's there.)
-        if !moving.root.parent().is_some_and(Path::is_dir) {
-            return;
-        }
-        let away = records.restorable.iter().any(|saved| saved.id.as_deref() == Some(&moving.id));
+        let Ok(_parent) = put_away::checkout_parent(&moving.root) else { return };
+        let away = records.restorable.iter().chain(records.returned.iter().map(|row| &row.saved))
+            .any(|saved| saved.id.as_deref() == Some(&moving.id));
         match moving.to {
-            To::Gone => self.finish(moving).await,
-            To::Away if away => self.finish(moving).await,
-            To::Away => self.undo(moving).await,
+            To::Gone | To::Removing => self.finish(moving).await,
+            To::Away | To::Saving if away => self.finish(moving).await,
+            To::Away | To::Saving => self.undo(moving).await,
+            To::Resume => { let _ = self.finish_resume(moving).await; }
             To::Back => {
                 let git = Git { low: false };
                 if moving.ready && !not_there(&moving.aside) {
@@ -746,13 +846,14 @@ impl Owner {
         };
         let here = read(&self.home).map(|records| records.worktrees).unwrap_or_default();
         if let Some(tree) = here.iter().find(|tree| inside(tree) && left_empty(&tree.root)) {
+            put_away::checkout_parent(&tree.root).map_err(|stays| stays.why)?;
             let _one = self.away.lock().await;
             self.set_right(&tree.root).await.map_err(|stays| stays.why)?;
             // Recovery may already have turned the last index into a saved
             // worktree. Only tidy a checkout which is still missing.
             let after = read(&self.home).map_err(|_| unread(()).why)?;
             if let Some(tree) = after.worktrees.iter().find(|tree| inside(tree) && left_empty(&tree.root)) {
-                match self.tidy_leftover(tree, true).await {
+                match self.tidy_leftover(tree, true, true).await {
                     Err(_) if tree.root.is_dir() && put_away::registered(Git { low: true }, &tree.project, &tree.root).await.is_none() => return Ok(None),
                     tidied => tidied.map_err(|stays| stays.why)?,
                 }
@@ -779,6 +880,7 @@ impl Owner {
             return Err("Its folder can’t be put back just now. Its files are kept.".into());
         }
 
+        let parent = put_away::checkout_parent(&saved.tree.root).map_err(|stays| stays.why)?;
         let made = new_id().map_err(|stays| stays.why)?;
         let moving = Moving {
             root: saved.tree.root.clone(),
@@ -788,6 +890,7 @@ impl Owner {
             mark: Some(made.clone()),
             id: made,
             to: To::Back,
+            contents: None, identity: None,
         };
         let noted = moving.clone();
         change(&self.home, |records| {
@@ -810,6 +913,7 @@ impl Owner {
             marked: saved.tree.mark.as_deref(),
         };
         let git = Git { low: false };
+        parent.check().map_err(|_| unread(()).why)?;
         let came = match put_away::make(git, &back).await {
             Ok(came) => came,
             Err(why) => {
@@ -825,6 +929,7 @@ impl Owner {
             }
         }).await.map_err(|_| "Kuvo couldn’t write down that its worktree is ready.")?;
         self.at(Step::MadeAside).await;
+        parent.check().map_err(|_| unread(()).why)?;
         put_away::place(git, &moving.project, &moving.aside, &moving.root, &moving.id).await?;
         self.at(Step::Moved).await;
         let tree = self
@@ -918,6 +1023,24 @@ fn back_note(lacks: &put_away::Came, off: Option<(&str, &str)>, lost: bool) -> O
         note.push_str(&format!(" {why}, so the worktree is at commit {head} without a branch: make a new branch before you commit, and leave the other one as it is. Tell the user so once, in your next answer."));
     }
     Some(note)
+}
+
+fn identity(path: &Path) -> io::Result<String> {
+    if !kuvo_os::files::plain_directory(path, &std::fs::symlink_metadata(path)?) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let stamp = kuvo_os::files::file_stamp(path)?;
+    Ok(format!("{}-{}-{:?}", stamp.device, stamp.file, stamp.created_ns))
+}
+
+fn recovered(moving: &Moving) -> PathBuf {
+    let name = moving.root.file_name().unwrap_or_default().to_string_lossy();
+    moving.root.with_file_name(format!("{name}-recovered-{}", moving.id))
+}
+
+fn preserve(from: &Path, to: &Path) -> io::Result<()> {
+    kuvo_os::files::publish_new_alone(from, to)?;
+    kuvo_os::files::sync_dir(kuvo_os::files::parent(to)?)
 }
 
 /// (On Windows a folder with anything of it open can't be renamed.)

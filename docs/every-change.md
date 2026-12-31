@@ -6,6 +6,9 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- If you stage another change while Kuvo puts a worktree away, both staged versions survive a restart. A stopped move also leaves other worktrees available if you go back to 0.8.0.
+- If Kuvo stops while putting away a worktree, it checks that your staged changes survived and keeps any later edits in a recovered folder beside the worktree. Reopening a missing worktree stops if a link would send its files elsewhere.
+- Kuvo keeps unpublished worktree commits through Git cleanup, tells you when a new clone lacks a required commit and can reopen a missing folder during a merge or rebase without losing staged changes.
 - Help points to Settings › Vault for saved sign-ins and names the Sign Out and Remove… menus in Marketplace.
 - After seven days, Kuvo clears a retired project copy once it can verify the work made it home. Copies in use or with files left behind stay safe.
 - Going back while waiting to join your computers withdraws the request and ends the other computer’s approval prompt.
