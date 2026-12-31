@@ -12,6 +12,9 @@ services:
     container_name: kuvo-account
     init: true
     read_only: true
+    # MAILER, optional SIGNIN_BACKUP_MAILER and both senders' settings come from this file.
+    # Before recreating, run: docker compose run --rm --no-deps account node src/check-mail.ts main ADDRESS
+    # Repeat with backup in place of main if configured.
     env_file: .env
     environment:
       # Only the proxy on this host reaches the port, and it says who's connecting.

@@ -2,7 +2,7 @@
 # on edge-kuvoaccount as kuvoaccount-http:8791. Enabled by
 # COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml in .env. No host port is published.
 # The default network stays first for outbound HTTPS to Resend or Amazon SES and to Creem.
-# The base service reads MAILER and the selected sender's credentials from .env.
+# The base service reads MAILER, SIGNIN_BACKUP_MAILER and the selected senders' credentials from .env.
 name: kuvo-account
 
 services:

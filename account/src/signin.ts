@@ -6,7 +6,7 @@ import { DAY, MINUTE, iso } from "./clock.ts";
 import { normalizeCode, randomCode, randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError, secondsUntil } from "./errors.ts";
-import { MailRefused, signInCodeMail } from "./mail.ts";
+import { type Mail, type Mailer, mailFailure, MailRefused, signInCodeMail } from "./mail.ts";
 import { noteSignInMail, spend } from "./rate-limits.ts";
 import { createSession, type SessionInput } from "./sessions.ts";
 
@@ -118,6 +118,33 @@ function checkMailAllowance(deps: Deps, email: string, network: string, browser:
   if (retryAt > now) throw new ApiError("rate_limited", { retryAfterSeconds: secondsUntil(retryAt, now) });
 }
 
+// The box waits 15 seconds for Account. With a backup, give each sender five and leave
+// five for the rest of the request. A second copy of the same one-use code is harmless.
+const SIGNIN_SEND_MS = 5_000;
+
+/** Both sign-in routes use this. Returns a safe reason if neither attempt worked. */
+async function sendCode({ config, mailer, signinBackup }: Deps, mail: Mail): Promise<string | null> {
+  const backup = config.signinBackupMailer && signinBackup;
+  const send = (sender: Mailer) => sender.send(mail, backup ? AbortSignal.timeout(SIGNIN_SEND_MS) : undefined);
+  try {
+    await send(mailer);
+    return null;
+  } catch (error) {
+    const kind = error instanceof MailRefused ? error.kind : "unclear";
+    const why = mailFailure(config.mailer, error);
+    // Without a backup, only a lost or unclear answer warrants a second try.
+    if (kind === "refused" || (!backup && kind !== "unclear")) return why;
+    try {
+      await send(backup ?? mailer);
+    } catch (second) {
+      return `${why}, ${mailFailure(config.signinBackupMailer ?? config.mailer, second)}`;
+    }
+    if (backup) console.error(`sign-in mail sent by backup ${config.signinBackupMailer} after ${why}`);
+    else console.error(`sign-in mail sent on retry after ${why}`);
+    return null;
+  }
+}
+
 export async function startSignIn(deps: Deps, input: StartInput): Promise<StartAnswer> {
   const { email, idempotencyKey, ip } = input;
   const prior = challengeByKey(deps, idempotencyKey);
@@ -142,19 +169,13 @@ export async function startSignIn(deps: Deps, input: StartInput): Promise<StartA
   });
   if (inserted.id !== id) return replay(inserted, email);
 
-  // A second copy of the same one-use code is harmless, even without provider deduplication.
   const mail = { ...signInCodeMail(email, code), idempotencyKey: `signin-${id}` };
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await deps.mailer.send(mail);
-      break;
-    } catch (error) {
-      if (attempt === 1 && (!(error instanceof MailRefused) || error.kind === "unclear")) continue;
-      // Release the place so a new request can send a fresh code at once.
-      deps.db.run("DELETE FROM signin_challenges WHERE id = ?1", id);
-      if (!input.browserChallenge) console.error("sign-in mail failed");
-      throw new ApiError("mail_unavailable");
-    }
+  const failure = await sendCode(deps, mail);
+  if (failure) {
+    // Release the place so a new request can send a fresh code at once.
+    deps.db.run("DELETE FROM signin_challenges WHERE id = ?1", id);
+    console.error(`sign-in mail failed: ${failure}`);
+    throw new ApiError("mail_unavailable");
   }
   noteSignInMail(deps);
   return startAnswer(inserted);
