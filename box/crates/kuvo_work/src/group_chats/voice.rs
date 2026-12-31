@@ -514,8 +514,8 @@ mod tests {
                     .store
                     .message_page(id, None, limit, MessageOrder::NewestFirst)
                     .await?
-                    .unwrap()
-                    .messages)
+                    .map(|page| page.messages)
+                    .unwrap_or_default())
             })
         }
         fn after<'a>(&'a self, id: &'a str, msg: &'a str, limit: u32) -> AgentCall<'a, Vec<Value>> {
