@@ -173,7 +173,8 @@ impl Placements {
         files::create_private_dirs(&at)?;
         let _start = try_file_lock(&at.join(".start"))?;
         let path = at.with_extension("json");
-        if !path.exists() || !record(&at)?.ready {
+        let (local, peer, source) = (at.clone(), p.from.clone(), p.source.clone());
+        if !blocking(move || installed(&local, &peer, &source)).await? {
             self.step(&p.id, |p| p.state = State::Copying);
             let disk = Disk::here(&at)?;
             let retry = at.join("aborted").try_exists()?;
@@ -256,12 +257,12 @@ impl Placements {
             };
             let local = at.clone();
             blocking(move || {
-                let _lock = try_file_lock(&local.join(".transfer"))?;
+                // Cleanup can already own the lock when the last chunk arrives.
+                // Wait on the blocking worker, as for a move's incoming pack.
+                let _lock = kuvo_store::locks::file_lock_within(&local.join(".transfer"), Duration::from_secs(2))?;
                 let mut row = row;
                 row.identity = receive_copy(&local, &offer, &archive, None)?;
-                row.ready = true;
-                write(&local.with_extension("json"), &row)?;
-                files::remove_tree_synced(&local.join("pull"))
+                finish_install(&local, row)
             })
             .await?;
         }
@@ -281,6 +282,69 @@ impl Placements {
         Ok(())
     }
 }
+
+fn finish_install(at: &Path, mut row: Record) -> io::Result<()> {
+    row.ready = true;
+    write(&at.with_extension("json"), &row)?;
+    files::remove_tree_synced(&at.join("pull"))
+}
+
+// An older visitor could already have retried. A different download means
+// home may have replaced its base. Keep both copies, even through Stop.
+pub(super) fn pending_stamp(at: &Path, folder: &Path) -> io::Result<Option<String>> {
+    let (pack, stamp): (pack::Built, String) = read(&at.join("pending.json"))?;
+    if !folder.try_exists()? || !home::same_folder(folder, &stamp)? {
+        return Ok(None);
+    }
+    pack.check()?;
+    let pull = at.join("pull");
+    if pull.try_exists()? {
+        let expected = pull.join(format!("{}.part", pack.id));
+        for entry in fs::read_dir(pull)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "part") && path != expected {
+                return Err(damaged());
+            }
+        }
+    }
+    Ok(Some(stamp))
+}
+
+// The rename can survive a stop just before ready is saved. Asking for a
+// new pack then could replace the comparison base on the source computer.
+pub(super) fn installed(at: &Path, peer: &str, source: &str) -> io::Result<bool> {
+    if !at.with_extension("json").try_exists()? {
+        return Ok(false);
+    }
+    let _lock = kuvo_store::locks::file_lock_within(&at.join(".transfer"), Duration::from_secs(2))?;
+    let mut row = record(at)?;
+    if row.ready {
+        return Ok(true);
+    }
+    let pending = at.join("pending.json");
+    if !pending.try_exists()? || at.join("aborted").try_exists()? {
+        return Ok(false);
+    }
+    let origin = row.origin.as_ref().ok_or_else(damaged)?;
+    if row.source || row.home || !row.sessions.is_empty() || row.folder != at.join("work")
+        || row.peer != peer || origin.computer != peer || origin.directory != source
+        || at.file_name().and_then(|s| s.to_str()) != Some(origin.trip.as_str())
+    {
+        return Err(damaged());
+    }
+    let Some(stamp) = pending_stamp(at, &row.folder)? else {
+        // Before the rename the empty reservation can still be there.
+        return if Placements::empty(&row.folder) { Ok(false) } else { Err(damaged()) };
+    };
+    if !matches!(home::Point::at(at, origin)?, home::Point::Departure(_)) {
+        return Err(damaged());
+    }
+    let _: Snapshot = read(&at.join("base.json"))?;
+    row.identity = stamp;
+    finish_install(at, row)?;
+    Ok(true)
+}
+
 fn changed() -> io::Error {
     io::Error::other("This project isn’t listed on its original computer any more.")
 }

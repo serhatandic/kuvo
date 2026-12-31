@@ -728,6 +728,14 @@ impl Placements {
             if entry.file_type().is_ok_and(|k| k.is_dir())
                 && path.file_name().and_then(|s| s.to_str()).is_some_and(|s| root(&self.home, s).is_ok())
             {
+                // A first copy starts while this sweep is running on reconnect.
+                // Leave its lock alone unless there is something to discard.
+                // Recheck ownership under the lock before removing anything.
+                if path.join("listed.json").exists()
+                    || !["choice.json", "settings", "aborted"].iter().any(|name| path.join(name).exists())
+                {
+                    continue;
+                }
                 let journal = self.home.join("run/moves").join(entry.file_name()).with_extension("json");
                 if let Ok(lock) = try_file_lock(&path.join(".transfer"))
                     && path.with_extension("json").try_exists().is_ok_and(|found| !found)
@@ -905,6 +913,24 @@ mod tests {
         assert!(owner(h).freeze(&t, None, None).is_err());
         Ok(())
     }
+    #[test]
+    fn sweeping_abandoned_choices_leaves_a_start_its_transfer_lock() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let h = tmp.path();
+        let source = root(h, "mov_source")?;
+        let visitor = root(h, "mov_visitor")?;
+        files::create_private_dirs(&source)?;
+        files::write_new(&source.join("listed.json"), b"null")?;
+        files::create_private_dirs(&visitor.join("work"))?;
+        owner(h).sweep_trips();
+        // The kernel drops the lock when the sweep ends, but claiming it
+        // leaves the lock file behind. A concurrent first copy would fail.
+        for at in [source, visitor] {
+            assert!(!at.join(".transfer").exists(), "sweep claimed {at:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn an_abandoned_confirmation_cannot_keep_private_bytes() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;

@@ -1,8 +1,6 @@
-//! A step that failed and that the agent carried on from, as someone reads a conversation (#949):
-//! nothing in the chat, only one of the turn's counted steps; there, one short line in the step's own
-//! style, the box's words ("Ran 1 command · blocked"), with no error, tag or path under it; all it
-//! said shows only once it's opened, by a click through the window. One the turn ended on stays in
-//! the chat: nothing after it says what went wrong. Against the stand-in box.
+//! A step that failed, as someone reads a conversation (#949): where it happened, among the turn's
+//! other steps, one short line in the step's own style, the box's words ("Ran 1 command · blocked"), with no error, tag or path under it; all it
+//! said shows only once it's opened, by a click through the window. Against the stand-in box.
 
 use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::stand_in::{Replies, StandIn};
@@ -90,16 +88,10 @@ fn click(cx: &mut VisualTestContext, selector: &str) {
 }
 
 #[gpui::test]
-fn a_failed_step_is_counted_and_among_the_steps_one_short_line_until_its_opened(cx: &mut TestAppContext) {
+fn a_failed_step_is_one_short_line_where_it_happened_until_its_opened(cx: &mut TestAppContext) {
     let stand_in = stage();
     then(&stand_in, json!({ "type": "assistant", "id": "said", "time": { "created": NOW - 19_000.0, "completed": NOW - 18_000.0 }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": "Built it another way." }] }));
     let (_workspace, cx) = open(cx, stand_in);
-
-    // In the chat: none of them, only the turn's one count.
-    for row in ["tool-ok:0", "tool-bad:0", "tool-mcp:0", "tool-older:0"] {
-        assert!(bounds(cx, row).is_none(), "{row} stands in the chat");
-    }
-    click(cx, "steps-ok");
 
     // Closed, each failed step is a row like the step that ran: one line, nothing under it.
     let ran = drawn(cx, "tool-ok:0");
@@ -130,34 +122,26 @@ fn a_failed_step_is_counted_and_among_the_steps_one_short_line_until_its_opened(
 }
 
 #[gpui::test]
-fn the_failed_step_a_turn_ended_on_stays_in_the_chat_and_opens_there(cx: &mut TestAppContext) {
+fn the_failed_step_a_turn_ended_on_opens_where_it_is(cx: &mut TestAppContext) {
     let stand_in = stage();
     then(&stand_in, json!({ "type": "idle", "id": "end", "time": { "created": NOW - 19_000.0 }, "outcome": "failed", "line": "The turn didn’t finish", "tone": "danger" }));
     let (_workspace, cx) = open(cx, stand_in);
 
-    // The count closed: the last one only, and why, a click away.
-    drawn(cx, "tool-older:0");
-    for row in ["tool-ok:0", "tool-bad:0", "tool-mcp:0"] {
-        assert!(bounds(cx, row).is_none(), "{row} stands in the chat");
-    }
+    assert!(drawn(cx, "tool-mcp:0").bottom() <= drawn(cx, "tool-older:0").top());
+    let before = drawn(cx, "tool-older:0");
     click(cx, "tool-older:0");
     assert!(bounds(cx, "step-error").is_some(), "it opens to its error");
     click(cx, "tool-older:0");
-
-    // The count opens the rest around it, and closes them again.
-    click(cx, "steps-ok");
-    assert!(drawn(cx, "tool-mcp:0").bottom() <= drawn(cx, "tool-older:0").top());
-    click(cx, "steps-ok");
-    assert!(bounds(cx, "tool-mcp:0").is_none() && bounds(cx, "tool-older:0").is_some());
+    assert_eq!(drawn(cx, "tool-older:0"), before, "closed, all is as it was");
 }
 
 #[gpui::test]
-fn a_turn_you_stopped_says_only_that(cx: &mut TestAppContext) {
+fn a_turn_you_stopped_says_so_under_what_it_did(cx: &mut TestAppContext) {
     let stand_in = stage();
     then(&stand_in, json!({ "type": "idle", "id": "end", "time": { "created": NOW - 19_000.0 }, "outcome": "interrupted", "line": "Stopped", "tone": "quiet" }));
     let (_workspace, cx) = open(cx, stand_in);
-    drawn(cx, "steps-ok");
-    assert!(bounds(cx, "tool-older:0").is_none());
+    assert!(drawn(cx, "tool-older:0").bottom() <= drawn(cx, "entry-end").top(), "under what it did");
+    assert!(bounds(cx, "step-error").is_none());
 }
 
 /// A step you were asked about says what you answered, in the box's words; one nobody was asked
@@ -176,7 +160,6 @@ fn a_step_you_were_asked_about_says_what_you_answered(cx: &mut TestAppContext) {
     stand_in.add_message("ses_dark", assistant("plain", NOW - 40_000.0, ran("plain", None)));
     then(&stand_in, json!({ "type": "assistant", "id": "said", "time": { "created": NOW - 30_000.0, "completed": NOW - 29_000.0 }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": "Added." }] }));
     let (_workspace, cx) = open(cx, stand_in);
-    click(cx, "steps-asked");
     let (row, words) = (drawn(cx, "tool-asked:0"), drawn(cx, "tool-answered-asked:0"));
     assert!(words.left() >= row.left() && words.right() <= row.right(), "inside its row");
     assert_eq!(row.size.height, drawn(cx, "tool-plain:0").size.height, "still one line");
@@ -196,7 +179,6 @@ fn a_command_you_didnt_allow_never_says_it_ran(cx: &mut TestAppContext) {
     stand_in.add_message("ses_dark", assistant("errored", NOW - 40_000.0, refused("errored", "error")));
     then(&stand_in, json!({ "type": "assistant", "id": "said", "time": { "created": NOW - 30_000.0, "completed": NOW - 29_000.0 }, "agent": "build", "finish": "stop", "content": [{ "type": "text", "text": "I left it." }] }));
     let (_workspace, cx) = open(cx, stand_in);
-    click(cx, "steps-ended");
     for id in ["ended", "errored"] {
         let key: &'static str = if id == "ended" { "tool-ended:0" } else { "tool-errored:0" };
         drawn(cx, key);

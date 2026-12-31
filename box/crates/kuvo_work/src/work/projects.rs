@@ -204,6 +204,13 @@ pub(super) enum CloneFailure {
     Local(String),
 }
 
+/// A clone git refused for want of a way in (a key, a sign-in), not for anything else.
+pub(super) fn refused_entry(why: &str) -> bool {
+    let why = why.to_lowercase();
+    ["permission denied", "publickey", "authentication failed", "could not read username", "terminal prompts disabled", "repository not found", "access denied", "host key verification failed"]
+        .iter().any(|said| why.contains(said))
+}
+
 /// Git can continue with checkout advice after the actual write error.
 /// Inspect its diagnostics before reducing them to a single public reason.
 /// SSH access failures have no local filesystem operation or destination.
@@ -221,7 +228,12 @@ fn clone_error(stderr: &str, folder: &Path) -> CloneFailure {
             return CloneFailure::Local(format!("Git couldn’t write the project files here. Check the folder permissions. {line}"));
         }
     }
-    let reason = stderr.trim().lines().last().unwrap_or("git failed");
+    // A remote refusal can precede both a generic fatal line and advice.
+    let lines = stderr.trim().lines();
+    let reason = lines.clone().find(|line| refused_entry(line))
+        .or_else(|| lines.clone().find(|line| line.starts_with("fatal:")))
+        .or_else(|| lines.last())
+        .unwrap_or("git failed");
     CloneFailure::Remote(reason.to_owned())
 }
 
@@ -476,6 +488,19 @@ mod tests {
             super::first_commit(folder).await,
             "one with a commit has one"
         );
+    }
+
+    #[test]
+    fn a_refused_clone_waits_for_a_key_even_with_gits_trailing_advice() {
+        use super::{CloneFailure, clone_error, refused_entry};
+        let said = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n";
+        let folder = Path::new("projects/website");
+        let CloneFailure::Remote(why) = clone_error(said, folder) else { panic!() };
+        assert!(refused_entry(&why), "{why}");
+        assert!(matches!(clone_error("fatal: cannot clone\nmore advice", folder),
+            CloneFailure::Remote(why) if why == "fatal: cannot clone"));
+        let local = format!("{said}error: unable to create file page: Permission denied");
+        assert!(matches!(clone_error(&local, folder), CloneFailure::Local(_)));
     }
 
     #[test]

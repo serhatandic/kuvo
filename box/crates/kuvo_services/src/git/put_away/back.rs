@@ -3,6 +3,7 @@
 use super::{
     Git, folder,
     keep::{FILES, LOG, Note, copy, place as named, writable},
+    objects::RestoreError,
     on_own_thread,
     survey::Kind,
 };
@@ -57,14 +58,17 @@ pub(crate) async fn make(git: Git, back: &Back<'_>) -> Result<Came, String> {
         }
     }
     let store = super::Store::new(back.home, back.project, &back.pin);
-    if let Some(commit) = back.commit {
-        store.restore(git, commit).await.map_err(failed)?;
-    }
     let objects = store.reading().map_err(failed)?;
     for commit in [Some(back.head), back.commit].into_iter().flatten() {
         git.saved(back.project, &["cat-file", "-e", &format!("{commit}^{{commit}}")], &objects)
             .await
-            .map_err(|_| "Its commits aren’t in the project any more, so it can’t come back.".to_owned())?;
+            .map_err(|_| MISSING_COMMITS.to_owned())?;
+    }
+    if let Some(commit) = back.commit {
+        store.restore(git, commit, back.head).await.map_err(|error| match error {
+            RestoreError::MissingCommits => MISSING_COMMITS.to_owned(),
+            RestoreError::Failed(error) => failed(error),
+        })?;
     }
     // Avoid starting another partial checkout on a full disk. Git first
     // checks out HEAD, then applies the saved tree and the verbatim copies.
@@ -99,8 +103,22 @@ pub(crate) async fn interrupted(git: Git, project: &Path, aside: &Path, mark: &s
     {
         return Ok(());
     }
+    detach(git, aside, &current).await
+}
+
+/// Point the original registration at the surviving edits. The saved
+/// version can then return on its branch without sharing this index.
+pub(in crate::git) async fn keep_aside(git: Git, project: &Path, root: &Path, aside: &Path, mark: &str) -> Result<(), String> {
+    finish_move(git, project, root, aside, mark).await?;
+    if let Ok(state) = super::state(git, project, aside).await {
+        detach(git, aside, &state.head).await?;
+    }
+    Ok(())
+}
+
+async fn detach(git: Git, aside: &Path, current: &str) -> Result<(), String> {
     if git.own(aside, &["symbolic-ref", "-q", "HEAD"]).await.is_ok() {
-        git.write(aside, &["update-ref", "--no-deref", "HEAD", &current, &current], &super::BY_KUVO).await?;
+        git.write(aside, &["update-ref", "--no-deref", "HEAD", current, current], &super::BY_KUVO).await?;
     }
     Ok(())
 }
@@ -174,6 +192,8 @@ pub(crate) fn free(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const MISSING_COMMITS: &str = "Its commits aren’t in the project any more. Its saved files are kept.";
+
 fn failed(error: String) -> String {
     if error.contains("No space left") || error.contains("not enough space") {
         "There isn’t enough free space to bring its files back. They’re kept.".to_owned()
@@ -200,21 +220,34 @@ fn holds_something(root: &Path) -> bool {
     }
 }
 
-/// Has Git forget the worktree at `root` that Kuvo marked with `mark`, whose folder is gone. Never
-/// one someone else made there.
-pub(crate) async fn unregister(git: Git, project: &Path, root: &Path, mark: Option<&str>) {
-    if let Some(mark) = mark
-        && let Some(gitdir) = super::registered(git, project, root).await
-        && kuvo_engine::mark(&gitdir).is_ok_and(|found| found.as_deref() == Some(mark))
-    {
-        forget_at(git, project, root).await;
-    }
+/// What allows the live index to go. Only an agreed deletion has
+/// no saved tree. A checkout digest can have been taken after the pack.
+pub(in crate::git) enum Index {
+    Saved { tree: String, objects: String },
+    AgreedDeletion,
 }
 
-async fn forget_at(git: Git, project: &Path, root: &Path) {
-    if gone(root) {
-        let _ = git.own(project, &["worktree", "remove", "--force", &root.to_string_lossy()]).await;
+/// Check the staged tree at the point that destroys the registration,
+/// whether called from put-away, restart recovery or a return.
+pub(in crate::git) async fn unregister(
+    git: Git, project: &Path, root: &Path, mark: Option<&str>, index: Index,
+) -> Result<(), String> {
+    let Some(mark) = mark else { return Ok(()) };
+    let Some(dir) = super::registered(git, project, root).await else { return Ok(()) };
+    if !kuvo_engine::mark(&dir).is_ok_and(|found| found.as_deref() == Some(mark)) {
+        return Ok(());
     }
+    super::underway(&dir).map_err(|why| why.why)?;
+    if let Index::Saved { tree, objects } = index
+        && !gone(&dir.join("index"))
+        && !same_index(git, project, &dir, &tree, &objects).await
+    {
+        return Err("Its staged files changed while it was away. Both copies are kept.".to_owned());
+    }
+    if gone(root) {
+        git.own(project, &["worktree", "remove", "--force", &root.to_string_lossy()]).await?;
+    }
+    Ok(())
 }
 
 /// Deletes a folder and all in it, also what's marked read-only.
@@ -263,28 +296,28 @@ async fn branch(git: Git, back: &Back<'_>) -> Result<Option<(String, bool)>, Str
     }
 }
 
+/// The checkout and the index live in different folders. A surviving
+/// checkout alone cannot stand in for the saved staged tree.
+pub(in crate::git) async fn same_index(
+    git: Git, project: &Path, gitdir: &Path, expected: &str, objects: &str,
+) -> bool {
+    let path = gitdir.join("index");
+    let Some(index) = path.to_str() else { return false };
+    if !fs::symlink_metadata(&path).is_ok_and(|info| info.is_file()) { return false; }
+    git.run(project, &["diff", "--cached", "--quiet", expected], super::Intent::Own,
+        &[("GIT_INDEX_FILE", index), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects), ("GIT_NO_LAZY_FETCH", "1")])
+        .await.is_ok()
+}
+
 async fn fill(git: Git, back: &Back<'_>, objects: &str) -> Result<Came, String> {
     let mut came = Came::default();
-    // A stop between saving and unregistering can leave the original index.
-    // Never drop a different one, including a beta's HEAD-only recovery.
-    if let Some(gitdir) = super::registered(git, back.project, back.root).await
-        && back.marked.is_some()
-        && kuvo_engine::mark(&gitdir).ok().flatten().as_deref() == back.marked
-    {
-        let expected = match (back.commit, back.kept) {
-            (Some(commit), Some(_)) => format!("{commit}^2^{{tree}}"),
-            _ => back.head.to_owned(),
-        };
-        let index = gitdir.join("index");
-        let index = index.to_str().ok_or_else(|| failed(String::new()))?;
-        let state = super::State::leftover(&gitdir, back.head).map_err(|why| why.why)?;
-        if state.index.is_some() {
-            git.run(back.project, &["diff", "--cached", "--quiet", &expected], super::Intent::Own,
-                &[("GIT_INDEX_FILE", index), ("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects)])
-                .await.map_err(|_| "Its staged files changed while it was away. Both copies are kept.".to_owned())?;
-        }
-        unregister(git, back.project, back.root, back.marked).await;
-    }
+    // A beta may have saved only HEAD, with no separate staged parent.
+    let tree = match (back.commit, back.kept) {
+        (Some(commit), Some(_)) => format!("{commit}^2^{{tree}}"),
+        _ => back.head.to_owned(),
+    };
+    let index = Index::Saved { tree, objects: objects.to_owned() };
+    unregister(git, back.project, back.root, back.marked, index).await?;
     let aside = back.aside.to_string_lossy();
     let on = branch(git, back).await.unwrap_or_else(|why| {
         came.off_branch = Some(why);

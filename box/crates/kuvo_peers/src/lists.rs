@@ -1023,7 +1023,11 @@ impl View {
         // differ, the client asks again before sending anything destructive.
         let confirm = kuvo_protocol::session_menu::delete_question(row.facts.title.as_deref().unwrap_or_default());
         let actions = kuvo_protocol::session_menu::actions(standing, confirm);
-        Some(json!({"session": id, "actions": actions}))
+        let confirm = actions.iter().find_map(|action| action.get("confirm"))?;
+        let sides: serde_json::Map<_, _> = lists.sessions.iter().filter(|s| s.facts.side_of.as_deref() == Some(id))
+            .map(|s| (s.id.clone(), json!([s.facts.created, s.facts.updated, s.facts.title.as_deref().unwrap_or_default()]))).collect();
+        let seen = json!({"confirm":confirm, "created":row.facts.created, "used":row.facts.updated, "sides":sides});
+        Some(json!({"session": id, "actions": actions, "seen":seen}))
     }
 
     pub fn sessions(&self, now: Millis) -> routes::get_kuvo_setup_sessions_events::Status200 {
@@ -1193,9 +1197,16 @@ impl View {
         self.sidebar_made(now).map(|made| made.line)
     }
 
-    /// The merged list (`sidebar`), with what your other computers add to it beside this one's
-    /// rows, and this one's archived groups: what a follower keeps to apply a change of this
-    /// computer's rows alone (`merged::MergedList`).
+    /// Name a peer row the same way on the first read and on every edit.
+    fn peer_session(&self, row: &Session, origin: &Origin, local: &Computer) -> Facts {
+        let mut facts = named_session(row.facts.clone(), row.agent.clone());
+        facts.computer = Some(origin.computer.clone());
+        facts.on = Some(origin.remote(&row.actions));
+        self.read_here(&origin.computer.id, &row.id, &mut facts);
+        in_home_project(facts, local)
+    }
+
+    /// A follower keeps the first merge and applies subsequent row changes to it.
     fn sidebar_made(&self, now: Millis) -> Option<merged::Made> {
         let pending_computers = self.pending_lists();
         let local = self.roster.local();
@@ -1203,14 +1214,18 @@ impl View {
         if local_list.is_none() && self.lists.is_empty() && pending_computers.is_empty() {
             return None;
         }
+        let mut peers = merged::PeerParts::default();
         let mut sessions: BTreeMap<_, _> = local_list
             .iter()
             .flat_map(|list| list.sessions.iter())
             .chain(self.still_left(now))
             .map(|(id, row)| {
-                let mut facts = row.facts.clone();
-                facts.computer = Some(local.clone());
-                (id.clone(), named_session(facts, row.agent()))
+                // The engine counted a visitor on the host's unprefixed
+                // page. Recut that page too, even if it will now be empty.
+                if row.facts.home.is_some() && let Some(key) = &row.facts.project {
+                    peers.visiting.entry(key.clone()).or_default();
+                }
+                (id.clone(), local_session(row, &local))
             })
             .collect();
         let mut projects: BTreeMap<_, _> = local_list
@@ -1222,12 +1237,8 @@ impl View {
                 (id.clone(), named_project(id, facts))
             })
             .collect();
-        let project_order = local_list
-            .map(|_| ordered_projects(&projects))
-            .unwrap_or_default();
         let mut archived_groups = archived(&sessions, &projects);
         let local_archived = archived_groups.clone();
-        let mut peers = merged::PeerParts::default();
         let mut needs: BTreeMap<_, _> = local_list
             .map(|list| {
                 list.needs_you.clone().unwrap_or_else(|| {
@@ -1250,12 +1261,12 @@ impl View {
         if let Some(reason) = local_list.and_then(|list| list.pull_reason.as_ref()) {
             pull_reasons.insert(local.id.clone(), reason.clone());
         }
+        let mut origins = Vec::new();
         for (lists, origin) in self.list_origins(now) {
             if let Some(reason) = &lists.pull_reason {
                 pull_reasons.insert(origin.computer.id.clone(), reason.clone());
                 peers.pull_reasons.insert(origin.computer.id.clone(), reason.clone());
             }
-            let project_key = |folder: &str| format!("{}:{folder}", origin.computer.id);
             let mut remote = BTreeMap::new();
             for row in &lists.sessions {
                 let moved_here = self
@@ -1267,25 +1278,17 @@ impl View {
                 {
                     continue;
                 }
-                let mut facts = named_session(row.facts.clone(), row.agent.clone());
-                facts.computer = Some(origin.computer.clone());
-                facts.on = Some(origin.remote(&row.actions));
-                self.read_here(&origin.computer.id, &row.id, &mut facts);
-                if facts.kind == Kind::Project {
-                    let folder=facts.project.as_deref().unwrap_or(&facts.directory);
-                    facts.project=Some(match &facts.home {
-                        Some(home) if home.computer==local.id => folder.to_owned(),
-                        Some(home)=>format!("{}:{folder}",home.computer),
-                        None=>project_key(folder),
-                    });
+                let facts = self.peer_session(row, &origin, &local);
+                if facts.archived == Some(true) {
+                    remote.insert(row.id.clone(), facts.clone());
                 }
-                sessions.insert(row.id.clone(), facts.clone());
-                remote.insert(row.id.clone(), facts);
+                sessions.insert(row.id.clone(), facts);
             }
             for row in &lists.waiting {
-                if remote
+                if sessions
                     .get(&row.session)
-                    .is_some_and(|facts| matches!(facts.kind, Kind::Chat | Kind::Project))
+                    .is_some_and(|facts| facts.computer.as_ref() == Some(&origin.computer)
+                        && matches!(facts.kind, Kind::Chat | Kind::Project))
                 {
                     let need = NeedsYou {
                         session: row.session.clone(),
@@ -1295,18 +1298,33 @@ impl View {
                     needs.insert(row.session.clone(), need);
                 }
             }
-            let names = lists
-                .projects
-                .iter()
-                .map(|row| {
-                    let name = row.facts.name.clone();
-                    (
-                        project_key(&row.directory),
-                        (name.unwrap_or_else(|| base_name(&row.directory).to_owned()), row.facts.id.clone()),
-                    )
-                })
-                .collect();
-            let remote_projects = peer_projects(&remote, names, &origin);
+            origins.push((lists, origin, remote));
+        }
+        // A visiting session can arrive before or after its home computer's
+        // list. Choose the owner of each row before cutting any project page.
+        let mut by_home = BTreeMap::<&str, Vec<_>>::new();
+        for (id, facts) in &sessions {
+            if let Some(home) = shared_project_home(facts) {
+                by_home.entry(home).or_default().push((id, facts));
+            }
+        }
+        if let Some(away) = by_home.remove(local.id.as_str()) {
+            for (_, facts) in away {
+                if let Some(key) = &facts.project {
+                    peers.visiting.entry(key.clone()).or_default();
+                }
+            }
+        }
+        if !peers.visiting.is_empty() {
+            for (id, facts) in &sessions {
+                peers.track(id, facts, true);
+            }
+            peers.local_pages(&sessions, &mut projects);
+        }
+        let project_order = ordered_projects(&projects);
+        for (lists, origin, remote) in origins {
+            let rows = by_home.remove(origin.computer.id.as_str()).unwrap_or_default();
+            let remote_projects = peer_projects(rows.into_iter(), lists, &origin);
             let remote_archived = archived(&remote, &remote_projects);
             peers.archived.extend(remote_archived.iter().cloned());
             archived_groups.extend(remote_archived);
@@ -1832,6 +1850,7 @@ fn list_apart(
     if let Some(chats) = chats {
         chats.by_bots = counts.remove(&None);
     }
+    if counts.is_empty() { return; }
     let mut own: BTreeMap<&str, &Number> = BTreeMap::new();
     for (_, facts) in sessions.iter().filter(|(id, facts)| in_projects(facts) && !by_bots.contains_key(id.as_str())) {
         let updated = own.entry(facts.project.as_deref().unwrap_or(&facts.directory)).or_insert(&facts.updated);
@@ -1864,9 +1883,11 @@ fn list_under(
     let fewer: BTreeSet<&str> = rows().filter(|facts| facts.kind == Kind::Project).filter_map(|facts| facts.project.as_deref()).collect();
     // (Every project's rows in one pass over them all, however many projects there are.)
     let mut listed_in: BTreeMap<&str, Vec<(&String, &Facts)>> = fewer.iter().map(|key| (*key, Vec::new())).collect();
-    for (id, facts) in sessions.iter().filter(|(id, facts)| in_projects(facts) && !under.rows.contains(id.as_str())) {
-        if let Some(rows) = facts.project.as_deref().and_then(|key| listed_in.get_mut(key)) {
-            rows.push((id, facts));
+    if !listed_in.is_empty() {
+        for (id, facts) in sessions.iter().filter(|(id, facts)| in_projects(facts) && !under.rows.contains(id.as_str())) {
+            if let Some(rows) = facts.project.as_deref().and_then(|key| listed_in.get_mut(key)) {
+                rows.push((id, facts));
+            }
         }
     }
     for (key, facts) in &mut *projects {
@@ -1942,13 +1963,18 @@ fn page_of(
 ) -> routes::get_kuvo_sessions_page::Status200 {
     // (One with a row under it at work or waiting on you is up with those that are.)
     let rank = |id: &String, facts: &Facts| rank(facts).min(if under.busy.contains(id.as_str()) { 1 } else { 2 });
-    rows.sort_by(|(id, a), (other, b)| {
+    let order = |(id, a): &(&String, &Facts), (other, b): &(&String, &Facts)| {
         rank(id, a)
             .cmp(&rank(other, b))
             .then(newest(&a.updated, &b.updated))
             .then(id.cmp(other))
-    });
+    };
     let total = rows.len();
+    if shown < total {
+        rows.select_nth_unstable_by(shown, order);
+        rows.truncate(shown);
+    }
+    rows.sort_by(order);
     let count = total
         .saturating_sub(shown)
         .min(10 << step)
@@ -1969,63 +1995,98 @@ fn page_of(
     }
 }
 
-fn peer_projects(
-    sessions: &BTreeMap<String, Facts>,
-    mut names: BTreeMap<String, (String, Option<String>)>,
-    origin: &Origin,
-) -> BTreeMap<String, ProjectFacts> {
-    let mut totals = BTreeMap::<String, (Option<Number>, usize, usize)>::new();
-    for facts in sessions
-        .values()
-        .filter(|facts| in_projects(facts))
-    {
-        let Some(project) = &facts.project else {
-            continue;
-        };
-        // A visiting session belongs to its own project. Do not replace
-        // that project's name or membership with the host's.
-        if facts.home.is_some(){continue;}
-        let (updated, asking, working) = totals.entry(project.clone()).or_default();
-        if updated
-            .as_ref()
-            .is_none_or(|before| number(before) < number(&facts.updated))
-        {
-            *updated = Some(facts.updated.clone());
+fn local_session(row: &LocalSession, local: &Computer) -> Facts {
+    let mut facts = named_session(row.facts.clone(), row.agent());
+    facts.computer = Some(local.clone());
+    in_home_project(facts, local)
+}
+
+/// The computer running the session and the one owning its project can differ.
+fn in_home_project(mut facts: Facts, local: &Computer) -> Facts {
+    if facts.kind == Kind::Project && (facts.home.is_some() || facts.on.is_some()) {
+        let folder = facts.project.as_deref().unwrap_or(&facts.directory);
+        let home = facts.home.as_ref().map(|home| &home.computer).or_else(|| facts.computer.as_ref().map(|c| &c.id));
+        if let Some(home) = home {
+            facts.project = Some(if *home == local.id { folder.to_owned() } else { format!("{home}:{folder}") });
         }
-        if facts.away != Some(true) {
-            if facts.asked.is_some() {
-                *asking += 1;
-            } else if at_work(facts) {
-                *working += 1;
+    }
+    facts
+}
+
+fn shared_project_home(facts: &Facts) -> Option<&str> {
+    if !in_projects(facts) { return None; }
+    match &facts.home {
+        Some(home) => Some(&home.computer),
+        None if facts.on.is_some() => Some(&facts.computer.as_ref()?.id),
+        None => None,
+    }
+}
+
+fn set_project_page(project: &str, facts: &mut ProjectFacts, rows: Vec<(&String, &Facts)>) {
+    let mut asking = 0usize;
+    let mut working = 0usize;
+    facts.updated = None;
+    for (_, row) in &rows {
+        if facts.updated.as_ref().is_none_or(|before| number(before) < number(&row.updated)) {
+            facts.updated = Some(row.updated.clone());
+        }
+        if row.away != Some(true) {
+            if row.asked.is_some() {
+                asking += 1;
+            } else if at_work(row) {
+                working += 1;
             }
         }
     }
-    let keys: BTreeSet<_> = names.keys().chain(totals.keys()).cloned().collect();
+    let page = page_of(rows, project, FIRST_SHOWN, 0, &sub_sessions::Under::default());
+    facts.asking = asking.into();
+    facts.working = working.into();
+    facts.shown = Some(page.sessions);
+    facts.total = Some(page.total);
+    facts.more = match page.more {
+        Nullable::Value(more) => Some(more),
+        Nullable::Null(_) => None,
+    };
+}
+
+/// Take the rows by reference so an edit needs no second copy of the peer's sessions.
+fn peer_projects<'a>(
+    sessions: impl Iterator<Item = (&'a String, &'a Facts)>,
+    lists: &Lists,
+    origin: &Origin,
+) -> BTreeMap<String, ProjectFacts> {
+    let mut names: BTreeMap<_, _> = lists.projects.iter().map(|row| {
+        let key = format!("{}:{}", origin.computer.id, row.directory);
+        let name = row.facts.name.clone().unwrap_or_else(|| base_name(&row.directory).to_owned());
+        (key, (name, row.facts.id.clone()))
+    }).collect();
+    let mut rows = BTreeMap::<&str, Vec<_>>::new();
+    for (id, facts) in sessions {
+        let Some(project) = facts.project.as_deref() else { continue };
+        rows.entry(project).or_default().push((id, facts));
+    }
+    let keys: BTreeSet<_> = names.keys().cloned().chain(rows.keys().map(|key| key.to_string())).collect();
     keys.into_iter()
         .map(|project| {
-            let (updated, asking, working) = totals.remove(&project).unwrap_or_default();
-            let page = page(sessions, &project, 6, 0);
-            let more = match page.more {
-                Nullable::Value(more) => Some(more),
-                Nullable::Null(_) => None,
-            };
+            let listed = rows.remove(project.as_str()).unwrap_or_default();
             let directory = project.strip_prefix(origin.computer.id.as_str()).and_then(|rest| rest.strip_prefix(':')).unwrap_or(&project);
             let (name, id) = names.remove(&project).unzip();
-            let facts = named_project(directory, ProjectFacts {
+            let mut facts = named_project(directory, ProjectFacts {
                 id: id.flatten(),
                 folders: None,
                 display_name: None,
                 name,
-                updated,
-                asking: asking.into(),
-                working: working.into(),
+                updated: None,
+                asking: 0.into(),
+                working: 0.into(),
                 computer: Some(origin.computer.clone()),
                 on: Some(origin.remote(&[])),
-                shown: Some(page.sessions),
-                total: Some(page.total),
-                more,
+                shown: None,
+                total: None,
+                more: None,
                 by_bots: None,
             });
+            set_project_page(&project, &mut facts, listed);
             (project, facts)
         })
         .collect()

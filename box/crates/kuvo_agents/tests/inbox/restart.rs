@@ -436,6 +436,7 @@ async fn a_damaged_edit_does_not_block_delete_or_archive_after_recovery_expires(
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(200)).await;
     tokio::time::resume();
+    case.runs.menu_work(&delete).await.expect("the menu must still offer deletion");
     let deleted = case.runs.delete(delete).await;
     let patch = kuvo_agents::session_store::SessionPatch {
         metadata: Some(json!({"kuvo.archived":true}).as_object().unwrap().clone()),

@@ -1,4 +1,4 @@
-//! Mark all as read on one computer, as a client asks for it. Session marks use the
+//! Mark Everything as Read on one computer, as a client asks for it. Session marks use the
 //! same path as opening a conversation, group marks the group chat's own.
 use std::{collections::BTreeSet, sync::Arc};
 

@@ -362,6 +362,9 @@ pub struct Limited {
 pub struct Delivery {
     pub id: String,
     pub effect: Effect,
+    /// Only while telling a session made for this chat that the chat is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<PartingTitle>,
     pub status: DeliveryStatus,
     pub reason: Option<String>,
 }
@@ -455,6 +458,9 @@ pub struct GroupChat {
     /// one in its outbox.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub partings: Vec<Delivery>,
+    /// Names for starts still awaiting an admission receipt when the chat was deleted.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub starting_titles: std::collections::BTreeMap<String, PartingTitle>,
     pub receipts: Vec<Receipt>,
 }
 

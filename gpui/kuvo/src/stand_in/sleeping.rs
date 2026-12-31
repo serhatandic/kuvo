@@ -296,6 +296,10 @@ fn kept(state: &State, request: &Request, from: &str) -> Option<(u16, Value)> {
         }
         ["kuvo", "sessions", session, "actions"] => {
             let (status, mut said) = state.peers.get(from)?.state().session_actions_response(session);
+            // The standby list has no count of waiting messages.
+            if let Some(seen) = said["seen"].as_object_mut() {
+                seen.remove("waiting");
+            }
             // (What of a worktree goes with it is only that computer's to say.)
             for action in said["actions"].as_array_mut().into_iter().flatten().filter(|action| action["id"] == "delete") {
                 action["confirm"]["message"] = json!("This can’t be undone.");

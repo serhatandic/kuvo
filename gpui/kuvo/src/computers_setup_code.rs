@@ -184,6 +184,20 @@ impl ComputersView {
                 let name = request.name.clone();
                 return self.setup_code.end(name, CODE_ENDED.into());
             }
+            Stage::Request(request) if !request.deciding => {
+                let (ticket, id) = (request.ticket.clone(), request.id.clone());
+                return self.ask_setup(
+                    move |client| client.setup_pairing(&ticket, "poll", Some(&id)),
+                    |this, answer, _| {
+                        if matches!(answer, Ok(SetupPairing::Denied))
+                            || matches!(answer, Err(ref error) if error.status() == Some(409))
+                        {
+                            this.setup_code.reset();
+                        }
+                    },
+                    cx,
+                );
+            }
             Stage::Code => {}
             _ => return,
         }
@@ -501,9 +515,11 @@ impl ComputersView {
                         .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(line)),
                 )
         };
-        let choose = "Open Kuvo there, choose Join Your Computers and type";
-        let button = choose.find("Join").map(|at| (at..at + "Join Your Computers".len(), HighlightStyle { color: Some(c.text), font_weight: Some(FontWeight::MEDIUM), ..Default::default() }));
-        let screen = way("add-with-screen", "With a screen", StyledText::new(choose).with_highlights(button).into_any_element())
+        let choose = "On first launch, choose Join It. Otherwise, go to Settings › Add a Computer… › Join Your Computers… Then enter this code and choose Ask to Join.";
+        let buttons = ["Join It", "Add a Computer…", "Join Your Computers…", "Ask to Join"].into_iter().filter_map(|label| {
+            choose.find(label).map(|at| (at..at + label.len(), HighlightStyle { color: Some(c.text), font_weight: Some(FontWeight::MEDIUM), ..Default::default() }))
+        });
+        let screen = way("add-with-screen", "With a screen", StyledText::new(choose).with_highlights(buttons).into_any_element())
             .child(
                 div()
                     .flex()

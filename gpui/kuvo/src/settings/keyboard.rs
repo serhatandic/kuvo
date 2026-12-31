@@ -57,6 +57,7 @@ const GROUPS: &[(&str, &str, &str)] = &[
     ("Search", "While the search is open.", "Search"),
     ("Work Queue", "", ""),
     ("Changes & Files", "In the side panel.", ""),
+    ("Browser", "In the side panel’s browser.", ""),
 ];
 
 /// The group a shortcut's area (named in `shortcuts::title`) is in.

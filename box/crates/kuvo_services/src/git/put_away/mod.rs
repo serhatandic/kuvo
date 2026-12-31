@@ -10,13 +10,15 @@
 mod back;
 mod keep;
 mod objects;
-pub(super) use objects::Store;
+pub(super) use objects::{Store, check_fetch};
+mod resume;
+pub(super) use resume::{Resume, checkout_parent, publish_resume, resume};
 mod survey;
 
-pub(super) use back::{Back, Came, finish_move, free, interrupted, lacks, make, place, remove, unregister};
+pub(super) use back::{Back, Came, Index, finish_move, free, interrupted, keep_aside, lacks, make, place, remove, same_index, unregister};
 pub(super) use keep::{FILES, folder, forget, keep, unnamed};
 pub(crate) use survey::{State, Survey};
-pub(super) use survey::{Gitdirs, allocated, as_is, beside, gitdir_of, kept_beside, registered, seen_as_is, state, survey, unchanged};
+pub(super) use survey::{Gitdirs, allocated, as_is, aside_dir, beside, contents, still_same, gitdir_of, kept_beside, registered, seen_as_is, state, survey, unchanged, underway};
 
 use super::safe::{self, Intent};
 use std::{path::Path, time::Duration};
@@ -69,7 +71,10 @@ pub(super) const BY_KUVO: [(&str, &str); 4] = [
 
 impl Git {
     async fn run(self, folder: &Path, args: &[&str], intent: Intent, env: &[(&str, &str)]) -> Result<Vec<u8>, String> {
-        let ran = safe::run_at(folder, args, intent, env, LIMIT, self.low);
+        // Always read and check out the exact object we recorded, even if
+        // the project has since acquired a replacement for its old commit.
+        let env = [env, &[("GIT_NO_REPLACE_OBJECTS", "1")]].concat();
+        let ran = safe::run_at(folder, args, intent, &env, LIMIT, self.low);
         let out = tokio::time::timeout(LIMIT, ran).await.map_err(|_| "git took too long".to_owned())??;
         if out.status.success() {
             Ok(out.stdout)
@@ -79,7 +84,7 @@ impl Git {
     }
 
     pub(crate) async fn saved(self, project: &Path, args: &[&str], objects: &str) -> Result<Vec<u8>, String> {
-        self.run(project, args, Intent::Own, &[("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects)]).await
+        self.run(project, args, Intent::Own, &[("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects), ("GIT_NO_LAZY_FETCH", "1")]).await
     }
 
     /// Without the repository's own filters and hooks.

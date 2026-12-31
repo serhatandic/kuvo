@@ -803,7 +803,7 @@ impl InsightsView {
 }
 
 impl Render for InsightsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bg = cx.theme().colors.sidebar;
         let view = cx.entity();
         // (Laid out for the room it has, which the sidebar and a panel take from the window.)

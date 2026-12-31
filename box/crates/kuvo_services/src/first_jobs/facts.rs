@@ -22,9 +22,8 @@ use super::{
 };
 use crate::git::safe::{self, Intent};
 
-/// With these a repository stays exactly as it is: git doesn't start its watcher there, which puts
-/// files in it, or note in the index which files it found unchanged, as a diff does on its own.
-const UNTOUCHED: [&str; 4] = ["-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+/// Even Git’s built-in watcher would put files in the repository.
+const UNTOUCHED: [&str; 2] = ["-c", "core.fsmonitor=false"];
 
 /// How many files, and how many commits or sessions, a card shows.
 const FILES: usize = 4;

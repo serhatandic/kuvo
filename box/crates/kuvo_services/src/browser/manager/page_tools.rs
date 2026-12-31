@@ -387,7 +387,8 @@ pub(super) async fn run_tool(
                 ));
             };
             let n = |key: &str| rect[key].as_f64().unwrap_or(0.0);
-            ctx.live.pipe.call("Input.dispatchMouseEvent",json!({"type":"mouseMoved","x":n("x")+n("width")/2.0,"y":n("y")+n("height")/2.0}),Some(&ctx.p.session)).await?;
+            let hover = json!({"type":"mouseMoved","x":n("x")+n("width")/2.0,"y":n("y")+n("height")/2.0});
+            ctx.live.dispatch_mouse(&ctx.p, hover).await?;
             sleep(Duration::from_millis(400)).await;
             say(format!(
                 "Hovered over [{index}].\n\n{}",

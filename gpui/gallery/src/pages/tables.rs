@@ -1,6 +1,6 @@
 use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, StatefulInteractiveElement as _, Styled, Window, div, px};
 use kuvo_ui::{
-    ActiveTheme, ColumnAlign, ColumnRowHeight, Icon, IconName, IconSize, Meter, StyledType, TypeSize, column, column_row,
+    ActiveTheme, ColumnAlign, ColumnRowHeight, Icon, IconName, IconSize, Meter, ScrollsSideways as _, StyledType, TypeSize, column, column_row,
     pressable_column_row, pressable_column_row_of, selectable_column_row, selectable_column_row_of,
     theme::{radius, space},
 };
@@ -163,14 +163,15 @@ fn scrolling(cx: &App) -> impl IntoElement {
                 .child(column(COST, ColumnAlign::End).text_color(c.text_muted).child(format!("${}.{:02}", 40 - ix * 3, (ix * 17) % 100)))
                 .child(column(WHEN, ColumnAlign::End).text_color(c.text_faint).child(format!("{} m ago", ix * 7 + 2)))
         }));
-    let wide = div().id("tables-wide").w_full().overflow_x_scroll().restrict_scroll_to_axis()
+    let wide = div().id("tables-wide").w_full()
         .child(div().w(px(900.)).flex().flex_col()
             .child(column_row().text_ui(TypeSize::Caption).text_color(c.text_faint)
                 .child(div().flex_1().child("Screen"))
                 .children(["Light", "Dark", "Width", "Height", "Kept in"].map(|h| column(px(120.), ColumnAlign::End).child(h))))
             .child(column_row().text_color(c.text)
                 .child(div().flex_1().child("insights"))
-                .children(["yes", "yes", "1280", "960", "gpui/shots"].map(|v| column(px(120.), ColumnAlign::End).child(v)))));
+                .children(["yes", "yes", "1280", "960", "gpui/shots"].map(|v| column(px(120.), ColumnAlign::End).child(v)))))
+        .sideways();
     div().flex().gap(space::S6).items_start()
         .child(frame_card(cx).w(px(300.)).child(list))
         .child(frame_card(cx).w(px(420.)).child(wide))

@@ -648,6 +648,37 @@ pub(super) fn parent_pid(pid: u32) -> io::Result<Option<u32>> {
 }
 
 #[cfg(target_os = "linux")]
+pub(super) fn boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()
+        .map(|id| id.trim().to_owned()).filter(|id| !id.is_empty())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn boot_id() -> Option<String> {
+    let mut id = [0u8; 64];
+    let mut len = id.len();
+    // SAFETY: sysctlbyname gets a writable buffer with its actual capacity.
+    let result = unsafe {
+        libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), id.as_mut_ptr().cast(),
+            &mut len, std::ptr::null_mut(), 0)
+    };
+    (result == 0 && len > 1).then(|| String::from_utf8_lossy(&id[..len - 1]).into_owned())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn users(pid: u32) -> Option<(u32, u32)> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let mut ids = status.lines().find_map(|line| line.strip_prefix("Uid:"))?.split_whitespace();
+    Some((ids.next()?.parse().ok()?, ids.next()?.parse().ok()?))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn users(pid: u32) -> Option<(u32, u32)> {
+    let record = mac_record(pid).ok()??;
+    Some((record.real_user, record.user))
+}
+
+#[cfg(target_os = "linux")]
 fn start_record(pid: u32) -> io::Result<Option<(String, bool)>> {
     let Some(stat) = linux_stat(pid)? else {
         return Ok(None);

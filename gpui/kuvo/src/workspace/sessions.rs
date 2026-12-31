@@ -184,7 +184,8 @@ impl Workspace {
     /// couldn't be told is told again at the next change.
     pub(super) fn tell_read(&mut self, cx: &mut Context<Self>) {
         let Open::Conversation { session, .. } = &self.open else { return };
-        if self.area != Area::Sessions {
+        // (Behind a panel that fills the window it isn't read: it is once it's in sight again.)
+        if self.area != Area::Sessions || self.is_panel_filled() {
             return;
         }
         let Some(unread) = self.listing.facts(session).and_then(|facts| facts.unread) else { return };

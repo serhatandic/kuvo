@@ -572,6 +572,16 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
+    fn menu_work<'a>(&'a self, _id: &'a str) -> AgentCall<'a, kuvo_protocol::session_menu::Work> {
+        Box::pin(async { Ok(Default::default()) })
+    }
+
+    /// Recheck every conversation at admission, then stop even a turn that won't finish.
+    fn delete_menu<'a>(&'a self, _id: &'a str, _read: BTreeMap<String, kuvo_protocol::session_menu::Read>,
+        _decided: AgentDecided) -> AgentCall<'a, Option<BTreeSet<String>>> {
+        Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
+    }
+
     /// Remove it and its side chats only if nothing of theirs goes on or waits, `sides` are all of
     /// them, and each was last changed when it says (`updated` its own): decided for all of them
     /// in one step where messages are let in, and told to `decided`. Those that went; none when

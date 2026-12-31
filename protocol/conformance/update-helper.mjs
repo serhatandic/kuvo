@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, launchMacHelper, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 
 const read = file => { try { return fs.readFileSync(file, "utf8"); } catch { return ""; } };
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -128,7 +128,7 @@ exec -a "$0" /bin/bash keep "$@"
   const starts = () => read(log).trim().split("\n").filter(Boolean).map(line => line.split(" ").map(Number));
   const old = (() => {
     replace(mode === "self-renews");
-    return launch(helper, ["keep", "--home", home], env, home);
+    return launchMacHelper(helper, ["keep", "--home", home], env, home);
   })();
   const turn = launch(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], env, home, "pipe");
   t.after(async () => {

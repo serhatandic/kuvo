@@ -262,19 +262,37 @@ pub(super) async fn git_long(folder: &Path, args: &[&str]) -> Result<String, Str
 /// repository), each with its digest, and those that are programs. `.env`-style files that git
 /// ignores aren't among them.
 pub async fn working(folder: &Path, is_git: bool) -> Result<(BTreeMap<String, String>, BTreeSet<String>), String> {
-    let (mut paths, mut changed) = (BTreeSet::new(), BTreeSet::new());
+    let mut paths = BTreeSet::new();
+    let mut changed;
     if is_git {
         let head = git(folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await.filter(|head| !head.is_empty());
-        let said = match head {
-            Some(_) => git(folder, &["diff", "--name-only", "-z", "--no-renames", "HEAD"], &[]).await,
-            None => git(folder, &["ls-files", "-z", "--cached"], &[]).await,
-        };
-        changed.extend(split_z(&said.ok_or("git couldn't say what changed")?).map(str::to_owned));
+        if head.is_some() {
+            // ls-files compares contents without refreshing the index. A
+            // name-only worktree diff also reports mere timestamp changes
+            // when refresh is off. Staged files still need comparing to HEAD.
+            changed = named(git(folder, &["ls-files", "--modified", "-z"], &[]).await)?;
+            let staged = named(git(folder, &["diff", "--cached", "--name-only", "-z", "--no-renames", "HEAD"], &[]).await)?;
+            if !staged.is_empty() {
+                // An edit can be staged and then undone in the working file.
+                let stats = git(folder, &["diff", "--numstat", "--no-textconv", "-z", "--no-renames", "HEAD"], &[]).await
+                    .ok_or("git couldn't say what changed")?;
+                changed.retain(|name| !staged.contains(name));
+                for row in split_z(&stats) {
+                    let path = row.splitn(3, '\t').nth(2).ok_or("git couldn't say what changed")?;
+                    if staged.contains(path) {
+                        changed.insert(path.to_owned());
+                    }
+                }
+            }
+        } else {
+            changed = named(git(folder, &["ls-files", "-z", "--cached"], &[]).await)?;
+        }
         paths.extend(changed.iter().cloned());
         let untracked = git(folder, &["ls-files", "-z", "--others", "--exclude-standard"], &[]).await.ok_or("git couldn't say what's new")?;
         // (A `.env`-style file goes only where the project says, git ignoring it or not.)
         paths.extend(split_z(&untracked).filter(|path| !private(path)).map(str::to_owned));
     } else {
+        changed = BTreeSet::new();
         let folder = folder.to_owned();
         let found = tokio::task::spawn_blocking(move || walk(&folder)).await.map_err(|error| error.to_string())?;
         paths.extend(found.map_err(|error| error.to_string())?);

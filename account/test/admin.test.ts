@@ -234,6 +234,8 @@ describe("owner panel", () => {
     assert.equal((await get()).status, 404);
     assert.equal((await toggle("off")).status, 404);
     deps().config.creem.mode = "test";
+    deps().config.creem.products = new Map([...deps().config.creem.products].map(([key, id]) => [key, id + "_test"]));
+    deps().config.creem.webhookSecret = "whsec_other_store_00000000";
     await createService(deps());
     assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
   });
@@ -394,11 +396,13 @@ describe("owner panel", () => {
     await toggle("on");
     await setCapacity(3);
     const token = await signIn("pending@example.test");
+    assert.equal((await call("POST", "/v1/waitlist", { token, body: { plan: "max" } })).status, 202);
     const checkout = await hold(token, "starter");
     db().run("UPDATE holds SET offered_in = NULL");
     await toggle("off");
     const paid = creem().pay(checkoutIdOf(checkout.json.checkoutUrl));
     for (const event of paid.events) assert.equal((await deliver(event)).status, 200);
+    assert.equal(db().get("SELECT 1 FROM waitlist WHERE email = 'pending@example.test'"), undefined);
     await restart();
     await minuteJob();
     assert.deepEqual(db().all("SELECT id FROM sandboxes"), []);

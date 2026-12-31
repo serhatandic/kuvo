@@ -56,6 +56,9 @@ struct LocalClaim {
     until: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery: Option<Recovery>,
+    /// Only the rental installer. No plaintext copy goes into setup.db.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sealed_recovery: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     adopted: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -79,6 +82,28 @@ struct Recovery {
 }
 
 impl LocalClaim {
+    /// Seal before the first write. A replacement invitation changes the
+    /// claim id alone, never the identity or the commitment already signed
+    /// by the setup. Ordinary desktop cancellation receipts are unchanged.
+    fn seal_rental(&mut self, own: &Identity) -> Result<(), Error> {
+        if let Some(recovery) = self.recovery.take() {
+            if recovery.key != own.public { return Err(Error::Conflict); }
+            self.sealed_recovery = Some(credentials::seal(
+                recovery.secret.as_bytes(), &own.key, &format!("rental:{}", self.setup),
+            )?);
+        }
+        Ok(())
+    }
+
+    fn commitment(&self, own: &Identity) -> Result<Option<String>, Error> {
+        if let Some(sealed) = &self.sealed_recovery {
+            let secret = credentials::open(sealed, &own.key, &format!("rental:{}", self.setup))
+                .and_then(|bytes| String::from_utf8(bytes).ok()).ok_or(Error::Invalid("rental recovery"))?;
+            return Ok(Some(hash(&secret)));
+        }
+        Ok(self.recovery.as_ref().map(|recovery| hash(&recovery.secret)))
+    }
+
     fn cancellation(&self) -> Option<Cancellation> {
         let recovery = self.recovery.as_ref().filter(|_| !self.adopted)?;
         Some(Cancellation {
@@ -208,7 +233,7 @@ pub async fn join_resolved(home: &Home, name: String, code: &super::ResolvedCode
 }
 
 enum JoiningKey {
-    Rental([u8; 32]),
+    Rental { key: [u8; 32], witness: Option<[u8; 32]> },
     Approved([u8; 32]),
 }
 
@@ -250,10 +275,12 @@ pub async fn join_kept(home: &Home, name: String, input: &super::ResolvedCode) -
 
 /// Join a fresh rental using the computer key that was bound to its broker claim.
 /// This is only the identity of the computer, not an account/provider bearer.
-pub async fn join_rental(home: &Home, name: String, input: &str, expected_setup: &str, key: [u8; 32]) -> Result<Joined, Error> {
+pub async fn join_rental(
+    home: &Home, name: String, input: &str, expected_setup: &str, key: [u8; 32], witness: Option<[u8; 32]>,
+) -> Result<Joined, Error> {
     let (code, _) = read_join_code(input)?;
     if code.setup != expected_setup { return Err(Error::Invalid("rental setup")); }
-    join_and_reinstall(home, name, input, Some(JoiningKey::Rental(key))).await
+    join_and_reinstall(home, name, input, Some(JoiningKey::Rental { key, witness })).await
 }
 
 async fn join_and_reinstall(
@@ -352,21 +379,49 @@ async fn join_at(
         .transpose()
         .map_err(|_| Error::Invalid("installer link"))?
         .unwrap_or_default();
-    if let Some(JoiningKey::Rental(key)) = joining_key
+    if let Some(JoiningKey::Rental { key, .. }) = joining_key
         && link.key.as_deref().is_some_and(|stored| kuvo_wire::keys::decode_exact::<32>(stored) != Some(key)) {
         return Err(Error::Invalid("rental already has another computer identity"));
     }
     let mut replacing = None;
     let id = hash(&code.token);
     let mut claim = local_claim(&link)?;
+    let rental = matches!(joining_key, Some(JoiningKey::Rental { .. }));
+    if rental && let Some(held) = &mut claim && held.recovery.is_some() {
+        held.seal_rental(&Identity::read(&link)?)?;
+        saved_link.keep_claim(&mut link, held)?;
+    }
+    let adopted_rental = matches!(joining_key, Some(JoiningKey::Rental { key, .. })
+        if Identity::read(&link).is_ok_and(|own| own.key == key))
+        && !link.extra.contains_key("joinWork")
+        && claim.as_ref().is_some_and(|held| held.setup == code.setup && held.adopted
+            && !held.credentials_pending && !held.credentials_ack_pending);
     let already_joined = link.setup.as_ref().is_some_and(|setup| {
         setup.role == Role::Member
-            && setup.position.primary == code.primary
+            && (setup.position.primary == code.primary || adopted_rental)
             && setup.position.id == code.setup
     }) && claim
         .as_ref()
-        .is_some_and(|claim| claim.invite == id && claim.adopted);
+        .is_some_and(|claim| (claim.invite == id || adopted_rental) && claim.adopted);
     check_change(&link)?;
+    // Until the main commits activation it may still retire this guest.
+    // Only a member in our signed roster can attest that it committed,
+    // or take over the exchange after a change of main.
+    if already_joined && adopted_rental
+        && let Some(JoiningKey::Rental { witness, .. }) = joining_key
+        && let Some(saved) = claim.as_mut().filter(|held| held.activation_pending)
+    {
+        let roster = link.member_list()?;
+        let member = |key: &str| roster.boxes.iter().any(|peer| peer.key == key);
+        if witness.is_some_and(|from| member(&encode(&from))) {
+            saved.activation_pending = false;
+            saved.portable_activation = false;
+            saved.sealed_recovery = None;
+            saved_link.keep_claim(&mut link, saved)?;
+        } else if !member(&code.primary) {
+            return Err(Error::Conflict);
+        }
+    }
     let mut cancellation = None;
     if !already_joined {
         link.name
@@ -379,6 +434,24 @@ async fn join_at(
                     .as_ref()
                     .is_none_or(|setup| setup.role != Role::Member)
         });
+        // An interrupted rental installer can have saved the claim just
+        // before main changed. The new offer is sealed to the same boot
+        // key. Only an empty guest can move on to it, in the same setup.
+        // Keep one claim and the same signing key, address and commitment.
+        let reissued = matches!(joining_key, Some(JoiningKey::Rental { key, .. })
+            if Identity::read(&link).is_ok_and(|own| own.key == key))
+            && claim.as_ref().is_some_and(|held| {
+                !held.adopted && !held.cancel_pending && held.setup == code.setup && held.invite != id
+            })
+            && !link.extra.contains_key("joinWork")
+            && !has_work(&files, &link)?;
+        // Expiry must not send an interrupted rental down the ordinary
+        // installer path that rotates identity and carries local work.
+        if rental && (link.extra.contains_key("joinWork")
+            || !reissued && claim.as_ref().is_some_and(|held| held.invite != id))
+        {
+            return Err(Error::Conflict);
+        }
         if pending_claim.is_some_and(|held| {
             held.cancel_pending || (held.recovery.is_some() && held.until <= lease::wall())
         }) {
@@ -388,12 +461,19 @@ async fn join_at(
             &link,
             &code,
             &id,
-            claim.as_ref(),
+            claim.as_ref().filter(|_| !reissued),
         ) {
             if pending_claim.is_none() {
                 return Err(problem);
             }
             cancellation = Some(problem);
+        }
+        if reissued && cancellation.is_none() {
+            let held = claim.as_mut().ok_or(Error::Conflict)?;
+            held.invite = id.clone();
+            held.until = lease::wall() + CLAIM_LIFETIME;
+            link.extra.insert("codeIdentity".into(), json!(id));
+            saved_link.keep_claim(&mut link, held)?;
         }
         if cancellation.is_none()
             && link.extra.get("codeIdentity").and_then(Value::as_str) != Some(&id)
@@ -419,7 +499,7 @@ async fn join_at(
             } else {
                 replacing = Some(Identity::read(&link).ok());
                 fresh_keys(&mut link, match joining_key {
-                    Some(JoiningKey::Rental(key) | JoiningKey::Approved(key)) => Some(key),
+                    Some(JoiningKey::Rental { key, .. } | JoiningKey::Approved(key)) => Some(key),
                     None => None,
                 })?;
                 renew_standalone(&files, &mut link, KIND, claim.take())?;
@@ -464,6 +544,7 @@ async fn join_at(
     }
     let name = link.name.clone().unwrap_or(name);
     let (mut relay, mut given) = applicant(&link, &identity, KIND, &code, name)?;
+    given.waits_for_activation = rental;
     if let Some(problem) = cancellation {
         let claim = claim.as_mut().ok_or(Error::Conflict)?;
         return cancel_join(
@@ -494,14 +575,13 @@ async fn join_at(
                     claim.as_ref(),
                 )?;
                 if !claim.as_ref().is_some_and(|claim| claim.invite == id) {
-                    claim = Some(new_claim(&code, &id, &identity, recovery_capable)?);
+                    let mut reserved = new_claim(&code, &id, &identity, recovery_capable)?;
+                    if rental { reserved.seal_rental(&identity)?; }
+                    claim = Some(reserved);
                 }
                 let reserved = claim.as_ref().ok_or(Error::Conflict)?;
                 saved_link.keep_claim(&mut link, reserved)?;
-                Ok(reserved
-                    .recovery
-                    .as_ref()
-                    .map(|recovery| hash(&recovery.secret)))
+                reserved.commitment(&identity)
             },
         )
         .await;
@@ -552,7 +632,7 @@ async fn join_at(
             Exchange::Activate {
                 portable: claim.portable_activation,
             },
-            |_| Ok(None),
+            |_| if adopted_rental && claim.invite != id { claim.commitment(&identity) } else { Ok(None) },
         )
         .await;
         if activation.is_ok() {
@@ -562,10 +642,11 @@ async fn join_at(
                 return Err(refused(RETRY));
             }
             link.extra.shift_remove("joinWork");
+            claim.sealed_recovery = None;
             claim.activation_pending = false;
             claim.portable_activation = false;
             saved_link.keep_claim(&mut link, claim)?;
-        } else if given.work.is_some() {
+        } else if given.work.is_some() || rental {
             activation?;
         }
     }
@@ -664,7 +745,7 @@ async fn exchange(
     given.credential_ack = matches!(mode, Exchange::AcknowledgeCredentials);
     given.cancel = matches!(mode, Exchange::Cancel);
     given.confirmed = false;
-    given.recovery_commitment = None;
+    given.recovery_commitment = if given.activation_ack { reserve(false)? } else { None };
     // Only one socket exists for this temporary relay address, including the activation round.
     // Subscribing after connect is safe: the timer retries sends until the socket is ready.
     let mut observations = relay.handle().subscribe().ok_or_else(|| refused(OFFLINE))?;
@@ -1031,6 +1112,7 @@ fn applicant(
         confirmed: false,
         activation_ack: false,
         activation_ack_capable: true,
+        waits_for_activation: false,
         recovery_commitment: None,
         credential_receipt: true,
         cancel: false,
@@ -1069,6 +1151,7 @@ fn new_claim(
         invite: id.to_owned(),
         until: lease::wall() + CLAIM_LIFETIME,
         recovery,
+        sealed_recovery: None,
         adopted: false,
         activation_pending: false,
         portable_activation: false,
@@ -1130,6 +1213,15 @@ fn accept(
             },
         );
     }
+    // An earlier installer could archive a cancellation on each expiry.
+    // Only after verifying the signed roster for this setup and boot key
+    // do we know that none of those earlier claims can need recovery.
+    if saved.sealed_recovery.is_some()
+        && let Some(rows) = link.extra.get_mut("installerCancellations").and_then(Value::as_array_mut)
+    {
+        rows.retain(|row| row["setup"] != code.setup || row["key"] != identity.public);
+        if rows.is_empty() { link.extra.shift_remove("installerCancellations"); }
+    }
     saved.adopted = true;
     saved.activation_pending = accepted.activation;
     saved.portable_activation = accepted.portable && accepted.activation;
@@ -1138,6 +1230,7 @@ fn accept(
         saved.until = until;
     }
     saved.recovery = None;
+    if !saved.activation_pending { saved.sealed_recovery = None; }
     for field in [
         "pairing",
         "appPairing",

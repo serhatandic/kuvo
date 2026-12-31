@@ -109,9 +109,10 @@ pub struct Figure<'a> {
     /// How long it has moved, in seconds: what stirs by itself is where this says.
     pub clock: f32,
     /// How far it's a symbol and not a face (0 to 1). A symbol has no eyes to be read by, so it's
-    /// in the body's full colour: a sticker lies flat with less foil, and a display lights it.
+    /// in the body's full colour: a sticker lies flat with less foil, a display lights it, and yarn is
+    /// less dark between its strands.
     pub symbol: f32,
-    /// How much a display's case stands out by its edge (0 to 1), for a small one on a dark ground.
+    /// How much a dark body stands out by its edge (0 to 1), for a small one on a dark ground.
     pub edge: f32,
 }
 

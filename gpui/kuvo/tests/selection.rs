@@ -67,14 +67,13 @@ fn at(view: &Entity<ConversationView>, row: &str, path: &[u32], needle: &str, en
     })
 }
 
-/// Where what `starts` so is among the turn's opened steps: its row (the turn's line) and its unit.
+/// Where what `starts` so is among what the turn's opened steps show: its row and its unit.
 fn opened(view: &Entity<ConversationView>, starts: &str, cx: &mut VisualTestContext) -> (String, Vec<u32>) {
     view.read_with(cx, |view, _| {
-        let row = view.entries().iter().rev().find(|entry| entry.line().is_some()).expect("the turn's line").key().to_owned();
         let units = view.units();
-        let (_, units) = units.iter().find(|(key, _)| key.as_ref() == row).expect("its steps");
-        let unit = units.iter().find(|unit| unit.text.starts_with(starts)).unwrap_or_else(|| panic!("nothing starts {starts:?}: {units:?}"));
-        (row, unit.path.to_vec())
+        let found = units.iter().find_map(|(row, units)| Some((row, units.iter().find(|unit| unit.text.starts_with(starts))?)));
+        let (row, unit) = found.unwrap_or_else(|| panic!("nothing starts {starts:?}: {units:?}"));
+        (row.to_string(), unit.path.to_vec())
     })
 }
 
@@ -292,18 +291,15 @@ fn double_clicking_a_steps_row_leaves_the_selection_and_the_composers_keyboard_a
     let (view, cx) = open(cx, "ses_signup");
     let composer = view.read_with(cx, |view, cx| view.composer().read(cx).field().clone());
     cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(composer.read(cx), cx), cx));
-    let count = cx.debug_bounds("steps-now").expect("the turn's count");
-    cx.simulate_click(count.center(), Modifiers::default());
-    cx.run_until_parked();
     let row = cx.debug_bounds("tool-msg_s5:3").expect("the failed check's row");
     clicks(row.center(), 2, cx);
     assert!(view.read_with(cx, |view, _| view.selection().is_empty()), "nothing selected");
     let typing = cx.update(|window, cx| gpui::Focusable::focus_handle(composer.read(cx), cx).is_focused(window));
     assert!(typing, "the composer still has the keyboard");
-    // A drag that starts there still selects: back up into the reply over the steps.
-    let to = at(&view, "msg_s5#5", &[5, 0], "Moved the reset", false, cx);
+    // A drag that starts there still selects: on into the words under the steps.
+    let to = at(&view, "msg_s5#5", &[5, 0], "Moved the reset", true, cx);
     drag(row.center(), to, cx);
-    assert!(copied(cx).starts_with("Moved the reset into the success path"));
+    assert_eq!(copied(cx), "Moved the reset");
 }
 
 #[gpui::test]

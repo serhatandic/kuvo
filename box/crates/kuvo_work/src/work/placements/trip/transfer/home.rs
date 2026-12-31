@@ -183,7 +183,7 @@ pub(super) fn visit(home: &Path, folder: &Path) -> Option<(String, Origin)> {
     let relative = folder.strip_prefix(home.join("run/trips")).ok()?;
     let id = relative.iter().next()?.to_str()?.to_owned();
     let at = root(home, &id).ok()?;
-    if at.join("work") != folder {
+    if at.join("work") != folder || at.join("retired").try_exists().ok()? {
         return None;
     }
     let r = record(&at).ok()?;
@@ -754,7 +754,11 @@ impl Placements {
         };
         let at = root(&self.home, &id)?;
         let folder = folder.to_owned();
+        let home = self.home.clone();
         blocking(move || {
+            if keep_copy(&home, &at, &folder).unwrap_or(true) {
+                return Ok(None);
+            }
             let stage = tempfile::Builder::new().prefix("trip-").tempdir_in(&at)?;
             let before = Point::at(&at, &origin)?.snapshot(&at, false)?;
             let after = capture(&folder, stage.path(), &Disk::default())?;
@@ -811,7 +815,7 @@ impl Placements {
         };
         // A deleted session supplies its last directory. On a move, the
         // local sending record owns that fact even for a newly begun root.
-        let folders: BTreeSet<_> = if let Some(dir) = folder {
+        let mut folders: BTreeSet<_> = if let Some(dir) = folder {
             BTreeSet::from([dir.to_owned()])
         } else {
             self.records()
@@ -819,16 +823,21 @@ impl Placements {
                 .map(|(_, r)| r.folder)
                 .collect()
         };
+        // A session in a linked worktree has a directory outside the visit.
+        // Its placement still identifies the checkout that owns the Git data.
+        {
+            let kept = self.kept.lock().map_err(|_| damaged())?;
+            folders.extend(kept.placements.iter()
+                .filter(|p| self.visiting(p) && p.sessions.iter().any(|s| s == session))
+                .filter_map(|p| p.directory.as_ref().map(PathBuf::from)));
+        }
         let candidates: Vec<_> = self
             .only_trips()
             .filter(|(_, r)| !r.home && folders.contains(&r.folder))
             .collect();
-        if candidates.is_empty() {
-            return Ok(());
-        }
-        let live = agent.project_sessions().await?;
         for (id, old) in candidates {
             let at = root(&self.home, &id)?;
+            let guard = try_file_lock(&at.join(".transfer"))?;
             if !at.join("admitted").is_file()
                 || self
                     .home
@@ -840,7 +849,19 @@ impl Placements {
             {
                 continue;
             }
+            let live = agent.project_sessions().await?;
+            let sessions = {
+                let kept = self.kept.lock().map_err(|_| damaged())?;
+                kept.placements.iter()
+                    .find(|p| p.directory.as_deref().map(Path::new) == Some(old.folder.as_path()))
+                    .into_iter()
+                    .flat_map(|p| p.sessions.iter().cloned())
+                    .collect::<BTreeSet<_>>()
+            };
             if live.iter().any(|r| {
+                if r.header.get("id").and_then(Value::as_str).is_some_and(|id| sessions.contains(id)) {
+                    return true;
+                }
                 r.header
                     .get("location")
                     .and_then(|v| v.get("directory"))
@@ -850,9 +871,13 @@ impl Placements {
             }) {
                 continue;
             }
-            let _guard = try_file_lock(&at.join(".transfer"))?;
-            retire_copy(&self.home, &id, &old)?;
-            let _ = self.tell_source(&id, &old);
+            let places = self.clone();
+            blocking(move || {
+                let _guard = guard;
+                retire_copy(&places.home, &id, &old)?;
+                let _ = places.tell_source(&id, &old);
+                Ok(())
+            }).await?;
         }
         Ok(())
     }
@@ -861,10 +886,62 @@ impl Placements {
     }
 }
 
-fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
+// Include detached HEAD and every ref, including tags and the stash. Exclude
+// history known at home or on a remote. Home can fast-forward only the
+// original branch, and only when that is the checkout coming back.
+fn has_local_commits(folder: &Path, base: &Trees) -> io::Result<bool> {
+    let git = Git::at(folder);
+    let head = base.head.as_deref().ok_or_else(damaged)?;
+    git::check_oid(head)?;
+    let mut args = vec!["rev-list", "-1", "HEAD", "--all"];
+    // Only the newest stash is a ref. Earlier entries can still be local
+    // even when the newest is shared.
+    let stashes = git.text(&["stash", "list", "--format=%H"])?;
+    for stash in stashes.lines() {
+        git::check_oid(stash)?;
+        args.push(stash);
+    }
+    args.extend(["--not", "--remotes", head]);
+    let tip;
+    if let Some(original) = &base.branch
+        && git.optional(&["symbolic-ref", "-q", "HEAD"])?.as_ref() == Some(original)
+    {
+        tip = git.text(&["rev-parse", "--verify", "HEAD"])?;
+        if tip != head && git.ancestor(head, &tip)? {
+            args.push(&tip);
+        }
+    }
+    args.push("--");
+    Ok(!git.run(&args)?.is_empty())
+}
+
+fn keep_copy(home: &Path, at: &Path, folder: &Path) -> io::Result<bool> {
+    let git = folder.join(".git");
+    let Some(base) = read::<Snapshot>(&at.join("base.json"))?.git else {
+        return git.try_exists();
+    };
+    if !fs::symlink_metadata(&git)?.is_dir() {
+        return Ok(true);
+    }
+    let linked = git.join("worktrees");
+    Ok(linked.try_exists()? && fs::read_dir(linked)?.next().is_some()
+        || kuvo_services::git::Worktrees::needs_project(home, folder)
+        || has_local_commits(folder, &base)?)
+}
+
+/// Moves the visiting copy to the trash and says where it is. None: it stays where it was.
+fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<Option<PathBuf>> {
     let at = root(home, id)?;
     if old.source || old.home || old.folder != at.join("work") {
         return Err(damaged());
+    }
+    // The identity includes .git. If either check is inconclusive, leave
+    // the folder alone without scheduling retries or holding up the move.
+    if old.folder.try_exists()?
+        && (!same_folder(&old.folder, &old.identity).unwrap_or(false)
+            || keep_copy(home, &at, &old.folder).unwrap_or(true))
+    {
+        return Ok(None);
     }
     let path = at.join("retired");
     let time = if let Some(bytes) = files::read(&path)? {
@@ -883,13 +960,14 @@ fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<()> {
     ));
     let target = to.join("work");
     if !old.folder.try_exists()? {
-        return Ok(());
+        return Ok(Some(target));
     }
     if !same_folder(&old.folder, &old.identity)? || target.try_exists()? {
         return Err(damaged());
     }
     files::create_private_dirs(&to)?;
-    files::replace_synced(&old.folder, &target)
+    files::replace_synced(&old.folder, &target)?;
+    Ok(Some(target))
 }
 #[cfg(test)]
 mod tests;

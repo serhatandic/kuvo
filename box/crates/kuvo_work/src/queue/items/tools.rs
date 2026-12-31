@@ -484,7 +484,7 @@ impl Writer {
                 Ok::<_, Refusal>(IssueAdd::New(writer.link_added(&id, &links, operation.as_ref(), answer)?))
             })
         }).await?;
-        Ok(added.finished())
+        Ok(added.finished(kuvo_telemetry::record))
     }
 
     fn current_name(&self, row: &Value) -> Result<String, Refusal> {
@@ -582,10 +582,10 @@ enum IssueAdd {
 }
 
 impl IssueAdd {
-    fn finished(self) -> Value {
+    fn finished(self, record: impl FnOnce(kuvo_telemetry::catalog::FeatureUsed)) -> Value {
         match self {
             Self::New(answer) => {
-                kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
+                record(kuvo_telemetry::catalog::FeatureUsed {
                     feature: Some(kuvo_telemetry::catalog::Feature::WorkQueueAdded),
                 });
                 answer
@@ -849,7 +849,7 @@ mod tests {
         });
         let (analytics, _) = kuvo_telemetry::Analytics::start(dir.path().join("analytics"), config);
         analytics.change(None, true).await.unwrap();
-        analytics.install();
+        let record = |event: kuvo_telemetry::catalog::FeatureUsed| analytics.record(event);
         let added = || {
             events
                 .lock()
@@ -862,14 +862,16 @@ mod tests {
                 .count()
         };
         let answer = json!({"text":"Added gh:o/r#1 \"Title\" (open on GitHub) as Todo.","isError":false});
+        // A different queue can add an issue while this one is replayed.
+        IssueAdd::New(answer.clone()).finished(kuvo_telemetry::record);
         assert_eq!(
-            IssueAdd::Replay(answer.clone()).finished(),
+            IssueAdd::Replay(answer.clone()).finished(record),
             answer.clone()
         );
         analytics.flush().await;
         assert_eq!(added(), 0);
         assert_eq!(
-            IssueAdd::New(answer.clone()).finished(),
+            IssueAdd::New(answer.clone()).finished(record),
             answer
         );
         analytics.flush().await;

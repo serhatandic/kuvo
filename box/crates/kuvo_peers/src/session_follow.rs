@@ -1031,7 +1031,7 @@ impl Opened {
                 event = events.recv() => match event {
                     Ok(event) => {
                         match event.as_ref() {
-                            RelayEvent::Unreachable(address) | RelayEvent::Gone { address, .. }
+                            RelayEvent::Unreachable { address, .. } | RelayEvent::Gone { address, .. }
                                 if *address == self.host.address => return Heard::Over,
                             RelayEvent::Disconnected(_) => return Heard::Over,
                             _ => {}

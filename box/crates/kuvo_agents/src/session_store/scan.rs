@@ -85,6 +85,20 @@ fn stretches(db: &Path, scanned: &Scanned) -> io::Result<Vec<(i64, i64)>> {
 }
 
 impl SessionStore {
+    /// A steer during the same turn counts as new input. Look only at row
+    /// identities and types, even when megabytes of output follow it.
+    pub(crate) async fn latest_input(&self, id: &str) -> io::Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        let Some(folder) = self.folder(id) else { return Ok(None) };
+        tokio::task::spawn_blocking(move || {
+            let transcript = folder.join(TRANSCRIPT);
+            if !transcript.try_exists()? { return Ok(None); }
+            let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1)).map_err(io::Error::other)?;
+            db.query_row("SELECT id FROM message WHERE json_extract(coalesce(insight, body), '$.type') = 'user'
+                ORDER BY position DESC LIMIT 1", [], |row| row.get(0)).optional().map_err(io::Error::other)
+        }).await?
+    }
+
     /// The user rows of this conversation that `takes` takes, `most` of them, newest first. It reads
     /// back from the newest row only until it has them, and never more than [`READ_BACK`].
     pub async fn last_user_rows(&self, id: &str, most: usize, takes: impl Fn(&Value) -> bool + Send + 'static) -> io::Result<Vec<Value>> {

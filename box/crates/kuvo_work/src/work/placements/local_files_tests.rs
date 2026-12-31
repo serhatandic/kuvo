@@ -940,3 +940,19 @@ async fn a_file_open_in_another_program_holds_up_the_whole_update() {
         assert_eq!(read(&copied.folder, "lib.rs").as_deref(), Some("two\n"));
     }
 }
+
+#[tokio::test]
+async fn a_touch_neither_rewrites_the_index_nor_sends_the_file() {
+    let copied = Copied::new(true, &[("page", "a\0b"), ("other", "first"), ("staged", "first")]).await;
+    write(&copied.source, "staged", "only in the index");
+    git(&copied.source, &["add", "staged"]);
+    write(&copied.source, "staged", "first");
+    let index = copied.source.join(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    std::fs::File::options().write(true).open(copied.source.join("page")).unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(60)).unwrap();
+    write(&copied.source, "other", "edited");
+    let (files, _) = pack::working(&copied.source, true).await.unwrap();
+    assert_eq!(files.keys().map(String::as_str).collect::<Vec<_>>(), ["other"]);
+    assert_eq!(std::fs::read(index).unwrap(), before);
+}

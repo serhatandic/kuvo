@@ -323,7 +323,7 @@ impl State {
     }
 }
 
-fn index(gitdir: &Path) -> Option<(u64, SystemTime)> {
+pub(super) fn index(gitdir: &Path) -> Option<(u64, SystemTime)> {
     let info = fs::metadata(gitdir.join("index")).ok()?;
     Some((info.len(), info.modified().ok()?))
 }
@@ -376,8 +376,57 @@ impl Gitdirs {
 pub(crate) async fn registered(git: Git, project: &Path, root: &Path) -> Option<PathBuf> {
     let file = Place::of(&root.join(".git"));
     fs::read_dir(common(git, project).await?.join("worktrees")).ok()?.flatten().map(|entry| entry.path()).find(|gitdir| {
-        fs::read_to_string(gitdir.join("gitdir")).is_ok_and(|at| Place::of(&gitdir.join(at.trim_end_matches(['\r', '\n']))) == file)
+        fs::symlink_metadata(gitdir).is_ok_and(|info| kuvo_os::files::plain_directory(gitdir, &info))
+            && fs::symlink_metadata(gitdir.join("gitdir")).is_ok_and(|info| info.is_file())
+            && fs::read_to_string(gitdir.join("gitdir")).is_ok_and(|at| Place::of(&gitdir.join(at.trim_end_matches(['\r', '\n']))) == file)
     })
+}
+
+/// The folder was renamed out of the way. Its .git still has to name
+/// exactly the marked registration whose reverse link points at root.
+pub(in crate::git) async fn aside_dir(
+    git: Git, project: &Path, root: &Path, aside: &Path, mark: Option<&str>,
+) -> Option<PathBuf> {
+    let mark = mark?;
+    if !kuvo_os::files::plain_directory(aside, &fs::symlink_metadata(aside).ok()?) { return None; }
+    let dir = linked_from(aside, &common(git, project).await?, root)?;
+    (kuvo_engine::mark(&dir).ok()?.as_deref() == Some(mark)).then_some(dir)
+}
+
+/// Authorize disposal of this exact tree only. A restart can no longer
+/// assume the comparison just before recording the move is current.
+/// Include bytes even on volumes where an equal-size edit can keep the
+/// same timestamps. Never follow a link or open a pipe for the comparison.
+pub(in crate::git) async fn contents(git: Git, root: &Path, survey: &Survey) -> Result<String, Stays> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(git.own(root, &["rev-parse", "--verify", "HEAD"]).await.map_err(|_| unread())?);
+    hash.update(git.own(root, &["symbolic-ref", "--quiet", "HEAD"]).await.unwrap_or_default());
+    hash.update(git.own(root, &["ls-files", "--stage", "-z"]).await.map_err(|_| unread())?);
+    let entries = survey.entries.clone();
+    let root = root.to_owned();
+    super::on_own_thread(git.low, move || -> io::Result<_> {
+        let mut file = kuvo_os::files::open_plain(&root.join(".git"))?;
+        io::copy(&mut file, &mut hash)?;
+        for (place, entry) in entries {
+            hash.update(format!("{place:?} {entry:?}\n"));
+            let path = root.join(place);
+            match entry.kind {
+                Kind::File => {
+                    let mut file = kuvo_os::files::open_plain(&path)?;
+                    io::copy(&mut file, &mut hash)?;
+                }
+                Kind::Link => hash.update(fs::read_link(path)?.as_os_str().as_encoded_bytes()),
+                Kind::Folder | Kind::Other => (),
+            }
+        }
+        Ok(hex::encode(hash.finalize()))
+    }).await.and_then(|result| result).map_err(|_| unread())
+}
+
+pub(in crate::git) async fn still_same(git: Git, aside: &Path, expected: &str) -> bool {
+    let Ok(now) = looked(git, aside, SystemTime::now(), false).await else { return false };
+    contents(git, aside, &now).await.is_ok_and(|actual| actual == expected)
 }
 
 /// The worktree Kuvo marked with `mark`, exactly as it is, in one word: another word once anything
@@ -534,25 +583,40 @@ pub(super) async fn moved(git: Git, project: &Path, aside: &Path, root: &Path, m
     linked(root, &common).filter(|linked| *linked == dir)
 }
 
-fn underway(gitdir: &Path) -> Result<(), Stays> {
-    let there = |name: &str| fs::symlink_metadata(gitdir.join(name)).is_ok();
-    if there("index.lock") || there("HEAD.lock") {
-        return Err(Stays::for_now("Git is working in it."));
+pub(super) fn unlocked(gitdir: &Path) -> Result<(), Stays> {
+    for name in ["index.lock", "HEAD.lock", "locked"] {
+        match fs::symlink_metadata(gitdir.join(name)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(unread()),
+            Ok(_) if name == "locked" => return Err(Stays::until_changed("It’s locked in Git.")),
+            Ok(_) => return Err(Stays::for_now(format!("Git’s {name} is still there. Try again after Git releases the lock."))),
+        }
     }
-    if there("locked") {
-        return Err(Stays::until_changed("It’s locked in Git."));
-    }
+    Ok(())
+}
+
+pub(super) fn operation(gitdir: &Path) -> Option<&'static str> {
     for (names, what) in [
         (&["rebase-merge", "rebase-apply"][..], "A rebase is underway in it."),
         (&["MERGE_HEAD"], "A merge is underway in it."),
         (&["CHERRY_PICK_HEAD", "sequencer"], "A cherry-pick is underway in it."),
         (&["REVERT_HEAD"], "A revert is underway in it."),
         (&["BISECT_LOG"], "A bisect is underway in it."),
-        (&["config.worktree"], "It has Git settings of its own."),
     ] {
-        if names.iter().any(|name| there(name)) {
-            return Err(Stays::until_changed(what));
+        if names.iter().any(|name| fs::symlink_metadata(gitdir.join(name)).is_ok()) {
+            return Some(what);
         }
+    }
+    None
+}
+
+pub(in crate::git) fn underway(gitdir: &Path) -> Result<(), Stays> {
+    unlocked(gitdir)?;
+    if let Some(what) = operation(gitdir) {
+        return Err(Stays::until_changed(what));
+    }
+    if fs::symlink_metadata(gitdir.join("config.worktree")).is_ok() {
+        return Err(Stays::until_changed("It has Git settings of its own."));
     }
     let holds = |name: &str| fs::read_dir(gitdir.join(name)).is_ok_and(|mut entries| entries.next().is_some());
     if holds("modules") {

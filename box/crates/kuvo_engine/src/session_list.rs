@@ -1693,6 +1693,12 @@ impl Facts {
     fn project(&self) -> Option<&str> {
         self.extra.get("project").and_then(Value::as_str)
     }
+
+    /// A visitor's project path belongs to its home computer, even when
+    /// this computer has a project at exactly the same path.
+    fn local_project(&self) -> Option<&str> {
+        self.project().filter(|_| !self.extra.contains_key("home"))
+    }
 }
 
 struct MomentFields {
@@ -2617,7 +2623,10 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
             .and_then(|notes| notes.get(key))
             .unwrap_or(&Value::Null)
     };
-    let away=filing.engine.places.as_ref().and_then(|p|p.trips().home(Path::new(directory)));
+    let away = filing.engine.places.as_ref().and_then(|places| {
+        let project = filing.saved.get(directory).map_or(directory, String::as_str);
+        places.trips().home(Path::new(project))
+    });
     let own_bot = session.own_bot(filing.bot_sessions);
     let mut held = None;
     let kind = if session.parent.as_ref().is_some_and(|id| !id.is_empty()) {
@@ -2770,7 +2779,7 @@ fn project_rows<'a>(
     first: Option<usize>,
 ) -> ProjectRows<'a> {
     let mut rows = sessions
-        .filter(|(_, facts)| facts.project() == Some(project) && !facts.flag("archived") && !facts.flag(GROUP_CHAT))
+        .filter(|(_, facts)| facts.local_project() == Some(project) && !facts.flag("archived") && !facts.flag(GROUP_CHAT))
         .collect::<Vec<_>>();
     let total = rows.len();
     let asking = rows.iter().filter(|(_, facts)| facts.waiting()).count();

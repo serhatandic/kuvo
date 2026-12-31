@@ -12,7 +12,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, openLine, readJSON, request, scratch, startBox, staysAt, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, launchMacHelper, openLine, readJSON, request, scratch, startBox, staysAt, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { announcedBy, mailBetween } from "./paired.mjs";
 import { bench } from "./bench.mjs";
 import { boxPack, fixtureProcess } from "./installed-app.mjs";
@@ -21,7 +21,7 @@ import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { digest, encode, engineFeed, envelope as signEnvelope, keypair, releaseProgram, target, targets } from "./install-media.mjs";
 import { saveItems } from "./queue-store.mjs";
-import { envelope, releaseReturnMs, firstPreparationMs, keeperTrialMs, privateWindowsHome, box, fixtureReleaseFeed, pairedUpdateComputers, referenceMailCodec, releaseMailPeer } from "./updates-fixture.mjs";
+import { envelope, releaseReturnMs, firstPreparationMs, keeperTrialMs, keeperTools, privateWindowsHome, box, fixtureReleaseFeed, pairedUpdateComputers, referenceMailCodec, releaseMailPeer } from "./updates-fixture.mjs";
 
 import "./update-helper.mjs";
 import { retireOpenFile, sandboxService } from "./rental-disk.mjs";
@@ -198,16 +198,6 @@ function signHelper(bundle, program, build, env) {
 const standInServes = ["-c", '/bin/sh "$0" serve; exit $?'];
 const standInKeeps = ["-c", '/bin/sh "$1" keep & keeper=$!; trap "kill $keeper" TERM; wait'];
 
-// The loopback sandbox refuses to execute setuid programs. The shell keeper
-// needs ps to identify its own resident. Give just this fixture an ordinary
-// executable, signed locally like the Helper stand-in.
-function keeperTools(tools, env) {
-  if (process.platform !== "darwin") return;
-  const ps = path.join(tools, "ps");
-  write(ps, fs.readFileSync("/bin/ps"), { mode: 0o700 });
-  execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", ps], { env, stdio: "pipe" });
-}
-
 // A timed-out test can still be waiting for a Helper to exit. Its finally
 // hasn't run when Node starts tearing down the bench, including serve.json.
 // Register first so the same shutdown runs before the home goes away.
@@ -342,7 +332,7 @@ else exec /bin/date "$@"; fi
   const shell = path.join(home, "bin/kuvo-start");
   const startHelperChild = () => {
     t.signal.throwIfAborted();
-    const child = launch(path.join(home, "bin/Kuvo Helper.app", helperExecutable), [...standInServes, shell], env, home);
+    const child = launchMacHelper(path.join(home, "bin/Kuvo Helper.app", helperExecutable), [...standInServes, shell], env, home);
     child.child.stdin.write(JSON.stringify({ password: "fixture-helper", renews: true }) + "\n");
     return child;
   };
@@ -363,7 +353,7 @@ else exec /bin/date "$@"; fi
   let looks = keys === "refused" ? "30" : endsAtOnce ? "2" : "0.2";
   const startRealHelper = () => {
     t.signal.throwIfAborted();
-    return launch(path.join(home, "bin/Kuvo Helper.app", helperExecutable), ["keep", "--home", home, "--test-keychain", keychain, "--test-keychain-password", given, "--test-look-every", looks], env, home);
+    return launchMacHelper(path.join(home, "bin/Kuvo Helper.app", helperExecutable), ["keep", "--home", home, "--test-keychain", keychain, "--test-keychain-password", given, "--test-look-every", looks], env, home);
   };
   let keychainCreated = false, helperChild, judge;
   const serve = path.join(run, "serve.json");
@@ -512,7 +502,7 @@ else exec /bin/date "$@"; fi
       const waiting = await onTrial(run, undefined, diagnostics);
       assert.equal(fs.readFileSync(path.join(run, "previous"), "utf8").trim(), old);
       // (Its parent is a Helper to it, as on a Mac's own Kuvo.)
-      judge = launch("/bin/sh", [...standInKeeps, path.join(home, "bin/Kuvo Helper.app", helperExecutable), shell], env, home);
+      judge = launchMacHelper("/bin/sh", [...standInKeeps, path.join(home, "bin/Kuvo Helper.app", helperExecutable), shell], env, home);
       assert.equal((await ready()).pid, waiting.pid);
     }
     const before = await ready();
@@ -715,7 +705,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
   const signed = encode(envelope({ switchAt: new Date(0).toISOString(), kuvo: "box/1", version: next, engine: engineVersion, spreads: true, launch: "rust", pack,
     packs: { [target]: pack }, [process.platform]: { [process.arch === "arm64" ? "aarch64" : "x86_64"]: engine.build } }, key));
   const tools = path.join(here.env.HOME, "tools");
-  if (keeper !== "rust") keeperTools(tools, here.env);
+  if (keeper === "shell") keeperTools(tools, here.env);
   write(path.join(tools, "launchctl"), '#!/bin/sh\ntouch "$HOME/launchd-contacted"\nexit 1\n', { mode: 0o700 });
   write(path.join(tools, "caffeinate"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   const claude = claudeEnvironment(binary, home, here.env, { turns: true });
@@ -741,7 +731,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
   let started, judge, resident;
   const startHelper = () => {
     t.signal.throwIfAborted();
-    const child = launch(path.join(home, "bin/Kuvo Helper.app", helperExecutable), [...standInServes, shell], env, home);
+    const child = launchMacHelper(path.join(home, "bin/Kuvo Helper.app", helperExecutable), [...standInServes, shell], env, home);
     child.child.stdin.write(JSON.stringify({ password: "fixture-helper", renews: true }) + "\n");
     return child;
   };
@@ -770,7 +760,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
   try {
     if (keeper === "helper") {
       started = startHelper();
-      judge = launch("/bin/sh", [...standInKeeps, path.join(home, "bin/Kuvo Helper.app", helperExecutable), shell], env, home);
+      judge = launchMacHelper("/bin/sh", [...standInKeeps, path.join(home, "bin/Kuvo Helper.app", helperExecutable), shell], env, home);
     } else if (keeper === "shell") {
       judge = launch("/bin/sh", [shell, "keep"], env, home);
     } else {

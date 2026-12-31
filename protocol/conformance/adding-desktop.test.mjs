@@ -8,7 +8,7 @@ import { readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 
-test("a desktop joins through approval without replacing another setup", { timeout: 90000 }, async t => {
+async function desktops(t) {
   const { createServer } = await import("node:http");
   const { SetupCodes } = await import("../../relay/src/setup-code.ts");
   let offset = 0, offline = false;
@@ -28,25 +28,56 @@ test("a desktop joins through approval without replacing another setup", { timeo
     const box = await computer(name, undefined, configure);
     homes[name] = box.home;
     const resident = box.start();
-    residents[name] = { box, resident };
-    return box.connect(await resident.ready());
+    const client = box.connect(await resident.ready());
+    residents[name] = { box, resident, client };
+    return client;
   };
   const main = await desktop("Studio");
-  let app = await desktop("Workshop");
+  await desktop("Workshop");
   const setup = async ask => (await ask("GET", "kuvo/setup")).json;
-  const original = await setup(main), before = await setup(app);
   const route = "kuvo/computers/join";
   const post = async (ask, path, body) => {
     const result = await ask("POST", path, body, { "x-kuvo-from": "app" });
     assert.ok([200, 201].includes(result.status), result.text);
     return result.json;
   };
-  const join = (action = "status", code, ask = app) => post(ask, route, {action, code});
+  const join = (action = "status", code, ask = residents.Workshop.client) => post(ask, route, {action, code});
   const waitFor = async state => {
     let last;
     return until(async () => (last = await join()).state === state && last, () => JSON.stringify({state, last}));
   };
   const issue = () => post(main, "kuvo/computers/add/code", {short: true});
+  return {
+    leases, homes, residents, desktop, main, setup, route, post, join, waitFor, issue,
+    get requests() { return requests; },
+    set offset(ms) { offset = ms; },
+    set offline(value) { offline = value; },
+  };
+}
+
+test("a desktop withdraws a request before approval", async t => {
+  const {main, residents, issue, join, setup, post, waitFor} = await desktops(t);
+  const app = residents.Workshop.client;
+  const before = await setup(app);
+  const {code, ticket} = await issue();
+  await join("request", code);
+  await waitFor("waiting");
+  const pairing = "kuvo/computers/add/pairing";
+  const pending = await post(main, pairing, {ticket, action: "poll"});
+  assert.equal(pending.state, "request");
+  assert.equal((await join("withdraw")).state, "ready");
+  const pair = action => main("POST", pairing, {ticket, action, request: pending.request}, { "x-kuvo-from": "app" });
+  await until(async () => (await pair("poll")).status === 409, "The approval stayed open");
+  assert.equal((await pair("approve")).status, 409);
+  assert.equal((await join()).state, "ready");
+  assert.equal((await setup(app)).setup, before.setup);
+});
+
+test("a desktop joins through approval without replacing another setup", { timeout: 90000 }, async t => {
+  const service = await desktops(t);
+  const {leases, homes, residents, desktop, main, setup, route, post, join, waitFor, issue} = service;
+  const app = (...args) => residents.Workshop.client(...args);
+  const original = await setup(main), before = await setup(app);
   const info = await app("GET", "kuvo/info");
   assert.equal(info.status, 200, info.text);
   assert.ok(info.json.features.includes("computers.join"), "The joining computer advertises desktop enrollment");
@@ -58,13 +89,13 @@ test("a desktop joins through approval without replacing another setup", { timeo
   write(kept, "already here");
   assert.equal((await app("POST", route, {action: "status"})).status, 403);
   assert.equal((await join("request", "K7QF-2MXD-AB2H")).state, "invalid");
-  assert.equal(requests, 0);
+  assert.equal(service.requests, 0);
   const expired = await issue();
   await until(() => leases.leaseFor(original.setup), "Waiting for Studio’s lease");
-  offset = 900001;
+  service.offset = 900001;
   await join("request", expired.code);
   await waitFor("expired");
-  offset = 0;
+  service.offset = 0;
   for (const action of ["deny", "approve"]) {
     const {code, ticket} = await issue();
     await join("request", code.replaceAll("-", "").toLowerCase());
@@ -80,9 +111,9 @@ test("a desktop joins through approval without replacing another setup", { timeo
     assert.deepEqual(await join("request", code), waiting);
     assert.deepEqual(await join("reset"), waiting);
     if (action === "deny") {
-      offline = true;
+      service.offline = true;
       await waitFor("offline");
-      offline = false;
+      service.offline = false;
     }
     const result = await pair(action, pending.request);
     if (action === "deny") {
@@ -113,7 +144,7 @@ test("a desktop joins through approval without replacing another setup", { timeo
     return state.departedKey === key && state.setup?.role === "primary" && !state.localUnlink;
   }, "Workshop did not finish unlinking", 30000);
   const next = await issue();
-  const count = requests;
+  const count = service.requests;
   const again = await join("status");
   assert.equal(again.state, "ready", JSON.stringify(again));
   const retired = readSetup(link);
@@ -132,7 +163,7 @@ test("a desktop joins through approval without replacing another setup", { timeo
     for (const field of ["key", "sign", "secret", "setup", "keyNow"]) {
       assert.deepEqual(unchanged[field], retired[field], field);
     }
-    assert.equal(requests, count, "The new code must still be available");
+    assert.equal(service.requests, count, "The new code must still be available");
   } finally {
     fs.unlinkSync(checkpoints);
     fs.renameSync(checkpoints + ".saved", checkpoints);
@@ -140,7 +171,7 @@ test("a desktop joins through approval without replacing another setup", { timeo
   const { box, resident } = residents.Workshop;
   await resident.stop();
   const recovered = box.start();
-  app = box.connect(await recovered.ready());
+  residents.Workshop.client = box.connect(await recovered.ready());
   assert.equal((await setup(app)).you.key, key);
   // An earlier installer could leave an edit sealed by a retired identity.
   const held = path.join(homes.Workshop, "run", "bots-held", "bot_far1.json");
@@ -210,7 +241,7 @@ test("a desktop joins through approval without replacing another setup", { timeo
   // retired. The main rejects that key after the local reservation.
   const restored = await issue();
   seedEarlierSetup(link, standalone);
-  app = box.connect(await box.start().ready());
+  residents.Workshop.client = box.connect(await box.start().ready());
   await join("request", restored.code);
   await waitFor("waiting");
   const pair = (action, request) => post(main, "kuvo/computers/add/pairing", {ticket: restored.ticket, action, request});

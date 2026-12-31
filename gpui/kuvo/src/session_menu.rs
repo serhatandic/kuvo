@@ -65,8 +65,11 @@ fn rename(client: &BoxClient, of: &str, name: &str) -> kuvo_box::Result<()> {
     group_chats::reference(of).map_or_else(|| client.rename_session(of, name).map(|_| ()), |chat| client.rename_group_chat(&chat, name))
 }
 
-fn delete(client: &BoxClient, of: &str, named: Option<&str>) -> kuvo_box::Result<()> {
-    group_chats::reference(of).map_or_else(|| client.delete_session(of, named), |chat| client.delete_group_chat(&chat))
+fn delete(client: &BoxClient, of: &str, confirm: &Confirm) -> Result<(), Ended> {
+    group_chats::reference(of).map_or_else(|| client.delete_session(of, Some(confirm)), |chat| client.delete_group_chat(&chat))
+        .map_err(|error| if confirm.seen.is_some() && error.status() == Some(409) {
+            live_confirm(client.clone(), of).map_or_else(Ended::Failed, Ended::Asks)
+        } else { Ended::Failed(error.to_string()) })
 }
 
 /// Where a session's popover (Rename or Delete confirm) anchors.
@@ -768,6 +771,7 @@ pub struct ConfirmDeletePopover {
     /// The session's title, for what's said of it once this is closed.
     name: String,
     confirm: Confirm,
+    change: Option<&'static str>,
     client: BoxClient,
     live: bool,
     focus: FocusHandle,
@@ -802,6 +806,7 @@ impl ConfirmDeletePopover {
             session: target.session,
             name,
             confirm,
+            change: None,
             client: target.client,
             live: target.live,
             focus,
@@ -864,19 +869,16 @@ impl ConfirmDeletePopover {
         }
         let session = self.session.clone();
         let client = self.client.clone();
-        let named = self.confirm.named.clone();
+        let confirm = self.confirm.clone();
         let return_to = self.return_to.clone();
         if !self.live {
-            match delete(&client, &session, named.as_deref()) {
+            match delete(&client, &session, &confirm) {
                 Ok(()) => {
                     self.workspace
                         .update(cx, |workspace, cx| workspace.finish_delete(&session, return_to, window, cx))
                         .ok();
                 }
-                Err(error) => {
-                    self.error = Some(error.to_string());
-                    cx.notify();
-                }
+                Err(ended) => self.take(ended, cx),
             }
             return;
         }
@@ -892,7 +894,7 @@ impl ConfirmDeletePopover {
             let delete_id = session.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { delete(&client, &delete_id, named.as_deref()) })
+                .spawn(async move { delete(&client, &delete_id, &confirm) })
                 .await;
             match result {
                 Ok(()) => {
@@ -903,14 +905,7 @@ impl ConfirmDeletePopover {
                             .ok();
                     });
                 }
-                Err(error) => {
-                    this.update(cx, |this, cx| {
-                        this.deleting = false;
-                        this.error = Some(error.to_string());
-                        cx.notify();
-                    })
-                    .ok();
-                }
+                Err(ended) => { this.update(cx, |this, cx| this.take(ended, cx)).ok(); }
             }
         }));
     }
@@ -924,7 +919,7 @@ impl ConfirmDeletePopover {
         self.waits = Some(called_off.clone());
         self.error = None;
         self.restore_focus.set(true);
-        let (client, session, name, confirmed) = (self.client.clone(), self.session.clone(), self.name.clone(), self.confirm.message.clone());
+        let (client, session, name, confirmed) = (self.client.clone(), self.session.clone(), self.name.clone(), self.confirm.clone());
         let (workspace, return_to, restore_focus) = (self.workspace.clone(), self.return_to.clone(), self.restore_focus.clone());
         workspace.update(cx, |workspace, _| workspace.session_menu_mut().deleting.insert(session.clone())).ok();
         cx.notify();
@@ -943,7 +938,7 @@ impl ConfirmDeletePopover {
             }
             let ended = match live {
                 Err(why) => Ended::Failed(why),
-                Ok(live) if live.message != confirmed => Ended::Asks(live),
+                Ok(live) if live.message != confirmed.message || live.seen.is_some() && live.seen != confirmed.seen => Ended::Asks(live),
                 Ok(live) => {
                     this.update(cx, |this, cx| {
                         this.waits = None;
@@ -951,9 +946,9 @@ impl ConfirmDeletePopover {
                     })
                     .ok();
                     let session = session.clone();
-                    match cx.background_executor().spawn(async move { delete(&client, &session, live.named.as_deref()) }).await {
+                    match cx.background_executor().spawn(async move { delete(&client, &session, &live) }).await {
                         Ok(()) => Ended::Deleted,
-                        Err(error) => Ended::Failed(error.to_string()),
+                        Err(ended) => ended,
                     }
                 }
             };
@@ -970,7 +965,13 @@ impl ConfirmDeletePopover {
         self.deleting = false;
         self.waits = None;
         match ended {
-            Ended::Asks(confirm) => self.confirm = confirm,
+            Ended::Asks(confirm) => {
+                self.error = None;
+                self.change = kuvo_protocol::session_menu::delete_change(
+                    self.confirm.seen.as_ref(), confirm.seen.as_ref(), self.confirm.kept,
+                );
+                self.confirm = confirm;
+            }
             Ended::Failed(why) => self.error = Some(why),
             Ended::Deleted => {}
         }
@@ -1018,7 +1019,10 @@ impl Render for ConfirmDeletePopover {
                     .gap(space::S2)
                     .text_ui(TypeSize::Small)
                     .text_color(c.text_muted)
-                    .children(self.confirm.message.split("\n\n").map(|part| div().child(part.to_owned()))),
+                    .children(self.confirm.message.split("\n\n").map(|part| div().child(part.to_owned())))
+                    .children(self.change.map(|words| {
+                        div().debug_selector(move || format!("delete-change-{words}")).text_color(c.text).child(words)
+                    })),
             )
             .children(self.error.as_ref().map(|error| kuvo_ui::Notice::said("delete-error", kuvo_ui::Tone::Error, error.clone())))
             .child(

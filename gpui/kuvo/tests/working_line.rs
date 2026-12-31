@@ -1,11 +1,11 @@
 //! A turn's one live line and what's around it, as someone watches an agent work: commands come and
-//! go without moving a thing, the line says what the turn is doing in words, what ended the turn or
+//! go over it without moving it, the line says what the turn is doing in words, what ended the turn or
 //! waits on the person shows, and a box from before the line still says that it works. Through the
 //! real window, against the stand-in box.
 
 use std::time::Duration;
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::conversation::ConversationView;
 use kuvo::entries::Entry;
 use kuvo::stand_in::{Replies, StandIn};
@@ -122,14 +122,6 @@ impl Chat {
         })
     }
 
-    /// How many steps the line counts.
-    fn steps(&self, cx: &mut VisualTestContext) -> Option<usize> {
-        self.view.read_with(cx, |view, _| match view.entries().last() {
-            Some(Entry::Working(live)) => live.steps,
-            _ => panic!("no line"),
-        })
-    }
-
     fn keys(&self, cx: &mut VisualTestContext) -> Vec<String> {
         self.view.read_with(cx, |view, _| view.entries().iter().map(|entry| entry.key().to_owned()).collect())
     }
@@ -143,60 +135,40 @@ fn drawn(cx: &mut VisualTestContext, selector: &str) -> Bounds<Pixels> {
     bounds(cx, selector).unwrap_or_else(|| panic!("{selector} is not drawn"))
 }
 
-fn click(cx: &mut VisualTestContext, selector: &str) {
-    let at = drawn(cx, selector);
-    cx.simulate_click(at.center(), Modifiers::default());
-    cx.run_until_parked();
-}
-
-/// Where the last words and the line are: with nothing between them or under the line, the same
-/// places say the transcript's height is the same.
+/// Where the last words and the line are: nothing is under the line, so the same places say that
+/// what's between them is as high as it was.
 fn places(cx: &mut VisualTestContext) -> (Bounds<Pixels>, Bounds<Pixels>) {
-    (drawn(cx, "entry-a"), drawn(cx, "working-row"))
+    (drawn(cx, "words-a"), drawn(cx, "working-row"))
 }
 
+/// A command's row comes over the line, once: nothing else about it, how it ends included, moves
+/// anything, and the line never moves.
 #[gpui::test]
-fn commands_come_and_go_and_nothing_moves(cx: &mut TestAppContext) {
+fn a_commands_row_comes_once_and_nothing_else_moves(cx: &mut TestAppContext) {
     let (mut chat, cx) = open(cx);
-    let still = places(cx);
+    let line = places(cx).1;
     for n in 0..4 {
-        let id = format!("c{n}");
+        let (id, row) = (format!("c{n}"), format!("tool-a:{}", n + 1));
+        let before = places(cx);
         // (The line's words may come before the command itself, or after: each its own event.)
         if n % 2 == 0 {
             chat.line(&id, "Running", "the tests", true, n, cx);
+            assert_eq!(places(cx), before, "the line's words alone");
         }
         chat.command(&id, cx);
-        assert_eq!(places(cx), still, "a command started");
+        let (still, came) = (places(cx), drawn(cx, &row));
+        assert_eq!(still.1, line, "a command started");
+        assert!(still.0.top() < before.0.top() && still.0.bottom() <= came.top() && came.bottom() <= line.top(), "its row, over the line");
         if n % 2 == 1 {
             chat.line(&id, "Running", "the tests", true, n, cx);
         }
         chat.ends(&id, n == 2, cx);
-        assert_eq!(places(cx), still, "a command ended");
-        assert_eq!(chat.steps(cx), Some(n as usize), "a step counts as the line says it");
+        assert_eq!((places(cx), drawn(cx, &row)), (still, came), "a command ended");
         chat.line(&id, "Ran", "the tests", false, n + 1, cx);
-        assert_eq!(places(cx), still, "the line said something else");
+        assert_eq!((places(cx), drawn(cx, &row)), (still, came), "the line said something else");
     }
-    // Nothing of them in the chat, one that was blocked neither: only the count.
-    for n in 1..=4 {
-        assert!(bounds(cx, &format!("tool-a:{n}")).is_none(), "{n}: a row in the chat");
-    }
+    // One that was blocked is a row like the others.
     assert!(bounds(cx, "step-error").is_none());
-    assert_eq!(chat.steps(cx), Some(4));
-
-    // The count opens them in their place, over the line, and closes to the same height.
-    click(cx, "steps-now");
-    for n in 1..=4 {
-        assert!(drawn(cx, &format!("tool-a:{n}")).bottom() <= drawn(cx, "working-row").top());
-    }
-    click(cx, "steps-now");
-    assert_eq!(places(cx), still);
-
-    // The turn ends: its count is where the line was.
-    chat.hear("session.execution.succeeded", json!({}), cx);
-    assert!(bounds(cx, "working-row").is_none());
-    let count = drawn(cx, "steps-a#1");
-    assert_eq!((count.top(), count.size.height), (still.1.top(), still.1.size.height), "in the line's place");
-    assert_eq!(drawn(cx, "entry-a"), still.0);
 }
 
 fn next_frame(cx: &mut VisualTestContext) {
@@ -205,8 +177,8 @@ fn next_frame(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// `closes`: how much shorter the chat is without the line, when no count takes its place.
-fn finish(chat: &mut Chat, cx: &mut VisualTestContext, closes: Option<Pixels>) {
+/// The line goes, and the chat is shorter by `closes` without it, little by little.
+fn finish(chat: &mut Chat, cx: &mut VisualTestContext, closes: Pixels) {
     let start = drawn(cx, "entry-a").top();
     chat.hear("session.execution.succeeded", json!({}), cx);
     assert!(bounds(cx, "working-row").is_none());
@@ -216,9 +188,9 @@ fn finish(chat: &mut Chat, cx: &mut VisualTestContext, closes: Option<Pixels>) {
             next_frame(cx);
         }
         let top = drawn(cx, "entry-a").top();
-        if frame == 0 || closes.is_none() {
-            assert_eq!(top, start, "frame {frame}");
-        } else if let Some(closes) = closes {
+        if frame == 0 {
+            assert_eq!(top, start);
+        } else {
             assert!(top >= last && top - last < px(10.), "frame {frame}: {last:?} to {top:?}");
             if frame >= 15 {
                 assert_eq!(top - start, closes, "frame {frame}");
@@ -235,8 +207,9 @@ fn finish(chat: &mut Chat, cx: &mut VisualTestContext, closes: Option<Pixels>) {
 
 fn watch_steps(session: &str, cx: &mut TestAppContext) {
     let (mut chat, cx) = open_in(session, cx);
-    let still = places(cx);
-    let check = |cx: &mut VisualTestContext, event: &str| {
+    chat.doing("Thinking", "think", cx);
+    let mut still = places(cx);
+    let check = |cx: &mut VisualTestContext, still, event: &str| {
         for frame in 0..=8 {
             if frame != 0 {
                 next_frame(cx);
@@ -247,21 +220,29 @@ fn watch_steps(session: &str, cx: &mut TestAppContext) {
     for n in 0..3 {
         let id = format!("c{n}");
         chat.hear("session.tool.input.started", json!({ "id": id, "name": "shell" }), cx);
-        check(cx, "starting");
+        check(cx, still, "starting");
         chat.hear("session.tool.called", json!({ "id": id, "input": { "command": "npm test" } }), cx);
-        check(cx, "called");
+        // (A session shows the command there, over the line, which stays.)
+        if session == SESSION {
+            let came = places(cx);
+            assert!(came.0.top() < still.0.top() && came.1 == still.1, "{came:?} from {still:?}");
+            still = came;
+        }
+        check(cx, still, "called");
         chat.line(&id, "Running", "several commands", true, n, cx);
-        check(cx, "running");
+        check(cx, still, "running");
         chat.ends(&id, false, cx);
-        check(cx, "finished");
+        check(cx, still, "finished");
         chat.line(&id, "Ran", "several commands", false, n + 1, cx);
-        check(cx, "ran");
+        check(cx, still, "ran");
         assert_eq!(chat.says(cx), (Look::Think, "Thinking".into()), "nothing of what's over");
         chat.view.read_with(cx, |view, _| {
-            assert!(view.entries().iter().any(|e| matches!(e, Entry::Steps { items, .. } if items.len() == n as usize + 1)));
+            let steps: usize = view.entries().iter().map(|e| if let Entry::Steps { items, .. } = e { items.len() } else { 0 }).sum();
+            assert_eq!(steps, n as usize + 1);
         });
     }
-    finish(&mut chat, cx, (session == BOT).then_some(px(4.)));
+    // (A session's last step gets the reply's buttons, in the room the line had; a bot's has its line.)
+    finish(&mut chat, cx, if session == SESSION { px(20.) } else { px(4.) });
 }
 
 #[gpui::test]
@@ -278,7 +259,7 @@ fn every_frame_of_a_sessions_steps(cx: &mut TestAppContext) {
 fn every_frame_of_a_session_ending_without_steps(cx: &mut TestAppContext) {
     let (mut chat, cx) = open(cx);
     // (The words' buttons have come, and take the room under them that the line had.)
-    finish(&mut chat, cx, Some(px(20.)));
+    finish(&mut chat, cx, px(20.));
     assert_eq!(chat.keys(cx), ["u", "a"]);
 }
 
@@ -351,7 +332,7 @@ fn a_computer_not_heard_says_its_checking_only_once_it_lasts(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn its_words_read_as_one_text_with_nothing_between_them(cx: &mut TestAppContext) {
+fn a_step_stands_between_its_words_with_the_same_air_on_both_sides(cx: &mut TestAppContext) {
     let (mut chat, cx) = open(cx);
     chat.command("c0", cx);
     chat.ends("c0", false, cx);
@@ -360,9 +341,11 @@ fn its_words_read_as_one_text_with_nothing_between_them(cx: &mut TestAppContext)
     chat.hear("session.text.ended", json!({ "ordinal": 1, "text": "The toggle was reading the old store." }), cx);
     let keys = chat.keys(cx);
     assert_eq!(keys, ["u", "a", "a#1", "a#2", "working"]);
-    let (first, second) = (drawn(cx, "words-a"), drawn(cx, "entry-a#2"));
-    let gap = second.top() - first.bottom();
-    assert!(gap <= px(14.), "a paragraph's space, not a row's: {gap:?}");
+    let (first, step, second) = (drawn(cx, "entry-a"), drawn(cx, "tool-a:1"), drawn(cx, "entry-a#2"));
+    // (Each row has the space under it.)
+    assert_eq!((step.top(), second.top()), (first.bottom(), drawn(cx, "entry-a#1").bottom()));
+    let under = second.top() - step.bottom();
+    assert!(under >= px(12.) && under <= px(20.), "{under:?}");
 }
 
 /// What the line's face and the last message's do, a few pictures on.

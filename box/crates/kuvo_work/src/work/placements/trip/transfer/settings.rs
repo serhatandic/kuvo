@@ -320,12 +320,9 @@ pub(super) fn settle(home: &Path, peer: &str, id: &str, admitted: bool, carry: O
         // A first session already owns its reservation. After checkout
         // Stop pauses only admission. Retry needs this exact pair of bases.
         if !row.source && row.sessions.is_empty() && at.join("pending.json").try_exists()?
-            && row.folder == at.join("work") && row.folder.try_exists()?
+            && row.folder == at.join("work") && start::pending_stamp(&at, &row.folder)?.is_some()
         {
-            let (_, stamp): (pack::Built, String) = read(&at.join("pending.json"))?;
-            if home::same_folder(&row.folder, &stamp)? {
-                return files::remove_tree_synced(&at.join("pull"));
-            }
+            return files::remove_tree_synced(&at.join("pull"));
         }
         abort(&at, peer, row.sessions.is_empty())?;
         return files::remove_file_synced(&path);

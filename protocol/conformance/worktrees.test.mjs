@@ -136,10 +136,18 @@ test("the first worktree leaves staged files alone, followers see it and its las
     for (const told of [tree, visible.worktrees[0]]) assert.equal("mark" in told, false);
     write(path.join(tree.root, "draft.txt"), "No session will use this\n");
     // The answer sends back what the question named of its worktree: just that goes for good.
-    const { json: menu } = await request(record, "GET", `kuvo/sessions/${id}/actions`, undefined, { "x-kuvo-from": "app" });
-    const { confirm } = menu.actions.find(action => action.id === "delete");
-    assert.equal(confirm.message, "Its worktree and changes that weren’t committed are deleted too.");
-    const removed = await request(record, "DELETE", "kuvo/sessions/" + id, { named: confirm.named }, { "x-kuvo-from": "app" }, 30000);
+    const ask = async () => (await request(record, "GET", `kuvo/sessions/${id}/actions`, undefined, { "x-kuvo-from": "app" })).json;
+    const remove = menu => {
+      const { confirm } = menu.actions.find(action => action.id === "delete");
+      assert.equal(confirm.message, "Its worktree and changes that weren’t committed are deleted too.");
+      return request(record, "DELETE", "kuvo/sessions/" + id, { named: confirm.named, seen: menu.seen }, { "x-kuvo-from": "app" }, 30000);
+    };
+    const before = await ask();
+    write(path.join(tree.root, "draft.txt"), "Something else now\n");
+    const stale = await remove(before);
+    assert.equal(stale.status, 409, stale.text);
+    assert.ok(fs.existsSync(path.join(here.home, session)));
+    const removed = await remove(await ask());
     assert.equal(removed.status, 200, removed.text);
     await until(() => !fs.existsSync(tree.root) && records().worktrees.length === 0 && records().restorable.length === 0, "the deleted session's worktree to be removed");
     // (Its branch stays: Kuvo deletes none. "+": Git still has the worktree it's checked out in.)

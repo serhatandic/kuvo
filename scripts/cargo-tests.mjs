@@ -14,8 +14,23 @@ const heavy = path.join(scripts, "heavy.sh");
 const [mode, ...args] = process.argv.slice(2);
 const env = process.env;
 
+// By its real path: macOS names a running program without the /var shortcut,
+// and a test that looks for its own program has to find the same name.
+function temporaryFolder(prefix) {
+  return fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix));
+}
+
 function snapshot(source, destination) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
+  if (process.platform === "darwin") {
+    // A link gives a running program two names, and macOS tells it whichever was
+    // looked at last. A clone has one name and takes no space. Node can't make
+    // one here: its copy flag writes every byte again, 50 GB for the app's tests.
+    if (fs.existsSync(destination)) return;
+    const copied = spawnSync("/bin/cp", ["-c", source, destination], { stdio: ["ignore", "ignore", "inherit"] });
+    if (copied.status !== 0) throw copied.error ?? new Error(`couldn't clone ${source}`);
+    return;
+  }
   try {
     fs.linkSync(source, destination);
   } catch (error) {
@@ -185,7 +200,7 @@ async function main(lane, args) {
   if (args[0] === "nextest") {
     const options = nextestOptions(args.slice(1));
     if (!options) return job([...compile, ...args]);
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuvo-nextest-"));
+    const dir = temporaryFolder("kuvo-nextest-");
     try {
       const archive = ["--archive-file", path.join(dir, "tests.tar.zst")];
       const status = await job([...compile, "nextest", "archive", ...archive, ...options.build]);
@@ -211,7 +226,7 @@ async function main(lane, args) {
       flags.some(arg => /^--(doc|no-run|config|target|target-dir|build-dir|message-format|help)(=|$)/.test(arg))) {
     return job([...compile, ...args]);
   }
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kuvo-tests-"));
+  const dir = temporaryFolder("kuvo-tests-");
   try {
     const tests = [], headings = [];
     const command = [process.execPath, import.meta.filename, "record", dir, runner, path.resolve("target")];

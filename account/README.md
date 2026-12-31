@@ -15,8 +15,9 @@ states, errors and capabilities (can it sleep, does it have a lease, must a stop
 refreshed, can it change size, can it export). Every hold names the provider its rental will be
 made at: the first one, in that list's order, that isn't paused.
 
-Rentals stay off until the broker's settings and every `BOAT_*` setting are valid and `BOAT_LIVE=1`; sales stay paused
-until the acceptance below passes. The owner can test with a grant while paid sales are off.
+Keep paid rentals off until the broker and provider settings are valid, `BOAT_LIVE=1`
+and the acceptance below passes. The owner can test with a grant while paid rentals
+are off. [Work licences can open first](#switching-creem-from-test-to-live).
 
 ## Run it locally
 
@@ -58,8 +59,10 @@ the service rejects all webhook events. The owner can still sign in to see why n
 | `ADMIN_KEY` | The admin API's bearer key. At least 32 characters |
 | `PUBLIC_BASE_URL` | Where the service is reached (`https://api.kuvo.run`); links in mail use it |
 | `ADMIN_EMAIL` | Gets alerts. Optional |
-| `FEEDBACK_TO` | One recipient for private feedback. Requires `MAILER=resend`. Unset leaves the endpoint unavailable and the draft on the sender’s computer. |
-| `MAILER`, `MAIL_FROM`, `RESEND_API_KEY` | `console` (local: prints mail) or `resend`; the sender, e.g. `Kuvo <no-reply@mail.kuvo.run>` |
+| `FEEDBACK_TO` | One recipient for private feedback. Requires `MAILER=resend` or `MAILER=ses`. Unset leaves the endpoint unavailable and the draft on the sender’s computer. |
+| `MAILER`, `MAIL_FROM` | `console` (local: prints mail), `resend` or `ses`. Keep `Kuvo <no-reply@mail.kuvo.run>` for either provider |
+| `RESEND_API_KEY` | Required for `MAILER=resend` |
+| `SES_REGION`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | Required for `MAILER=ses`. Use an AWS API access key and the region of the verified domain, e.g. `eu-north-1` |
 | `CREEM_MODE` | `test` (test-api.creem.io) or `live` (api.creem.io) |
 | `CREEM_API_KEY`, `CREEM_WEBHOOK_SECRET` | From Creem's dashboard, Developers. Use a `creem_test_` key for test mode and a live `creem_` key for live mode. The webhook secret must start with `whsec_` followed by at least 16 characters without spaces. |
 | `CREEM_PRODUCTS` | Creem's product id for each thing sold: `starter_monthly=prod_…,…,licence_yearly=prod_…` (all eight) |
@@ -70,8 +73,8 @@ the service rejects all webhook events. The owner can still sign in to see why n
 | `SPIKE_NEW_ACCOUNTS_PER_HOUR`, `SPIKE_CHECKOUTS_PER_HOUR` | Alert lines (20, 10) |
 | `SPIKE_ACCOUNTS_PER_IP_PER_DAY` | Flags an IP and its accounts (3) |
 | `DISPUTES_PAUSE_PER_DAY` | Pauses sales (3) |
-| `RELEASE_MAIL_PER_MINUTE` | How fast the [release email](#the-release-email) goes (60, at most 300: half of Resend's 10 requests a second) |
-| `RELEASE_MAIL_PER_DAY`, `RELEASE_MAIL_PER_MONTH` | It waits once this many emails went out since midnight UTC (50) or in 31 days (1500), by Resend's count of the whole account too. The defaults are half of Resend's free plan |
+| `RELEASE_MAIL_PER_MINUTE` | Pace of the [release email](#the-release-email), default 60, maximum 300. Check the provider's rate per second before raising it |
+| `RELEASE_MAIL_PER_DAY`, `RELEASE_MAIL_PER_MONTH` | Default 50 per day and 1,500 in 31 days. The day starts at midnight UTC for Resend. For SES it covers the last 24 hours |
 | `TRUST_PROXY` | `1` behind nginx: the client's address is in `X-Real-IP` |
 | `PORT`, `HOST`, `DATA_DIR` | `8791`, `0.0.0.0`, `./data` |
 | `BACKUP_AGE_RECIPIENT`, `BACKUP_DIR`, `BACKUP_KEEP` | For the backup command: the age public key, where backups go (`./backups`), how many to keep (14) |
@@ -84,6 +87,275 @@ with a three-second timeout. A 401 or 403 closes paid rentals and the licence, a
 mode, a placeholder key, and a missing or placeholder webhook secret. A placeholder product ID closes
 only what it's for. Other request failures are logged and leave the switches unchanged. After correcting
 the settings, restart the service and turn each back on in the owner panel.
+
+## Switching Creem from test to live
+
+**Wait for the owner's go-ahead. Open work licences first. Leave rentals off.**
+Use the account service's Compose directory on the server. Keep settings, identifiers,
+links and database output in the private operator session. Run one service on the
+same data volume throughout.
+
+### Prepare in test mode
+
+1. In **Sales** (`/admin/rentals`), stop selling the licence and turn off paid rentals.
+   Confirm unsigned `GET /v1/availability` says `sales: paused`, every plan is paused
+   and unavailable, and `licence.onSale` is false. Existing links can still be paid.
+   Finish outstanding test changes, refunds and disputed charges in the test store.
+   Record the current settings privately. Check that there have been **no live sales**
+   on this database. Migration 0039 assigns pre-switch Creem records to test.
+2. Run `docker compose exec -T account npm run backup` and verify the encrypted
+   [backup](#backups) can be restored separately. Keep the data volume and all
+   sign-in, owner, broker, provider and mail settings unchanged. A database backup
+   doesn't contain the files on the rented computers.
+3. With the original **test** key, products and webhook secret, install the new build
+   (`docker compose up -d --build account`). Check `/health`, the startup line for
+   `Creem test`, and both switches. Check migration 0039 ran, the store is recorded
+   and each running owner machine matches its setup, size and paid-through date.
+   If any date is missing, stay in test and reconcile that subscription first.
+   Use this read-only inventory before and after the switch.
+
+```sh
+docker compose exec -T account node --input-type=module - <<'JS'
+import { DatabaseSync } from 'node:sqlite'
+const db = new DatabaseSync('/data/account.sqlite', {readOnly: true})
+console.log(db.prepare('PRAGMA user_version').get(), db.prepare('SELECT mode FROM creem_stores').all())
+console.table(db.prepare(`SELECT b.id AS subscription, s.id AS sandbox, s.plan, s.pending_plan,
+  b.status, datetime(b.period_end/1000,'unixepoch') AS through_utc, s.ends_at, b.grant_id,
+  r.machine_id, r.setup_id, r.phase, r.refund, r.erase_requested
+  FROM accounts a JOIN subscriptions b ON a.id=b.account_id JOIN checkouts c ON c.request_id=b.request_id
+  JOIN sandboxes s ON s.subscription_id=b.id LEFT JOIN rentals r ON r.sandbox_id=s.id
+  WHERE a.email=lower(trim(?)) AND c.creem_mode='test' AND s.state='live'`).all(process.env.OWNER_EMAIL))
+JS
+```
+
+### Change the store and keep the same machines
+
+1. In the protected environment file replace `CREEM_MODE` with `live`, `CREEM_API_KEY`
+   with the live key, `CREEM_PRODUCTS` with all eight live mappings and
+   `CREEM_WEBHOOK_SECRET` with the live endpoint secret together. Set
+   `OWNER_TEST_RENTALS=0`. Check the live event destination is the public account
+   origin plus `/v1/webhooks/creem`. Keep the test secret separate.
+2. Run `docker compose up -d --no-build --force-recreate account`. Check health,
+   `docker compose logs --since 5m account` for `Creem live` and no setup errors,
+   both switches off and public availability still closed. Overlap with the other
+   store's saved product IDs or webhook secret stops startup. Correct the entire set.
+3. The account and sign-in survive. Test subscriptions disappear from Plans in
+   live mode. Pending changes, cancellations and refunds wait for their own store.
+   An existing machine keeps its confirmed time. At the boundary compute stops
+   and the disk is kept. No missing renewal starts deletion. For uninterrupted
+   use, put each plan the owner wants to keep on a grant **before its boundary**.
+   Use the full subscription ID from the inventory, once per subscription.
+   Define the helper below in the private shell. Set `SUBSCRIPTION_ID` before
+   its last line. Save the function separately for licence recovery.
+
+```sh
+account_post() {
+  docker compose exec -T account node --input-type=module - "$1" <<'JS'
+const path = process.argv[2]
+const reply = await fetch('http://127.0.0.1:8791/v1/admin/' + path, {
+  method: 'POST', redirect: 'error',
+  headers: {authorization: 'Bearer ' + process.env.ADMIN_KEY, 'x-real-ip': '127.0.0.1'}
+})
+console.log(reply.status, await reply.text())
+if (!reply.ok) process.exitCode = 1
+JS
+}
+account_post "grants/from-test/$SUBSCRIPTION_ID"
+```
+
+Expect 201 and the same sandbox IDs. Recheck the inventory and Plans. Check the
+grant ID, same machine and setup, no pending change or end, and the files after
+waking. This keeps the whole subscription at its current size, including any
+individually cancelled places still running. It replaces its test cancellation
+and scheduled move with local 30-day renewal. The grant counts toward capacity
+and the provider still bills Kuvo. It survives rollback. A normal new grant
+would leave the old rental untouched. On 404 check the inventory before retrying.
+An existing grant, another account, a missing or ended place, pending change
+request, dispute, refund or deletion can prevent conversion. Don't revoke, erase
+or buy another machine to fix it. Once verified, stop remaining test renewals
+in the test dashboard. Their events cannot change the grant.
+
+### Check without buying
+
+1. Run `docker compose exec -T account node src/check-products.ts`. Require
+   `Creem live key accepted` and eight OK lines. This reads the live catalogue.
+   The startup log alone cannot prove key acceptance on a timeout. Compare each
+   configured ID with its product in the live dashboard. Confirm recurring USD
+   before tax, no trial, and these monthly and yearly amounts.
+
+   | Product | Monthly | Yearly |
+   |---|---:|---:|
+   | Small (`starter`) | $19 | $190 |
+   | Medium (`pro`) | $49 | $490 |
+   | Large (`max`) | $99 | $990 |
+   | Work licence (`licence`) | $12 | $120 |
+
+2. With both switches off, check the deployed client's permission to create and
+   read a checkout. Run this only in a private terminal without session logging.
+   These two payable links have **no buyer account**. Never send them to anyone.
+
+```sh
+docker compose exec -T account node --input-type=module - <<'JS'
+import { parseConfig, productId } from './src/config.ts'
+import { CreemClient, CREEM_BASE_URLS } from './src/creem.ts'
+import { checkProducts } from './src/check-products.ts'
+import { randomId } from './src/crypto.ts'
+const config = parseConfig(process.env)
+const { mode, apiKey, successUrl } = config.creem
+if (mode !== 'live') throw Error('Expected live settings')
+const client = new CreemClient(CREEM_BASE_URLS[mode], apiKey)
+await checkProducts(client, config.creem)
+for (const billing of ['monthly', 'yearly']) {
+  const product = productId(config, {kind: 'licence', billing})
+  const requestId = randomId('probe')
+  const order = await client.createCheckout({
+    productId: product, requestId, successUrl, email: 'probe@example.test',
+    metadata: {kuvoRequestId: requestId, kuvoAccountId: randomId('probe')}
+  })
+  const pending = await client.checkout(order.id)
+  if (pending.id !== order.id || pending.requestId !== requestId ||
+      pending.productId !== product || pending.status !== 'pending' ||
+      pending.subscriptionId) throw Error('Unexpected checkout')
+  console.log(billing, order.id, order.url)
+}
+JS
+```
+
+Open each checkout in a private browser without saved payment details. Confirm
+the work licence, USD subtotal, tax and renewal interval. Close each **unpaid**.
+Verify both IDs stay unpaid in Creem with no new subscription. Track them until
+expiry, including before rollback. Stop if any check fails. A payment on a
+probe could never deliver a licence. Cancel and refund it in Creem immediately.
+
+3. Confirm the live webhook secret against the endpoint independently. Send a
+   harmless event through the public route. Require 401 `bad_signature` first,
+   then 200 `ignored` for the same bytes signed correctly. The probe has no
+   subscription and cannot start a machine or grant a licence.
+
+```sh
+docker compose exec -T account node --input-type=module - <<'JS'
+import { randomId, hmacHex } from './src/crypto.ts'
+const url = new URL('/v1/webhooks/creem', process.env.PUBLIC_BASE_URL)
+const body = JSON.stringify({id: randomId('probe'), eventType: 'kuvo.probe', object: {}})
+const good = hmacHex(process.env.CREEM_WEBHOOK_SECRET, body)
+for (const [signature, expected] of [['0'.repeat(64), 401], [good, 200]]) {
+  const response = await fetch(url, {method: 'POST', body, redirect: 'error',
+    headers: {'content-type': 'application/json', 'creem-signature': signature}})
+  const result = await response.json()
+  console.log(response.status, result.error ?? result.outcome)
+  if (response.status !== expected || (expected === 401 ? result.error !== 'bad_signature' :
+      result.outcome !== 'ignored')) throw Error('Webhook check failed')
+}
+JS
+```
+
+Check the live endpoint's subscribed checkout, subscription, refund and dispute
+events. If the dashboard provides a sample delivery, also verify a signed event
+with no subscription reaches this endpoint and gets a 2xx. The probe proves the
+route and signature check. Only a delivery from Creem proves its configuration.
+
+### Open licences and watch the first purchase
+
+With approval and all checks green, choose **Sell the licence** in Sales. Leave
+paid rentals off. Require public `licence.onSale: true` and `sales: paused` with
+all sizes unavailable. Legacy `licence.available` stays false. Low machine funds,
+provider pauses and full capacity only affect rentals. An admin pause of all
+sales or a dispute pause still stops both. Check the reason before lifting either.
+Rental sales need separate approval after recovery, wallet and top-up, real capacity
+and size limits, key permissions, alerts, pause and refund checks.
+
+Watch the first live checkout through completion. Match Creem's request ID and
+checkout ID to the account rows with this private read. Rerun for each unresolved
+live checkout during rollback. The event IDs in `webhook_events` match delivery
+IDs in the dashboard.
+
+```sh
+docker compose exec -T account node --input-type=module - <<'JS'
+import { DatabaseSync } from 'node:sqlite'
+const db = new DatabaseSync('/data/account.sqlite', {readOnly: true})
+console.table(db.prepare(`SELECT c.request_id, c.creem_checkout_id, c.billing, b.id AS subscription,
+  b.product_id, b.status, b.paid, b.period_end, a.blocked_at,
+  a.creem_live_customer_id IS NOT NULL AS has_customer
+  FROM checkouts c JOIN accounts a ON a.id=c.account_id
+  LEFT JOIN subscriptions b ON b.request_id=c.request_id AND b.account_id=c.account_id
+  WHERE c.creem_mode='live' AND c.kind='licence' ORDER BY c.created_at DESC LIMIT 30`).all())
+console.table(db.prepare(`SELECT id,event_type,received_at FROM webhook_events
+  WHERE creem_mode='live' ORDER BY received_at DESC LIMIT 30`).all())
+JS
+```
+
+- Expect a 200 delivery, one matching active subscription, correct product,
+  `paid=1`, the paid-through date, a live customer and no block. Watch for
+  `Work licence activated (Creem live)`. Access should be active as soon as the
+  verified payment commits. The buyer's `GET /v1/licence` should report
+  `active: true` via `subscription`. Have them reopen Plans to refresh.
+- **Intervene within one minute of confirmed payment** if the licence is missing.
+  This is an operator deadline. The minute job cannot discover a new subscription
+  with no first event. Stop selling the licence. Keep live billing running.
+  Look for 401, 503, `reading back Creem's state`, `isn't one of ours` or
+  `Licence checkout recheck failed`. Verify the charge, account, checkout and
+  product in the live store. Correct any settings, recreate and redeliver the
+  event. A repeated receipt alone does not retry a previously ignored payment.
+- With the local request ID from that checkout, use
+  `account_post "licences/$REQUEST_ID/recheck"`. It reads the checkout and
+  subscription again, even after sales close. Require 200 `paid` **and** active
+  entitlement above. Pending, expired, a mismatch or a missing row needs review.
+  Never ask the buyer to pay again or edit the database. Contact them promptly.
+  If access cannot be restored, cancel renewal and fully refund the verified
+  unserved charge in the live dashboard. Confirm both outcomes before reopening.
+
+### Return to test mode
+
+1. Close both sales and confirm public availability. Leave live credentials
+   installed while checking all issued links, payments and deliveries. Closing
+   sales cannot withdraw a checkout. Match the dashboard against the rows above,
+   including older pages. Add `OFFSET 30`, then `OFFSET 60` and so on after
+   `LIMIT 30` for earlier rows. Check the probe links in Creem separately.
+   Recheck missing purchases. Take a fresh encrypted backup.
+2. **If a live purchase has arrived, keep live mode with sales off** until it is
+   served and its obligations have ended. Returning to test hides live access and
+   cannot service a renewal or refund. Wait for open checkouts to expire or settle
+   in Creem. A local hold timeout proves neither. For a live customer needing
+   continuous service, run tests separately on a disposable database.
+3. With no live obligations, restore the saved test mode, key, eight products and
+   webhook secret together, with `OWNER_TEST_RENTALS=0`. Keep this build and
+   database. Run `docker compose up -d --no-build --force-recreate account`.
+   Check `Creem test`, health, grants, both closed switches and public availability.
+   Never restore the pre-switch backup over newer payments or lower `user_version`.
+4. Keep watching live deliveries during the change. If a charge raced the restart,
+   a live signature will fail in test. Immediately reinstate the four live settings
+   on the same database, recreate with both sales closed and redeliver or recheck
+   as above. Confirm one active licence and contact the buyer. Never depend on
+   automatic redelivery. Return to test only after step 2 holds again.
+
+## Switching mail providers
+
+Once Amazon grants production access and verifies [the domain](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html)
+`kuvo.run` in `eu-north-1`, set `SES_REGION=eu-north-1`, `SES_ACCESS_KEY_ID` and `SES_SECRET_ACCESS_KEY`
+in `account/.env`. Use an IAM access key for the [SES v2 API](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html).
+Keep `RESEND_API_KEY` for switching back. Only the selected provider's settings are required.
+
+Set `MAILER=ses` and recreate the account container (`docker compose up -d --force-recreate account`
+from this folder). To switch back, set `MAILER=resend` and recreate it again. Keep the same database
+and `MAIL_FROM`. Check delivery with an owner sign-in before sending to a list. An existing release
+run keeps its progress, pauses and retry delays. Recheck the pace for the new provider.
+
+Use this [IAM policy](https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html) with the
+12-digit AWS account ID in place of `ACCOUNT_ID`. Sending needs no quota or account read access.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "ses:SendEmail",
+    "Resource": "arn:aws:ses:eu-north-1:ACCOUNT_ID:identity/kuvo.run",
+    "Condition": {
+      "StringEquals": { "ses:FromAddress": "no-reply@mail.kuvo.run", "ses:FromDisplayName": "Kuvo" }
+    }
+  }]
+}
+```
 
 ## Routes
 
@@ -121,13 +393,15 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `POST /subscriptions/:id/change` | signed in | `{plan, billing, sandboxes?}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal. It's for every sandbox the subscription bills that goes on: where that's several, `sandboxes` has to name all their ids, else `several_sandboxes` (409), as the app may have shown only one. A bigger plan without room: `sold_out`; while sales are paused: `sales_paused` |
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
-| `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
+| `POST /licence/checkout` | signed in | `{billing}`: opens the licence checkout. An admin pause of all sales or a dispute pause returns `sales_paused` |
 | `GET /admin/overview` | admin | Accounts, open rentals, included work licences, anonymous feedback counts, capacity, used, held and free units, sales by plan, licences, `salesByDay` (paid purchases of the last 90 days: `day` in UTC, `product`, `sales`; a checkout with several sandboxes is one, bringing one back is none), `heardFrom` (how buyers heard about Kuvo: `answer`, `words?`, `product`, `count`), chargebacks, waitlist, release lists, the launch list's answers (systems, sandboxes), pauses, flags, alerts, `failedRentals` (rentals that couldn't be made, and failed ones still owed a refund: `sandboxId`, `accountId`, `provider`, `failure`, `detail`, `failedAt`, `refund`: `due`, `done`, `nothing`, `manual` or null for a grant), and `mainHolds`: rentals past their export window kept because they're still their owner's main computer (`sandboxId`, `accountId`, `provider`, `heldSince`, `erasesAt`, `mailed`) |
 | `PUT /admin/capacity` | admin | `{units}`: the units for sale |
 | `POST /admin/pauses`, `POST /admin/pauses/:id/end` | admin | Stops new sales with `{reason}`; ends a pause, a provider's too (automatic ones as well) |
 | `POST /admin/providers/:id/pauses` | admin | Stops new rentals at one provider (`boat`) with `{reason}`: they go to another, and sales pause only when none is left. The overview lists these under `providerPauses` |
 | `POST /admin/flags/:id/end` | admin | Lifts a flag before its day is up |
 | `POST /admin/grants` | admin | `{email, plan, count?, note?}`: that email's account may take `count` (1–10, default 1) sandboxes of `plan` with no payment ([grants](#grants-sandboxes-for-the-owner)) |
+| `POST /admin/grants/from-test/:id` | admin | In live mode, move the owner's running test subscription to a grant in place |
+| `POST /admin/licences/:id/recheck` | admin | Recheck this store's licence checkout by Kuvo request ID. Returns the checkout state |
 | `GET /admin/grants` | admin | Every grant, how much of it is used and its sandboxes |
 | `POST /admin/grants/:id/revoke` | admin | Ends the grant and its sandboxes like an ended plan: the export window, then deletion |
 | `POST /rentals/:id/claim`, `POST /rentals/:id/heartbeat` | a rented computer, only through `RENTAL_BROKER_URL` | Its one-time claim, then its signed heartbeat |
@@ -230,7 +504,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
   all live rentals. While `new_rentals` is `test`, it skips the reserve and ignores any open
   balance pause. That pause applies again immediately when testing ends. Only the admin ends it.
   A run of failures pauses every provider (kind `failures`): paid sandboxes that couldn't be made
-  for 2 different accounts within 24 hours (counted once failed for good, after their own tries,
+  for 2 different accounts in the same store within 24 hours (counted once failed for good, after their own tries,
   with a refund owed or made; never a grant, one still being made or slow, or one its buyer
   cancelled; two from one account count once). The admin is mailed them once; sandboxes already
   sold keep running, and failures from before the admin ends it don't count again.
@@ -244,6 +518,9 @@ Installed boxes read these answers and drop fields they don't know, so add field
   checks, by reads alone, that the account key reads `/limits` and `/me` and the sandbox key lists
   sandboxes and (where boat's list of keys plainly says) has `network.write`, logging one line for
   each gap; the sandbox key's own refusals on the account's reads are expected and say nothing.
+- A paid sandbox still waiting to join after 24 hours sends one alert to the admin, even if
+  the computer that bought it never returns. It contains the sandbox ID and the time Kuvo
+  recorded the purchase. A replacement machine on that plan does not reset the clock.
 - **A rental that can't be made** (`src/rentals.ts`): every failed provider call is logged with the
   provider's HTTP status and error code (`403 api_key_action_forbidden action=network.write`),
   never its body. A refusal trying again won't change (two consecutive 401s, a 403, or a 400 or 422 that isn't a
@@ -286,10 +563,17 @@ Installed boxes read these answers and drop fields they don't know, so add field
   within the minute. When there's room, entries are mailed in order, counting each one's plan
   against the free units for an hour (`HEAD_START`), so a spot that short reservations take and give
   back again and again is mailed about once, and to the next in line an hour later; a signed-in join while there's room is mailed at once.
+  Leaving or paying for a sandbox removes the entry and any queued offer for that address.
+  The first confirmed payment for a checkout does this in the same transaction, even if delivery
+  waits. A failed payment, a grant or a licence purchase leaves the entry alone. A refund never
+  puts it back. Repeat notices and renewals leave a later join alone. Migration 0038 applies the
+  same cleanup once to existing purchases. Release lists stay separate.
 - **Mail** (`src/outbox.ts`, `outbox`): a mail nobody waits for on screen is written down with what it
   tells of, in one transaction, and sent on a timer of its own (every 5 seconds, 10 at a time), so a
-  slow Resend holds up neither payments nor sandboxes and a crash loses none. Resend's idempotency key
-  keeps one asked again from arriving twice. What a mail says is looked at again just before it goes
+  slow sender holds up neither payments nor sandboxes. A lost answer for a sign-in retries the same
+  code once. Notices retry while useful (normally three days). With SES a second copy can arrive,
+  including for feedback. Resend deduplicates the same key for 24 hours.
+  What a mail says is looked at again just before it goes
   (`about`): nobody who renewed or paid while it waited is told that their sandbox or licence stopped.
 - **Answers** (`src/release-lists.ts`, `waitlist_answers`): after a launch-list join the website
   asks which system the person uses and whether sandboxes interest them too, both optional. The
@@ -320,23 +604,28 @@ in [the owner panel](owner-panel.md). Nothing else starts it.
   changes the email, it needs a new test, also halfway: sending pauses until then. The confirm step says how many people get it, and a press reaches nobody who
   signed up after that number was counted. They stay on the list, the panel counts them, and the
   same steps send it to them alone.
-- **Never twice.** `release_mail` notes an address, on the disk, before Resend is asked. Each
-  address has one idempotency key, which Resend remembers for
-  [24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys), so after a crash or a lost
-  answer it's asked again with the same key and nothing new is sent. With no clear answer for 23
-  hours it's never asked again, and the panel counts it as never confirmed.
-- **Failures.** An address Resend refuses is given up; the owner can have those tried
-  again. Three in a row pause everything, and so does a refused key, domain or account (401, 403).
-  No answer, a 5xx or a rate limit waits 1, 5, 15, then 30 minutes. A used-up quota waits for
-  midnight UTC.
-- **Limits.** Resend allows
+- **Never twice.** Before a send, `release_mail` records the attempt on disk. Resend remembers
+  the address's key for [24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys).
+  A crash or lost answer allows a replay with that key for 23 hours. After that, or on switching
+  to SES, open attempts become unconfirmed. SES has no such key, so we record **unconfirmed**
+  before contacting it. A crash at that point can mean one person gets no mail. A timeout,
+  [server error](https://docs.aws.amazon.com/ses/latest/dg/troubleshoot-error-messages.html)
+  or missing confirmation leaves it unconfirmed, even on a switch back. Nobody can retry it.
+- **Failures.** The owner can retry definite message refusals. Three in a row pause the run.
+  SES account, key, domain, throttling and unknown client errors keep the address eligible.
+  The run waits 1, 5, 15, then 30 minutes between attempts. Resend access errors pause the run
+  and a Resend quota error waits for midnight UTC.
+- **SES limits.** Check the [regional quotas](https://docs.aws.amazon.com/ses/latest/dg/manage-sending-quotas.html)
+  in SES. Set the pace below the approved rate and leave room for other mail in each rolling
+  24 hours. The panel counts release sends and unconfirmed attempts across providers. SES
+  doesn't return usage when accepting a message. The 31-day cap is Kuvo's own.
+- **Resend limits.** Resend allows
   [10 requests a second per team, and on the free plan 100 emails a day (UTC) and 3,000 a month](https://resend.com/docs/knowledge-base/account-quotas-and-limits),
   received ones included; paid plans have no daily limit. `RELEASE_MAIL_*` keep it to half of that
   by default, so sign-in codes keep the rest. On a paid plan, raise the day and the month, never to
   the plan's full quota, and restart: it goes on where it stopped.
-- **Sent means Resend took it.** Bounces show only in Resend's dashboard. Resend may pause an account
-  above 4% bounces or 0.08% spam reports, and sign-in codes with it: watch its Metrics page and press
-  **Pause** if they climb.
+- **Sent means the provider accepted it.** Check bounces and complaints with the provider.
+  Press **Pause** if they climb, since a provider suspension would stop sign-in codes too.
 - **Restoring a backup.** It doesn't know who got the email since. One taken while it ran comes back
   paused, and the panel warns in any case: sending from there reaches those people again.
 
@@ -563,6 +852,11 @@ rm account.sqlite
 
 ## What it stores
 
+Each checkout records its Creem store. IDs alone don't name the store, and a
+subscription can change products. Checkout reservations, payment history and
+customer portal links follow that store. Grants, machine capacity, account
+blocks and existing pauses apply across modes. See [the switch procedure](#switching-creem-from-test-to-live).
+
 Emails; account ids; hashed sessions; Creem customer and subscription ids, products and states;
 plan and sandbox states; HMACs of networks (rate counters, checkouts and flags for a day, plus a
 recipient-specific digest kept with each sign-in challenge for a day); waitlist emails until they buy or leave; release list emails, and the launch list's answers (a system, sandboxes or not), until they
@@ -606,8 +900,11 @@ or `limit_reached` and `503 no_ready_machine` also pause new sales, until the ad
 (grants go on regardless). A create boat refuses outright (a wrong template, no funds) makes
 nothing, so the next try starts over with a fresh claim; so does one whose answer was lost and
 that hasn't appeared an hour after its claim ran out. A machine in `error` before it joined is
-deleted and made again, at most three in a row (`FAILED_MAKES` in `src/rentals.ts`): then the
-rental couldn't be made, its owner sees so and the admin is mailed. One that had joined is never silently replaced (the log says so).
+deleted and made again, at most three in a row (`FAILED_MAKES` in `src/rentals.ts`).
+When the holder supports cancellation, the service waits for the setup to settle
+a registered key first, even when the provider says the machine is gone. After three failures the owner sees that
+the rental could not be made and the admin gets an email. If the machine already
+joined, the service records the failure and leaves the machine in place.
 
 Worth knowing about boat:
 
@@ -862,8 +1159,10 @@ unless it says root):
    and no `Provider boat: …` line naming a key that can't do its part.
 7. From outside: `https://sandbox-broker.kuvo.run/v1/admin/overview` and `/health` answer 404;
    `POST https://api.kuvo.run/v1/rentals/sbx_x/claim` and `…/v1/rentals/wake-from-relay` answer 404.
-8. Keep sales paused (`POST /v1/admin/pauses {"reason":"rentals in acceptance"}`), set capacity to
-   1 (`PUT /v1/admin/capacity {"units":1}`) and grant the owner one Small (above).
+8. Leave paid rentals off in **Sales**. An admin pause of all sales would stop
+   licence sales too. Confirm capacity for one more Small, then make a new,
+   disposable Small grant for this check. Record its ID for step 14. Never use
+   a grant carrying over an existing machine for this check.
 
 **Then the owner checks, in the app (a release with this change, signed in to Kuvo Account):**
 
@@ -941,8 +1240,30 @@ for plain exports and receives HTTP 426 `export_update_required` for sealed snap
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is
 made (or the hold carried its setup), seals a private installer invitation to the claimed guest key
-and passes only that opaque invitation through `bind`, then confirms the key once it sees it in
-the accepted roster. `POST .../claim` binds a short-lived (30 minutes), single-use claim to one
+and passes only that opaque invitation through `bind`, then confirms the key after activation.
+For a provisional member, a new main can repeat `bind` with `resume:true` for the exact
+setup and key, including during `checking_join`. This keeps the disk and leaves the
+join pending. While `phase` is `checking_join`, the holder confirms an outstanding
+join as usual or sends `POST .../bind {setupId, computerKey, cancelled:true}` after the
+main has invalidated the unused invitation. Only the exact pending key can be released.
+On its regular rental read a capable holder sends `Kuvo-Rental-Cancel` with the
+setup ID. Migration 0037 records support on the registered machine before returning
+the key, covering even an invitation still on the way. The service keeps that
+identity across restarts until the decision. Without this signal, a failed
+unconfirmed machine is remade as before. The older holder can wait up to 25
+hours for its reservation to expire. Deploy the account service first, then
+the guest image that requires activation, then the app. A previous installer
+can start without the activation reply, so a missing reply cannot safely be
+treated as a failed installation on that image.
+
+A holder that saw activation includes a receipt sealed to the guest key in
+`/joined`. Only a bootstrap heartbeat with `joined:false` can get that
+`activation` receipt back. This lets a guest that adopted its signed
+membership finish if the main's final reply was lost. The service clears
+the receipt on the guest's first joined heartbeat. Regular heartbeat
+replies are unchanged.
+
+`POST .../claim` binds a short-lived (30 minutes), single-use claim to one
 computer key; `POST .../heartbeat` proves that key with a monotonic nonce over the broker's shared
 secret and carries the guest's next wake deadline and whether it has drained. A newer box also
 sends `isMain` (whether it's its owner's main computer), signed as the last element of the proof's

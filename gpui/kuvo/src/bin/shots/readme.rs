@@ -92,8 +92,8 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
         chat.catch_up(serde_json::from_value(json!(newest_first))?, None, &[], Some(true));
         chat.working_title = Some("Working…".into());
         chat.apply(&json!({ "type": "session.activity.updated", "data": { "sessionID": LEAD.1, "assistantMessageID": "msg_r_a2", "activity": {
-            "phase": "running", "mark": "make", "title": "Running the shipping tests", "steps": 1, "order": 1,
-            "line": { "step": "call_r1", "verb": "Running", "object": "the shipping tests", "running": true, "look": "work" },
+            "phase": "running", "mark": "make", "title": "Running the import tests", "steps": 1, "order": 1,
+            "line": { "step": "call_r1", "verb": "Running", "object": "the import tests", "running": true, "look": "work" },
         } } }));
         cx.update_window(window, |root, _, cx| {
             root.downcast::<Workspace>().expect("the workspace").update(cx, |workspace, cx| {

@@ -153,6 +153,11 @@ impl Relay {
         if !response.status().is_success() {
             return Err(problem(OFFLINE));
         }
+        // A desktop claim needs no reply body. Older relays still send
+        // the explicit waiting state and ignore the version.
+        if response.status().as_u16() == 204 && body["action"] == "claim" && body["v"] == 2 {
+            return Ok(json!({"state":"waiting"}));
+        }
         let mut bytes = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| problem(OFFLINE))? {
             if bytes.len() + chunk.len() > 8192 {
@@ -181,6 +186,8 @@ struct Offer {
     scope: (String, u64),
     by: Submitter,
     relay: Relay,
+    // Only desktop requests which can be withdrawn need a check while shown.
+    check: Mutex<Option<tokio::time::Instant>>,
 }
 
 #[derive(Clone, Default)]
@@ -220,6 +227,7 @@ impl Offers {
             scope,
             by,
             relay,
+            check: Mutex::new(None),
         };
         let mut offers = self.0.lock().unwrap();
         if offers.len() >= 64 {
@@ -273,9 +281,33 @@ fn field<'a>(value: &'a Value, key: &str) -> Result<&'a str, Error> {
 }
 
 impl Offer {
-    async fn answer(&self, action: &str, input: &Value, setup: &SetupHandle) -> Result<Response, Error> {
+    async fn answer(
+        &self,
+        action: &str,
+        input: &Value,
+        setup: &SetupHandle,
+    ) -> Result<Response, Error> {
         let id = index(&self.code);
         let mut msg = json!({"action":action,"id":id,"owner":self.owner});
+        if action == "poll" && input["request"].is_string() {
+            // Share the old two-second poll budget with the applicant.
+            let due = {
+                let mut check = self.check.lock().unwrap();
+                let now = tokio::time::Instant::now();
+                if check.is_some_and(|last| now.duration_since(last) >= Duration::from_secs(6)) {
+                    *check = Some(now);
+                    true
+                } else {
+                    false
+                }
+            };
+            if due {
+                self.relay
+                    .send(json!({"action":"check","id":id,"owner":self.owner}))
+                    .await?;
+            }
+            return Ok(Response::ok(json!({"state":"waiting"})));
+        }
         let poll = self
             .relay
             .send(json!({"action":"poll","id":id,"owner":self.owner}))
@@ -297,6 +329,12 @@ impl Offer {
         let remote = decode_exact(key).ok_or_else(|| problem(INVALID))?;
         let request = hash(&format!("{key} {name} {system} {source}"));
         if action == "poll" {
+            if poll["v"] == 2 {
+                self.check
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(tokio::time::Instant::now);
+            }
             return Ok(Response::ok(
                 json!({"state":"request","request":request,"name":name,"system":system,"source":source,"number":number(key)}),
             ));
@@ -390,8 +428,12 @@ pub(crate) async fn request(
     code: String,
     name: &str,
     local: [u8; 32],
-    progress: Option<&tokio::sync::watch::Sender<Value>>,
+    desktop: Option<(
+        &tokio::sync::watch::Sender<Value>,
+        &mut tokio::sync::oneshot::Receiver<()>,
+    )>,
 ) -> Result<ResolvedCode, Error> {
+    let (progress, mut withdrawn) = desktop.unzip();
     let relay = Relay::new(&endpoint()?)?;
     let code = code.as_str();
     let name: String = name
@@ -415,7 +457,11 @@ pub(crate) async fn request(
     let key = encode(&public(local));
     let reader = encode(&random::<32>()?);
     let tag = encode(&proof(code, &key, &name, system).finalize().into_bytes());
-    let claim = relay.send(json!({"action":"claim","id":id,"reader":reader,"key":key,"name":name,"system":system,"proof":tag})).await;
+    let mut claim = json!({"action":"claim","id":id,"reader":reader,"key":key,"name":name,"system":system,"proof":tag});
+    if progress.is_some() {
+        claim["v"] = json!(2);
+    }
+    let claim = relay.send(claim).await;
     let waiting = json!({"state":"waiting","name":name,"number":number(&key)});
     match claim {
         Ok(reply) if reply["state"] == "waiting" => {
@@ -440,7 +486,25 @@ pub(crate) async fn request(
     }
     let end = tokio::time::Instant::now() + Duration::from_millis(INVITE_LIFETIME);
     loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        if let Some(stop) = withdrawn.as_mut() {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(4)) => {}
+                _ = &mut **stop => {
+                    // Spend this claim instead of collecting an invitation.
+                    // A lost reply never puts us back into enrollment.
+                    let cancel = json!({"action":"cancel","id":id,"reader":reader});
+                    while tokio::time::Instant::now() < end {
+                        match relay.send(cancel.clone()).await {
+                            Err(error) if unreached(&error) => tokio::time::sleep(Duration::from_secs(4)).await,
+                            _ => break,
+                        }
+                    }
+                    return Err(problem(DENIED));
+                }
+            }
+        } else {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
         if tokio::time::Instant::now() >= end {
             return Err(problem(EXPIRED));
         }
