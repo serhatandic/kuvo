@@ -28,6 +28,7 @@ const deps: Deps = {
   db,
   clock: systemClock,
   mailer: mailerFor(config),
+  signinBackup: config.signinBackupMailer ? mailerFor(config, config.signinBackupMailer) : undefined,
   config,
   hasher: new Hasher(config.signinSecret),
   providers: buildProviders(config.rentals, { db }),
@@ -39,7 +40,7 @@ const server = createHttpServer(service, { trustProxy: config.trustProxy });
 server.listen(config.port, config.host, () => {
   const on = config.rentals;
   const rentals = on ? `rental providers configured (${on.providers.map((p) => p.adapter.id).join(", ")}${on.hostOnly ? "" : ", loopback stand-in"})` : "rentals off";
-  console.log(`Kuvo Account on ${config.host}:${config.port}: Creem ${config.creem.mode}, mail by ${config.mailer}, ${rentals}`);
+  console.log(`Kuvo Account on ${config.host}:${config.port}: Creem ${config.creem.mode}, mail by ${config.mailer}, sign-in backup ${config.signinBackupMailer ?? "off"}, ${rentals}`);
   // One line, without values: a stray or half-set setting turns rentals (or a provider) off, never the service.
   if (config.rentalsProblem) console.error(config.rentalsProblem);
   // What the providers' keys may not read, said once at start (read-only calls; nothing is made).

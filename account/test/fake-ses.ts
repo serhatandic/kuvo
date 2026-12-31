@@ -18,7 +18,7 @@ export class FakeSes {
   asked: Request[] = [];
   inbox: string[] = [];
   /** Only this next request fails. A retry can then go through. */
-  next: "ok" | "answer-lost" | "missing-id" | { status: number; type?: string; body?: object } = "ok";
+  next: "ok" | "silent" | "answer-lost" | "missing-id" | { status: number; type?: string; body?: object } = "ok";
 
   readonly #server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -27,6 +27,7 @@ export class FakeSes {
     this.asked.push(mail);
     const outcome = this.next;
     this.next = "ok";
+    if (outcome === "silent") return;
     if (typeof outcome === "object") {
       if (outcome.type) res.setHeader("x-amzn-errortype", outcome.type);
       res.writeHead(outcome.status).end(JSON.stringify(outcome.body));

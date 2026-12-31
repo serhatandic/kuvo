@@ -15,6 +15,7 @@ export interface Deps {
   db: Db;
   clock: Clock;
   mailer: Mailer;
+  signinBackup?: Mailer;
   config: Config;
   hasher: Hasher;
   /** Where rented computers come from; none: rentals are off. */
