@@ -2210,8 +2210,8 @@ test("Rust prepares its target without changing the selected release and its kee
     const tar = path.join(release, `${name}.tar`);
     const archived = spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin"], { encoding: "utf8", timeout: 90000 });
     assert.equal(archived.status, 0, archived.stderr);
-    // (A debug box is close to the 100 MB sign-box.mjs lets 0.8.0 be.)
-    const bytes = gzipSync(fs.readFileSync(tar), { level: 3 });
+    // (A debug box is close to the 100 MB sign-box.mjs lets 0.8.0 be: 101 MB at level 3, 94 at 6.)
+    const bytes = gzipSync(fs.readFileSync(tar), { level: 6 });
     write(path.join(release, `${name}.tar.gz`), bytes);
     return digest(bytes);
   };
