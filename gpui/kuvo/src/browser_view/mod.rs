@@ -15,6 +15,7 @@ mod element;
 mod keys;
 mod overview;
 mod prompts;
+pub mod zoom;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,6 +31,7 @@ use kuvo_box::browser_view::{
     BrowserViewConnection, BrowserViewError, Command, Dropped, Frame, Go, Input, Mouse, MouseAction, MouseButton, Page, Pages, PasskeyNotices, ViewMessage,
     Viewport, Wheel,
 };
+use kuvo_protocol::browser::Selection;
 use kuvo_ui::menu::{Menu, MenuEntry, PopoverMenu, Tooltip};
 use kuvo_ui::text_field::Paste;
 use kuvo_ui::{ActiveTheme, Icon, IconName, IconSize, TextField, TextFieldEvent, TypeSize, theme::{radius, space}};
@@ -81,7 +83,11 @@ pub(crate) struct Picture {
     /// Its own pixels, as its header says them.
     pub width: u32,
     pub height: u32,
+    /// The page area in this picture, even while the next zoom's JPEG is on its way.
+    css_size: (f64, f64),
     pub image: Arc<RenderImage>,
+    /// Made for this view, as large as it was asked for (not another viewer's size, or an agent's).
+    ours: bool,
 }
 
 /// A picture as it came, decoded off the window's thread: none where its JPEG couldn't be read.
@@ -151,6 +157,8 @@ pub struct BrowserView {
     area: Option<Bounds<Pixels>>,
     scale: f32,
     told: Told,
+    /// The sizes last asked for, in the display's pixels: a picture of one may still be on its way.
+    asked: std::collections::VecDeque<(f32, f32)>,
     /// The telling on its way (its id): the newest goes once it's answered.
     telling: Option<u64>,
     /// The mouse button held down in the page.
@@ -162,6 +170,8 @@ pub struct BrowserView {
     next_wheel: Option<Wheel>,
     /// Where you last sent the page (its id), and its refusal, said under the bar.
     going: Option<u64>,
+    /// A zoom asked for, until its box answers.
+    zooming: Option<u64>,
     refused: Option<String>,
     /// A New tab search waits for this tab’s own target, not the browser’s active page.
     initial_address: Option<String>,
@@ -231,10 +241,7 @@ impl BrowserView {
         .detach();
         let overview = client
             .advertises(kuvo_box::browser_view::OVERVIEW)
-            .then(|| overview::Overview {
-                visible: true,
-                ..Default::default()
-            });
+            .then(overview::Overview::default);
         let mut view = BrowserView {
             overview,
             client,
@@ -258,6 +265,7 @@ impl BrowserView {
             area: None,
             scale: 1.,
             told: Told::Nothing,
+            asked: Default::default(),
             telling: None,
             pressed: None,
             moving: None,
@@ -265,6 +273,7 @@ impl BrowserView {
             wheeling: None,
             next_wheel: None,
             going: None,
+            zooming: None,
             refused: None,
             initial_address: None,
             initial_preview: None,
@@ -323,12 +332,13 @@ impl BrowserView {
         &self.pages
     }
 
-    /// The page shown: the one picked here, else the one the box says is in use, else the first.
+    /// One selection for the bar, pictures, input and sharing with the conversation.
     pub fn page(&self) -> Option<&Page> {
-        if self.showing_tabs() {
-            return None;
-        }
         let pages = &self.pages;
+        if let Some(tabs) = &self.overview {
+            let Selection::Showing(target) = &tabs.selection else { return None };
+            return pages.page(target);
+        }
         if let Some(panel) = &self.panel {
             return pages.pages.iter().find(|page| page.panel_tab.as_deref() == Some(panel.id.as_str()));
         }
@@ -567,44 +577,28 @@ impl BrowserView {
                 while let Some(more) = connection.try_next() {
                     batch.extend(more);
                 }
-                let mut frames = Vec::new();
-                let mut said = Vec::new();
-                let mut ended = None;
-                for message in batch {
-                    match message {
-                        ViewMessage::Frame(frame) => frames.push(frame),
-                        ViewMessage::Ended(why) => {
-                            ended = Some(why);
-                            break;
-                        }
-                        other => said.push(other),
-                    }
-                }
-                let newest = frames.pop();
-                for frame in frames {
-                    let _ = connection.send(&Command::FrameDropped { frame_id: frame.frame_id, reason: Dropped::Backpressure });
-                }
+                // Finish the batch (including any error it reports) before closing.
+                let ended = if matches!(batch.last(), Some(ViewMessage::Ended(_))) { batch.pop() } else { None };
                 // Release the coalesced move and wheel as soon as their replies
                 // arrive, even when the same batch includes a large JPEG.
-                if !said.is_empty() && this.update(cx, |this, cx| {
-                    if this.opening == opening {
-                        this.take(said, cx);
-                    }
-                }).is_err() {
+                let Ok(newest) = this.update(cx, |this, cx| {
+                    if this.opening != opening || batch.is_empty() { return None; }
+                    this.take(batch, cx)
+                }) else {
                     return;
-                }
-                if let Some(frame) = newest {
+                };
+                if let Some((frame, css_size)) = newest {
                     let decoded = cx.background_executor().spawn(async move { decode(frame) }).await;
                     if this.update(cx, |this, cx| {
                         if this.opening == opening {
-                            this.took_picture(decoded);
+                            this.took_picture(decoded, css_size);
                             cx.notify();
                         }
                     }).is_err() {
                         return;
                     }
                 }
-                if let Some(why) = ended {
+                if let Some(ViewMessage::Ended(why)) = ended {
                     let _ = this.update(cx, |this, cx| {
                         if this.opening == opening {
                             this.ended(why, cx);
@@ -622,11 +616,22 @@ impl BrowserView {
         }));
     }
 
-    fn take(&mut self, said: Vec<ViewMessage>, cx: &mut Context<Self>) {
+    fn take(&mut self, said: Vec<ViewMessage>, cx: &mut Context<Self>) -> Option<(Frame, (f64, f64))> {
+        let mut newest = None;
+        let mut only_frames = true;
         let before = (self.title(), self.loading(), self.state.clone());
         let mut preview_failed = None;
         for message in said {
+            only_frames &= matches!(message, ViewMessage::Frame(_));
             match message {
+                ViewMessage::Frame(frame) => {
+                    // A later viewport can be in this same batch. Pair the picture with
+                    // its own CSS dimensions before handling any more messages.
+                    let css_size = self.css_size(&frame);
+                    if let Some((older, _)) = newest.replace((frame, css_size)) {
+                        self.dropped(older.frame_id, Dropped::Backpressure);
+                    }
+                }
                 ViewMessage::Pages(pages) => self.took_pages(pages, cx),
                 ViewMessage::Viewport(viewport) => {
                     self.viewports.insert(viewport.target_id.clone(), viewport);
@@ -639,7 +644,7 @@ impl BrowserView {
                             self.finish_close();
                             self.close();
                         }
-                        return;
+                        return None;
                     }
                     if let Some(panel) = &mut self.panel && panel.creating == Some(id) {
                         panel.creating = None;
@@ -689,9 +694,10 @@ impl BrowserView {
                     self.for_ask.take_if(|asked| gone(asked));
                     self.passkeys.receive(&method, &params);
                 }
-                ViewMessage::Ended(_) | ViewMessage::Frame(_) | ViewMessage::External { .. } => {}
+                ViewMessage::Ended(_) | ViewMessage::External { .. } => {}
             }
         }
+        if only_frames { return newest; }
         self.send_initial_address(cx);
         self.show_named(cx);
         if let Some(path) = preview_failed {
@@ -706,33 +712,27 @@ impl BrowserView {
             cx.emit(BrowserEvent::Changed);
         }
         cx.notify();
+        newest
     }
 
     fn took_pages(&mut self, pages: Pages, cx: &Context<Self>) {
         self.passkeys.retain_pages(&pages);
-        self.pages = pages;
         if let Some(tabs) = &mut self.overview {
             tabs.previews.retain(|target, (url, _)| {
-                self.pages
-                    .page(target)
-                    .is_some_and(|page| page.url == *url && !page.loading)
+                pages.page(target).is_some_and(|page| page.url == *url && !page.loading)
             });
             if let Some(creating) = &tabs.creating
-                && let Some(page) = self.pages.pages.iter().find(|p| p.panel_tab.as_ref() == Some(&creating.tab))
+                && let Some(page) = pages.pages.iter().find(|p| p.panel_tab.as_ref() == Some(&creating.tab))
             {
                 self.picked = Some(page.target_id.clone());
+                tabs.selection = Selection::Showing(page.target_id.clone());
                 tabs.creating = None;
-                tabs.visible = false;
-            } else if self
-                .pages
-                .active
-                .as_deref()
-                .and_then(|id| self.pages.page(id))
-                .is_none_or(|p| p.placeholder)
-            {
-                tabs.visible = true;
+            } else {
+                let follow = self.picked.is_none() && self.state == BrowserState::Open;
+                tabs.selection.update(&self.pages, &pages, tabs.session.as_deref(), follow);
             }
         }
+        self.pages = pages;
         if self.picked.as_deref().is_some_and(|picked| (self.panel.is_none() && self.pages.active.as_deref() == Some(picked)) || self.pages.page(picked).is_none()) {
             self.picked = None;
         }
@@ -747,14 +747,15 @@ impl BrowserView {
         self.forget_other_pages_picture();
     }
 
-    fn took_picture(&mut self, decoded: Decoded) {
+    fn took_picture(&mut self, decoded: Decoded, css_size: (f64, f64)) {
         let Decoded { frame, image } = decoded;
         let showing = self.page().map(|page| page.target_id.as_str()) == Some(frame.target_id.as_str());
         let (true, true, Some(image)) = (self.shown, showing, image) else {
             self.dropped(frame.frame_id, Dropped::Unsent);
             return;
         };
-        let picture = Picture { target_id: frame.target_id, frame_id: frame.frame_id, width: frame.width, height: frame.height, image };
+        let ours = self.asked.iter().any(|(width, height)| (width - frame.width as f32).abs() <= NEAR && (height - frame.height as f32).abs() <= NEAR);
+        let picture = Picture { target_id: frame.target_id, frame_id: frame.frame_id, width: frame.width, height: frame.height, css_size, image, ours };
         if let Some(older) = self.picture.replace(picture) {
             self.retire(older, Dropped::Backpressure);
         }
@@ -773,6 +774,9 @@ impl BrowserView {
         if self.picture.as_ref().is_some_and(|picture| Some(&picture.target_id) != showing.as_ref())
             && let Some(picture) = self.picture.take()
         {
+            self.pressed = None;
+            self.next_move = None;
+            self.next_wheel = None;
             self.retire(picture, Dropped::Unsent);
         }
     }
@@ -795,6 +799,9 @@ impl BrowserView {
         }
         if self.going == Some(id) {
             self.going = None;
+            self.refused = refused;
+        } else if self.zooming == Some(id) {
+            self.zooming = None;
             self.refused = refused;
         }
     }
@@ -849,6 +856,7 @@ impl BrowserView {
         self.wheeling = None;
         self.next_wheel = None;
         self.going = None;
+        self.zooming = None;
         self.pressed = None;
         self.drawn = None;
         // (Prompts belong to the connection: a new one is offered its own.)
@@ -882,8 +890,9 @@ impl BrowserView {
         let wanted = match (self.shown && self.state == BrowserState::Open, self.page(), self.area) {
             (true, Some(page), Some(area)) => Told::Viewing {
                 target_id: page.target_id.clone(),
-                width: f32::from(area.size.width).round().max(1.) as u32,
-                height: f32::from(area.size.height).round().max(1.) as u32,
+                // (Never less than its place: what's over is cut off, not stretched to fill it.)
+                width: f32::from(area.size.width).ceil().max(1.) as u32,
+                height: f32::from(area.size.height).ceil().max(1.) as u32,
                 scale: self.scale,
             },
             _ if self.told == Told::Nothing => return,
@@ -908,6 +917,10 @@ impl BrowserView {
         };
         if let Ok(id) = connection.ask(&command) {
             self.telling = Some(id);
+            if let Told::Viewing { width, height, scale, .. } = &wanted {
+                self.asked.truncate(3);
+                self.asked.push_front((*width as f32 * scale, *height as f32 * scale));
+            }
             self.told = wanted;
         }
     }
@@ -917,6 +930,19 @@ impl BrowserView {
         let picture = self.picture.as_ref()?;
         let showing = self.page()?.target_id == picture.target_id;
         (self.shown && showing && self.state == BrowserState::Open).then_some(picture)
+    }
+
+    /// Where `picture` is drawn in `area`. One made for this view keeps its own pixels, each on one of
+    /// the display's, so its text stays sharp: also while its place changes and the next is on its
+    /// way. Any other is as big as fits.
+    pub(crate) fn placed(&self, picture: &Picture, area: Bounds<Pixels>) -> Bounds<Pixels> {
+        let held = self.page().is_some_and(|page| page.working);
+        let fills = [(area.size.width, picture.width), (area.size.height, picture.height)].iter().all(|(room, came)| (f32::from(*room) * self.scale - *came as f32).abs() <= NEAR + self.scale);
+        if fills || picture.ours && !held {
+            sharp(area, picture.width, picture.height, self.scale)
+        } else {
+            fitted(area, picture.width, picture.height)
+        }
     }
 
     /// Its picture was drawn: the box is told, once, so it sends the next.
@@ -937,7 +963,7 @@ impl BrowserView {
     pub fn open_address(&mut self, input: String, cx: &mut Context<Self>) {
         self.for_ask = None;
         if let Some(tabs) = &mut self.overview {
-            tabs.visible = true;
+            tabs.selection = Selection::Overview;
         }
         self.initial_preview = None;
         self.initial_address = Some(input);
@@ -955,7 +981,7 @@ impl BrowserView {
         }
         self.for_ask = None;
         if let Some(tabs) = &mut self.overview {
-            tabs.visible = true;
+            tabs.selection = Selection::Overview;
         }
         self.initial_address = None;
         self.initial_preview = Some(path);
@@ -1000,7 +1026,7 @@ impl BrowserView {
             if tabs.creating.is_some() {
                 return;
             }
-            if tabs.visible {
+            if tabs.selection == Selection::Overview {
                 self.create_tab();
                 return;
             }
@@ -1068,7 +1094,7 @@ impl BrowserView {
             self.pick(target, cx);
         } else if !seen && self.for_ask.is_none() && let Some(tabs) = &mut self.overview {
             // Opened for it alone: the person picks what else to show.
-            tabs.visible = true;
+            tabs.selection = Selection::Overview;
             self.picked = None;
         }
     }
@@ -1077,7 +1103,7 @@ impl BrowserView {
         let Some(asked) = self.for_ask.as_ref().filter(|asked| self.pages.page(&asked.target).is_some()) else { return };
         self.picked = Some(asked.target.clone());
         if let Some(tabs) = &mut self.overview {
-            tabs.visible = false;
+            tabs.selection = Selection::Showing(asked.target.clone());
         }
     }
 
@@ -1097,7 +1123,7 @@ impl BrowserView {
             return;
         }
         if let Some(tabs) = &mut self.overview {
-            tabs.visible = false;
+            tabs.selection = Selection::Showing(target_id.clone());
         }
         self.picked = (self.pages.active.as_ref() != Some(&target_id)).then_some(target_id);
         self.forget_other_pages_picture();
@@ -1142,7 +1168,7 @@ impl BrowserView {
     fn show_address(&mut self, cx: &mut Context<Self>) {
         let page = self.page();
         let disabled = page.is_none() && !self.showing_tabs();
-        let shown = page.map(|page| shown_address(&page.url)).unwrap_or_default();
+        let shown = page.map(|page| page.url.as_str()).or_else(|| self.lost_address()).map(shown_address).unwrap_or_default();
         if !self.editing && self.address.read(cx).text() != shown {
             self.address_set = shown.clone();
             self.address.update(cx, |field, cx| field.set_text(shown, cx));
@@ -1159,7 +1185,10 @@ impl BrowserView {
     /// `clamped`, to its nearest edge, for a drag that left it).
     fn page_point(&self, position: Point<Pixels>, clamped: bool) -> Option<(f64, f64)> {
         let picture = self.shown_picture()?;
-        let rect = fitted(self.area?, picture.width, picture.height);
+        if !clamped && !self.area?.contains(&position) {
+            return None;
+        }
+        let rect = self.placed(picture, self.area?);
         let (width, height) = (f32::from(rect.size.width), f32::from(rect.size.height));
         if width <= 0. || height <= 0. {
             return None;
@@ -1172,13 +1201,13 @@ impl BrowserView {
         } else if !(0.0..=1.0).contains(&across) || !(0.0..=1.0).contains(&down) {
             return None;
         }
-        let (css_width, css_height) = self.css_size(picture);
+        let (css_width, css_height) = picture.css_size;
         Some((hundredths(across as f64 * css_width), hundredths(down as f64 * css_height)))
     }
 
     /// The page's CSS viewport, which its pictures show whole: as its box last said, else the size
     /// asked for where the picture has its shape, else the browser's usual width.
-    fn css_size(&self, picture: &Picture) -> (f64, f64) {
+    fn css_size(&self, picture: &Frame) -> (f64, f64) {
         if let Some(viewport) = self.viewports.get(&picture.target_id).filter(|viewport| viewport.width > 0. && viewport.height > 0.) {
             return (viewport.width, viewport.height);
         }
@@ -1236,8 +1265,8 @@ impl BrowserView {
         let Some((x, y)) = self.page_point(event.position, false) else { return };
         let (Some(picture), Some(area)) = (self.shown_picture(), self.area) else { return };
         // Moved as far in the page as on screen.
-        let rect = fitted(area, picture.width, picture.height);
-        let ratio = self.css_size(picture).0 / f32::from(rect.size.width).max(1.) as f64;
+        let rect = self.placed(picture, area);
+        let ratio = picture.css_size.0 / f32::from(rect.size.width).max(1.) as f64;
         let delta = event.delta.pixel_delta(px(40.));
         let (delta_x, delta_y) = (-f32::from(delta.x) as f64 * ratio, -f32::from(delta.y) as f64 * ratio);
         let wheel = match self.next_wheel.take() {
@@ -1323,7 +1352,7 @@ impl BrowserView {
             .px(space::S2)
             .border_b_1()
             .border_color(c.border)
-            .when(self.overview.is_some() && has_page,|bar|bar.child(self.overview_button(cx)))
+            .when(self.overview.is_some() && !self.showing_tabs(),|bar|bar.child(self.overview_button(cx)))
             .when(!self.showing_tabs(),|bar|bar
             .child(self.nav_button("browser-back", IconName::ArrowLeft, "Back", back, Go::Back, cx))
             .child(self.nav_button("browser-forward", IconName::ArrowRight, "Forward", forward, Go::Forward, cx))
@@ -1355,6 +1384,10 @@ impl BrowserView {
                     }))
                     .child({
                         let search = kuvo_ui::SearchField::new("browser-address", &self.address).filled().dense();
+                        let search = match self.zoom_menu(cx) {
+                            Some(zoom) => search.trailing(zoom),
+                            None => search,
+                        };
                         match self.pages_menu(cx) {
                             Some(pages) => search.trailing(pages),
                             None => search,
@@ -1426,6 +1459,17 @@ impl BrowserView {
     fn state_page(&self, selector: &'static str, title: &'static str, detail: String, action: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
         kuvo_ui::CouldntLoad::new(selector, title).then(detail).on_retry(cx.listener(|this, _, _, cx| this.try_again(cx))).retry_label(action).quiet()
     }
+}
+
+/// How far a picture's pixels may be from the size asked for and still be that size: a zoomed page's
+/// own are whole numbers.
+const NEAR: f32 = 2.;
+
+/// Where a picture `width` by `height` is drawn at `rect`'s start, on a display of `scale`: pixel for
+/// pixel.
+fn sharp(rect: Bounds<Pixels>, width: u32, height: u32, scale: f32) -> Bounds<Pixels> {
+    let on_pixel = |at: Pixels| px((f32::from(at) * scale).round() / scale);
+    Bounds::new(point(on_pixel(rect.origin.x), on_pixel(rect.origin.y)), size(px(width as f32 / scale), px(height as f32 / scale)))
 }
 
 /// `rect`'s part where a picture `width` by `height` is drawn: as big as fits, keeping its shape,
@@ -1539,6 +1583,8 @@ impl Render for BrowserView {
                 let body = if self.overview.as_ref().is_some_and(|tabs| tabs.creating.is_some()) {
                     // Keep the field usable while the new page is on its way.
                     div().flex_1().into_any_element()
+                } else if self.lost_address().is_some() {
+                    self.lost_page(cx)
                 } else if self.showing_tabs() {
                     self.overview_body(window, cx).into_any_element()
                 } else if self.pages.pages.is_empty() {
@@ -1554,7 +1600,7 @@ impl Render for BrowserView {
                     div().relative().flex().flex_col().flex_1().min_h_0().child(self.page_area(cx)).children(self.prompt_bubble(cx)).into_any_element()
                 };
                 let passkey = self.page().and_then(|page| self.passkeys.notice(page));
-                root.child(self.bar(cx))
+                self.zoom_keys(root, cx).child(self.bar(cx))
                     .when_some(passkey, |root, words| {
                         root.child(div().flex_none().px(space::S3).child(kuvo_ui::Notice::said("browser-passkey", kuvo_ui::Tone::Warning, words))).child(kuvo_ui::Divider::horizontal())
                     })
@@ -1578,6 +1624,21 @@ mod tests {
         assert_eq!(fitted(room, 1280, 800), Bounds::new(point(px(10.), px(62.5)), size(px(600.), px(375.))));
         // Taller: bands beside it.
         assert_eq!(fitted(room, 400, 800), Bounds::new(point(px(210.), px(50.)), size(px(200.), px(400.))));
+    }
+
+    #[test]
+    fn a_picture_made_for_its_place_is_drawn_pixel_for_pixel() {
+        // (A panel is rarely a whole number of points wide, nor starts on one.)
+        for scale in [1., 1.25, 2.] {
+            let room = Bounds::new(point(px(700.3), px(80.4)), size(px(579.7), px(640.6)));
+            let (width, height) = ((580. * scale) as u32, (641. * scale) as u32);
+            let drawn = sharp(room, width, height, scale);
+            let on_display = |at: Pixels| f32::from(at) * scale;
+            assert!((on_display(drawn.origin.x) - on_display(drawn.origin.x).round()).abs() < 0.001);
+            assert!((on_display(drawn.size.width) - width as f32).abs() < 0.001 && (on_display(drawn.size.height) - height as f32).abs() < 0.001);
+            // It covers its place, but for less than one of the display's pixels.
+            assert!(on_display(drawn.right()) + 1. > on_display(room.right()) && on_display(drawn.bottom()) + 1. > on_display(room.bottom()));
+        }
     }
 
     #[test]

@@ -104,7 +104,7 @@ async function checkRoutes(t, mac) {
   }
   const info = await request(await box.ready(), "GET", "kuvo/info");
   assert.equal(info.status, 200, info.text);
-  for (const feature of ["git.status", "names.titles", "sessions.mentions", "work.subagents", "settings.tabs", "group_chats", "moves.projects"]) {
+  for (const feature of ["git.status", "names.titles", "sessions.mentions", "work.subagents", "work-queue.items", "settings.tabs", "group_chats", "moves.projects"]) {
     assert.ok(info.json.features.includes(feature), `Missing gate feature ${feature}`);
   }
   assert.ok(!info.json.features.includes("projects.bringBack"));

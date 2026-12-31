@@ -39,6 +39,8 @@ pub(super) struct Query {
     pub owner: String,
     pub counts: bool,
     pub glance: bool,
+    /// The item numbers a chat names. Even an empty selection must stay narrow.
+    numbers: Option<HashSet<u32>>,
     search: String,
     filters: BTreeMap<String, Vec<String>>,
     /// How far down each status (and Deleted) is listed (`rows`): all of it when not said.
@@ -62,6 +64,9 @@ impl Query {
                 "owner" => query.owner = value.into_owned(),
                 "counts" => query.counts = value == "1",
                 "glance" => query.glance = value == "1",
+                "items" if path.trim_start_matches('/').starts_with("kuvo/work-queue?") => {
+                    query.numbers = Some(value.split(',').take(50).filter_map(|n| n.parse().ok()).collect());
+                }
                 "q" => query.search = limit(value.trim(), 200),
                 "rows" => query.rows = value.parse().ok(),
                 "newest" => query.newest = value == "1",
@@ -94,13 +99,16 @@ impl Query {
                 _ => {}
             }
         }
+        if !query.glance {
+            query.numbers = None;
+        }
         query
     }
 
     /// The whole list, as the app keeps it on screen and reads it again by itself: not a
     /// conversation's own items, nor what a search or a filter leaves.
     pub(super) fn is_whole_list(&self) -> bool {
-        self.owner == "all" && self.search.is_empty() && self.filters.is_empty()
+        self.owner == "all" && self.search.is_empty() && self.filters.is_empty() && self.numbers.is_none()
     }
 
     /// How far down status `status` (or `removed`) is listed: everything, if it isn't said.
@@ -325,6 +333,9 @@ pub(super) fn list(
     }
     let visible: Vec<_> = all
         .iter()
+        .filter(|item| query.numbers.as_ref().is_none_or(|numbers| {
+            item.removed.is_none() && item.number.is_some_and(|n| numbers.contains(&(n as u32)))
+        }))
         .filter(|item| query.visible(item, sessions))
         .collect();
     for name in visible
@@ -340,7 +351,11 @@ pub(super) fn list(
     let retired = setup
         .and_then(|setup| setup.labels.as_ref())
         .map_or(&[][..], |accepted| accepted.library.removed.as_slice());
-    let elsewhere = told::items_elsewhere(store, &all, peers, &query.owner, sessions, retired, now)?;
+    let mut elsewhere = told::items_elsewhere(store, &all, peers, &query.owner, sessions, retired, now)?;
+    if let Some(numbers) = &query.numbers {
+        elsewhere.items.retain(|row| row["number"].as_f64().is_some_and(|n| numbers.contains(&(n as u32))));
+        elsewhere.removed.clear();
+    }
     for label in elsewhere.labels {
         if !labels.iter().any(|mine| mine.id == label.id) {
             labels.push(label);
@@ -569,10 +584,21 @@ pub(super) fn list(
     }
     let any = counted["statuses"].as_object().is_some_and(|counts| counts.values().any(|count| count.as_u64().unwrap_or_default() > 0));
     let empty = query.empty(&labels, any);
+    // A chip and its card need the names on these rows, never the picker catalogues.
+    let assignee_rows = if query.numbers.is_some() {
+        let used: HashSet<_> = items.iter().flat_map(|row| array(row.get("labels"))).filter_map(Value::as_str).collect();
+        labels.retain(|label| used.contains(label.id.as_str()));
+        owners.retain(|owner| items.iter().any(|row| row["owner"] == owner["owner"]));
+        elsewhere.computers.clear();
+        elsewhere.pending.clear();
+        Vec::new()
+    } else {
+        assignees.rows()
+    };
     let mut answer = json!({
         "empty": empty,
         "owner": query.owner, "statuses": STATUSES, "priorities": PRIORITIES,
-        "labels": labels, "colors": COLORS, "assignees": assignees.rows(),
+        "labels": labels, "colors": COLORS, "assignees": assignee_rows,
         "new": { "status": "todo", "priority": "normal" }, "today": today.to_string(),
         "items": null, "owners": null, "removed": null, "computers": elsewhere.computers, "pendingComputers": elsewhere.pending,
     });

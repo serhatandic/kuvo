@@ -38,7 +38,7 @@ use model::{Env, FailCode, Failure, How, Kept, Placed, Placement, State, WaitRea
 use live::NotApplied;
 use source::Facts;
 
-use super::{WorkSettings, projects, projects::CloneFailure};
+use super::{WorkSettings, projects::{self, CloneFailure, refused_entry}};
 
 /// The feature of `GET kuvo/projects/startable`.
 pub const STARTABLE: &str = "projects.startable";
@@ -196,19 +196,18 @@ fn placement_id() -> String {
     format!("plc_{}", hex::encode(random))
 }
 
-/// A clone git refused for want of a way in (a key, a sign-in), not for anything else.
-fn refused_entry(why: &str) -> bool {
-    let why = why.to_lowercase();
-    ["permission denied", "publickey", "authentication failed", "could not read username", "terminal prompts disabled", "repository not found", "access denied", "host key verification failed"]
-        .iter().any(|said| why.contains(said))
-}
-
 /// An ignored file can change without changing Git status or HEAD.
 fn shared_env(facts: &Facts) -> bool {
     facts.copy_env == Some(true) && !facts.env.is_empty()
 }
 
 fn checking(p: &mut Placement) {
+    // A reserved trip can still have a worker watching for the source's
+    // announcement. A second request joins that wait. Only the worker
+    // can say when it actually starts checking again.
+    if p.state == State::Waiting && !p.legacy && p.reservation() {
+        return;
+    }
     if !p.state.busy() {
         p.state = State::Checking;
         p.error = None;
@@ -304,7 +303,7 @@ impl Placements {
         if self.unreadable { return; }
         if let Ok(bytes) = serde_json::to_vec_pretty(kept) {
             let _ = std::fs::create_dir_all(self.home.join("box"));
-            let _ = kuvo_store::files::write_atomic(&file(&self.home), &bytes);
+            let _ = kuvo_store::files::write_atomic_changed(&file(&self.home), &bytes);
         }
     }
 
@@ -738,7 +737,7 @@ impl Placements {
     async fn work(&self, id: &str, cancel: Arc<AtomicBool>) {
         let Some(placement) = self.get(id) else { return };
         if !placement.state.busy() && placement.state != State::Waiting { return; }
-        if self.step(id, |p| { p.state = State::Checking; p.progress = None; }).is_none() { return; }
+        if self.step(id, |p| { p.state = State::Checking; p.progress = None; p.waiting = None; }).is_none() { return; }
         if self.visiting(&placement) {
             match self.trip_ready(&placement).await {
                 None => return,
@@ -1841,23 +1840,32 @@ impl kuvo_engine::ProjectPlaces for Placements {
         Ok(kuvo_engine::Placed { id: placement.id, folder })
     }
 
-    fn ready_for_worktree<'a>(&'a self, placed: &'a kuvo_engine::Placed) -> futures_util::future::BoxFuture<'a, Result<(), kuvo_server::Refusal>> {
+    fn ready_for_worktree<'a>(&'a self, placed: &'a kuvo_engine::Placed) -> futures_util::future::BoxFuture<'a, Result<Option<kuvo_engine::VisitingProject>, kuvo_server::Refusal>> {
         Box::pin(async move {
             let mut changed = self.changed();
             let ready = async {
                 while let Some(p) = self.get(&placed.id) {
                     if !p.state.busy() {
-                        return p.state == State::Ready && p.placed.is_some()
-                            && p.directory.as_deref().map(Path::new) == Some(placed.folder.as_path());
+                        return (p.state == State::Ready && p.placed.is_some()
+                            && p.directory.as_deref().map(Path::new) == Some(placed.folder.as_path())).then_some(p);
                     }
                     if changed.changed().await.is_err() { break; }
                 }
-                false
+                None
             };
             // Keep a long copy running independently. Never create a session after answering
             // that its worktree couldn't be started.
-            if matches!(tokio::time::timeout(FACTS_WITHIN, ready).await, Ok(true)) {
-                return Ok(());
+            if let Ok(Some(p)) = tokio::time::timeout(FACTS_WITHIN, ready).await {
+                if !self.visiting(&p) {
+                    return Ok(None);
+                }
+                if p.reservation()
+                    && let Some(at) = placed.folder.parent()
+                    && let Ok(checkout) = kuvo_store::locks::try_shared_file_lock(&at.join(".transfer"))
+                    && self.live_visit(&p)
+                {
+                    return Ok(Some(kuvo_engine::VisitingProject { name: p.name, checkout }));
+                }
             }
             let why = match self.get(&placed.id) {
                 Some(p) if p.state == State::Waiting && p.waiting.as_ref().is_some_and(|w| w.reason == WaitReason::ComputerAway) => {
@@ -2073,6 +2081,38 @@ mod tests {
         let kept = placements(home.path()).all();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].state, State::Waiting);
+    }
+
+    #[tokio::test]
+    async fn another_request_for_a_reserved_project_keeps_the_wait_for_its_computer() {
+        use kuvo_peers::{directory::Roster, relay::{Config, Relay}, session::{BoxHello, ComputerKind}, setup_lists::{ResidentPeers, system_clock}};
+
+        // No announcement from the source yet. Keep the real placement worker
+        // subscribed to the directory while another session asks for its folder.
+        let home = tempfile::tempdir().unwrap();
+        let here = placements(home.path());
+        let roster = Roster { here: Some([1; 32]), name: "Here".into(), main: None, members: vec![] };
+        let relay = Relay::start_resident(Config {
+            url: "ws://127.0.0.1:1".into(), key: [1; 32], secret: [2; 32],
+            hello: BoxHello { v: 1, kind: ComputerKind::Machine, name: "Here".into(), app: "1".into(), engine: None },
+            grants: HashMap::new(), peers: vec![], legacy_enrollers: vec![],
+        }, None);
+        let peers = ResidentPeers::start(home.path(), roster, Some(relay), None, Arc::new(system_clock)).await.unwrap();
+        let (link, serving) = Link::start(peers.reader(), peers.relay_handle().unwrap(), Arc::new(Given(here.clone()))).unwrap();
+        let scanning = here.attach(link).unwrap();
+        let from = encode(&[7; 32]);
+        let first = here.place_member(&from, "/projects/app", None);
+        let waiting = settled(&here, &first.id).await;
+        assert_eq!(waiting.state, State::Waiting);
+        let again = here.place_member(&from, "/projects/app", None);
+        let retried = here.retry(&first.id).unwrap();
+        here.cancel(&first.id).unwrap();
+        scanning.abort();
+        serving.abort();
+        assert_eq!(again.id, waiting.id);
+        assert_eq!(again.state, State::Waiting);
+        assert_eq!(again.waiting, waiting.waiting);
+        assert_eq!(retried.state, State::Waiting);
     }
 
     #[tokio::test]

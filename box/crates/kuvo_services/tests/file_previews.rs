@@ -639,3 +639,52 @@ async fn a_file_has_the_same_size_words_with_or_without_a_preview() {
     let missing = computer.info(&computer.folder.path().join("missing"), false, &[]).await.json();
     assert_eq!(missing.get("sizeWords"), None);
 }
+
+/// A client on the previous release always gets the unmodified file. One asking for a
+/// chat picture can reuse a small original, including after a mode change, until the
+/// bytes change. The same check applies to the old tile route.
+#[tokio::test]
+async fn a_copy_is_checked_against_the_open_file_before_sending_any_pixels() {
+    use sha2::{Digest, Sha256};
+    let here = Box::on(Platform::Linux);
+    let data = b"<svg><rect fill='red'/></svg>";
+    let file = here.file("one.svg", data);
+    let get = format!("kuvo/file?uri={}", encoded(&uri(&file)));
+    let known = hex::encode(Sha256::digest(data));
+    let check = format!("{get}&picture=chat&known={known}");
+    assert_eq!(here.ask(&get).await.bytes, data);
+    let same = here.ask(&check).await;
+    assert_eq!(same.status, StatusCode::OK);
+    assert!(same.bytes.is_empty());
+    assert!(same.content_type.ends_with("; kuvo-same=1"));
+    assert_eq!(here.ask(&format!("{check}&max=1")).await.status, StatusCode::PAYLOAD_TOO_LARGE);
+    let before = fs::metadata(&file).unwrap().modified().unwrap();
+    let new = b"<svg><rect fill='tan'/></svg>";
+    fs::write(&file, new).unwrap();
+    fs::File::options().write(true).open(&file).unwrap().set_modified(before).unwrap();
+    assert_eq!(here.ask(&check).await.bytes, new);
+    fs::remove_file(file).unwrap();
+    assert_eq!(here.ask(&check).await.status, StatusCode::NOT_FOUND);
+    let file = here.file("tile.png", data);
+    let tile = format!("kuvo/file/preview?uri={}", encoded(&uri(&file)));
+    assert_eq!(here.ask(&tile).await.bytes, data);
+    assert!(here.ask(&format!("{tile}&known={known}")).await.bytes.is_empty());
+}
+
+#[tokio::test]
+async fn a_paired_tile_on_other_platforms_gets_only_the_pixels_of_the_tile() {
+    use sha2::{Digest, Sha256};
+    let here = Box::on(Platform::Linux);
+    let data = png(1000, 1500);
+    let file = here.file("tile.png", &data);
+    let old = preview_address(&file);
+    assert_eq!(here.ask(&old).await.bytes, data);
+    let get = format!("{old}&picture=tile");
+    let picture = here.ask(&get).await;
+    assert_eq!(png_size(&picture.bytes), (176, 120));
+    let known = hex::encode(Sha256::digest(&data));
+    assert!(picture.content_type.contains(&format!("kuvo-source={known}.1000.1500.")));
+    let same = here.ask(&format!("{get}&known={known}")).await;
+    assert!(same.bytes.is_empty());
+    assert!(same.content_type.ends_with("; kuvo-same=1"));
+}

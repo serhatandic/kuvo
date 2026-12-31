@@ -69,7 +69,15 @@ function answer({id,method,params,sessionId}){
     case "Fetch.failRequest":fetchOutcomes.push({requestId:params.requestId,blocked:true,reason:params.errorReason});break;
     case "Fetch.continueRequest":fetchOutcomes.push({requestId:params.requestId,blocked:false});break;
     case "Input.insertText":tab.text=(tab.text??"")+params.text;break;
-    case "Emulation.setDeviceMetricsOverride":tab.metrics=params;break;
+    case "Emulation.setDeviceMetricsOverride":
+      tab.metrics=params;
+      if(tab.commitOnResize){
+        tab.commitOnResize=false;
+        tab.finishResize=()=>say({id,sessionId,result});
+        load(tab,tab.url);
+        return;
+      }
+      break;
     case "Emulation.setPageScaleFactor":tab.zoom=params.pageScaleFactor;break;
     case "Runtime.addBinding":
       if(params.executionContextName==="kuvo-history")tab.titleBinding=params.name;
@@ -119,6 +127,13 @@ const steps={
   tabs:()=>[...tabs.values()].map(tab=>info(tab)),
   open:({url,opener})=>open(url,opener).id,
   follow:({id,url})=>load(tabs.get(id),url),
+  // Chrome can report the new address before the document, then commit while applying the zoom.
+  commitOnResize:({id,url})=>{
+    const tab=tabs.get(id);
+    tab.url=url;tab.commitOnResize=true;
+    tell("Target.targetInfoChanged",{targetInfo:info(tab)});
+  },
+  finishResize:({id})=>{const tab=tabs.get(id);tab.finishResize();delete tab.finishResize;},
   // Target info is already on the second site. The title can come from
   // the first navigation entry, or its document when that entry is gone.
   redirect:({id,url,title,next,replaced})=>{

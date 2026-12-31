@@ -71,7 +71,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path
                 "before-many" => said.before = had(&[("default model", "Claude Sonnet 4.5", false), ("branch prefix", "“work/”", false), ("search engine", "DuckDuckGo", false), ("permissions", "3 rules for agents", true)]),
                 "away" | "away-saved" => {
                     let waiting = if *state == "away-saved" { vec!["other-computers".to_owned()] } else { Vec::new() };
-                    said.aways = vec![Away { key: "key_devbox".into(), name: "devbox".into(), keeps_awake: true, other_computers: *state == "away", waiting }];
+                    said.aways = vec![Away { key: "key_devbox".into(), name: "devbox".into(), keeps_awake: Some(true), other_computers: *state == "away", waiting }];
                 }
                 _ => {}
             });

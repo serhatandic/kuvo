@@ -13,6 +13,7 @@ async-channel = "2.5"
 base64 = "0.22"
 getrandom = "0.3"
 kuvo_os = { path = "../../box/crates/kuvo_os" }
+kuvo_pictures = { path = "../../box/crates/kuvo_pictures" }
 kuvo_wire = { path = "../../box/crates/kuvo_wire" }
 kuvo_words = { path = "../../box/crates/kuvo_words" }
 kuvo_protocol = { path = "../../box/crates/kuvo_protocol" }
@@ -39,6 +40,7 @@ windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock"] }
 stand-in = []
 
 [dev-dependencies]
+jpeg-decoder = "0.3.2"
 tempfile = "3"
 # The link's scenarios run against the stand-in relay and host.
 kuvo_box = { path = ".", features = ["stand-in"] }

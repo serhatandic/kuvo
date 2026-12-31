@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { existsSync } from "node:fs";
 import path from "node:path";
-import { boxBinary, until } from "./adapter.mjs";
+import { boxBinary, openLine, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { saveItems } from "./queue-store.mjs";
@@ -17,6 +17,7 @@ test("a long running turn changes the setup lists at its boundaries", { timeout:
   const machines = await Promise.all(["Studio", "Lab", "Spare"].map(async (name, i) => {
     const box = await computer(name, previous && i === 2 ? boxBinary(previous) : undefined);
     const { member } = seedPeerSetup(box.home, relay.url, i + 1, 3);
+    if (previous && i === 2) box.agents.seed("ses_spare", { title: "A chat on Spare" });
     if (i === 1) {
       for (let n = 0; n < 2000; n++) box.agents.seed("ses_Lab" + n, { title: "Review project " + n });
     }
@@ -29,11 +30,12 @@ test("a long running turn changes the setup lists at its boundaries", { timeout:
     }
     const run = box.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
     createInterface({ input: run.child.stderr }).on("line", line => {
-      const match = line.match(/^relay-frame (setupLists\w*) (\d+)/);
+      const match = line.match(/^relay-frame (setupLists\w*|noticeCopy) (\d+)/);
       if (match) frames.push({ name, kind: match[1], bytes: Number(match[2]) });
     });
-    const ask = box.connect(await run.ready(60000));
-    return { ask, box, folder: path.join(box.home, "run/peers", member.key) };
+    const record = await run.ready(60000);
+    const ask = box.connect(record);
+    return { ask, box, record, folder: path.join(box.home, "run/peers", member.key) };
   }));
   const [main, lab, spare] = machines;
   const show = status => until(async () => (await Promise.all(machines.map(async ({ ask }) =>
@@ -42,6 +44,13 @@ test("a long running turn changes the setup lists at its boundaries", { timeout:
   await show("todo");
   await until(() => [main, spare].every(m => existsSync(path.join(m.folder, "lists-v1.json"))),
     "Lab's list didn't arrive", 30000);
+  const notices = await Promise.all([main, spare].map(async ({ record }) => {
+    const stream = await openLine(record, "", "kuvo/setup/notices/events", { "x-kuvo-from": "app" }, 90000);
+    t.after(() => stream.close());
+    const frames = stream.frames();
+    assert.equal((await frames.next()).done, false);
+    return frames;
+  }));
   const steps = [{ until: "begin" }];
   for (let n = 0; n < 12; n++) {
     steps.push({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Checking " + n } } },
@@ -59,6 +68,12 @@ test("a long running turn changes the setup lists at its boundaries", { timeout:
   await show("in-progress");
   lab.box.agents.go("begin");
   await show("todo");
+  await Promise.all(notices.map(async frames => {
+    for await (const page of frames) {
+      if (page.notices.some(row => row.notice.data?.session === session)) return;
+    }
+    assert.fail("The end of the turn never reached notifications");
+  }));
   // The disk copy can become visible just before the first inventory's
   // receipt arrives on stderr. Measure from Lab's first edit.
   const first = frames.findIndex(row => row.name === "Lab" && row.kind === "setupListsDelta");
@@ -68,5 +83,25 @@ test("a long running turn changes the setup lists at its boundaries", { timeout:
   t.diagnostic(JSON.stringify({ all: size(frames), changes: size(frames.filter(row => row.kind === "setupListsDelta")),
     receipts: size(frames.filter(row => row.kind === "setupListsAck")) }));
   assert.deepEqual(frames.map(row => [row.name, row.kind]), Array(4).fill(["Lab", "setupListsDelta"]));
-  assert.ok(size(frames)[1] < 2200, "sent more than the two changes to each computer");
+  assert.ok(size(frames)[1] < 2200, "sent more than the two changes and the notification to each computer");
+
+  if (previous) {
+    // The other direction too. Keep the current sidebar open across an
+    // edit from an earlier sender and check the row the client receives.
+    const app = { "x-kuvo-from": "app" };
+    const line = await openLine(main.record, "?changes=rows&started=under&bots=apart", "kuvo/setup/sessions/list/events", app, 30000);
+    t.after(() => line.close());
+    const changes = line.frames();
+    const title = async expected => {
+      for (;;) {
+        const { done, value } = await changes.next();
+        assert.equal(done, false, "The list ended before the change arrived");
+        if (value.sessions?.ses_spare?.title === expected) return;
+      }
+    };
+    await title("A chat on Spare");
+    const renamed = await spare.ask("POST", "kuvo/sessions/ses_spare/rename", { title: "Ready" }, app);
+    assert.equal(renamed.status, 200, renamed.text);
+    await title("Ready");
+  }
 });

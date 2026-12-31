@@ -260,6 +260,20 @@ impl SessionStore {
         }).await
     }
 
+    /// Only the identities and revisions are needed to confirm deletion.
+    /// A stranded edit must not prevent reading these or deleting the session.
+    pub async fn menu_work(&self, id: &str, turn: Option<String>) -> io::Result<kuvo_protocol::session_menu::Work> {
+        let user = if turn.is_some() { self.latest_input(id).await? } else { None };
+        let line = self.read_line(id, |line| {
+            line.inputs.into_iter().map(|item| kuvo_protocol::session_menu::Pending {
+                compaction: item.is_compaction(),
+                id: item.id,
+                revision: item.revision,
+            }).collect()
+        }).await?.unwrap_or_default();
+        Ok(kuvo_protocol::session_menu::Work { turn, user, line })
+    }
+
     /// What waits in the conversation's line. None when it isn't here.
     pub async fn line(&self, id: &str) -> io::Result<Option<Vec<Input>>> {
         if self.edit_pending(id) {

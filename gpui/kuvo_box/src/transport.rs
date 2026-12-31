@@ -260,6 +260,16 @@ pub trait Transport: Send + Sync {
         true
     }
 
+    /// The recorded local Kuvo home, never inferred from a remote address.
+    fn local_home(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+
+    /// Private picture storage for a remote member of this setup.
+    fn picture_copies(&self) -> Option<kuvo_pictures::Copies> {
+        None
+    }
+
     /// The local setup reader if this transport belongs to a collection of boxes.
     fn setup_client(&self) -> Option<crate::BoxClient> {
         None

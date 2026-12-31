@@ -26,6 +26,14 @@ async function batch(email: string, count = 3, plan = "starter") {
 }
 const machineOf = (sandbox: string) => [...boat().machines.values()].find((m) => m.env.KUVO_RENTAL_ID === sandbox);
 
+function onlyJoinAlerts(ids: string[]) {
+  const alerts = mail.to(ADMIN_EMAIL);
+  assert.equal(alerts.length, ids.length);
+  for (const id of ids) {
+    assert.ok(alerts.some(m => m.subject.includes("waiting to join") && m.text.includes(id)));
+  }
+}
+
 it("cancelling one of three ends only that one: the others renew for less, and keep their machines", async () => {
   const { token, id, ids, periodEnd } = await batch("one@example.com");
   const [first, leaving, last] = ids as [string, string, string];
@@ -64,7 +72,7 @@ it("cancelling one of three ends only that one: the others renew for less, and k
   assert.deepEqual(sub.sandboxes.map((s: any) => s.state), ["starting", "ended", "starting"]);
   assert.equal(machineOf(leaving), undefined);
   assert.ok(machineOf(first) && machineOf(last));
-  assert.equal(mail.to(ADMIN_EMAIL).length, 0, "nothing for the owner to put right");
+  onlyJoinAlerts(ids);
 });
 
 it("the last one left takes the subscription along, and an app that can't say which one is refused", async () => {
@@ -120,7 +128,7 @@ it("one cancelled comes back by itself inside its three days, on a subscription 
   await deliver(creem().renew(own));
   await minuteJob();
   assert.equal((await overview()).liveUnits, 2);
-  assert.equal(mail.to(ADMIN_EMAIL).length, 0);
+  onlyJoinAlerts(ids);
 });
 
 it("asked while the renewal of all of them is still being charged: it's refused, and none ends", async () => {

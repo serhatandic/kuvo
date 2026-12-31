@@ -129,7 +129,7 @@ fn a_computer_thats_away_has_its_own_choices_changed_from_here(cx: &mut TestAppC
     let stand_in = StandIn::at(Replies::Never, NOW);
     let devbox = stand_in.peer_box("key_devbox").expect("devbox");
     stand_in.set_everywhere(|said| {
-        let away = |key: &str, name: &str| Away { key: key.into(), name: name.into(), keeps_awake: true, other_computers: true, waiting: Vec::new() };
+        let away = |key: &str, name: &str| Away { key: key.into(), name: name.into(), keeps_awake: Some(true), other_computers: true, waiting: Vec::new() };
         said.aways = vec![away("key_devbox", "devbox"), away("key_studio", "studio-mini")];
     });
     let (workspace, cx) = open(cx, stand_in.clone());

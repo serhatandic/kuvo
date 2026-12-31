@@ -224,9 +224,11 @@ test("rename and archive keep session notes, and a subagent goes with its conver
     assert.match(refused.json.message, message);
   }
   assert.equal((await call("POST", route + "/stop", {})).status, 200);
+  const { seen } = (await call("GET", route + "/actions")).json;
   const queued = { id: "msg_deletedWithSession", words: "Saved for later", delivery: "queue" };
   const kept = await call("POST", route + "/send", queued);
   assert.deepEqual(kept.json, { waits: true });
+  assert.equal((await call("DELETE", route, { seen })).status, 409);
   assert.deepEqual(savedQueue(here.home, "ses_project").waiting.map(row => row.id), [queued.id]);
   const deleted = await call("DELETE", route);
   assert.equal(deleted.status, 200, deleted.text);
@@ -378,6 +380,87 @@ test("unreadable conversation data keeps attachments until it can be accounted f
     // The bench's shutdown reads holder records to stop the actual test processes.
     // This fixture deliberately isn't one, so take it away after the assertions.
     fs.rmSync(holder, { force: true });
+  }
+});
+
+for (const situation of ["running", "streaming", "stuck", "started since", "queued", "queued since", "queued during turn", "steered"]) {
+  test("menu deletion with work " + situation, { timeout: 90000 }, async t => {
+    const id = "ses_busyDelete";
+    const { here, record } = await onAgents(t, "delete-busy", [id]);
+    const route = "kuvo/sessions/" + id;
+    const call = (method, suffix, body) => request(record, method, route + suffix, body, desktop, 45000);
+    const menu = async () => (await call("GET", "/actions")).json.seen;
+    const send = async (id, words, delivery) => {
+      const reply = await call("POST", "/send", { id, words, delivery });
+      assert.equal(reply.status, 200, reply.text);
+    };
+    const text = async words => JSON.stringify(await here.agents.rows(record, id)).includes(words);
+    const busy = !["queued", "queued since"].includes(situation);
+    const start = async () => {
+      const steps = situation === "steered" ? here.agents.waitsOnHelper("never")
+        : [said("Working"), ...situation === "streaming" ? [{ until: "more" }, said("More output")] : [],
+          situation === "stuck" ? { until: "never" } : "hang"];
+      here.agents.script("Start", steps);
+      await send("msg_start", "Start", "steer");
+      await until(() => text("Working"), "The turn never started", 30000);
+    };
+    if (!busy) assert.equal((await call("POST", "/stop", {})).status, 200);
+    else if (situation !== "started since") await start();
+    if (situation === "queued") await send("msg_next", "Later", "queue");
+    const seen = await menu();
+    if (!["started since", "queued since"].includes(situation)) {
+      assert.ok(seen.work, "The question must include running or waiting input");
+    }
+    if (situation === "started since") await start();
+    if (situation === "streaming") {
+      here.agents.go("more");
+      await until(() => text("More output"), "No further output");
+    }
+    if (situation === "steered") {
+      here.agents.takesSteers("Start");
+      here.agents.script("Change direction", [said("New direction"), "hang"]);
+      await send("msg_steer", "Change direction", "steer");
+      await until(() => text("Change direction"), "The steer never arrived", 30000);
+    }
+    if (situation === "queued since" || situation === "queued during turn") await send("msg_next", "Later", "queue");
+    const remove = seen => call("DELETE", "", { seen });
+    let reply = await remove(seen);
+    if (["started since", "queued since", "queued during turn", "steered"].includes(situation)) {
+      assert.equal(reply.status, 409, reply.text);
+      const fresh = await menu();
+      assert.ok(fresh.work);
+      if (situation.startsWith("queued")) assert.equal(fresh.waiting, 1);
+      assert.notDeepEqual(fresh, seen);
+      reply = await remove(fresh);
+    }
+    assert.equal(reply.status, 200, reply.text);
+    assert.equal((await call("GET", "/actions")).status, 404);
+    await until(() => !savedQueue(here.home, id), "A waiting message survived deletion");
+    if (busy) await until(() => here.agents.sent("session/cancel").length > 0, "The agent wasn't interrupted");
+  });
+}
+
+test("a menu delete keeps later activity, renames and new side chats until asked again", { timeout: 90000 }, async t => {
+  const ids = ["ses_message", "ses_rename", "ses_parent"];
+  const { here } = await onAgents(t, "menu-delete", ids, { start: false });
+  const first = here.start();
+  let ask = here.connect(await first.ready());
+  const route = id => "kuvo/sessions/" + id;
+  const menu = async id => (await ask("GET", route(id) + "/actions", undefined, desktop)).json;
+  const before = await Promise.all(ids.map(menu));
+  await first.stop();
+  here.agents.seed(ids[0], { directory: here.home, updated: 500,
+    messages: [{ type: "assistant", time: { created: 400, completed: 500 }, content: [{ type: "text", text: "New work" }] }] });
+  here.agents.seed(ids[1], { directory: here.home, title: "New work" });
+  here.agents.seed("ses_newSide", { directory: here.home, metadata: { kuvo: { sideOf: ids[2] } } });
+  ask = here.connect(await here.start().ready());
+  const remove = (id, menu) => ask("DELETE", route(id), { seen: menu.seen }, desktop);
+  const refused = await Promise.all(ids.map((id, i) => remove(id, before[i])));
+  assert.deepEqual(refused.map(reply => reply.status), [409, 409, 409]);
+  await until(async () => (await menu(ids[2])).seen?.sides?.ses_newSide, "Missing new side chat");
+  for (const id of ids) {
+    const reply = await remove(id, await menu(id));
+    assert.equal(reply.status, 200, reply.text);
   }
 });
 

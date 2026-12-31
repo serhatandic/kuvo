@@ -132,13 +132,14 @@ impl Lookup {
     fn read(&self, ctx: &Context) -> Option<OldOnes> {
         let mut state = self.state();
         let fresh = !state.again && state.last.as_ref().is_some_and(|(at, _)| at.elapsed() < Duration::from_secs(9));
-        if !fresh && !state.looking {
+        if !fresh && !state.looking && let Ok(permit) = kuvo_os::rental::inspect() {
             state.looking = true;
             state.again = false;
             let mut ctx = ctx.clone();
             ctx.parts = None;
             ctx.cancel = CancellationToken::new();
             tokio::spawn(async move {
+                let _permit = permit;
                 let found = match old_ones(&ctx).await {
                     Ok(old) => Ok(old),
                     Err(refusal) => Err(said(refusal, UNREAD).await),

@@ -246,6 +246,20 @@ fn start_time(process: HANDLE) -> io::Result<String> {
     Ok(ticks(created).to_string())
 }
 
+pub(super) fn boot_id() -> Option<String> {
+    use windows_sys::Wdk::System::SystemInformation::NtQuerySystemInformation;
+    // SYSTEM_BOOT_ENVIRONMENT_INFORMATION starts with the boot GUID.
+    const SYSTEM_BOOT_ENVIRONMENT_INFORMATION: i32 = 90;
+    let mut info = [0u64; 4];
+    let mut bytes = 0;
+    // SAFETY: the buffer is aligned for the structure and has the stated length.
+    let status = unsafe {
+        NtQuerySystemInformation(SYSTEM_BOOT_ENVIRONMENT_INFORMATION, info.as_mut_ptr().cast(),
+            size_of_val(&info) as u32, &mut bytes)
+    };
+    (status >= 0 && bytes >= 16).then(|| format!("{:016x}{:016x}", info[0], info[1]))
+}
+
 pub(super) fn read_start(pid: u32) -> io::Result<Option<String>> {
     // SAFETY: OpenProcess validates the PID and requested access.
     let handle = unsafe {
@@ -910,21 +924,40 @@ fn table_row(entry: &PROCESSENTRY32W, sid: &str, before: u64) -> io::Result<Proc
 }
 
 pub(super) fn parents() -> io::Result<std::collections::HashMap<u32, u32>> {
+    let mut parents = std::collections::HashMap::new();
+    for_each_process(|entry| {
+        parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+    })?;
+    Ok(parents)
+}
+
+/// Toolhelp can name a protected process even when opening its token is denied.
+pub(crate) fn listed_program(pid: u32) -> io::Result<Option<OsString>> {
+    let mut name = None;
+    for_each_process(|entry| {
+        if entry.th32ProcessID == pid {
+            let end = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
+            name = Some(OsString::from_wide(&entry.szExeFile[..end]));
+        }
+    })?;
+    Ok(name)
+}
+
+fn for_each_process(mut visit: impl FnMut(&PROCESSENTRY32W)) -> io::Result<()> {
     // SAFETY: a process snapshot takes no buffers.
     let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) })?;
     let mut entry = PROCESSENTRY32W {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    let mut parents = std::collections::HashMap::new();
     // SAFETY: the snapshot is open and the entry states its own size.
     let mut more = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) } != 0;
     while more {
-        parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+        visit(&entry);
         // SAFETY: as above.
         more = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut entry) } != 0;
     }
-    Ok(parents)
+    Ok(())
 }
 
 pub(super) fn tcp_listeners() -> io::Result<Vec<(u32, u16)>> {

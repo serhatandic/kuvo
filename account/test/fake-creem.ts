@@ -61,6 +61,7 @@ export interface Call {
 export class FakeCreem {
   readonly apiKey: string;
   productSearch: number | "disconnect" = 200;
+  catalogue: Json[] = [];
   readonly checkouts = new Map<string, Checkout>();
   readonly subscriptions = new Map<string, Subscription>();
   readonly calls: Call[] = [];
@@ -116,9 +117,14 @@ export class FakeCreem {
       };
       if (req.headers["x-api-key"] !== this.apiKey) return answer(401, { error: "Unauthorized" });
       if (this.failing) return answer(500, { error: "Internal" });
-      if (req.method === "GET" && url.pathname === "/v1/products/search" && url.searchParams.get("page_size") === "1") {
+      if (req.method === "GET" && url.pathname === "/v1/products/search") {
         if (this.productSearch === "disconnect") return res.destroy();
-        return answer(this.productSearch, this.productSearch === 200 ? { items: [] } : { error: "private response" });
+        const size = Number(url.searchParams.get("page_size"));
+        const page = Number(url.searchParams.get("page_number") ?? 1);
+        return answer(this.productSearch, this.productSearch === 200 ? {
+          items: this.catalogue.slice((page - 1) * size, page * size),
+          pagination: { current_page: page, next_page: this.catalogue.length > page * size ? page + 1 : null },
+        } : { error: "private response" });
       }
       try {
         const result = this.#route(req.method ?? "", url, body);

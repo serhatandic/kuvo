@@ -68,7 +68,7 @@ export async function acceptFeedback(deps: Deps, input: Body, ip: string, instal
 
 async function deliver(deps: Deps, row: Pending) {
   const { db, clock, mailer, config } = deps;
-  // Claim before awaiting the provider. A restart leaves the same provider key for a retry.
+  // Keep the same key across restarts. A sender that ignores it may deliver a second copy.
   if (!db.run("UPDATE feedback SET next_attempt = ? WHERE id = ? AND next_attempt <= ?", clock.now() + MINUTE, row.id, clock.now())) return;
   if (clock.now() < row.expires) {
     try {

@@ -32,6 +32,8 @@ impl Workspace {
         use crate::notifications::Destination;
         let picked = |key: String| self.area == Area::Bots && !self.in_bot_chat && self.area_view(Area::Bots).is_some_and(|view| view.read(cx).selected() == Some(key.as_str()));
         match destination {
+            // (Behind a panel that fills the window, a conversation isn't seen.)
+            Destination::Session(_) if self.is_panel_filled() => false,
             Destination::Session(id) => (self.area == Area::Sessions && self.opened() == Some(*id)) || self.bot_chat().is_some_and(|(_, view)| view.read(cx).session() == *id),
             Destination::Group(id) => self.area_view(Area::Bots).and_then(|view| view.read(cx).group_chats()?.read(cx).earlier(id)).is_some_and(picked),
             Destination::GroupChat(group_chat) => picked(crate::group_chats::key(group_chat)),
@@ -333,10 +335,10 @@ impl Workspace {
         }
         let visible = visible && !self.client.gate().is_held() && self.sidebar_available() && !self.holds_app_back(cx);
         // The panel can stay open in Sessions while Settings is in front. In
-        // a narrow window the sheet covers the conversation and Activity.
+        // a narrow window the sheet covers the conversation and Activity, and in any where it fills it.
         let panel = visible && self.panel_shown();
         self.panel.update(cx, |view, cx| view.set_visible(panel, cx));
-        let visible = visible && (!panel || self.layout.docks);
+        let visible = visible && (!panel || self.layout.docks && !self.is_panel_filled());
         if let Some(view) = self.conversation() {
             let on = visible && self.area == Area::Sessions && self.sessions_page().is_none();
             view.update(cx, |view, cx| view.set_visible(on, cx));
@@ -352,6 +354,14 @@ impl Workspace {
                 card.update(cx, |card, cx| card.set_shown(visible, cx));
             }
         }
+    }
+
+    /// Simulate the visibility observer and elapsed hide delay in a stand-in window.
+    #[cfg(feature = "stand-in")]
+    pub fn cover_window(&mut self, covered: bool, cx: &mut Context<Self>) {
+        self.window_visible = !covered;
+        self.pages_paused = covered;
+        self.page_feeds(cx);
     }
 
     /// A covered window need not draw another frame. The timer and the next

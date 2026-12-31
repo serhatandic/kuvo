@@ -804,3 +804,23 @@ test("a member whose copy went missing gets it from the main", { timeout: 120000
   await level();
   await until(async () => (await ask.Lab("GET", "kuvo/work-queue?owner=all", undefined, { "x-kuvo-from": "app" })).status === 200, "Lab still says it's missing.", 15000);
 });
+
+test("two chat chips in a conversation with three thousand items", async t => {
+  const rows = Array.from({ length: 3000 }, (_, i) => item(i + 1, { status: i % 5 ? "done" : "todo" }));
+  rows[2].sessions = [];
+  const { ask } = await setUp(t, rows);
+  const read = async query => {
+    const reply = await ask.Lab("GET", "kuvo/work-queue?" + query, undefined, { "x-kuvo-from": "app" });
+    assert.equal(reply.status, 200, reply.text?.slice(0, 200));
+    return reply;
+  };
+  const owner = "owner=" + session + "&glance=1";
+  const whole = await read(owner);
+  const two = await read(owner + "&items=1,3000");
+  const bytes = reply => Buffer.byteLength(reply.text);
+  console.log("chip bytes", bytes(whole), bytes(two));
+  assert.ok(bytes(whole) > 1_000_000 && bytes(two) < 12_000);
+  assert.deepEqual(two.json.items, whole.json.items.filter(row => [1, 3000].includes(row.number)));
+  assert.equal(two.json.items.length, 2);
+  assert.deepEqual((await read(owner + "&items=3")).json.items, []);
+});

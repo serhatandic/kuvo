@@ -1,0 +1,18 @@
+[package]
+name = "kuvo_pictures"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "bmp", "gif", "webp"] }
+kuvo_os = { path = "../kuvo_os" }
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

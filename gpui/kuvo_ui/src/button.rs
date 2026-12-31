@@ -768,8 +768,10 @@ impl RenderOnce for Button {
         let label_max_w = self.label_max_w;
         let dot = self.dot.map(|color| {
             // (Over an icon-only button's mark, at its corner; on one with words, at its own.)
-            let inset = if self.square { px(4.) } else { px(3.) };
-            div().debug_selector(move || dot_selector).absolute().top(inset).right(inset).child(crate::marks::StatusDot::new(color).size(if self.square { crate::marks::DotSize::Medium } else { crate::marks::DotSize::Small }))
+            // (A small one's mark comes closer to that corner.)
+            let small = self.size == ButtonSize::Small;
+            let inset = if self.square { px(if small { 1. } else { 4. }) } else { px(3.) };
+            div().debug_selector(move || dot_selector).absolute().top(inset).right(inset).child(crate::marks::StatusDot::new(color).size(if self.square && !small { crate::marks::DotSize::Medium } else { crate::marks::DotSize::Small }))
         });
         let (label_selector, detail_selector) = (self.label_selector, self.detail_selector);
         button

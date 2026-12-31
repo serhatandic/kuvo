@@ -716,9 +716,14 @@ impl BoxClient {
         self.done(&Request::post("kuvo/work-queue/seen", json!({})))
     }
 
-    /// A conversation's queue and the items linked to it, for resolving chat references.
-    pub fn work_queue_for_owner(&self, owner: &str) -> Result<QueueSaid> {
-        self.queue_view(&format!("kuvo/work-queue?owner={}&glance=1", paths::segment(owner)))
+    /// Read only items a chat named. Older computers have only the plain owner view.
+    pub fn work_queue_items(&self, owner: &str, numbers: &[u64]) -> Result<QueueSaid> {
+        let mut route = format!("kuvo/work-queue?owner={}&glance=1", paths::segment(owner));
+        if self.has_feature("work-queue.items")? {
+            route.push_str("&items=");
+            route.push_str(&numbers.iter().map(u64::to_string).collect::<Vec<_>>().join(","));
+        }
+        self.queue_view(&route)
     }
 
     /// The same view narrowed as `by` says (a search, filters), by the box: only the items it

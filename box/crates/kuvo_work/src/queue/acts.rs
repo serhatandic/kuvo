@@ -428,7 +428,7 @@ impl Acts {
                 }
                 event = events.recv() => match event {
                     Ok(event) => match event.as_ref() {
-                        RelayEvent::Unreachable(address) if *address == host.address => {
+                        RelayEvent::Unreachable { address, .. } if *address == host.address => {
                             let here = &view.roster.name;
                             return Err(unsure(format!("{display} stopped answering, so {here} can't tell whether it was done there. Look again once it's back.")));
                         }

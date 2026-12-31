@@ -40,6 +40,8 @@ fn open_with<'a>(cx: &'a mut TestAppContext, stand_in: &StandIn, live: bool) -> 
         kuvo::bind_keys(cx);
     });
     let client = BoxClient::new(stand_in.clone());
+    // Read optional features before constructing the view, even when testing an offline computer.
+    let _ = client.connect();
     let window = cx.add_window(move |_, cx| BrowserView::new(client, live, cx));
     let view = window.root(cx).unwrap();
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
@@ -159,6 +161,114 @@ fn a_picture_is_drawn_as_it_comes_and_the_box_hears_only_once_its_drawn(cx: &mut
     assert_eq!(view.read_with(cx, |view, _| view.drawn_frame()), Some(14));
     assert_eq!(stand_in.browser_sent_of("Kuvo.frameAck"), [json!({ "frameId": 12 }), json!({ "frameId": 14 })]);
     assert_eq!(stand_in.browser_sent_of("Kuvo.frameDropped"), [json!({ "frameId": 13, "reason": "backpressure" })]);
+}
+
+#[gpui::test]
+fn the_panel_keeps_its_tab_when_another_view_selects_a_page_and_a_late_picture_arrives(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    stand_in.browser_overview();
+    let pages = |active: &str, id: &str| json!({"active":active,"pages":[
+        {"targetId":id,"panelTab":"mine","url":"http://localhost/form"},
+        {"targetId":"B","session":"ses_other","url":"http://localhost/jobs"},
+        {"targetId":"Q","panelTab":"other","opener":"P","url":"http://localhost/other"}
+    ]});
+    stand_in.browser_pages(pages("B", "P"));
+    let (view, cx) = open(cx, &stand_in);
+    click(cx, "browser-tab-P");
+    assert_eq!(stand_in.browser_sent_of("Kuvo.view")[0]["follow"], false);
+    stand_in.browser_pages(pages("P", "P"));
+    frame(&stand_in, 1, 600, 400);
+    cx.run_until_parked();
+    for active in ["Q", "B"] {
+        stand_in.browser_pages(pages(active, "P"));
+        cx.run_until_parked();
+        assert_eq!(address(&view, cx), "localhost/form");
+    }
+    stand_in.browser_frame(json!({"targetId":"B","frameId":2,"width":600,"height":400}), &jpeg(600, 400));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.drawn_frame()), Some(1));
+    assert_eq!(stand_in.browser_sent_of("Kuvo.frameDropped"), [json!({"frameId":2,"reason":"unsent"})]);
+    assert_eq!(stand_in.browser_sent_of("Kuvo.view").len(), 1);
+    // A reconnect to a restarted browser gives the same personal tab a new Chrome target.
+    view.update(cx, |v, cx| v.set_shown(false, cx));
+    stand_in.browser_pages(pages("B", "P2"));
+    view.update(cx, |v, cx| v.set_shown(true, cx));
+    cx.run_until_parked();
+    let sent = stand_in.browser_sent_of("Kuvo.view");
+    assert_eq!(sent.last().unwrap()["targetId"], "P2");
+    assert_eq!(sent.last().unwrap()["follow"], true);
+}
+
+#[gpui::test]
+fn the_panel_follows_a_new_popup_and_returns_to_the_opener_when_it_closes(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    stand_in.browser_overview();
+    let page = json!({"targetId":"P","panelTab":"mine","url":"http://localhost/form"});
+    stand_in.browser_pages(json!({"active":"P","pages":[page]}));
+    let (view, cx) = open(cx, &stand_in);
+    click(cx, "browser-tab-P");
+    for url in ["about:blank", "http://localhost/help"] {
+        stand_in.browser_pages(json!({"active":"H","pages":[page,{"targetId":"H","panelTab":"child","opener":"P","url":url}]}));
+        cx.run_until_parked();
+        assert_eq!(address(&view, cx), if url == "about:blank" { "localhost/form" } else { "localhost/help" });
+    }
+    stand_in.browser_pages(json!({"active":"P","pages":[page]}));
+    cx.run_until_parked();
+    assert_eq!(address(&view, cx), "localhost/form");
+}
+
+#[gpui::test]
+fn losing_the_page_offers_a_reload_without_replaying_it_or_showing_the_other_page(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    stand_in.browser_overview();
+    let url = "http://localhost/form";
+    let other = json!({"targetId":"B","session":"other","url":"http://localhost/work"});
+    stand_in.browser_pages(json!({"active":"P","pages":[{"targetId":"P","panelTab":"mine","url":url},other]}));
+    let (view, cx) = open(cx, &stand_in);
+    click(cx, "browser-tab-P");
+    frame(&stand_in, 1, 600, 400);
+    cx.run_until_parked();
+    stand_in.browser_pages(json!({"active":"B","pages":[other]}));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-lost-page").is_some());
+    assert_eq!(address(&view, cx), "localhost/form");
+    assert!(view.read_with(cx, |v, _| v.page_pixels().is_none()));
+    cx.simulate_input("a");
+    assert!(stand_in.browser_sent_of("Kuvo.input").is_empty());
+    assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty());
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
+    click(cx, "browser-lost-page-retry");
+    let created = stand_in.browser_sent_of("Kuvo.newPanelTab");
+    assert_eq!(created.len(), 1);
+    stand_in.browser_pages(json!({"active":"R","pages":[other,{"targetId":"R","panelTab":created[0]["tab"],"url":"about:blank"}]}));
+    cx.run_until_parked();
+    assert_eq!(stand_in.browser_sent_of("Kuvo.go"), [json!({"targetId":"R","input":url})]);
+    assert!(cx.debug_bounds("browser-lost-page").is_none());
+}
+
+#[gpui::test]
+fn a_personal_page_restored_empty_offers_to_load_its_address_only_on_request(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    stand_in.browser_overview();
+    let url = "http://localhost/receipt";
+    stand_in.browser_pages(json!({"active":"P","pages":[{"targetId":"P","panelTab":"mine","url":url}]}));
+    let (view, cx) = open(cx, &stand_in);
+    click(cx, "browser-tab-P");
+    view.update(cx, |v, cx| v.set_shown(false, cx));
+    let restored = |loading: bool| json!({"active":"R","pages":[
+        {"targetId":"R","panelTab":"mine","url":"about:blank","loading":loading}
+    ]});
+    stand_in.browser_pages(restored(true));
+    view.update(cx, |v, cx| v.set_shown(true, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-lost-page").is_none());
+    stand_in.browser_pages(restored(false));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("browser-lost-page").is_some());
+    assert!(stand_in.browser_sent_of("Kuvo.go").is_empty());
+    click(cx, "browser-lost-page-retry");
+    assert!(stand_in.browser_sent_of("Kuvo.newPanelTab").is_empty());
+    assert_eq!(stand_in.browser_sent_of("Kuvo.go"), [json!({"targetId":"R","input":url})]);
 }
 
 #[gpui::test]
@@ -578,4 +688,108 @@ fn passkey_notice_follows_only_the_requesting_page_and_site(cx: &mut TestAppCont
     stand_in.browser_pages(json!({"active":"P","pages":[page("P", "https://elsewhere.example/", "Elsewhere")]}));
     cx.run_until_parked();
     assert!(!visible(cx));
+}
+
+/// `machine`, its browser one whose pages zoom, the page shown at `percent`.
+fn zooming(percent: u32, chosen: bool) -> StandIn {
+    let stand_in = machine();
+    stand_in.browser_zooms();
+    zoomed(&stand_in, percent, chosen);
+    stand_in
+}
+
+/// The page is at `percent` now, as its box says of one shown 600 by 400.
+fn zoomed(stand_in: &StandIn, percent: u32, chosen: bool) {
+    let css = |points: f64| (points * 100. / f64::from(percent)).round();
+    stand_in.browser_viewport(json!({ "targetId": "P", "width": css(600.), "height": css(400.), "scale": 2, "by": "viewer", "percent": percent, "chosen": chosen }));
+}
+
+fn zooms(stand_in: &StandIn) -> Vec<String> {
+    stand_in.browser_sent_of("Kuvo.zoom").iter().map(|asked| asked["to"].as_str().unwrap().to_owned()).collect()
+}
+
+#[gpui::test]
+fn a_pages_zoom_is_in_its_bar_and_its_menu_and_keys_change_it(cx: &mut TestAppContext) {
+    let stand_in = zooming(60, false);
+    let (view, cx) = open(cx, &stand_in);
+    assert_eq!(view.read_with(cx, |view, _| view.zoom()), Some((60, false)));
+    assert!(shown(cx, "browser-zoom"), "in the bar, whatever the zoom is");
+
+    // The steps leave the menu open, and what it says follows the page.
+    click(cx, "browser-zoom");
+    assert!(shown(cx, "menu-item-Fit to Panel-check"), "it's as it fits, chosen by no one");
+    assert!(view.read_with(cx, |view, cx| view.address().read(cx).selection().is_empty()), "the address it stands in isn't taken");
+    click(cx, "menu-item-Zoom In");
+    zoomed(&stand_in, 67, true);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.zoom()), Some((67, true)));
+    assert!(!shown(cx, "menu-item-Fit to Panel-check"));
+    click(cx, "menu-item-Zoom Out");
+    click(cx, "menu-item-Fit to Panel");
+    assert!(!shown(cx, "menu-item-Zoom In"), "done, it closes");
+    click(cx, "browser-zoom");
+    click(cx, "menu-item-Actual Size");
+    assert!(!shown(cx, "menu-item-Zoom In"));
+    assert_eq!(zooms(&stand_in), ["in", "out", "fit", "actual"]);
+
+    // The keys, while the page has the keyboard (the menu left it there), and in its address too.
+    // The page hears none.
+    assert!(view.update_in(cx, |view, window, cx| view.focus_handle(cx).is_focused(window)));
+    cx.simulate_keystrokes("secondary-= secondary-- secondary-0");
+    view.update_in(cx, |view, window, cx| window.focus(&view.address().focus_handle(cx), cx));
+    cx.simulate_keystrokes("secondary-0");
+    cx.run_until_parked();
+    assert_eq!(zooms(&stand_in)[4..], ["in", "out", "actual", "actual"]);
+    assert!(stand_in.browser_sent_of("Kuvo.input").iter().all(|input| input["kind"] != "key" || !["=", "-", "0"].contains(&input["key"].as_str().unwrap_or(""))));
+    assert_eq!(address(&view, cx), "example.com/agent");
+}
+
+#[gpui::test]
+fn a_computer_that_cant_zoom_shows_no_zoom(cx: &mut TestAppContext) {
+    let stand_in = machine();
+    let (view, cx) = open(cx, &stand_in);
+    frame(&stand_in, 1, 1200, 800);
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |view, _| view.zoom()), None);
+    assert!(!shown(cx, "browser-zoom"));
+    cx.simulate_keystrokes("secondary-0 secondary-=");
+    cx.run_until_parked();
+    assert!(zooms(&stand_in).is_empty());
+}
+
+#[gpui::test]
+fn a_click_lands_where_it_points_at_any_zoom(cx: &mut TestAppContext) {
+    let stand_in = zooming(60, false);
+    let (_view, cx) = open(cx, &stand_in);
+    frame(&stand_in, 1, 1200, 800);
+    cx.run_until_parked();
+    let area = cx.debug_bounds("browser-page").unwrap();
+    let mut said = 0;
+    let mut drawn = (500., 333.5);
+    for (percent, middle) in [(100, (300., 200.)), (150, (200., 133.5)), (60, (500., 333.5))] {
+        // A last frame of the previous zoom can arrive in the same batch as the change.
+        if percent == 150 {
+            frame(&stand_in, 101, 1200, 800);
+        }
+        zoomed(&stand_in, percent, true);
+        cx.run_until_parked();
+        // The percentage arrived ahead of its JPEG. The old picture is still on screen.
+        cx.simulate_click(area.center(), Modifiers::default());
+        let (_, x, y) = mouse(&stand_in)[said].clone();
+        assert_eq!((x, y), drawn, "while waiting for the picture at {percent}%");
+        said = mouse(&stand_in).len();
+        // Above 100% the relay can send fewer pixels than the panel displays.
+        let (width, height) = if percent > 100 { (450, 300) } else { (1200, 800) };
+        frame(&stand_in, percent.into(), width, height);
+        cx.run_until_parked();
+        cx.simulate_click(area.center(), Modifiers::default());
+        let (_, x, y) = mouse(&stand_in)[said].clone();
+        assert_eq!((x, y), middle, "the page's middle at {percent}%");
+        drawn = middle;
+        said = mouse(&stand_in).len();
+        // The wheel moves the page as far as it moved on screen.
+        cx.simulate_event(ScrollEvent { position: area.center(), delta: ScrollDelta::Pixels(point(px(0.), px(-60.))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, source: ScrollSource::Pointer });
+        let wheel = stand_in.browser_sent_of("Kuvo.input").into_iter().filter(|input| input["kind"] == "wheel").last().unwrap();
+        assert!((wheel["deltaY"].as_f64().unwrap() - 6000. / f64::from(percent)).abs() < 0.2, "{percent}%: {wheel}");
+    }
 }

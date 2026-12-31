@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, helperFixtureKeeper, isolatedEnv, launch, launchMacHelper, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 
 const read = file => { try { return fs.readFileSync(file, "utf8"); } catch { return ""; } };
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -128,7 +128,7 @@ exec -a "$0" /bin/bash keep "$@"
   const starts = () => read(log).trim().split("\n").filter(Boolean).map(line => line.split(" ").map(Number));
   const old = (() => {
     replace(mode === "self-renews");
-    return launch(helper, ["keep", "--home", home], env, home);
+    return launchMacHelper(helper, ["keep", "--home", home], env, home);
   })();
   const turn = launch(process.execPath, ["-e", "process.stdin.pipe(process.stdout)"], env, home, "pipe");
   t.after(async () => {
@@ -153,11 +153,12 @@ exec -a "$0" /bin/bash keep "$@"
   };
 }
 
-test("the Mac keeper hands over a disposable Helper only when its release is settled", { timeout: 90000 }, async t => {
+test("the Mac keeper hands over a disposable Helper only when its release is settled", async t => {
   const binary = boxBinary();
   if (process.platform !== "darwin") return t.skip("The handover fixture runs the Rust Mac resident.");
   for (const mode of ["normal", "deferred", "refused", "still-old", "stop-before", "stop-during", "self-renews"]) {
-    await t.test(mode, async t => {
+    if (t.signal.aborted) break;
+    await t.test(mode, { timeout: 90000 }, async t => {
       const box = fixture(t, binary, mode);
       await until(box.resident, "the original Helper should start Rust", 15000);
       let updater;
@@ -165,8 +166,8 @@ test("the Mac keeper hands over a disposable Helper only when its release is set
         const script = path.join(box.home, "kuvo-link.js");
         write(script, 'console.log("ready"); process.stdin.resume();');
         updater = launch(process.execPath, [script, "update"], box.env, box.home, "pipe");
-        await new Promise(resolve => updater.child.stdout.once("data", resolve));
         t.after(() => updater.stop());
+        await new Promise(resolve => updater.child.stdout.once("data", resolve));
         write(path.join(box.run, ".updating/pid"), String(updater.child.pid));
       }
       if (mode === "stop-before") write(path.join(box.run, "paused"), "");

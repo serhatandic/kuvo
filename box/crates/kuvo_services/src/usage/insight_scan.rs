@@ -65,7 +65,10 @@ impl Service {
             .lock()
             .expect("usage file observations");
         let mut observations = BTreeMap::new();
-        let tx = db.transaction()?;
+        // Even an unchanged scan writes the sequence conditionally. Take our
+        // turn before reading it so SQLite can wait for a writer already there.
+        // A deferred read-to-write upgrade can fail without the busy timeout.
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let changes = tx.total_changes();
         let mut seq = get(&tx, "sequence")?.and_then(|v| v.as_u64()).unwrap_or(0);
         let started = seq;

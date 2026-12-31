@@ -84,14 +84,33 @@ impl Engine {
         saved.map(|_| true).ok_or_else(gone)
     }
 
-    /// The group chat the conversation was made for is gone: it's listed as any other from now on.
-    pub async fn outlives_group_chat(&self, session: &str) -> Result<(), Refusal> {
-        let made = self.agent_session(session).await?
-            .is_some_and(|(_, header)| header.get("metadata").is_some_and(|notes| notes["kuvo"]["groupChatAdmission"].is_string()));
-        if made {
-            let gone = BTreeMap::from([("groupChatGone".to_owned(), Some(json!(true)))]);
-            self.edit_notes(session, NoteEdits { kuvo: gone, ..Default::default() }).await?;
+    /// Compare under the same lock as a rename. The very first listed header
+    /// must already have its title, including when the delivery is replayed.
+    pub async fn outlives_group_chat(
+        &self,
+        session: &str,
+        group_chat: &kuvo_protocol::group_chats::GroupChatRef,
+        names: Option<&kuvo_protocol::group_chats::PartingTitle>,
+    ) -> Result<(), Refusal> {
+        let _turn = self.note_turn(session).await;
+        let _write = crate::session_move::admit(self, session, None).await?;
+        let Some((source, mut header)) = self.agent_session(session).await? else { return Ok(()) };
+        let Some(Value::Object(mut metadata)) = header.remove("metadata") else { return Ok(()) };
+        let Some(notes) = metadata.get_mut("kuvo").and_then(Value::as_object_mut) else { return Ok(()) };
+        if !notes.get("groupChatAdmission").is_some_and(Value::is_string)
+            || notes.get("groupChatGone") == Some(&Value::Bool(true))
+            || notes.get("groupChatOrigin").is_some_and(|origin| origin != &json!(group_chat))
+        {
+            return Ok(());
         }
+        let title = names
+            .filter(|names| header.get("title").and_then(Value::as_str) == Some(names.member.as_str()))
+            .map(|names| format!("{} · {}", names.member, names.chat));
+        notes.remove("groupChatOrigin");
+        notes.insert("groupChatGone".into(), true.into());
+        source.update(session, crate::AgentSessionPatch { title, metadata: Some(metadata), permissions: None })
+            .await
+            .map_err(|error| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))?;
         Ok(())
     }
 

@@ -450,7 +450,7 @@
     "path": [
       "Sidebar",
       "Settings",
-      "General",
+      "Vault",
       "Offer to save sign-ins"
     ],
     "platforms": [
@@ -700,7 +700,26 @@
       "Marketplace",
       "Yours",
       "{app}",
-      "Disconnect on This Computer"
+      "{computer}",
+      "More",
+      "Sign Out"
+    ],
+    "platforms": [
+      "mac",
+      "linux",
+      "windows"
+    ]
+  },
+  {
+    "question": "Where is Sign Out in the app’s Marketplace menu?",
+    "path": [
+      "Sidebar",
+      "More places",
+      "Marketplace",
+      "Yours",
+      "{app}",
+      "More actions",
+      "Sign Out"
     ],
     "platforms": [
       "mac",
@@ -716,7 +735,8 @@
       "Marketplace",
       "Yours",
       "{app}",
-      "Remove from All Computers"
+      "More actions",
+      "Remove…"
     ],
     "platforms": [
       "mac",

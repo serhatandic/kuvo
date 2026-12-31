@@ -88,6 +88,7 @@ browser.panel-tabs
 browser.preview-tabs
 browser.tab-overview
 browser.view
+browser.zoom
 claude-code
 clients.kind
 computers
@@ -122,6 +123,7 @@ engine.restart
 engine.start
 file
 file.info
+file.pictures
 file.preview
 file.text
 file.text.path
@@ -386,6 +388,7 @@ work-queue.elsewhere
 work-queue.forward
 work-queue.forward.agent
 work-queue.forward.memory
+work-queue.items
 work-queue.labels.restore
 work-queue.labels.restore.preview
 work-queue.main

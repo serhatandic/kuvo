@@ -347,6 +347,7 @@ impl OldGroups<'_> {
             results: vec![],
             outbox: vec![],
             partings: vec![],
+            starting_titles: Default::default(),
             receipts: vec![],
         };
         self.join(&mut chat, group, messages);

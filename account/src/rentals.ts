@@ -59,15 +59,16 @@ export const FAILED_MAKES = 3;
 export const SLOW_AFTER = 5 * MINUTE;
 /** How long after its claim expires a create whose answer was lost could still show up. */
 const GIVE_UP = HOUR;
-const FRESH_CREATE = "create_started=0, create_body=NULL, claim_hash=NULL, claim_until=NULL";
+const FRESH_CREATE = "can_cancel=0, create_started=0, create_body=NULL, claim_hash=NULL, claim_until=NULL";
 const X25519_PRIVATE = Buffer.from("302e020100300506032b656e04220420", "hex");
 const X25519_PUBLIC = Buffer.from("302a300506032b656e032100", "hex");
 
 type Row = {
   provider: string; id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
-  subscription_id: string; period_end: number | null; sub_status: CreemStatus | null; grant_id: string | null; offered_in: string | null;
+  subscription_id: string; period_end: number | null; sub_status: CreemStatus | null; current_store: number; grant_id: string | null; offered_in: string | null;
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
-  guest_key: string | null; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
+  paid_at: number; join_alerted: number;
+  guest_key: string | null; can_cancel: number; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
   phase: string; stopped_at: number | null; demand: number; demand_revision: number; ready_to_stop: number; heart_at: number | null;
   deadline: number | null; deadline_revision: number; deadline_wake_revision: number; refreshed: number; retry_at: number;
   ended_at: number | null; reminder_day: number; erase_requested: number; deleted_at: number | null;
@@ -79,7 +80,8 @@ type Row = {
 /** Why a rental couldn't be made (the `failure` column). */
 type Failure = "refused" | "machine_failed";
 type Body = Record<string, unknown>;
-const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.subscription_id,
+const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.created_at AS paid_at,
+  EXISTS(SELECT 1 FROM current_subscriptions b WHERE b.id=s.subscription_id) AS current_store, s.plan, s.state, s.ended_reason, s.subscription_id,
   CASE WHEN s.ends_at < sub.period_end THEN s.ends_at ELSE sub.period_end END AS period_end,
   CASE WHEN s.ends_at IS NOT NULL AND sub.status <> 'canceled' THEN 'scheduled_cancel' ELSE sub.status END AS sub_status, sub.grant_id, h.offered_in, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id JOIN holds h ON h.id=s.hold_id
   LEFT JOIN subscriptions sub ON sub.id=s.subscription_id`;
@@ -151,7 +153,8 @@ export class Rentals {
     // couldn't be made again, from scratch, as it does a rental whose machines kept failing: all but
     // those being refunded or refunded (their plan has ended; fixed, the person buys again).
     const retried = deps.db.run(`UPDATE rentals SET phase='getting_ready', failure=NULL, failure_detail=NULL, failed_at=NULL,
-      retry_at=0, making_since=? WHERE phase='failed' AND deleted_at IS NULL AND (refund IS NULL OR refund='manual')`, deps.clock.now());
+      retry_at=0, making_since=? WHERE phase='failed' AND deleted_at IS NULL AND (refund IS NULL OR refund='manual')
+      AND EXISTS (SELECT 1 FROM sandboxes s JOIN current_subscriptions b ON b.id=s.subscription_id WHERE s.id=rentals.sandbox_id)`, deps.clock.now());
     if (retried) console.error(`${retried} rental${retried === 1 ? "" : "s"} that couldn't be made will be tried again`);
   }
   /** The provider the rental's machine is at. One no longer set up stops its rentals' lifecycle, never moves them. */
@@ -197,15 +200,24 @@ export class Rentals {
   private syncRows() {
     const audience = salesAudience(this.deps, "rentals");
     this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id,provider,making_since) SELECT s.id,h.rental_setup,COALESCE(h.provider,?1),?2
-      FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL
-        AND (h.grant_id IS NOT NULL OR ?3 = 'all' OR s.account_id = ?3 OR h.offered_in = ?4)`,
+      FROM sandboxes s JOIN holds h ON h.id=s.hold_id JOIN current_subscriptions b ON b.id=s.subscription_id
+      WHERE (h.grant_id IS NOT NULL OR ?3 = 'all' OR s.account_id = ?3 OR h.offered_in = ?4)`,
       this.providers.all()[0]!.id, this.deps.clock.now(), audience, promisedMode(this.deps));
   }
-  view(who: Signedin, id: string) {
+  view(who: Signedin, id: string, canCancel: string | null = null) {
     this.syncRows();
     const row = this.own(who, id);
-    // holdId: the setup's main enrolls only the rentals it took the hold for itself.
-    return { phase: row.phase, computerKey: row.guest_key, setupId: row.setup_id, holdId: row.hold_id, brokerKey: this.brokerKey,
+    // Remember support before giving out the key. Its invitation may be
+    // in flight when the provider fails. An earlier holder has no way
+    // to close it and must keep the earlier expiry-based replacement.
+    const capable = canCancel !== null && canCancel === row.setup_id;
+    if (capable && row.guest_key && row.joined_at === null && !row.can_cancel) {
+      this.update(id, "can_cancel=1");
+    }
+    // If a cancellation was already pending at rollback, an earlier
+    // holder would otherwise keep issuing unusable invitations.
+    const computerKey = row.phase === "checking_join" && !capable ? null : row.guest_key;
+    return { phase: row.phase, computerKey, setupId: row.setup_id, holdId: row.hold_id, brokerKey: this.brokerKey,
       invitationUntil: row.invitation_until, joined: row.joined_at !== null,
       paid: this.paid(row), revoke: row.erase_requested === ERASE.accepted || row.deleted_at !== null,
       exportUntil: row.ended_at === null ? null : row.ended_at + EXPORT };
@@ -216,8 +228,18 @@ export class Rentals {
     if (!this.paid(row)) throw new ApiError("subscription_ended");
     const setup = string(body.setupId, 128);
     if (row.setup_id !== null && row.setup_id !== setup) throw new ApiError("invalid_request");
-    if (body.invitation !== undefined) {
-      if (row.joined_at !== null || !row.guest_key || body.computerKey !== row.guest_key) throw new ApiError("invalid_request");
+    if (body.cancelled === true) {
+      // Only the setup can say the previous invitation is unusable. A late
+      // answer must never affect a new attempt or a confirmed member.
+      if (row.phase !== "checking_join" || row.joined_at !== null || !row.guest_key ||
+          body.computerKey !== row.guest_key || body.invitation !== undefined) throw new ApiError("invalid_request");
+      this.update(id, "phase='deleting', guest_key=NULL, invitation=NULL, invitation_until=NULL, claim_hash=NULL, claim_until=0");
+    } else if (body.invitation !== undefined) {
+      // A provisional member can still need its reply from a new main.
+      // A delayed ordinary bind cannot restart delivery after a failure.
+      // Refreshing this exact key leaves both the phase and its disk alone.
+      if ((row.phase === "checking_join" && (body.resume !== true || !row.invitation)) ||
+          row.joined_at !== null || !row.guest_key || body.computerKey !== row.guest_key) throw new ApiError("invalid_request");
       const invitation = string(body.invitation, 64_000);
       const until = body.invitationUntil === undefined ? this.deps.clock.now() + 10 * MINUTE : integer(body.invitationUntil);
       if (until <= this.deps.clock.now() || until > this.deps.clock.now() + 30 * MINUTE) throw new ApiError("invalid_request");
@@ -250,7 +272,10 @@ export class Rentals {
         body.setupId !== row.setup_id || body.computerKey !== row.guest_key) throw new ApiError("invalid_request");
     if (row.joined_at !== null) return this.view(who, id);
     if (!row.invitation) throw new ApiError("invalid_request");
-    this.update(id, "joined_at=?, invitation=NULL, invitation_until=NULL, phase='ready'", this.deps.clock.now());
+    // Reuse the expired offer's slot for the holder's sealed activation
+    // receipt until the guest says it finished. Older holders send none.
+    const activation = body.activation === undefined ? null : string(body.activation, 1024);
+    this.update(id, "joined_at=?, invitation=?, invitation_until=NULL, phase='ready'", this.deps.clock.now(), activation);
     this.failedMakes.delete(id);
     return this.view(who, id);
   }
@@ -322,15 +347,18 @@ export class Rentals {
     const generation = row.demand_revision + Number(reopen);
     this.update(id, `guest_nonce=?, heart_at=?, ready_to_stop=?, deadline=?, deadline_revision=?, demand_revision=?,
       demand=CASE WHEN ? THEN 0 ELSE demand END, refreshed=CASE WHEN ? THEN 0 ELSE refreshed END,
+      invitation=CASE WHEN ? AND joined_at IS NOT NULL THEN NULL ELSE invitation END,
       phase=CASE WHEN ? THEN 'ready' ELSE phase END, is_main=COALESCE(?, is_main),
       handover_until=CASE WHEN ? = 0 THEN NULL ELSE handover_until END`,
-    nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), generation, Number(ackDemand), Number(ackDemand), Number(joined),
+    nonce, now, Number(drained), due, Math.max(revision, row.deadline_revision), generation, Number(ackDemand), Number(ackDemand), Number(body.joined), Number(joined),
     isMain === undefined ? null : Number(isMain), isMain === undefined ? null : Number(isMain));
     const idleSleepSeconds = this.providers.get(row.provider)?.capabilities.sleep === false ? null : IDLE_SLEEP_SECONDS;
     // When a paid plan won't renew (a scheduled cancel), when it ends, so that a sandbox that's
     // its owner's main computer hands main back while it still runs (null otherwise).
     const endsAt = paid && row.sub_status === "scheduled_cancel" ? row.period_end : null;
+    // A bootstrap retry needs the holder's proof if the main's reply was lost.
     return { paid, mayWork, paidUntil: paid ? row.period_end : null, endsAt, serverAt: now, idleSleepSeconds,
+      ...(!body.joined && row.joined_at !== null && row.invitation ? { activation: row.invitation } : {}),
       demandRevision: generation, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
   }
   /** The ended rental's export, checked whole, in the format the buyer understands. */
@@ -734,9 +762,29 @@ export class Rentals {
     let row = this.row(id);
     const now = this.deps.clock.now();
     if (row.deleted_at !== null || (row.erase_requested && row.retry_at > now)) return;
+    // The other store cannot confirm an end. Maintain an existing machine
+    // through its last known term, then keep its disk stopped and refreshed.
+    // No new machine, replacement, export countdown or deletion in this mode.
+    if (!row.current_store) {
+      if (!row.machine_id) return;
+      if (!this.paid(row)) {
+        await this.keepStopped(row, this.provider(row), now);
+        return;
+      }
+    }
     if (this.decision(row) !== "work") {
       if (this.deps.db.get("SELECT 1 FROM rental_checks WHERE sandbox_id=? AND task='disk' AND next_at>?", id, now)) return;
       return this.retain(row, this.provider(row), now);
+    }
+    // The sandbox is created on payment. Provider attempts and sign-in
+    // recovery can start much later, or never reach a machine at all.
+    const admin = this.deps.config.adminEmail;
+    if (row.current_store && admin && !row.join_alerted && row.joined_at === null && row.grant_id === null && now - row.paid_at >= DAY) {
+      const text = `${id} paid at ${new Date(row.paid_at).toISOString()}`;
+      this.deps.db.transaction(() => {
+        post(this.deps, `kuvo-join-${id}`, adminAlertMail(admin, "A paid sandbox is still waiting to join", text));
+        this.update(id, "join_alerted=1");
+      });
     }
     if (row.retry_at > now) return;
     const provider = this.provider(row);
@@ -759,6 +807,7 @@ export class Rentals {
       }
       return;
     }
+    if (row.phase === "checking_join") return;
     const info = await provider.inspect(row.machine_id);
     row = this.row(id); // demand and payment may have changed while polling the provider
     if (!this.paid(row)) return;
@@ -770,9 +819,16 @@ export class Rentals {
       (!row.create_started || (row.claim_until !== null && row.claim_until <= now));
     const failed = info.state === "error" || staleClaim || row.phase === "deleting";
     if (failed || info.state === "gone") {
+      if (!row.current_store) return;
       if (row.joined_at === null) {
-        // It never joined, so nothing of anyone's is on it: make it again with a fresh claim, a
-        // few times in a row at most.
+        // A capable holder might still confirm membership. Keep the disk
+        // until it confirms or the setup main closes the offer.
+        if (row.guest_key !== null && row.can_cancel) {
+          this.update(id, "phase='checking_join', invitation_until=CASE WHEN invitation IS NULL THEN NULL ELSE 0 END");
+          return;
+        }
+        // Legacy holders keep the original key reserved through expiry.
+        // Never leave one waiting for a cancellation it cannot send.
         if (failed && info.state !== "gone") {
           // Revoke the invitation, guest and claim together BEFORE deletion.
           // Even a restart or a late ready response cannot let this machine join.

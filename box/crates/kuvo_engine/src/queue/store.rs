@@ -261,9 +261,15 @@ impl QueueStore {
     /// comes meanwhile waits, and is then kept, or refused if its conversation goes. The others
     /// are let in there, before what each kept is cleared, which is a change again.
     pub(crate) async fn leave(&self, sessions: BTreeSet<String>) -> io::Result<Option<(Leaving, crate::AgentDecided)>> {
+        self.leave_if(sessions, |_, queue| !queue.pending_archive()).await
+    }
+
+    pub(crate) async fn leave_if(&self, sessions: BTreeSet<String>, accepts: impl Fn(&str, &Queue) -> bool)
+        -> io::Result<Option<(Leaving, crate::AgentDecided)>> {
         let alone = self.gate.clone().write_owned().await;
         let index = self.index().await?;
-        if sessions.iter().any(|id| index.get(id).is_some_and(Queue::pending_archive)) {
+        let empty = Queue::default();
+        if sessions.iter().any(|id| !accepts(id, index.get(id).unwrap_or(&empty))) {
             return Ok(None);
         }
         let sessions = Arc::new(sessions);

@@ -415,6 +415,13 @@ impl Context {
             };
             extensions.insert(client.clone());
         }
+        // The only non-GET detail is Storage's preview of what a deletion would
+        // include. The actual deletion, and a client POST, still count as work.
+        if matches!(self.request.method, Method::GET | Method::HEAD)
+            && (request.method == Method::GET || request.method == Method::POST && path == "kuvo/sessions/deletes")
+        {
+            extensions.insert(kuvo_server::SettingsRead);
+        }
         let reply = self
             .dispatcher
             .dispatch_scoped(request, self.cancel.child_token(), extensions)
@@ -861,6 +868,7 @@ pub fn register(
     routes.register::<get_kuvo_settings::Spec, _, _>(Access::Any, move |call| {
         let ctx = Context::new(state.clone(), &call);
         async move {
+            let _read = kuvo_os::rental::enter_quiet().map_err(kuvo_server::rental_refusal)?;
             let mut sections = pages::sections(&ctx).await;
             // With `q`, also what's found on its pages (`search.rs`).
             let query = call.request.path.split_once('?').map_or("", |(_, query)| query);
@@ -877,6 +885,7 @@ pub fn register(
         let ctx = Context::new(state.clone(), &call);
         async move {
             let section = Section::parse(&decoded(call.param("section")))?;
+            let _read = kuvo_os::rental::enter_quiet().map_err(kuvo_server::rental_refusal)?;
             // (Asked to look again, as a model choice opens: the lists are read anew first.)
             let query = call.request.path.split_once('?').map_or("", |(_, query)| query);
             let refresh = form_urlencoded::parse(query.as_bytes()).any(|(key, value)| key == "refresh-models" && value == "1");
@@ -909,8 +918,10 @@ pub fn register(
             Ok(RouteReply::ndjson::<200>(async_stream::stream! {
                 let mut previous = None;
                 loop {
+                    let Ok(reading) = kuvo_os::rental::enter_quiet() else { break };
                     ctx.settings.watch_files(section, &mut files);
                     let page = ctx.read(section).await;
+                    drop(reading);
                     let words = words_change_in(&page, kuvo_store::now_ms());
                     if previous.as_ref() != Some(&page) {
                         let line = serde_json::from_value(page.clone()).map_err(io::Error::other).and_then(JsonLine::new);

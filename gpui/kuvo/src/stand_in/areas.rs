@@ -438,7 +438,7 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f
     if route == "kuvo/computers/join" && method == "POST" {
         let ready = json!({"state":"ready","name":"Workshop"});
         match body["action"].as_str() {
-            Some("reset") => areas.desktop_join = None,
+            Some("reset" | "withdraw") => areas.desktop_join = None,
             // (Written any way, as the box takes it.)
             Some("request") if body["code"].as_str().is_some_and(|code| code.replace('-', "").eq_ignore_ascii_case("K7QF2MXDAB2G")) => {
                 areas.desktop_join = Some(json!({"state":"waiting","name":"Workshop","number":"583 924"}));
@@ -493,6 +493,7 @@ pub fn adding(areas: &mut Areas, method: &str, route: &str, body: &Value, now: f
         }
         let applicant = areas.setup_applicant.as_ref().filter(|(_, ticket)| !areas.setup_request_waits && body["ticket"] == json!(ticket)).map(|(name, _)| name);
         let answer = match (body["action"].as_str(), applicant) {
+            (Some("poll"), None) if body["request"].is_string() => json!({"state":"denied"}),
             (Some("poll"), None) => json!({"state":"waiting"}),
             (Some("poll"), Some(name)) => json!({"state":"request","request":"exact-request","name":name,"system":"Linux","source":"203.0.113.8","number":"583 924"}),
             (Some("approve"), Some(name)) if body["request"] == "exact-request" => json!({"state":"approved","name":name,"key":format!("key_added_{name}")}),
@@ -1706,15 +1707,33 @@ pub fn stale(areas: &Areas, more: Vec<Value>, now: f64, query: &dyn Fn(&str) -> 
             let Some(seen) = query("seen").filter(|seen| matches!(seen.as_str(), "failed" | "slow" | "never")) else {
                 return (400, json!({ "message": "Say what was seen: failed, slow or never." }));
             };
-            if computer["sandbox"].get("standby").is_some() {
+            // (As `rented_line` in the box words them.)
+            let rented = &computer["sandbox"];
+            let waking = rented["botStatus"].get("words").filter(|_| rented["botStatus"]["asleep"] == json!(false));
+            if rented.get("standby").is_some() || waking.is_some() {
                 let never = seen == "never";
                 let name = computer["name"].as_str().unwrap();
-                let waking = format!("Waking {name}…");
-                let mut line = json!({"computer":key, "name":name, "writes":!never, "retrying":waking,
-                    "state": if never { "wake" } else { "standby" }, "words": if never { waking.as_str() } else { "Asleep" }});
-                if query("tried").as_deref() == Some("1") {
+                let stands = if rented["botStatus"].is_object() { "Asleep" } else { "On standby" };
+                let mut line = json!({"computer":key, "name":name, "writes":!never, "retrying":format!("Waking {name}…"),
+                    "state": if never { "wake" } else { "standby" },
+                    "words": if never { stands.to_owned() } else { format!("{stands} · Showing last known settings") }});
+                if never {
+                    line["detail"] = json!(format!("Shows once {name} is awake."));
+                    line["retry"] = json!("Wake");
+                }
+                if let Some(waking) = waking {
+                    line["words"] = waking.clone();
+                    line.as_object_mut().expect("a line").remove("retry");
+                } else if query("tried").as_deref() == Some("1") {
                     line["words"] = json!(format!("Couldn’t wake {name}"));
                     line["retry"] = json!("Retry");
+                }
+                return (200, json!({"lines":[line]}));
+            }
+            if rented["state"] == json!("ready") && computer["reach"] == json!("connecting") {
+                let mut line = json!({"computer":key, "name":computer["name"], "state":"connecting", "writes":false, "words":"Connecting…"});
+                if seen == "never" {
+                    line["detail"] = json!(format!("Shows once {} is back.", computer["name"].as_str().unwrap()));
                 }
                 return (200, json!({"lines":[line]}));
             }

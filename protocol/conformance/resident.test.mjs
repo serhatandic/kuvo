@@ -4,8 +4,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { openLine, request, scratch, until, write } from "./adapter.mjs";
-import { bench } from "./bench.mjs";
+import { launch, openLine, request, scratch, until, write } from "./adapter.mjs";
+import { bench, previousDebugBox } from "./bench.mjs";
 import { runningFolder, saveRunning } from "./running-work.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 
@@ -76,6 +76,65 @@ test("resident publishes usable credentials for kuvo/info", { timeout: 45000 }, 
   assert.equal(info.json.kind, "machine");
   assert.equal(info.json.chats, path.join(here.home, "chats"));
   assert.ok(info.json.features.includes("info"));
+});
+
+// An older resident left only its number in the marker's name. Another program
+// can get that number at the next login, before Kuvo starts.
+for (const who of ["nobody", "another program", "a system program", "the shell keeper"]) {
+  test("a resident starts after a cut when its old number belongs to " + who, { timeout: 60000 }, async t => {
+    if (who === "the shell keeper" && process.platform === "win32") return t.skip("Unix launcher");
+    const { computer } = await bench(t);
+    const here = await computer("stale-marker");
+    const first = here.start();
+    let { pid } = await first.ready();
+    await first.stop();
+    let keeper;
+    if (who === "another program") {
+      const other = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
+      t.after(() => other.stdin.end());
+      pid = other.pid;
+    } else if (who === "a system program") {
+      pid = process.platform === "win32" ? 4 : 1;
+    } else if (who === "the shell keeper") {
+      // Keep the real login launcher running without starting a second resident.
+      const root = path.join(here.env.HOME, ".kuvo-code");
+      const script = path.join(root, "bin/kuvo-start");
+      write(script, fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url)));
+      write(path.join(root, "box.json"), '{"launch":"rust"}');
+      write(path.join(root, "run/off"), "");
+      write(path.join(root, "run/wsl-task"), "");
+      keeper = launch("/bin/sh", [script, "keep"], { ...here.env, KUVO_HOME: root, KUVO_TEST_KEEP_ROUND: "1" }, root);
+      t.after(() => keeper.stop());
+      const file = path.join(root, "run/box.pid");
+      pid = keeper.child.pid;
+      await until(() => fs.existsSync(file) && Number(fs.readFileSync(file)) === pid, keeper.log);
+    }
+    const lock = path.join(here.home, "run", ".client-owner");
+    fs.rmSync(lock, { recursive: true, force: true });
+    fs.mkdirSync(lock, { mode: 0o700 });
+    fs.writeFileSync(path.join(lock, `owner-${pid}-0123456789abcdef`), "");
+    const again = here.start();
+    const record = await again.ready();
+    assert.equal(record.pid, again.child.pid);
+    if (keeper) assert.equal(keeper.child.exitCode, null, keeper.log());
+  });
+}
+
+test("a live resident excludes the previous version in either order", { timeout: 90000 }, async t => {
+  const file = process.env.KUVO_CONFORMANCE_PREVIOUS_DEBUG_BOX_BIN;
+  if (!file) return t.skip("Supply the previous debug build for mixed resident ownership.");
+  const previous = await previousDebugBox(file);
+  const { computer } = await bench(t);
+  for (const olderFirst of [true, false]) {
+    const here = await computer(olderFirst ? "older-first" : "newer-first");
+    const owner = here.start(olderFirst ? previous : undefined);
+    const record = await owner.ready();
+    const duplicate = here.start(olderFirst ? undefined : previous);
+    assert.equal((await duplicate.exited).code, 1, duplicate.log());
+    assert.match(duplicate.log(), /already runs/);
+    assert.equal((await request(record, "GET", "kuvo/info")).status, 200);
+    await owner.stop();
+  }
 });
 
 test("resident has one owner, streams numbered changes and publishes new credentials after restart", { timeout: 90000 }, async t => {

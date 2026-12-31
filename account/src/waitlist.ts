@@ -58,10 +58,13 @@ export function leaveWaitlist(deps: Deps, email: string): void {
 /** The units people were mailed about within their head start and haven't used yet. */
 function offeredUnits(deps: Deps): number {
   const now = deps.clock.now();
+  // Payment removes the entry, so a paid sale always belongs to an earlier
+  // wait. An open reservation or a grant can still use this offer's units.
   return deps.db.all<{ plan: PlanId }>(
     `SELECT plan FROM waitlist w WHERE notified_at > ?1 AND NOT EXISTS (
        SELECT 1 FROM holds h JOIN accounts a ON a.id = h.account_id
-       WHERE a.email = w.email AND h.created_at >= w.notified_at AND (h.state = 'sold' OR (h.state = 'open' AND h.expires_at > ?2)))`,
+       WHERE a.email = w.email AND h.created_at >= w.notified_at
+         AND ((h.state = 'sold' AND h.grant_id IS NOT NULL) OR (h.state = 'open' AND h.expires_at > ?2)))`,
     now - HEAD_START, now,
   ).reduce((sum, { plan }) => sum + PLANS[plan].units, 0);
 }

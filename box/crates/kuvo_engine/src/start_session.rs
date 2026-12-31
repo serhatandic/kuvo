@@ -163,7 +163,7 @@ async fn create_as(
     remote: Option<&RemoteLead>,
     local: Option<&ParentLead>,
     steps: Option<&dyn StartSteps>,
-    group_chat: Option<(&str, &str)>,
+    group_chat: Option<(&str, &str, &kuvo_protocol::group_chats::GroupChatRef)>,
     person: bool,
 ) -> Result<Value, Refusal> {
     let string = |field| {
@@ -316,6 +316,7 @@ async fn create_as(
     let elsewhere = given.get("project").filter(|project| project.is_object()).or_else(|| {
         given.get("projectFrom").filter(|from| from.is_object() && remote.is_some() && requested_project.is_some() && resolved.is_none())
     });
+    let mut visit = None;
     let placed = match elsewhere {
         Some(_) if side.is_some() || flag("chat") => return Err(bad("A side chat or a chat has no project.")),
         Some(project) => {
@@ -326,13 +327,20 @@ async fn create_as(
                 .ok_or_else(|| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "This computer is still starting: try again in a moment."))?;
             let placed = places.place(project)?;
             if flag("worktree") {
-                places.ready_for_worktree(&placed).await?;
-                // The first copy registers this project after we read the list above. Use
-                // its own record, never an enclosing project that also contains the folder.
+                visit = places.ready_for_worktree(&placed).await?;
                 if !placed.folder.join(".git").exists() {
                     return Err(Refusal::new(StatusCode::CONFLICT, "That folder isn't in a git repository."));
                 }
-                projects = move_projects(engine).await?;
+                // A visit belongs to this start only. Older copies register a local
+                // project after the first read. Neither can borrow an enclosing project.
+                if let Some(visitor) = &visit {
+                    projects.insert(0, Project {
+                        directory: placed.folder.clone(), name: Some(visitor.name.clone()),
+                        folders: Vec::new(), removed: false,
+                    });
+                } else {
+                    projects = move_projects(engine).await?;
+                }
             }
             Some(placed)
         }
@@ -573,7 +581,9 @@ async fn create_as(
     if let Some(under) = under.as_ref().filter(|under| **under != folder) {
         notes["filed"] = json!({ "folder": folder, "project": under });
     }
-    if let Some((_, receipt)) = group_chat {
+    if let Some((_, receipt, origin)) = group_chat {
+        // A later invitation to another chat doesn't give that chat the right to list it.
+        notes["groupChatOrigin"] = json!(origin);
         notes["groupChatAdmission"] = json!(receipt);
         // It works for the bot that brought it, which hears what it asks. What it finishes, the
         // chat says.
@@ -676,7 +686,7 @@ async fn create_as(
         }
         None => None,
     };
-    let result = create_reserved(engine, agents.as_ref(), body, group_chat.map(|(id, _)| id)).await;
+    let result = create_reserved(engine, agents.as_ref(), body, group_chat.map(|(id, ..)| id)).await;
     let made = match result {
         Ok(info) if info["id"].as_str().is_some_and(sessions::valid_id) => info,
         result => {
@@ -702,6 +712,7 @@ async fn create_as(
     if let (Some(placed), Some(places)) = (&placed, engine.project_places()) {
         places.hold(&placed.id, id);
     }
+    drop(visit);
     let _ = engine.tell_worktree(id).await;
     // Told in its own instructions which conversation it's beside, and how it reads it.
     if let Some(main) = &side {
@@ -1216,7 +1227,7 @@ impl Engine {
                 (None, None)
             }
         };
-        let started = create_as(self, given.as_object_mut().unwrap(), remote, local, None, Some((id, &receipt)), false).await?;
+        let started = create_as(self, given.as_object_mut().unwrap(), remote, local, None, Some((id, &receipt, &invitation.group_chat)), false).await?;
         if started["session"] != *id {
             return Err(bad("The reserved conversation couldn't be confirmed."));
         }

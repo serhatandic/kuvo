@@ -197,10 +197,10 @@ fn it_shows_only_what_was_said(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(row, None, Modifiers::default());
     cx.run_until_parked();
     assert!(shown(cx, "message-time-report#2") && shown(cx, "message-copy-report#2") && shown(cx, "message-quote-report#2"));
-    for gone in ["steps-answer", "steps-report", "tool-report:0", "entry-wake", "entry-letter", "letter-report:1-0", "letter-wake-0-line"] {
+    for gone in ["tool-answer:0", "tool-report:0", "entry-wake", "entry-letter", "letter-report:1-0", "letter-wake-0-line"] {
         assert!(!shown(cx, gone), "{gone}");
     }
-    assert!(view.read_with(cx, |view, _| view.entries().iter().all(|entry| !matches!(entry, Entry::Count(_) | Entry::Sent { .. }))));
+    assert!(view.read_with(cx, |view, _| view.entries().iter().all(|entry| !matches!(entry, Entry::Files { .. } | Entry::Sent { .. }))));
     let units: Vec<String> = view.read_with(cx, |view, _| view.units().iter().flat_map(|(_, units)| units).map(|unit| unit.text.to_string()).collect());
     assert_eq!(units, ["How far is it?", "Halfway.", "The nightly build passed."], "nor by selecting it");
 }
@@ -793,7 +793,7 @@ fn while_it_works_there_is_one_line_with_its_face_and_nothing_to_open(cx: &mut T
     messages.extend([you("again", 2_000.), working]);
     let (view, cx) = open(BOT, &messages, true, cx);
     assert!(shown(cx, "entry-working"));
-    assert!(!shown(cx, "steps-now") && !shown(cx, "tool-now:0") && !shown(cx, "tool-now:2"), "no count and no steps");
+    assert!(!shown(cx, "tool-now:0") && !shown(cx, "tool-now:2"), "no steps");
     assert_eq!(faces(&view, cx), ["answer#1", "report#1", "now#1"], "what it said so far is a message already");
     let (said, line) = (at(cx, "words-now"), at(cx, "entry-working"));
     assert!(said.bottom() <= line.top());
@@ -812,7 +812,7 @@ fn while_it_works_there_is_one_line_with_its_face_and_nothing_to_open(cx: &mut T
     messages[last] = said_with("now", 1_000., json!([ran("first"), words("The box half is in."), ran("second"), words("And so is the page.")]));
     messages.push(over("over3", 500.));
     take(&view, conversation(BOT, &messages, false), cx);
-    assert!(!shown(cx, "entry-working") && !shown(cx, "steps-now"));
+    assert!(!shown(cx, "entry-working") && !shown(cx, "tool-now:0") && !shown(cx, "tool-now:2"));
     assert_eq!(faces(&view, cx), ["answer#1", "report#1", "now#1", "now#3"]);
 }
 
@@ -841,14 +841,14 @@ fn it_is_a_bots_chat_before_the_bots_are_read(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_session_keeps_its_steps_line(cx: &mut TestAppContext) {
+fn a_session_shows_its_steps_where_they_happened(cx: &mut TestAppContext) {
     let mut all = two_turns();
     all.insert(3, woke("wake", 60_000.));
     let (view, cx) = open(SESSION, &all, false, cx);
     assert!(faces(&view, cx).is_empty());
-    let (line, words, composer) = (at(cx, "steps-report"), at(cx, "words-report"), at(cx, "composer-card"));
+    let (step, words, composer) = (at(cx, "tool-report:0"), at(cx, "words-report"), at(cx, "composer-card"));
     assert_eq!((words.left(), words.right()), (composer.left(), composer.right()));
-    assert!(line.top() >= words.bottom());
+    assert!(at(cx, "tool-answer:0").bottom() <= at(cx, "words-answer").top() && step.bottom() <= words.top(), "each over the words it came before");
     assert!(at(cx, "entry-wake").center().x == composer.center().x);
 }
 

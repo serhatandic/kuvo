@@ -4,6 +4,8 @@
 //! relay server and its leases, and each computer's coding agent (the scripted Antigravity, `acp.mjs`).
 
 mod harness;
+mod browser_zoom;
+mod pictures;
 mod traffic;
 
 use std::sync::Arc;
@@ -1601,6 +1603,26 @@ fn a_letter_from_a_starter_or_chief_on_a_is_marked_so_on_b() {
     }
 }
 
+#[test]
+fn a_chat_on_a_reads_only_the_named_item_on_b() {
+    use kuvo_box::work_queue::{ItemChange, NewItem};
+    let two = TwoComputers::start();
+    let b = two.on_b();
+    let add = |title: &str| b.add_work_item(&NewItem { title: title.into(), ..Default::default() }).unwrap();
+    let item = add("Read the draft");
+    add("Unrelated");
+    let remote = two.b_from_a();
+    let read = || remote.work_queue_items("usr_you", &[item.number.unwrap()]).unwrap().items;
+    let first = read();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].id, item.id);
+    assert_eq!(first[0].status, "todo");
+    b.change_work_item(&item.id, &ItemChange { status: Some("done".into()), ..Default::default() }).unwrap();
+    until("B to show the changed status on A", Duration::from_secs(30), || {
+        read().iter().any(|row| row.id == item.id && row.status == "done").then_some(())
+    });
+}
+
 // MARK: Nothing in another computer's Work Queue is cut (#5334)
 
 /// B kept 300 Done items labelled X and 2,000 open ones before the update. Once B has sent them to
@@ -1824,9 +1846,8 @@ fn box_settled(home: &std::path::Path, limit: Duration) {
 #[test]
 fn bs_outputs_are_paged_on_a_and_searched_on_both_with_b_named_when_away() {
     use std::collections::HashSet;
-    // Still larger than the 6 MB multipart mail limit, with a partial last page.
-    // Each page counts the whole selection, so doubling this quadruples the work.
-    const MADE: usize = 25_001;
+    // More than 50,000 outputs, including a partial last page.
+    const MADE: usize = 50_001;
     let two = TwoComputers::start();
     let session = "ses_manyOutputsOnB";
     two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));

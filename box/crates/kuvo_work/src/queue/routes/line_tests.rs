@@ -212,3 +212,41 @@ async fn word_of_a_bot_builds_an_open_list_only_for_what_it_shows() {
     while !list.next().await["items"].as_array().unwrap().iter().any(|row| row["assignee"]["name"] == "Grace") {}
     assert_eq!(list.settled(&store).await.0 - opened.0, 1, "lists built for a bot's new name");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_short_bot_page_counts_instead_of_building_every_item() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Store::new(folder.path());
+    let bot = folder.path().join("bots/bot_a");
+    std::fs::create_dir_all(&bot).unwrap();
+    std::fs::write(bot.join("session"), "ses_a").unwrap();
+    std::fs::write(bot.join("bot.json"), json!({"kuvo":1,"id":"bot_a","name":"Ada","created":"2026-01-01"}).to_string()).unwrap();
+    seed(&store, (0..3000).map(|n| {
+        let mut row = item(n);
+        row["assignee"] = json!({"kind": "bot", "id": "bot_a"});
+        row
+    }).collect());
+    let (_queue, routes, _kept) = served(folder.path()).await;
+    let routes = routes.build(LineTiming::default());
+    for short in [false, true] {
+        let path = crate::queue::bot_page_path("bot_a", short);
+        let before = made(&store, 0, 0).1;
+        let start = std::time::Instant::now();
+        let mut size = 0;
+        for _ in 0..3 {
+            let reply = ask(&routes, http::Method::GET, &path, Value::Null).await;
+            let bytes = reply.body.collect().await.unwrap().to_bytes();
+            size = bytes.len();
+            let view: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(view["counts"]["open_matching"], 600);
+        }
+        let built = made(&store, 0, 0).1 - before;
+        eprintln!("bot bytes {size}, {:?} per read, {built} rows in three reads, short={short}", start.elapsed() / 3);
+        if short {
+            assert_eq!(built, 0);
+            assert!(size < 12_000);
+        } else {
+            assert_eq!(built, 9_000);
+        }
+    }
+}

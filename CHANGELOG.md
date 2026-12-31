@@ -30,7 +30,7 @@ Cursor is now called Grok Build. Your sign-in, bots and conversations go on. The
 #### Bots
 
 - Pin up to nine bots and group chats at the top of the sidebar.
-- Give each bot a face you like: flat, plush, sticker or matrix, in twelve colors.
+- Give each bot a face you like: flat, plush, sticker, matrix or yarn, in twelve colors.
 - Read and edit a bot’s job and memory as pages.
 - A bot that changes its job says so in its chat, with Undo.
 - Ask any agent for a new bot, and it shows you one to approve.

@@ -88,11 +88,14 @@ impl Measurement {
         let fresh = |at| now() - at < 3_600_000;
         if !state.busy
             && (refresh || !(sizes.as_ref().is_some_and(|s| fresh(s.at)) || fresh(state.failed_at)))
+            && let Ok(permit) = kuvo_os::rental::inspect()
         {
             state.busy = true;
             let measure = self.clone();
             let home = home.to_owned();
             tokio::spawn(async move {
+                // The page can close before du finishes and its result is saved.
+                let _permit = permit;
                 let result = measure_sizes(&home).await.and_then(|sizes| {
                     kuvo_store::files::write_secret(
                         &home.join("run/storage-sizes.json"),

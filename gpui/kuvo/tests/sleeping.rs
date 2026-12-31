@@ -411,6 +411,36 @@ fn deleting_a_sleeping_computers_session_asks_at_once_and_wakes_once_its_confirm
     assert!(!shown(cx, "confirm-delete-popover") && !shown(cx, "session-project-ses_invoices"));
 }
 
+#[gpui::test]
+fn new_activity_during_wake_asks_again_before_deleting(cx: &mut TestAppContext) {
+    let (here, owner) = sleeping();
+    let (_workspace, cx) = open(cx, here.clone());
+    ask_to_delete(cx);
+    click(cx, "delete-go");
+    owner.set_facts("ses_invoices", |row| row["updated"] = json!(1234));
+    wakes(cx, &here);
+    assert_eq!(deletions(&owner), 0);
+    assert!(shown(cx, "confirm-delete-popover"));
+    assert!(shown(cx, "delete-change-This session changed since you opened Delete."));
+    click(cx, "delete-go");
+    assert_eq!(owner.seen_at("DELETE", "kuvo/sessions/ses_invoices")[0].body.as_ref().unwrap()["seen"]["used"], 1234);
+}
+
+#[gpui::test]
+fn delete_on_wake_knows_a_message_waits_but_not_when_it_arrived(cx: &mut TestAppContext) {
+    let (here, owner) = sleeping();
+    owner.set_queue("ses_invoices", vec![json!({
+        "id":"msg_earlier", "words":"Earlier", "files":[], "on":"box", "delivery":"queue", "held":true
+    })]);
+    let (_workspace, cx) = open(cx, here.clone());
+    ask_to_delete(cx);
+    click(cx, "delete-go");
+    wakes(cx, &here);
+    assert_eq!(deletions(&owner), 0);
+    assert!(!shown(cx, "delete-change-A message was added."));
+    assert!(shown(cx, "delete-change-A message is waiting."));
+}
+
 /// A session that moved there may have the only copy of its files on that computer: nothing is
 /// deleted before what only that computer knows was asked.
 #[gpui::test]
@@ -518,12 +548,12 @@ fn opening_the_app_its_pages_and_its_menus_wakes_nothing(cx: &mut TestAppContext
     assert_eq!(owner.seen().len(), before, "and nothing is sent to it");
 }
 
-fn mark_all_as_read(cx: &mut VisualTestContext) {
+fn mark_everything_as_read(cx: &mut VisualTestContext) {
     let row = bounds(cx, "header-Chats").expect("Chats");
     cx.simulate_mouse_move(row.center(), None, Modifiers::default());
     cx.run_until_parked();
     click(cx, "chats-more");
-    click(cx, "menu-item-Mark All as Read");
+    click(cx, "menu-item-Mark Everything as Read");
 }
 
 fn unread_here(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
@@ -537,7 +567,7 @@ fn marking_all_as_read_wakes_nothing_and_goes_along_later(cx: &mut TestAppContex
     owner.unread("ses_invoices", NOW);
     let (workspace, cx) = open(cx, here.clone());
     assert!(unread_here(&workspace, cx));
-    mark_all_as_read(cx);
+    mark_everything_as_read(cx);
     assert!(!unread_here(&workspace, cx) && !shown(cx, "session-action-error"));
     assert_eq!((here.wakes_asked(DEVBOX), owner.seen_at("POST", "kuvo/sessions/read").len()), (0, 0));
     assert!(owner.is_unread("ses_invoices"));
@@ -567,7 +597,7 @@ fn a_box_that_cant_keep_whats_read_leaves_a_sleeping_computer_alone(cx: &mut Tes
     here.set_lacks(&[kuvo_box::session_actions::READ_MARKS]);
     owner.unread("ses_invoices", NOW);
     let (workspace, cx) = open(cx, here.clone());
-    mark_all_as_read(cx);
+    mark_everything_as_read(cx);
     assert!(unread_here(&workspace, cx) && !shown(cx, "session-action-error"));
     assert_eq!(here.seen_at("POST", "kuvo/sessions/read").len(), 1, "only this computer's own");
     assert_eq!((here.wakes_asked(DEVBOX), owner.seen_at("POST", "kuvo/sessions/read").len()), (0, 0));

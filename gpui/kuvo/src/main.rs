@@ -162,6 +162,8 @@ fn main() {
         kuvo::confirm_you::init(cx);
         // Your settings, kept in the app's own folder (none for the made-up box: kept while it runs).
         kuvo::yours::init(if stand_in() { None } else { your_settings() }, cx);
+        // What your other computers' Settings last said, beside them: shown while those sleep.
+        kuvo::settings::copies::init((!stand_in()).then(your_settings).flatten().map(|settings| settings.with_file_name(kuvo::settings::copies::FOLDER)), cx);
         // What's typed and not sent, there again as the app is opened again.
         if let Some(folder) = (!stand_in()).then(your_settings).flatten().and_then(|settings| Some(settings.parent()?.to_owned())) {
             kuvo::unsent::init(folder, reopened.as_ref().map(|reopened| (reopened.at(), reopened.written.clone())), cx);

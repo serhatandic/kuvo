@@ -8,6 +8,8 @@
 
 use std::sync::Arc;
 
+pub use kuvo_pictures::{thumbnail, SIDE as THUMB_SIDE};
+
 use base64::Engine as _;
 use serde_json::Value;
 

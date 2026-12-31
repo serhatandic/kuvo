@@ -716,15 +716,6 @@ pub async fn run(
         engine.clone(),
         &mut routes,
     );
-    if let (Some(carrying), Some(sessions)) = (carrying, engine.agent_move()) {
-        peers
-            .bind_agent_moves(kuvo_peers::moves::AgentMoves {
-                sessions,
-                carrying,
-                bots: kuvo_work::bots::move_port::port(home),
-            })
-            .await?;
-    }
     if kind == ComputerKind::Machine {
         let setup = setup.handle();
         routes.observe_activity(move |caller| {
@@ -1620,6 +1611,7 @@ pub async fn run(
     peers.register_bell(&mut routes);
     peers.register_moves(&mut routes, engine.clone());
     help::register(home, peers.reader(), &mut routes)?;
+    let move_sessions = engine.agent_move();
     let info_updates = peers.reader();
     let looks_for_updates = updates.is_some();
     let info_home = kuvo_store::home::Home::new(home.to_path_buf())?;
@@ -1750,6 +1742,18 @@ pub async fn run(
         }));
         Some((answering, looking, keys, told))
     });
+    // A peer may still have our previous announcement. Once a move check
+    // succeeds it can ask about disk space immediately, even during startup.
+    // Have the project listener in place before accepting that check.
+    if let (Some(carrying), Some(sessions)) = (carrying, move_sessions) {
+        peers
+            .bind_agent_moves(kuvo_peers::moves::AgentMoves {
+                sessions,
+                carrying,
+                bots: kuvo_work::bots::move_port::port(home),
+            })
+            .await?;
+    }
     // This releases the first announcement. A peer can send its first project
     // request as soon as it arrives, so subscribe to those requests first.
     peers.dispatch_with(dispatcher.clone()).await;

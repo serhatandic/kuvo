@@ -656,6 +656,17 @@ pub struct Owner {
 struct Steps(Arc<std::sync::Mutex<Option<Box<dyn Fn(room::Step) -> bool + Send>>>>);
 
 impl Owner {
+    /// Even a put-away worktree can still need the visiting repository's commits.
+    /// An unreadable inventory cannot establish that the repository is unused.
+    pub fn needs_project(home: &Path, project: &Path) -> bool {
+        let Ok(records) = read(home) else { return true };
+        ["worktrees", "restorable", "moving", "returned"].iter().any(|key| !records.all_read(key))
+            || records.worktrees.iter().any(|tree| tree.project == project)
+            || records.restorable.iter().any(|saved| saved.tree.project == project)
+            || records.moving.iter().any(|moving| moving.project == project)
+            || records.returned.iter().any(|back| back.saved.tree.project == project)
+    }
+
     pub fn new(engine: Engine, home: PathBuf) -> Self {
         Self {
             engine,

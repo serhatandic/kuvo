@@ -50,6 +50,7 @@ pub(super) fn advertised(
     features.push("browser.panel-tabs");
     features.push("browser.preview-tabs");
     features.push("browser.tab-overview");
+    features.push("browser.zoom");
     if !is_mac {
         features.push("engine.start");
     }
@@ -292,6 +293,7 @@ pub(super) fn advertised(
         "work-queue.anywhere",
         "work-queue.counts",
         "work-queue.edit",
+        "work-queue.items",
         "work-queue.preferences",
         "work-queue.notes.edit",
         "work-queue.badge",
