@@ -57,6 +57,7 @@ export interface Config {
   /** Where the service is reached: links in mail use it. */
   publicBaseUrl: URL;
   mailer: MailerKind;
+  signinBackupMailer: "resend" | "ses" | null;
   mailFrom: string;
   feedbackTo: string | null;
   resendApiKey: string | null;
@@ -192,12 +193,18 @@ export function parseConfig(env: Env): Config {
 
   const mailer = env.MAILER;
   if (mailer !== "console" && mailer !== "resend" && mailer !== "ses") problems.push('MAILER must be "console", "resend" or "ses"');
+  const signinBackupMailer = env.SIGNIN_BACKUP_MAILER || null;
+  if (signinBackupMailer && signinBackupMailer !== "resend" && signinBackupMailer !== "ses") {
+    problems.push('SIGNIN_BACKUP_MAILER must be "resend", "ses" or empty');
+  } else if (signinBackupMailer === mailer) {
+    problems.push("SIGNIN_BACKUP_MAILER must be different from MAILER");
+  }
   const mailFrom = required("MAIL_FROM");
   const feedbackTo = env.FEEDBACK_TO?.trim() || null;
   if (feedbackTo && mailer === "console") problems.push("FEEDBACK_TO requires MAILER=resend or MAILER=ses");
   if (feedbackTo && !mailbox(feedbackTo)) problems.push("FEEDBACK_TO must be one email address");
-  const resendApiKey = mailer === "resend" ? required("RESEND_API_KEY") : null;
-  const ses = mailer === "ses" ? {
+  const resendApiKey = mailer === "resend" || signinBackupMailer === "resend" ? required("RESEND_API_KEY") : null;
+  const ses = mailer === "ses" || signinBackupMailer === "ses" ? {
     region: required("SES_REGION"),
     accessKeyId: required("SES_ACCESS_KEY_ID"),
     secretAccessKey: required("SES_SECRET_ACCESS_KEY"),
@@ -277,6 +284,7 @@ export function parseConfig(env: Env): Config {
     turnstileSiteKey: env.TURNSTILE_SITE_KEY || null,
     publicBaseUrl,
     mailer: mailer as MailerKind,
+    signinBackupMailer: signinBackupMailer as Config["signinBackupMailer"],
     mailFrom,
     feedbackTo,
     resendApiKey,

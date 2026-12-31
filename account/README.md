@@ -61,8 +61,9 @@ the service rejects all webhook events. The owner can still sign in to see why n
 | `ADMIN_EMAIL` | Gets alerts. Optional |
 | `FEEDBACK_TO` | One recipient for private feedback. Requires `MAILER=resend` or `MAILER=ses`. Unset leaves the endpoint unavailable and the draft on the sender’s computer. |
 | `MAILER`, `MAIL_FROM` | `console` (local: prints mail), `resend` or `ses`. Keep `Kuvo <no-reply@mail.kuvo.run>` for either provider |
-| `RESEND_API_KEY` | Required for `MAILER=resend` |
-| `SES_REGION`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | Required for `MAILER=ses`. Use an AWS API access key and the region of the verified domain, e.g. `eu-north-1` |
+| `SIGNIN_BACKUP_MAILER` | Optional second sender for sign-in codes only. Leave empty (default), or use `resend` or `ses`, different from `MAILER` |
+| `RESEND_API_KEY` | Required when either sender is `resend` |
+| `SES_REGION`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | Required when either sender is `ses`. Use an AWS API access key and the region of the verified domain, e.g. `eu-north-1` |
 | `CREEM_MODE` | `test` (test-api.creem.io) or `live` (api.creem.io) |
 | `CREEM_API_KEY`, `CREEM_WEBHOOK_SECRET` | From Creem's dashboard, Developers. Use a `creem_test_` key for test mode and a live `creem_` key for live mode. The webhook secret must start with `whsec_` followed by at least 16 characters without spaces. |
 | `CREEM_PRODUCTS` | Creem's product id for each thing sold: `starter_monthly=prod_…,…,licence_yearly=prod_…` (all eight) |
@@ -333,12 +334,39 @@ JS
 Once Amazon grants production access and verifies [the domain](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html)
 `kuvo.run` in `eu-north-1`, set `SES_REGION=eu-north-1`, `SES_ACCESS_KEY_ID` and `SES_SECRET_ACCESS_KEY`
 in `account/.env`. Use an IAM access key for the [SES v2 API](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_SendEmail.html).
-Keep `RESEND_API_KEY` for switching back. Only the selected provider's settings are required.
+Set `MAILER=ses`. To keep Resend as the backup for sign-in codes, set
+`SIGNIN_BACKUP_MAILER=resend` and `RESEND_API_KEY`. A key alone leaves the backup off.
+To switch back, set `MAILER=resend` and clear `SIGNIN_BACKUP_MAILER` or change it to `ses`.
+Keep the same database and `MAIL_FROM`.
 
-Set `MAILER=ses` and recreate the account container (`docker compose up -d --force-recreate account`
-from this folder). To switch back, set `MAILER=resend` and recreate it again. Keep the same database
-and `MAIL_FROM`. Check delivery with an owner sign-in before sending to a list. An existing release
-run keeps its progress, pauses and retry delays. Recheck the pace for the new provider.
+Amazon's setup wizard assigns a default configuration set to the identity. The policy below
+allows only the identity, so that default can make every send fail with HTTP 403. In SES,
+open **Identities**, select the domain and remove the default under **Configuration set**,
+or allow `ses:SendEmail` for that configuration set's ARN too.
+
+**Before recreating the service**, run these from `account/` with the new settings in `.env`.
+Set `TEST_ADDRESS` in your shell to an inbox you control. For SES you can also use
+`success@simulator.amazonses.com`. Skip the last command if the backup is off.
+
+```sh
+docker compose build account
+docker compose run --rm --no-deps account node src/check-mail.ts main "$TEST_ADDRESS"
+docker compose run --rm --no-deps account node src/check-mail.ts backup "$TEST_ADDRESS"
+```
+
+Each check sends one test message through just that sender, without opening the database.
+Require `accepted` from each. If a check fails, correct the settings and check again while
+the old container keeps running. Only then run
+`docker compose up -d --no-deps --force-recreate --wait account`. Check the startup line for
+the main and backup senders and try an owner sign-in before sending to a list. An existing
+release run keeps its progress, pauses and retry delays. Recheck the pace for the new provider.
+
+With a backup, both the app and the owner page give each sender five seconds. If the first
+sender cannot send or gives no clear answer, the second tries the same code once. Two copies
+can arrive. A refused address or message goes no further. Look for `sign-in mail sent by backup`
+when the second sender accepts it and `sign-in mail failed` when delivery could not be confirmed.
+The log includes the provider, HTTP status if available and known error type. Release mail,
+notices, feedback and alerts use only `MAILER`.
 
 Use this [IAM policy](https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html) with the
 12-digit AWS account ID in place of `ACCOUNT_ID`. Sending needs no quota or account read access.
@@ -571,7 +599,8 @@ Installed boxes read these answers and drop fields they don't know, so add field
 - **Mail** (`src/outbox.ts`, `outbox`): a mail nobody waits for on screen is written down with what it
   tells of, in one transaction, and sent on a timer of its own (every 5 seconds, 10 at a time), so a
   slow sender holds up neither payments nor sandboxes. A lost answer for a sign-in retries the same
-  code once. Notices retry while useful (normally three days). With SES a second copy can arrive,
+  code once, through the [backup sender](#switching-mail-providers) if configured. Notices retry
+  while useful (normally three days). With SES a second copy can arrive,
   including for feedback. Resend deduplicates the same key for 24 hours.
   What a mail says is looked at again just before it goes
   (`about`): nobody who renewed or paid while it waited is told that their sandbox or licence stopped.

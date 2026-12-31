@@ -488,7 +488,7 @@ describe("the release email: crashes and lost answers", () => {
 });
 
 describe("the release email through Amazon SES", () => {
-  useService({ ...settings, ...sesSettings });
+  useService({ ...settings, ...sesSettings, SIGNIN_BACKUP_MAILER: "resend" });
   let ses: FakeSes;
   beforeEach(async () => {
     ses = new FakeSes();
@@ -543,12 +543,14 @@ describe("the release email through Amazon SES", () => {
 
   it("account errors wait without losing a person or counting a send", async () => {
     const { page, send } = await owner(ses);
+    deps().signinBackup = new ResendMailer("test", deps().config.mailFrom, resend.endpoint);
     join_("first@example.test");
     await send();
     for (const [status, type] of [[400, "SendingPausedException"], [403, "SignatureDoesNotMatch"],
       [400, "AccountSuspendedException"], [429, "TooManyRequestsException"], [400, "NewError"]] as const) {
       ses.next = { status, type, body: { message: "secret@example.test EXAMPLE private text" } };
       await turns(1);
+      assert.equal(resend.asked.length, 0, "release mail never uses the sign-in backup");
       assert.deepEqual([state().used.day, state().refused, state().unconfirmed, state().left], [0, 0, 0, 1]);
       const panel = (await page()).text;
       assert.match(panel, /Waiting to go on.*Amazon SES/s);
