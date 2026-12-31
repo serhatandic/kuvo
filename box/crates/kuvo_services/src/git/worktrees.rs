@@ -660,7 +660,7 @@ impl Owner {
     /// An unreadable inventory cannot establish that the repository is unused.
     pub fn needs_project(home: &Path, project: &Path) -> bool {
         let Ok(records) = read(home) else { return true };
-        ["worktrees", "restorable", "moving", "returned"].iter().any(|key| !records.all_read(key))
+        ["worktrees", "restorable", "moving", "recovering", "returned"].iter().any(|key| records.unread.contains_key(*key))
             || records.worktrees.iter().any(|tree| tree.project == project)
             || records.restorable.iter().any(|saved| saved.tree.project == project)
             || records.moving.iter().any(|moving| moving.project == project)
