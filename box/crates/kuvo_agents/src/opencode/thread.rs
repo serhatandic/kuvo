@@ -1350,6 +1350,9 @@ struct Listener {
     children: HashMap<String, Child>,
     /// Sessions it started for a subagent, not yet tied to the step that started them.
     pending_children: HashMap<String, PendingChild>,
+    /// A resumed child has no session.created. Until its parent is verified,
+    /// it can block a finish but cannot be given permissions or interrupted.
+    unverified_children: HashSet<String>,
     delivered: HashSet<String>,
     sent: Vec<String>,
     submitting: HashSet<String>,
@@ -1391,6 +1394,7 @@ impl Listener {
             projection: Projection::default(),
             children: HashMap::new(),
             pending_children: HashMap::new(),
+            unverified_children: HashSet::new(),
             delivered: HashSet::new(),
             sent: Vec::new(),
             submitting: HashSet::new(),
@@ -1708,15 +1712,24 @@ impl Listener {
             let input = self.projection_input(call);
             let known = pending.is_some() || self.children.contains_key(native);
             let own = if !known && input["sessionID"] == native && self.projection.is_subagent(call) {
-                self.turn.caller.call(
-                    Method::GET, &format!("api/session/{}", server::encode(native)),
-                    None, Some(&self.turn.directory),
-                ).await.is_ok_and(|info| info["data"]["parentID"] == self.native)
+                match self.turn.caller.read(
+                    &format!("api/session/{}", server::encode(native)), Some(&self.turn.directory),
+                ).await {
+                    Ok(info) if info["data"]["parentID"].is_string() => {
+                        self.unverified_children.remove(native);
+                        info["data"]["parentID"] == self.native
+                    }
+                    _ => {
+                        self.unverified_children.insert(native.to_owned());
+                        self.hint();
+                        false
+                    }
+                }
             } else {
                 false
             };
-            if known || own
-            {
+            if known || own {
+                self.unverified_children.remove(native);
                 self.adopt_child(native, call, matches!(pending, Some(PendingChild::NeedsReplay)), Some(input))
                     .await?;
             }
@@ -2178,8 +2191,8 @@ impl Listener {
             }
         }
         self.admitted.insert(id.to_owned());
-        if delivered {
-            self.delivered.insert(id.to_owned());
+        if delivered && self.delivered.insert(id.to_owned()) {
+            self.answer = LiveAnswer::None;
         }
     }
 
@@ -2209,6 +2222,10 @@ impl Listener {
                 let info = self.turn.caller.read(
                     &format!("api/session/{}", server::encode(native)), Some(&self.turn.directory),
                 ).await?;
+                if self.unverified_children.contains(native) && !info["data"]["parentID"].is_string() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                self.unverified_children.remove(native);
                 if info["data"]["parentID"] != self.native {
                     continue;
                 }
@@ -2324,6 +2341,7 @@ impl Listener {
             let row = rows.iter().position(|row| row["id"] == *id);
             if row.is_some_and(|at| answer.is_some_and(|last| at < last) || id == &self.first) {
                 self.delivered.insert(id.clone());
+                self.answer = LiveAnswer::None;
                 continue;
             }
             if id == &self.first { continue; }
@@ -2336,6 +2354,7 @@ impl Listener {
                         self.sink.event(envelope(super::events::read(id))).await?;
                     }
                     self.delivered.insert(id.clone());
+                    self.answer = LiveAnswer::None;
                 }
                 // An unacknowledged POST retains its own receipt for later
                 // reconciliation. A failed probe cannot decide its fate.
@@ -2397,7 +2416,7 @@ impl Listener {
         if matches!(self.answer, LiveAnswer::Succeeded) && !self.stopping && !self.compact
             && self.delivered.contains(&self.first) && self.submitting.is_empty()
             && self.sent.iter().all(|id| self.delivered.contains(id))
-            && self.children.is_empty() && self.pending_children.is_empty()
+            && self.children.is_empty() && self.pending_children.is_empty() && self.unverified_children.is_empty()
             && self.saved_children.is_empty() && self.background_waiting.is_empty()
         {
             return Some(if self.native_busy().await? {
@@ -2421,7 +2440,7 @@ impl Listener {
         let status = self.turn.caller.read("api/session/active", None).await.ok()?;
         let active = &status["data"];
         let busy = active_id(active, &self.native)? || self.background_waiting.iter()
-            .chain(self.children.keys()).chain(self.pending_children.keys())
+            .chain(self.children.keys()).chain(self.pending_children.keys()).chain(&self.unverified_children)
             .any(|id| active_id(active, id) == Some(true));
         let settled = self.settle_children(active).await;
         if busy {
@@ -2431,6 +2450,9 @@ impl Listener {
         // A gap may hide both a child and its permission. Only the complete
         // family can account for what is still waiting for an answer.
         if !self.stopping && !self.look().await { return None; }
+        // A child outside the page may not send another event here. Keep
+        // the recovery read owed until the call has been accounted for.
+        if !self.unverified_children.is_empty() { return None; }
         if busy { return Some(Progress::Working); }
         // The first POST may never have happened. The native inbox can
         // still own later steers, which finish() leaves for the next turn.
@@ -3812,6 +3834,8 @@ mod tests {
                             let (status, body) = match request.uri().path() {
                                 "/api/session/active" if state.busy.load(Ordering::SeqCst) => (200, json!(["ses_run"])),
                                 "/api/session/active" if state.child.load(Ordering::SeqCst) => (200, json!(["ses_child"])),
+                                "/api/session/ses_child" if !state.child.load(Ordering::SeqCst) =>
+                                    (200, json!({"parentID":"another"})),
                                 "/api/session/ses_child/message" if state.child.load(Ordering::SeqCst) =>
                                     (200, json!([{"type":"user","id":"msg_child"}])),
                                 "/api/session/ses_child/permission" => (200, json!([{"id":"ask","sessionID":"ses_child","action":"shell"}])),
@@ -3862,6 +3886,58 @@ mod tests {
         reader.delivered.insert(reader.first.clone());
         reader.hint();
         (reader, sink)
+    }
+
+    #[tokio::test]
+    async fn a_receipt_found_in_recovery_needs_an_answer_of_its_own() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let (mut reader, _) = reading(scratch.path(), port);
+        reader.sent.push("wake".into());
+        reader.admitted.insert("wake".into());
+        reader.answer = LiveAnswer::Succeeded;
+        let mut rows = final_rows();
+        rows.insert(1, json!({"type":"user","id":"wake"}));
+        reader.receipts(&rows).await.unwrap();
+        assert!(reader.delivered.contains("wake"));
+        state.fail.store(true, Ordering::SeqCst);
+        assert!(!matches!(reader.settled().await, Some(Outcome::Succeeded)));
+        *state.rows.lock().unwrap() = rows;
+        assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)));
+        http.abort();
+    }
+
+    #[tokio::test]
+    async fn a_resumed_child_whose_parent_lookup_failed_prevents_early_success() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        let (mut reader, _) = reading(scratch.path(), port);
+        reader.owed = None;
+        state.child.store(true, Ordering::SeqCst);
+        *state.rows.lock().unwrap() = final_rows();
+        for (kind, mut data) in [
+            (Kind::ToolCalled, json!({"id":"again","name":"subagent","input":{"sessionID":"ses_child"}})),
+            (Kind::ToolSucceeded, json!({"id":"again","metadata":{"sessionID":"ses_child","status":"running"}})),
+            (Kind::StepStarted, json!({})),
+            (Kind::TextEnded, json!({"text":"Parent done"})),
+            (Kind::StepEnded, json!({"finish":"stop"})),
+            (Kind::Succeeded, json!({})),
+        ] {
+            data["sessionID"] = json!("ses_run");
+            data["assistantMessageID"] = json!("last");
+            reader.on(&Event { kind, data, name: String::new() }).await.unwrap();
+        }
+        assert!(reader.settled().await.is_none());
+        assert!(reader.owed.is_some());
+        state.child.store(false, Ordering::SeqCst);
+        assert!(reader.settled().await.is_none(), "the transcript still lacks the call");
+        let mut rows = final_rows();
+        rows.insert(1, json!({"type":"assistant","id":"task","time":{"completed":1},"content":[
+            {"id":"again","type":"tool","name":"subagent","state":{"status":"completed",
+                "metadata":{"sessionID":"ses_child","status":"running"}}}]}));
+        *state.rows.lock().unwrap() = rows;
+        assert!(matches!(reader.settled().await, Some(Outcome::Succeeded)), "a verified different parent does not hold us");
+        http.abort();
     }
 
     #[tokio::test]
