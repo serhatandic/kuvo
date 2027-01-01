@@ -175,6 +175,7 @@ pub static COMMON: &[PropSpec] = &[
     PropSpec { name: "cpu", kind: Kind::Word(<Cpu as crate::values::Word>::ALL) },
     PropSpec { name: "install_id", kind: Kind::Id },
     PropSpec { name: "setup_id", kind: Kind::Id },
+    PropSpec { name: "setup_origin", kind: Kind::Flag },
 ];
 
 macro_rules! events {

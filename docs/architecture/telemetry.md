@@ -29,10 +29,12 @@ client secret, and OpenPanel itself listens only on the server's private network
   the limits and deployment steps are in [the account README](../../account/README.md#anonymous-analytics);
 - clamps `at` to the last 7 days, so a queue sent late keeps its time and a wrong clock can't
   spread events across years;
-- forwards each event to OpenPanel's Track with `profileId` set to the setup ID and a shortened
-  client address (IPv4 `/24` with the last part zeroed, IPv6 `/48`, or `0.0.0.0` for private,
-  loopback, Tailscale `100.64.0.0/10`, 6to4 `2002::/16` or unreadable addresses) in `__ip` and
-  `x-client-ip`. IPv4-mapped addresses follow the IPv4 rule.
+- uses each event's `properties.setup_origin` here and removes it before forwarding to
+  OpenPanel's Track. Only true (or absent on versions through 0.8.0) permits a shortened
+  client address in `__ip` and `x-client-ip`. False and malformed flags give `0.0.0.0` in
+  both places. IPv4 and IPv4-mapped addresses use `/24`, IPv6 uses `/48`, and private,
+  loopback, Tailscale `100.64.0.0/10`, 6to4 `2002::/16` and unreadable addresses always
+  give `0.0.0.0`. Every event keeps the setup ID as `profileId`.
 - answers `202` when the batch is taken (even if some events were dropped), `400` when it can't
   be read, `413` when too big, and `429` with `Retry-After` when over a limit. The box counts
   only `200` and `202` as sent and backs off on anything else.
@@ -54,12 +56,40 @@ log the full address. Our server keeps at most the first 24 bits of an IPv4 addr
 48 bits of an IPv6 address. For 6to4 addresses it uses `0.0.0.0` because those 48 bits include
 a whole IPv4 address.
 
-OpenPanel uses the shortened address to estimate the country and roughly the region or city.
-We keep each event, its shortened address and the estimate for 30 days.
+Starting with Kuvo 0.8.1, each event says whether this computer started the setup
+(`setup_origin`). Only that computer's shortened address goes to OpenPanel to estimate
+the country and roughly the region or city. Other computers, including sandboxes, and
+any computer that can't tell use `0.0.0.0` for no location. Earlier versions still use
+each computer's shortened address. We keep events and any shortened address and
+location estimate for 30 days.
 
 For 13 months we keep daily totals and a list of which events arrived, when and how many.
 Neither includes IDs, addresses or other details.
 <!-- retention:end -->
+
+## Which computer supplies the country
+
+The first computer normally seeds the shared analytics ID from its own random `setup`
+in `run/analytics/identity.json` (`serve/analytics.rs`, `local`). Joining adopts the shared
+ID in memory. The sender retains the original ID and compares it and the install ID with
+each event's IDs at delivery, including events queued by 0.8.0. The flag goes in the sent
+log but stays out of the failure queue so 0.8.0 can still read it. No new peer messages or
+identifiers are needed.
+
+Changing the main computer keeps the shared ID. Reinstalling with the same data keeps
+the match. A fresh install rejoining the setup has a different identity. If the first
+computer is gone for good, no other computer takes over location reporting. Once all
+computers have updated, new events have no location unless the original identity returns.
+The same applies when the shared ID was generated independently, for example before
+the first computer began sending. Earlier events keep their estimates until expiry.
+
+OpenPanel 2.3.0 [looks up the event address](https://github.com/Openpanel-dev/openpanel/blob/v2.3.0/apps/api/src/controllers/track.controller.ts#L174-L196).
+GeoLite2 has no entry for `0.0.0.0`, so [the lookup returns no country](https://github.com/Openpanel-dev/openpanel/blob/v2.3.0/packages/geo/src/geo.ts#L78-L107).
+The [overview](https://github.com/Openpanel-dev/openpanel/blob/v2.3.0/apps/start/src/components/overview/overview-top-geo.tsx#L180-L182)
+can label an empty group “Not set”. The unchanged server user agent means these events
+[do not start sessions](https://github.com/Openpanel-dev/openpanel/blob/v2.3.0/apps/worker/src/jobs/events.incoming-event.ts#L160-L193).
+An existing client session can supply its own location. Deploy the account change before
+the sender so a computer saying no never reaches a server that ignores the flag.
 
 ## In the box
 

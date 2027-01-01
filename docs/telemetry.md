@@ -60,8 +60,12 @@ log the full address. Our server keeps at most the first 24 bits of an IPv4 addr
 48 bits of an IPv6 address. For 6to4 addresses it uses `0.0.0.0` because those 48 bits include
 a whole IPv4 address.
 
-OpenPanel uses the shortened address to estimate the country and roughly the region or city.
-We keep each event, its shortened address and the estimate for 30 days.
+Starting with Kuvo 0.8.1, each event says whether this computer started the setup
+(`setup_origin`). Only that computer's shortened address goes to OpenPanel to estimate
+the country and roughly the region or city. Other computers, including sandboxes, and
+any computer that can't tell use `0.0.0.0` for no location. Earlier versions still use
+each computer's shortened address. We keep events and any shortened address and
+location estimate for 30 days.
 
 For 13 months we keep daily totals and a list of which events arrived, when and how many.
 Neither includes IDs, addresses or other details.
@@ -84,6 +88,7 @@ A number is sent only when it was measured: an unknown value is left out, never 
 | `cpu` | one of `arm64`, `x86_64`, `other` |
 | `install_id` | a random ID |
 | `setup_id` | a random ID |
+| `setup_origin` | `true` or `false` |
 
 ## Sent by each computer
 

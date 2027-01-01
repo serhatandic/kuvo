@@ -128,10 +128,87 @@ async fn on_by_default_with_every_common_property() {
         }
         assert_eq!(properties["surface"], "box");
         assert_eq!(properties["install_id"], json!(identity.install));
+        assert_eq!(properties["setup_origin"], true);
         catalog::check(event["name"].as_str().unwrap(), properties).unwrap();
     }
     // What went is in the sent log.
     assert_eq!(analytics.store().sent(now_ms()).len(), 2);
+}
+
+#[tokio::test]
+async fn the_country_follows_the_original_identity_across_a_join_and_reinstall() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("analytics");
+    let (capture, url) = Capture::start(&[]).await;
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 600_000));
+    analytics.change(None, true).await.unwrap();
+    let original = analytics.status().identity.unwrap();
+    let setup = |id: &str| SetupSwitch::Kept {
+        enabled: true, noted: true, setup_id: id.into(), setup_since: None, revision: 1, taken: None, epoch: 2,
+    };
+    // The install event and this event wait in the same batch for different setups.
+    let joined = "00112233445566778899aabbccddeeff";
+    analytics.setup_switch(setup(joined)).await;
+    analytics.record(FeatureUsed { feature: Some(Feature::BotCreated) });
+    analytics.flush().await;
+    let events = capture.events();
+    assert_eq!(names(&events), ["box_installed", "feature_used"]);
+    assert_eq!(events[0]["properties"]["setup_origin"], true);
+    assert_eq!(events[1]["properties"]["setup_origin"], false);
+    assert_eq!(events[1]["properties"]["setup_id"], joined);
+    assert!(!events[1].to_string().contains(&original.setup));
+    assert_eq!(serde_json::to_value(analytics.store().sent(now_ms())).unwrap(), json!(events));
+    analytics.store().ended();
+    drop(analytics);
+    ended.wait().await;
+
+    // An older queue has no flag. A reinstall that keeps the home can still prove
+    // which setup began here, even for events queued under a different setup.
+    let waiting = [&original.setup[..], joined].map(|id| {
+        let mut event = events[0].clone();
+        event["name"] = json!("agent_crashed");
+        event["properties"]["version"] = json!("0.8.0");
+        event["properties"]["setup_id"] = json!(id);
+        event["properties"].as_object_mut().unwrap().remove("setup_origin");
+        format!("{event}\n")
+    });
+    std::fs::write(folder.join("queue.jsonl"), waiting.concat()).unwrap();
+    let (analytics, ended) = Analytics::start(folder.clone(), config(&url, 600_000));
+    analytics.setup_switch(setup(&original.setup)).await;
+    analytics.flush().await;
+    let sent = capture.events();
+    assert_eq!(names(&sent[2..]), ["agent_crashed", "agent_crashed"]);
+    assert_eq!(sent[2]["properties"]["setup_origin"], true);
+    assert_eq!(sent[3]["properties"]["setup_origin"], false);
+    analytics.store().ended();
+    drop(analytics);
+    ended.wait().await;
+
+    // With the local identity gone, even the same hardware rejoining cannot claim it.
+    std::fs::remove_file(folder.join("identity.json")).unwrap();
+    let (analytics, _) = Analytics::start(folder, config(&url, 600_000));
+    analytics.setup_switch(setup(&original.setup)).await;
+    analytics.flush().await;
+    let sent = capture.events();
+    assert_eq!(names(&sent[4..]), ["box_installed"]);
+    let installed = &sent.last().unwrap()["properties"];
+    assert_ne!(installed["install_id"], original.install);
+    assert_eq!(installed["setup_id"], original.setup);
+    assert_eq!(installed["setup_origin"], false);
+}
+
+#[tokio::test]
+async fn an_unconfirmed_member_never_offers_its_local_id_as_the_origin() {
+    let home = tempfile::tempdir().unwrap();
+    let (capture, url) = Capture::start(&[]).await;
+    let (analytics, _) = Analytics::start(home.path().join("analytics"), config(&url, 600_000));
+    analytics.setup_switch(SetupSwitch::Unconfirmed).await;
+    analytics.change(None, true).await.unwrap();
+    analytics.flush().await;
+    assert_eq!(capture.events()[0]["properties"]["setup_origin"], false);
+    analytics.change(Some(false), false).await.unwrap();
+    analytics.flush().await;
+    assert_eq!(capture.events()[1]["properties"]["setup_origin"], false);
 }
 
 #[test]
@@ -198,6 +275,7 @@ async fn turning_it_off_deletes_what_waits_and_only_says_that_it_was_turned_off(
     analytics.flush().await;
     assert_eq!(names(&capture.events()), ["analytics_preference_changed"], "nothing recorded before the off goes");
     assert_eq!(capture.events()[0]["properties"]["enabled"], false);
+    assert_eq!(capture.events()[0]["properties"]["setup_origin"], true);
     assert!(capture.events()[0]["properties"]["setup_id"].is_string());
     assert_eq!(analytics.store().sent(now_ms()).len(), 1, "the sent log has what went");
     assert!(!folder.join("queue.jsonl").exists());
@@ -272,6 +350,7 @@ async fn failures_wait_on_disk_with_backoff_and_survive_a_restart() {
     ended.wait().await;
     let kept = store::Store::new(folder.clone()).queue(now_ms());
     assert_eq!(kept.iter().filter(|event| event.name == "agent_crashed").count(), 1);
+    assert!(kept.iter().all(|event| !event.properties.contains_key("setup_origin")), "0.8.0 must still read the queue");
     // The next run sends what waited; only a 200 or 202 counted as sent.
     let (up, url) = Capture::start(&[]).await;
     let (analytics, _) = Analytics::start(folder.clone(), config(&url, 0));
@@ -618,6 +697,7 @@ async fn nothing_is_recorded_or_written_before_the_first_launch_note() {
     let events = capture.events();
     assert_eq!(names(&events), ["box_installed", "feature_used"], "what came before the note is gone");
     assert!(events.iter().all(|event| event["properties"]["setup_id"] == json!(setup_id)));
+    assert!(events.iter().all(|event| event["properties"]["setup_origin"] == false));
     assert!(folder.join("identity.json").exists() && folder.join("sent.log").exists());
 }
 
@@ -894,6 +974,7 @@ async fn an_event_left_waiting_with_a_sites_domain_is_dropped() {
     analytics.flush().await;
     let sent = capture.events();
     assert!(sent.iter().any(|event| event["name"] == "agent_crashed"), "{sent:?}");
+    assert!(sent.iter().filter(|event| event["name"] == "agent_crashed").all(|event| event["properties"]["setup_origin"] == false));
     let logged = std::fs::read_to_string(analytics.store().log_path()).unwrap();
     for text in [serde_json::to_string(&sent).unwrap(), logged] {
         assert!(!text.contains("site_visited") && !text.contains("example.com"), "{text}");
