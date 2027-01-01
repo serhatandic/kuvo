@@ -16,6 +16,8 @@ import { realRelay } from "./real-relay.mjs";
 const now = fileURLToPath(new URL("../../relay", import.meta.url));
 const { KUVO_CONFORMANCE_EARLIER_RELAY: earlierRelay, KUVO_CONFORMANCE_EARLIER_BOX: earlierBox } = process.env;
 const skip = !fs.existsSync(path.join(now, "node_modules")) && "npm ci in relay/ first";
+// Whether that relay's code renews a lease on the connection: the ones before hear a signed request for it.
+const carries = source => fs.readFileSync(path.join(source, "src/relay.ts"), "utf8").includes("renewed");
 const options = { timeout: 900000, skip };
 
 /** `earlier`: the computers on the earlier box. */
@@ -48,7 +50,7 @@ async function setUp(t, { source = now, earlier = [] } = {}) {
     /** It renews its lease and hears so, as it does with this relay: on its connection, or with a signed request
      * and nothing else. */
     async renews(one) {
-      const from = Date.now(), rides = one.rides && again.source === now, how = rides ? "lease" : "/setup-lease renew";
+      const from = Date.now(), rides = one.rides && carries(again.source), how = rides ? "lease" : "/setup-lease renew";
       await until(() => said(one, from).includes(how), `Never renewed with ${how}: ${said(one, from)}`, 100000, 250);
       if (!rides) assert.ok(!said(one, from).includes("lease"));
       // (One stopped before the answer has a lease that goes on for a renewal longer than it knows.)
@@ -157,8 +159,8 @@ test("the same with an earlier relay, and through its update and back", { ...opt
     assert.equal(relay.lease(its.setup).term, 2);
     assert.ok(its.leads(Lab) && !its.leads(its.Studio));
   }
-  // An earlier relay closes on what it doesn't know: it never heard a renewal on a connection.
-  assert.deepEqual(relay.heard.filter(row => row.pass && !(row.at >= updated && row.at < its.restarted)), []);
+  // One that doesn't know it closes on it: it never heard a renewal on a connection.
+  if (!carries(earlierRelay)) assert.deepEqual(relay.heard.filter(row => row.pass && !(row.at >= updated && row.at < its.restarted)), []);
 });
 
 for (const [who, earlier] of [["both computers", ["Studio", "Lab"]], ["the main computer", ["Studio"]], ["the other computer", ["Lab"]]])
