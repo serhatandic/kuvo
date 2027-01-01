@@ -8,6 +8,7 @@ import { createHmac } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -26,24 +27,34 @@ import { envelope, releaseReturnMs, firstPreparationMs, keeperTrialMs, keeperToo
 import "./update-helper.mjs";
 import { retireOpenFile, sandboxService } from "./rental-disk.mjs";
 
-test("publishing signs the publication time as the switch time without changing packs", t => {
-  const { release, key, body } = box(t);
-  const signed = signEnvelope({ ...body, released: "2020-01-01T00:00:00Z" }, key);
-  const file = path.join(release, "boxes.json");
-  write(file, encode(signed));
-  const started = Date.now();
-  const run = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/sign-box.mjs", import.meta.url)), "--schedule", file], {
-    env: { ...isolatedEnv(release), KUVO_BOX_SIGNING_KEY: key.privateKey.export({ type: "pkcs8", format: "pem" }) },
-    encoding: "utf8", timeout: 15000,
-  });
-  assert.equal(run.status, 0, run.stderr);
-  const published = JSON.parse(run.stdout);
-  const manifest = JSON.parse(Buffer.from(published.manifest, "base64"));
-  assert.equal(published.key, key.key);
-  assert.equal(published.signature, signEnvelope(manifest, key).signature);
-  assert.deepEqual(manifest.pack, body.pack);
-  assert.ok(Date.parse(manifest.released) >= started && Date.parse(manifest.released) <= Date.now());
-  assert.equal(manifest.switchAt, manifest.released);
+test("publishing signs the release time and only box/1 needs a switch time", t => {
+  const release = fs.mkdtempSync(path.join(os.tmpdir(), "kuvo-schedule-"));
+  t.after(() => fs.rmSync(release, { recursive: true, force: true }));
+  const key = keypair();
+  const pack = { url: "https://example.invalid/box.tar.gz", sha256: digest("pack") };
+  const previous = { kuvo: "box/1", version: "0.8.0", engine: "2.2.6", spreads: true, pack };
+  const next = { ...previous, kuvo: "box/2", version: "0.8.1", launch: "rust", requires: "0.8.0", packs: { [target]: pack } };
+  for (const releaseBody of [previous, next]) {
+    const signed = envelope({ ...releaseBody, released: "2020-01-01T00:00:00Z" }, key);
+    const file = path.join(release, "boxes.json");
+    write(file, encode(signed));
+    const started = Date.now();
+    const run = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/sign-box.mjs", import.meta.url)), "--schedule", file], {
+      env: { HOME: release, USERPROFILE: release, TMPDIR: release,
+        KUVO_BOX_SIGNING_KEY: key.privateKey.export({ type: "pkcs8", format: "pem" }) },
+      encoding: "utf8", timeout: 15000,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const published = JSON.parse(run.stdout);
+    const manifest = JSON.parse(Buffer.from(published.manifest, "base64"));
+    assert.equal(published.key, key.key);
+    assert.equal(published.signature, signEnvelope(manifest, key).signature);
+    assert.deepEqual(manifest.pack, pack);
+    assert.deepEqual(manifest.packs, releaseBody.packs);
+    assert.ok(Date.parse(manifest.released) >= started && Date.parse(manifest.released) <= Date.now());
+    if (releaseBody.kuvo === "box/1") assert.equal(manifest.switchAt, manifest.released);
+    else assert.ok(!Object.hasOwn(manifest, "switchAt"));
+  }
 });
 
 test("an update from a stranger or with a changed signature cannot stage code", t => {

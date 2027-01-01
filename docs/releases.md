@@ -162,6 +162,8 @@ Macs on 0.7.x and 0.8.0-beta.1 read `https://github.com/serhatandic/kuvo-code/re
 
 The 21 files in `files.txt` are six `box-<version>-<target>.tar.gz` packs, five app updates (the Apple silicon zip and four Windows and Linux tarballs), `Kuvo.dmg` and `KuvoCode.dmg`, two Windows setups, two Linux archives, `install.sh`, `install.ps1`, `appcast-current.xml` and `boxes-release.json`. The list itself makes 22. A stable tag adds `boxes-current.json` and both frozen feeds for 25 files.
 
+The carried manifest, repair record and live feed all sign `released` without `switchAt`. Publication updates `released` once and retries reuse those signed bytes.
+
 0.8.0 requires `pack` even though it selects from `packs` by target. Use the Apple silicon entry itself. A main computer can still announce the signed `bridge` to older peers. The archive it names stays at `v0.8.0/box-0.8.0-beta.49.tar.gz`.
 
 To test the published reader on a Mac, extract `box`, `protocol`, `scripts` and `LICENSE` from `git archive 0324b2b6bb` into a fresh directory under `~/.kuvo-code-build/`. Copy `scripts/release-test/hop.rs` into that copy’s `box/crates/kuvo_keeper/src/` and append `#[cfg(test)] mod hop;` to its `lib.rs`. There run `KUVO_SHARED_CARGO=0 scripts/cargo-box.sh test -p kuvo_keeper --locked --offline --lib --no-run`. From the current checkout, in a disposable home with outside networking blocked, run `KUVO_TEST_RELEASE_READER=<absolute path to the test executable> scripts/heavy.sh box node --test scripts/test_rust_packs.mjs`. This uses fixture keys, six packs with stand-in programs and five app archives. The released keeper verifies the signed release, stages the local pack and exercises both confirmation and rollback.

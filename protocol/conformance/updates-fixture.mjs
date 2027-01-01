@@ -10,7 +10,7 @@ import { bench } from "./bench.mjs";
 import { digest, encode, envelope as signEnvelope, keypair, target } from "./install-media.mjs";
 
 export const envelope = (body, key, claimed) => signEnvelope(
-  body.launch === "rust" && body.switchAt === undefined
+  body.kuvo === "box/1" && body.launch === "rust" && body.switchAt === undefined
     ? { ...body, switchAt: new Date(0).toISOString() } : body, key, claimed);
 
 const { peerTransferMs, keeperTrialMs } = readJSON(new URL("../../box/resources/shared/fleet-timing.json", import.meta.url));

@@ -240,6 +240,13 @@ function checkFeed(text, version, dmg, address, sparkleKey, where) {
   }
 }
 
+// The publication time is always signed. Only releases through 0.8.0 carried a switch time.
+function validTime(manifest) {
+  if (typeof manifest.released !== "string" || !Number.isFinite(Date.parse(manifest.released))) return false;
+  if (manifest.kuvo === "box/2") return !Object.hasOwn(manifest, "switchAt");
+  return manifest.kuvo === "box/1" && typeof manifest.switchAt === "string" && Date.parse(manifest.switchAt) >= Date.parse(manifest.released);
+}
+
 /** The manifest's checks that need no file: what it is and where it says each file is. */
 function checkManifest(manifest, version, address, keys, where) {
   if (!manifest) return;
@@ -249,6 +256,7 @@ function checkManifest(manifest, version, address, keys, where) {
   if (lane(version) === "after" ? manifest.kuvo !== "box/2" || manifest.requires !== requires(version) : manifest.kuvo !== "box/1" || manifest.requires !== undefined) {
     fault(`${where}: signed as ${manifest.kuvo}${manifest.requires ? ` requiring ${manifest.requires}` : ""}, which isn't ${version}'s format.`);
   }
+  if (!validTime(manifest)) fault(`${where}: invalid release time or unexpected switchAt for ${manifest.kuvo}.`);
   if (manifest.spreads !== true) fault(`${where}: not marked as a release computers take (spreads).`);
   const after = lane(version) === "after";
   if (after) {
@@ -460,10 +468,7 @@ async function served(address, version, folder) {
   if (files.has(OLD_MAC_DMG) && !sameBytes(files.get(OLD_MAC_DMG), files.get(MAC_DMG))) fault(`${OLD_MAC_DMG} isn't ${MAC_DMG}.`);
   checkManifest(manifest, version, address, keys, channel(live.boxes));
   if (feed) publicOnly(feed, meta?.test ? address : GITHUB, channel(live.boxes));
-  if (manifest) {
-    if (!(Date.parse(manifest.switchAt) >= Date.parse(manifest.released))) fault(`${channel(live.boxes)} needs a valid switch time at or after its release.`);
-    checkPacks(manifest, files, version, channel(live.boxes), bridge);
-  }
+  checkPacks(manifest, files, version, channel(live.boxes), bridge);
   // Before 0.8.0 the version tag keeps the scheduled manifest for repair.
   if (lanes.lane === "before") {
     const record = await fetched(own("boxes.json"));
@@ -581,7 +586,7 @@ function scheduled(candidate, staged, folder) {
 }
 
 function sameRelease(live, original) {
-  if (!live || !original || !(Date.parse(live.switchAt) >= Date.parse(live.released))) return false;
+  if (!live || !original || !validTime(live) || !validTime(original)) return false;
   const body = ({ released, switchAt, ...release }) => JSON.stringify(release);
   return body(live) === body(original);
 }

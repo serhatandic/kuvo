@@ -66,6 +66,9 @@ function signedAlready(file) {
   const body = JSON.parse(bytes);
   protectGateway(body.version, body.pack?.url);
   if (body.kuvo !== format(body.version)) throw new Error("That is not a box release.");
+  if (body.kuvo === "box/2" && Object.hasOwn(body, "switchAt")) {
+    throw new Error("A release after 0.8.0 with switchAt must be staged again.");
+  }
   return { body, print() {
     const manifest = Buffer.from(JSON.stringify(body));
     const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifest]), signingKey);
@@ -78,7 +81,7 @@ if (process.argv[2] === "--schedule") {
   if (process.argv.length !== 4) throw new Error("Give the signed manifest and its release signing key.");
   const { body, print } = signedAlready(process.argv[3]);
   body.released = new Date().toISOString();
-  body.switchAt = body.released;
+  if (body.kuvo === "box/1") body.switchAt = body.released;
   print();
   process.exit(0);
 }
@@ -272,7 +275,7 @@ const manifest = Buffer.from(JSON.stringify({
   version,
   ...(format(version) === "box/2" ? { requires: requires(version) } : {}),
   released: published,
-  switchAt: published,
+  ...(format(version) === "box/1" ? { switchAt: published } : {}),
   engine: box.engine,
   ...(layout ? { layout: Number(layout[1]) } : {}),
   linux: box.linux,

@@ -127,7 +127,11 @@ test("0.8.1 uses six named packs and carries the unchanged signed bridge from 0.
   assert.ok(crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), signedBytes]),
     crypto.createPublicKey(privateKey), Buffer.from(record.signature, "base64")));
   const manifest = JSON.parse(signedBytes);
-  assert.equal(Date.parse(manifest.switchAt) - Date.parse(manifest.released), 0);
+  const immediate = body => {
+    assert.equal(Object.hasOwn(body, "switchAt"), false);
+    assert.ok(Number.isFinite(Date.parse(body.released)));
+  };
+  immediate(manifest);
   assert.equal(manifest.launch, "rust");
   // (A release after 0.8.0: box/2, which no reader before 0.8.0 takes, requiring 0.8.0 run first.)
   assert.equal(manifest.kuvo, "box/2");
@@ -176,16 +180,21 @@ test("0.8.1 uses six named packs and carries the unchanged signed bridge from 0.
   execFileSync("zip", ["-qr", zip, "Kuvo.app"], { cwd: root, env });
   fs.writeFileSync(zip + ".built-from", commit);
   const staged = again("--apps", signed, at, ...all, zip);
+  immediate(staged);
   const repair = path.join(release, "boxes-release.json");
   fs.copyFileSync(signed, repair);
   const live = again("--schedule", signed);
+  immediate(live);
   fs.writeFileSync(path.join(stage, "meta.json"), JSON.stringify({ test: true, testKeys: { release: record.key } }));
   run(process.execPath, ["scripts/release-check.mjs", "scheduled", signed, repair, stage]);
   assert.deepEqual(live.apps, staged.apps);
   assert.equal(Object.keys(live.apps).length, 5);
   assert.equal(live.bridge, bridge);
+  const later = path.join(release, "later.json");
+  fs.writeFileSync(later, envelope({ ...live, switchAt: "2099-01-01T00:00:00Z" }));
+  assert.throws(() => again("--schedule", later), /switchAt/);
+  assert.throws(() => again("--apps", later, at, ...all, zip), /switchAt/);
   if (process.env.KUVO_TEST_RELEASE_READER) {
-    fs.writeFileSync(path.join(release, "later.json"), envelope({ ...live, switchAt: "2099-01-01T00:00:00Z" }));
     const result = run(process.env.KUVO_TEST_RELEASE_READER, ["--exact", "hop::from_confirmed_0_8_0", "--nocapture"],
       { KUVO_TEST_RELEASE_MEDIA: release, KUVO_TEST_RELEASE_KEY: record.key });
     assert.match(result, /hop::from_confirmed_0_8_0 \.\.\. ok/);

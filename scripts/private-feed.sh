@@ -544,7 +544,9 @@ const key = crypto.createPublicKey({ key: Buffer.concat([
 assert.ok(crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), key, Buffer.from(envelope.signature, "base64")));
 assert.equal(manifest.version, version);
 assert.equal(manifest.spreads, true);
-assert.equal(Date.parse(manifest.switchAt) - Date.parse(manifest.released), 0);
+assert.ok(Number.isFinite(Date.parse(manifest.released)));
+if (manifest.kuvo === "box/1") assert.equal(manifest.switchAt, manifest.released);
+else assert.ok(!Object.hasOwn(manifest, "switchAt"));
 assert.equal(manifest.pack.url, `${base}/box-${version}-aarch64-apple-darwin.tar.gz`);
 assert.equal(manifest.pack.sha256, crypto.createHash("sha256").update(fs.readFileSync(packFile)).digest("hex"));
 assert.deepEqual(manifest.pack, manifest.packs["aarch64-apple-darwin"]);

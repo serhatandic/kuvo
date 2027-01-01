@@ -394,8 +394,9 @@ test("only a verified copy of the staged release can be reused for publication",
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
   const key = publicKey.export({ format: "jwk" }).x;
   fs.writeFileSync(path.join(root, "meta.json"), JSON.stringify({ test: true, testKeys: { release: key } }));
-  const envelope = (version, released, switchAt = released) => {
-    const bytes = Buffer.from(JSON.stringify({ version, released, switchAt }));
+  const envelope = (version, released, switchAt = version === "0.8.0" ? released : undefined) => {
+    const kuvo = version === "0.8.0" ? "box/1" : "box/2";
+    const bytes = Buffer.from(JSON.stringify({ kuvo, version, released, switchAt }));
     const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), privateKey);
     return { key, manifest: bytes.toString("base64"), signature: signature.toString("base64") };
   };
@@ -414,6 +415,16 @@ test("only a verified copy of the staged release can be reused for publication",
   assert.equal(reusable(envelope("0.8.0", "2026-12-20T00:00:00Z", "2026-12-19T00:00:00Z")), 1);
   fs.writeFileSync(original, JSON.stringify({ ...staged, signature: live.signature }));
   assert.equal(reusable(live), 1);
+  const next = envelope("0.8.1", "2026-12-31T00:00:00Z");
+  fs.writeFileSync(original, JSON.stringify(next));
+  const published = "2027-01-01T12:00:00Z";
+  assert.equal(reusable(envelope("0.8.1", published)), 0);
+  assert.equal(reusable(envelope("0.8.1", "bad")), 1);
+  for (const time of [published, "2099-01-01T00:00:00Z", null]) {
+    assert.equal(reusable(envelope("0.8.1", published, time)), 1);
+  }
+  fs.writeFileSync(original, JSON.stringify(envelope("0.8.1", published, published)));
+  assert.equal(reusable(next), 1);
 });
 
 test("a stable release checks the live Mac feed at Latest against the channel", async t => {
