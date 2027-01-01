@@ -323,6 +323,10 @@ With all four members competing, the lease bodies totalled 13,011 bytes
 and the three notices 670. When Lab woke during that race, lease bodies
 and notices together took 13,382 bytes with Lab's request first (0.8.0)
 and 15,265 with a member's first. The relay granted just one turn in each case.
+A member held back from offering doubles the delay between checks up to five
+minutes. It checks sooner when the missing skills arrive or their two-minute
+wait ends. If the signed request loses its reply, it checks again after two
+seconds while the grant can still be used.
 
 With all five online, 3,000 items and 2,000 comments, two mains returned with
 the same setup number and lease term. In the run below the holder's signed

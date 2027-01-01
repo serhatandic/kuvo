@@ -187,6 +187,84 @@ async fn a_member_only_offers_its_saved_turn_after_the_relay_and_main_have_had_t
 }
 
 #[tokio::test]
+async fn a_blocked_offer_backs_off_but_wakes_for_the_skills() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member) = pair(root.path()).await;
+    let (mut member, task) = member.owner(None).unwrap();
+    let main = main.identity.unwrap();
+    let relay = after_head_start(&mut member, &main).await;
+    let position = member.link.setup().unwrap().position.clone();
+    member.link.extra.insert(LATER_MAIN.into(), json!({"setup":position.id,"term":9,"at":lease::wall()}));
+    for seconds in [120, 240, 300, 300] {
+        let now = Instant::now();
+        member.next = Some(now + Duration::from_secs(2));
+        assert!(matches!(member.tick().await, Err(Error::Conflict)));
+        let wait = member.next.unwrap().duration_since(now);
+        assert!((Duration::from_secs(seconds)..Duration::from_secs(seconds + 2)).contains(&wait), "{wait:?}");
+    }
+    member.link.extra.shift_remove(LATER_MAIN);
+    let n = member.link.marketplace_sequence() + 1;
+    member.link.extra.insert("marketplaceHead".into(), json!({"setup":position.id,"epoch":position.epoch,"n":n}));
+    for (offset, seconds) in [(61_000, 120), (171_000, 10)] {
+        member.files.write("run/test-setup-clock.json", &json!({"offset":offset})).unwrap();
+        member.next = Some(Instant::now() + Duration::from_secs(2));
+        assert!(matches!(member.tick().await, Err(Error::Conflict)));
+        let wait = member.next.unwrap().duration_since(Instant::now());
+        assert!((Duration::from_secs(seconds - 2)..=Duration::from_secs(seconds)).contains(&wait), "{wait:?}");
+    }
+    let snapshot = documents::sign(&main.seed, Kind::SetupShared, n, object(json!({
+        "id":position.id,"epoch":position.epoch,"marketplaceSnapshot":{"format":1,"apps":[],"skills":[]}
+    }))).unwrap();
+    member.accept_marketplace_snapshot(json!(snapshot)).await.unwrap();
+    assert!(member.next.unwrap() <= Instant::now());
+    relay.abort();
+    task.abort();
+}
+
+#[tokio::test]
+async fn a_lost_offer_reply_is_checked_before_the_grant_ends() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member) = pair(root.path()).await;
+    let (mut member, task) = member.owner(None).unwrap();
+    let relay = after_head_start(&mut member, main.identity.as_ref().unwrap()).await;
+    let retry = Instant::now() + Duration::from_secs(2);
+    member.next = Some(retry);
+    assert!(matches!(member.tick().await, Err(Error::Relay(_))));
+    assert!(member.can_write().is_err());
+    assert_eq!(member.next, Some(retry));
+    member.tick().await.unwrap();
+    assert_eq!(member.lease.seen.as_ref().unwrap().term, 8);
+    assert!(member.can_write().is_ok());
+    relay.abort();
+    task.abort();
+}
+
+async fn after_head_start(member: &mut Owner, main: &crate::model::Identity) -> tokio::task::JoinHandle<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    member.link.relay = Some(format!("ws://{}", listener.local_addr().unwrap()));
+    member.lease = lease::Client::new(&member.files, &member.link, true).unwrap();
+    member.lease.hold(&member.link);
+    member.lease.seen.as_mut().unwrap().term = 7;
+    let old = json!({"holder":main.public,"sign":main.sign,"term":1,"expires":1,"high":100});
+    let own = member.own().unwrap();
+    let new = json!({"holder":own.public,"sign":own.sign,"term":8,"expires":61000,"high":300});
+    let mut granted = false;
+    let relay = tokio::spawn(lease_relay(listener, move |request| {
+        if request["action"] == "renew" {
+            assert_eq!(request["term"], 7);
+            granted = true;
+            return json!({"lease":{"term":8}}); // The grant was saved but the reply was incomplete.
+        }
+        assert_eq!(request["action"], "read");
+        if granted { json!({"lease":new,"remaining":58000}) }
+        else { json!({"lease":old,"remaining":0,"takeoverIn":0}) }
+    }));
+    assert!(matches!(member.tick().await, Err(Error::Conflict)));
+    member.files.write("run/test-setup-clock.json", &json!({"offset":61000})).unwrap();
+    relay
+}
+
+#[tokio::test]
 async fn an_impossible_checkpoint_cannot_consume_the_remaining_setup_numbers() {
     let root = tempfile::tempdir().unwrap();
     let (main, other) = pair(root.path()).await;

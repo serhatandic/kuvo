@@ -994,6 +994,14 @@ impl Owner {
                 .map(|peer| (peer.key, peer.sign))
                 .collect::<std::collections::BTreeMap<_, _>>()
         });
+        // A restored relay may be waiting for this member to take over.
+        // Recheck as soon as the missing library arrives, even during backoff.
+        if self.lease.offer_waits_for_skills()
+            && written.marketplace_reported() > self.link.marketplace_reported()
+            && written.marketplace_reported() >= written.marketplace_head()
+        {
+            self.next = Some(Instant::now());
+        }
         self.link = written;
         self.changes.taking = None;
         self.usage.note_off(&self.link);

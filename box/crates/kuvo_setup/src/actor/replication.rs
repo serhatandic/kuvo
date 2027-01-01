@@ -450,13 +450,16 @@ impl Owner {
                 || !after_others && tokio::time::timeout(grace, self.marketplace_can_lead()).await.unwrap_or(true)
             {
                 let claim = self.lease.request(&self.files, &self.link, own, action, term, None).await;
-                if claim.is_err() && let Some(wait) = self.lease.retry_after_conflict() {
+                // A lost answer may hide a live grant. Keep the short
+                // retry unless the relay actually gave us a lower turn.
+                if matches!(claim, Err(Error::Conflict)) && let Some(wait) = self.lease.retry_after_conflict() {
                     self.next = Some(Instant::now() + wait);
                 }
                 observation = claim?;
             }
         }
         if offer.is_some() && observation.is_none() {
+            self.next = Some(Instant::now() + self.lease.retry_blocked_offer());
             return Err(Error::Conflict);
         }
         // A claim may have succeeded just before a restart. Finish it only

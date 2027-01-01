@@ -378,8 +378,18 @@ impl Client {
         (!self.behind.is_zero()).then_some(self.behind)
     }
 
+    fn longer_wait(&self) -> Duration {
+        (self.behind * 2).clamp(Duration::from_secs(2), Duration::from_secs(300))
+    }
+
+    pub(crate) fn retry_blocked_offer(&mut self) -> Duration {
+        self.behind = self.longer_wait();
+        let left = self.skill_wait_left(self.clock.now());
+        if left.is_zero() { self.behind } else { self.behind.min(left) }
+    }
+
     fn behind(&mut self, takeover_in: u64) -> Error {
-        let wait = (self.behind * 2).clamp(Duration::from_secs(2), Duration::from_secs(300));
+        let wait = self.longer_wait();
         // The later main can reclaim at expiry. Don't sleep through the
         // end of the restart grace, or ask in a tight loop just before it.
         self.behind = if takeover_in == 0 { wait } else {
@@ -550,6 +560,10 @@ impl Client {
 
     pub(crate) fn waiting_for_skills(&self) -> bool {
         self.skill_wait.is_some() && !self.skill_wait_left(self.clock.now()).is_zero()
+    }
+
+    pub(crate) fn offer_waits_for_skills(&self) -> bool {
+        self.restore_wait.is_some() && self.waiting_for_skills()
     }
 
     pub(crate) fn can_promote(&self, identity: &Identity) -> bool {
