@@ -408,14 +408,12 @@ pub(super) fn line(at: &Path) -> io::Result<Option<String>> {
     let mut locations = Vec::new();
     for (id, name) in left.earlier {
         root(at, &id)?;
-        locations.push(format!("~/.kuvo-code/run/trips/{id}/work on {name}"));
+        locations.push(format!("on {name}, in ~/.kuvo-code/run/trips/{id}/work"));
     }
-    Ok((!locations.is_empty()).then(|| {
-        format!(
-            "Open {} for the remaining commits.",
-            locations.join(" and ")
-        )
-    }))
+    Ok(
+        (!locations.is_empty())
+            .then(|| format!("Some commits stayed {}.", locations.join(" and "))),
+    )
 }
 
 pub(in crate::work::placements::trip::transfer) fn describe(

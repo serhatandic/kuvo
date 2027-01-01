@@ -1097,10 +1097,11 @@ impl Owner {
                 },
                 _ => refused(503, NO_MAIN),
             };
-            // COMPAT: beta 107 and 0.8.0 answer unknown installer acts
+            // COMPAT(2027-03-11): beta 107 and 0.8.0 answer unknown installer acts
             // with 404. Only this authenticated main in the same term may
             // trigger one retry using its approved-key, empty selection
             // format. A denial, timeout or cancellation never does.
+            // Remove when all supported mains understand the new installer acts.
             if answer.status == 404 && pending.deadline > Instant::now() && !pending.reply.is_closed()
                 && let Some(fallback) = pending.outgoing.act.legacy_rental(&pending.position, self)
                 && let Some(peer) = self.host(from)

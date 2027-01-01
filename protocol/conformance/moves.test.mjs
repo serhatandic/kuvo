@@ -6653,7 +6653,7 @@ test("a visit tells where commits remain if Git cannot create a branch", { timeo
   const landing = await openTrip(source, id, "landing");
   assert.equal(landing.state, "landed");
   assert.equal(landing.words.split("\n").at(-1),
-    "Open ~/.kuvo-code/run/trips/" + trip + "/work on " + landing.from + " for the remaining commits.");
+    "Some commits stayed on " + landing.from + ", in ~/.kuvo-code/run/trips/" + trip + "/work.");
   assert.equal(git(directory, "rev-parse", "kuvo/visit"), occupied);
   assert.equal(git(copy, "rev-parse", "side"), commit);
   assert.ok(!fs.existsSync(path.join(there.home, "run/trips", trip, "retired")));
