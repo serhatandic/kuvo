@@ -68,6 +68,31 @@ async function fixture(t: TestContext, max?: number) {
 
 const broken = () => Promise.reject(new Error('the disk failed'));
 
+test('a later signed renewal recovers only after expiry, restart grace and a durable claim', async t => {
+  const f = await fixture(t);
+  const first = await f.bootstrap({ high: 700 });
+  const renewal = { term: 5, roster: f.roster, high: 400 };
+  f.advance(60_000);
+  await f.start();
+  f.advance(119_999);
+  assert.equal((await f.request(f.b, 'renew', renewal)).lease.holder, first.lease.holder);
+  f.advance(1);
+  f.disk({ stage: broken });
+  assert.equal((await f.request(f.b, 'renew', renewal)).status, 503);
+  assert.equal(f.record().term, 1);
+  f.disk({});
+  const recovered = await f.request(f.b, 'renew', renewal);
+  assert.equal(recovered.lease.holder, f.b.computer);
+  assert.equal(recovered.lease.term, 6);
+  assert.equal(recovered.lease.high, 700);
+  assert.equal(f.record().term, 6);
+  f.advance(1);
+  assert.deepEqual((await f.request(f.b, 'renew', renewal)).lease, recovered.lease);
+  assert.deepEqual((await f.request(f.c, 'renew', { ...renewal, term: 7 })).lease, recovered.lease);
+  await f.start();
+  assert.equal((await f.request(f.a, 'read')).lease.holder, f.b.computer);
+});
+
 test('a routine renewal writes nothing, and keeps being answered while the disk takes no writes', async t => {
   const f = await fixture(t);
   const first = (await f.bootstrap({ high: 200 })).lease;

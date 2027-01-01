@@ -90,9 +90,8 @@ pub struct SetupHandle {
     rosters: watch::Receiver<Option<Arc<Roster>>>,
     /// Set while this computer still takes itself for main, but the relay's lease is held by
     /// another computer whose lease has lapsed: that one took main while this one was away and has
-    /// stopped since. Only it has what it wrote as main, so this one can't take main back until it
-    /// runs again to hand main over.
-    pub(crate) main_lapsed_elsewhere: Arc<std::sync::Mutex<Option<[u8; 32]>>>,
+    /// stopped since. Give it a chance to hand over what it wrote before claiming.
+    pub(crate) main_lapsed_elsewhere: Arc<std::sync::Mutex<Option<Lapsed>>>,
     /// The relay's lease as last read here, naming its holder while that reading is still fresh:
     /// the computer that's main now, on the relay's word rather than this computer's own records.
     /// Cleared when a read fails.
@@ -449,10 +448,13 @@ impl SetupHandle {
         self.views.borrow().secret
     }
 
-    /// The computer that took main while this one was away and has stopped since, holding a lapsed
-    /// lease this one can't take over (see `main_lapsed_elsewhere`).
-    pub fn main_lapsed_elsewhere(&self) -> Option<[u8; 32]> {
-        *self.main_lapsed_elsewhere.lock().unwrap()
+    /// The lease to ask the rental service about, if its holder was rented.
+    pub fn main_lapsed_elsewhere(&self) -> Option<Lapsed> {
+        self.main_lapsed_elsewhere.lock().unwrap().clone()
+    }
+
+    pub async fn rental_erased(&self, lease: Lapsed) -> Result<(), Error> {
+        self.request_command(Command::RentalErased(lease)).await.map(|_| ())
     }
 
     /// The main computer on the relay's word: the holder of its lease, from a reading still fresh
@@ -614,6 +616,15 @@ pub(crate) struct Request {
     pub reply: oneshot::Sender<Result<Response, Error>>,
 }
 
+/// Identifies the expired grant, including a renewal in the same turn.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Lapsed {
+    pub setup: String,
+    pub holder: String,
+    term: u64,
+    expires: u64,
+}
+
 pub(crate) enum RentalMail {
     Offer { code: String, name: Option<String> },
     Activation,
@@ -624,6 +635,7 @@ pub(crate) enum Command {
     #[cfg(test)]
     Panic,
     MaySwitchFleet,
+    RentalErased(Lapsed),
     JoinDesktop(installer::desktop::Action),
     RenewDesktop(Position, oneshot::Sender<(Position, Identity)>),
     JoinChange(Box<installer::desktop::Change>),
@@ -800,7 +812,7 @@ struct Owner {
     /// While the main seems to be from an earlier day.
     handed_back: Option<put_back::HandedBack>,
     /// Which tip a computer that's behind was sent, when last and how often.
-    tips_told: HashMap<[u8; 32], (String, Instant, u32)>,
+    tips_told: HashMap<[u8; 32], replication::ToldTip>,
 }
 
 impl Owner {
@@ -1180,6 +1192,10 @@ impl Owner {
                     self.changed_setup();
                     self.refresh();
                 }
+                Ok(Response::ok(json!({})))
+            }
+            Command::RentalErased(lease) => {
+                self.rental_erased(lease).await?;
                 Ok(Response::ok(json!({})))
             }
             Command::SealRental { peer, setup, mail } => {

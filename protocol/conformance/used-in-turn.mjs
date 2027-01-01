@@ -9,23 +9,25 @@ import { seedPeerSetup } from "./peer-fixture.mjs";
 
 export const fromMac = { "x-kuvo-from": "mac" };
 
-/** Four computers of one setup, none started yet: Studio, its main, is off. */
-export async function usedInTurn(t, { canonical = false, names = ["Studio", "Lab", "Spare", "Attic"] } = {}) {
-  const { computer, relay, leases } = await bench(t);
+/** One setup, none started yet. Studio, its main, is off. */
+export async function usedInTurn(t, { canonical = false, names = ["Studio", "Lab", "Spare", "Attic"], startRelay } = {}) {
+  const { computer, relay, leases } = await bench(t, { relay: startRelay });
   const all = [];
   let seeded;
   for (const [n, name] of names.entries()) {
     all.push(await computer(name, undefined, undefined, { canonical }));
-    const row = seedPeerSetup(all[n].home, relay.url, n + 1, names.length);
+    const row = seedPeerSetup(all[n].home, relay.url, n + 1, names.length, undefined, {}, ({ boxes }) => {
+      boxes.forEach((box, i) => { box.name ??= names[i]; });
+    });
     // (Its OpenCode's stand-in is the bench's, and holds up an erase.)
     if (canonical) fs.rmSync(path.join(all[n].home, "run/engine.json"), { force: true });
     seeded ??= row;
   }
   const link = box => readSetup(path.join(box.home, "run/link.json"));
   const { id } = link(all[0]).setup;
-  leases.seed({ id, primary: seeded.main.key, sign: seeded.main.sign },
+  if (!startRelay) leases.seed({ id, primary: seeded.main.key, sign: seeded.main.sign },
     Object.fromEntries(seeded.rows.map(row => [row.key, row.sign])), 1);
-  const [studio, lab, spare, attic] = all.map((box, n) => ({
+  const computers = all.map((box, n) => ({
     box, key: seeded.rows[n].key, address: Buffer.from(seeded.rows[n].address, "base64url"),
     link: () => link(box),
     work: path.join(box.home, "bots/bot_kept/notes.md"),
@@ -37,8 +39,8 @@ export async function usedInTurn(t, { canonical = false, names = ["Studio", "Lab
     },
     knowsOf: other => other.key in (link(box).shared.membershipAndAccess.value.removals ?? {}),
     knowsGone: other => link(box).shared.membershipAndAccess.value.removals?.[other.key]?.delivered === true,
-    async start(kuvo) {
-      this.process = box.start(kuvo);
+    async start(kuvo, overrides) {
+      this.process = box.start(kuvo, overrides);
       this.ask = box.connect(await this.process.ready());
     },
     follows(main, epoch) {
@@ -73,8 +75,10 @@ export async function usedInTurn(t, { canonical = false, names = ["Studio", "Lab
       }, () => `it lists ${now}, not ${titles}`, 60_000, 500);
     },
   }));
-  for (const each of [studio, lab, spare, attic]) if (each) write(each.work, "keep this work");
-  return { id, studio, lab, spare, attic, relay, leases, holder: () => leases.leaseFor(id).holder };
+  const [studio, lab, spare, attic] = computers;
+  for (const each of computers) write(each.work, "keep this work");
+  const holder = () => (startRelay ? relay.lease(id) : leases.leaseFor(id))?.holder;
+  return { id, studio, lab, spare, attic, computers, relay, leases, holder };
 }
 
 export const pause = ms => new Promise(resolve => setTimeout(resolve, ms));

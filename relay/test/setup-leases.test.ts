@@ -3,6 +3,7 @@ import { generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:cry
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { SetupLeases } from '../src/leases.ts';
 import { createRelay } from '../src/relay.ts';
@@ -21,9 +22,9 @@ async function fixture(t: TestContext) {
   let now = Date.now();
   let relay: ReturnType<typeof createRelay> | undefined;
   let url: string;
-  async function start() {
+  async function start(Leases = SetupLeases) {
     await relay?.close();
-    relay = createRelay({ leases: new SetupLeases(folder, () => now),
+    relay = createRelay({ leases: new Leases(folder, () => now),
       leaseRelayHostIPs: ['127.0.0.1'] });
     const server = relay.server;
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -68,6 +69,133 @@ test('setup lease authenticates the setup roster and renews only for the current
   assert.equal(next.lease.expires, first.lease.expires + 10_000);
   assert.equal((await f.request(f.c, 'read')).status, 403);
   assert.equal((await f.request(f.a, 'renew', { roster: f.roster, high: 900 })).lease.high, 400, 'replaying a write cannot extend the lease');
+});
+
+test('a count outside the recovery range cannot spend the next grant', async t => {
+  const f = await fixture(t);
+  await f.bootstrap(700);
+  const impossible = Number.MAX_SAFE_INTEGER - 2;
+  f.advance(1);
+  await f.request(f.c, 'renew', { roster: f.roster, term: impossible });
+  assert.equal((await f.request(f.a, 'renew', { roster: f.roster })).lease.term, 1);
+  f.advance(1);
+  assert.equal((await f.request(f.a, 'renew', { roster: f.roster, termFloor: impossible })).lease.term, 1);
+  f.advance(125_000);
+  await f.request(f.c, 'renew', { roster: f.roster, term: impossible });
+  assert.equal((await f.request(f.b, 'claim')).lease.term, 2);
+  await f.start();
+  f.advance(125_000);
+  assert.equal((await f.request(f.a, 'claim', { term: 2 })).lease.term, 3);
+});
+
+test('when every computer followed the later main it can reclaim after restart grace, with the restored roster', async t => {
+  const f = await fixture(t);
+  await f.bootstrap(700);
+  const term = 250_000; // more than five months of consecutive one-minute grants
+  const renewal = { term, roster: { [f.b.computer]: f.b.sign }, high: 900 };
+  await f.start();
+  f.advance(119_999);
+  assert.equal((await f.request(f.b, 'renew', renewal)).lease.holder, f.a.computer);
+  f.advance(1);
+  const [b, other] = await Promise.all([f.request(f.b, 'renew', renewal), f.request(f.c, 'renew', { ...renewal, roster: f.roster })]);
+  assert.deepEqual(b.lease, other.lease);
+  assert.equal(b.lease.term, term + 1);
+  assert.equal(b.raised, undefined);
+  assert.equal(b.lease.high, 900);
+  assert.equal((await f.request(f.a, 'read')).lease.term, term + 1);
+  await f.start();
+  assert.deepEqual((await f.request(f.c, 'read')).lease, b.lease);
+});
+
+test('only a current signed renewal can pass a turn from before the relay restarted counting', async t => {
+  const f = await fixture(t);
+  const first = (await f.bootstrap(700)).lease;
+  f.advance(1);
+  const options = { roster: f.roster, termFloor: 9 };
+  assert.deepEqual((await f.request(f.b, 'renew', options)).lease, first);
+  assert.equal((await f.request(f.a, 'renew', options, f.b.privateKey)).status, 403);
+  const raised = (await f.request(f.a, 'renew', options)).lease;
+  assert.deepEqual(raised, { ...first, term: 9, expires: first.expires + 1 });
+  await f.start();
+  f.advance(1);
+  assert.deepEqual((await f.request(f.b, 'read')).lease, raised);
+  assert.deepEqual((await f.request(f.a, 'renew', { ...options, termFloor: 10 })).lease, raised);
+  assert.equal((await f.request(f.a, 'renew', { ...options, term: 9, termFloor: 2 })).lease.term, 9);
+  f.advance(125_000);
+  assert.equal((await f.request(f.b, 'claim', { term: 9, termFloor: 16 })).lease.term, 10);
+});
+
+const previous = process.env.KUVO_CONFORMANCE_EARLIER_RELAY;
+test('a grant, its number range and removals survive upgrading the relay and going back', {
+  skip: !previous && 'Set KUVO_CONFORMANCE_EARLIER_RELAY to the earlier relay folder.',
+}, async t => {
+  const earlier = await import(pathToFileURL(join(previous!, 'src/leases.ts')).href);
+  const f = await fixture(t);
+  await f.start(earlier.SetupLeases);
+  await f.bootstrap(700);
+  f.advance(1);
+  const { [f.c.computer]: _, ...roster } = f.roster;
+  const renewal = { roster, removed: [f.c.computer], termFloor: 4 };
+  const before = await f.request(f.a, 'renew', renewal);
+  assert.equal(before.lease.term, 1);
+  assert.equal(before.raised, undefined);
+  await f.start();
+  assert.deepEqual((await f.request(f.b, 'read')).lease, before.lease);
+  f.advance(1);
+  const next = await f.request(f.a, 'renew', renewal);
+  assert.equal(next.raised, true);
+  assert.equal(next.lease.term, 4);
+  await f.start(earlier.SetupLeases);
+  assert.deepEqual((await f.request(f.b, 'read')).lease, next.lease);
+  assert.equal((await f.request(f.c, 'read')).status, 403);
+  f.advance(125_000);
+  const after = await f.request(f.b, 'claim', { term: 4 });
+  assert.equal(after.lease.term, 5);
+  assert.equal(after.lease.holder, f.b.computer);
+  assert.equal(after.lease.high, 700);
+});
+
+test('a signed floor passes the last grant of an enrolled computer even after its last checkpoint', async t => {
+  const f = await fixture(t);
+  const first = (await f.bootstrap(700)).lease;
+  f.advance(1);
+  const renew = { term: 5, roster: f.roster, high: 900 };
+  assert.deepEqual((await f.request(f.b, 'renew', renew)).lease, first);
+  assert.equal((await f.request(f.c, 'renew', { ...renew, term: 8 }, f.b.privateKey)).status, 403);
+  assert.equal((await f.request(f.b, 'claim', { term: 9 })).lease.term, 1);
+  assert.equal((await f.request(f.c, 'read')).lease.term, 1);
+  const changed = await f.request(f.a, 'renew', { roster: f.roster, termFloor: 4 });
+  const raised = changed.lease;
+  assert.equal(changed.raised, true);
+  assert.deepEqual(raised, { ...first, term: 6, expires: first.expires + 1 });
+  const stale = await f.request(f.a, 'renew', { roster: f.roster, termFloor: 6 });
+  assert.deepEqual(stale.lease, raised);
+  assert.equal(stale.raised, undefined);
+  await f.start();
+  assert.deepEqual((await f.request(f.b, 'read')).lease, raised);
+});
+
+test('a floor that raced another signed write can be tried again', async t => {
+  const f = await fixture(t);
+  const first = (await f.bootstrap(700)).lease;
+  const request = { termFloor: 4, roster: f.roster };
+  assert.equal((await f.request(f.a, 'renew', request)).status, 409);
+  assert.deepEqual((await f.request(f.b, 'read')).lease, first);
+  f.advance(1);
+  assert.equal((await f.request(f.a, 'renew', request)).lease.term, 4);
+});
+
+test('a computer removed before the holder renews contributes no count', async t => {
+  const f = await fixture(t);
+  await f.bootstrap();
+  f.advance(1);
+  await f.request(f.c, 'renew', { term: 5, roster: f.roster });
+  const { [f.c.computer]: _, ...roster } = f.roster;
+  const raised = await f.request(f.a, 'renew', { roster, removed: [f.c.computer], termFloor: 4 });
+  assert.equal(raised.lease.term, 4);
+  assert.equal((await f.request(f.c, 'renew', { term: 9, roster: f.roster })).status, 403);
+  f.advance(1);
+  assert.equal((await f.request(f.a, 'renew', { term: 4, roster: f.roster, termFloor: 6 })).lease.term, 6);
 });
 
 test('setup lease permits one claim after expiry and gives always-on computers a minute first', async t => {

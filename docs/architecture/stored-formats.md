@@ -136,6 +136,10 @@ Keychain identity. It omits the shared values, receipts, leadership history and 
 repairs it from the database on startup and replaces it only when its contents change. Even if 0.7.2
 edits that file, its edits cannot grant membership or make a different computer the main one.
 
+The local setup position can keep one optional `handoverErased` entry with the setup, holder, term
+and expiry of the lapsed grant. It lets a returning main finish signing after a restart. A new
+position replaces it. Earlier versions ignore the entry. It never grants authority.
+
 The database records a digest of the accepted rows, import state and previous revision. After commit,
 `run/setup.head` records the new revision. An interrupted publication can leave that receipt one commit
 behind. The running owner takes the saved change even if publication fails and finishes publication

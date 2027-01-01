@@ -270,6 +270,79 @@ because someone opens it is the read it always was. Nothing is sent at rest or t
 Storage isn't read ahead: asking for it has the sandbox measure everything Kuvo takes there.
 `settings_elsewhere.rs` holds the four files under 16,000 bytes.
 
+### When a former main comes back
+
+`handover.test.mjs` starts a single computer, changes a setting and restarts it.
+It opens no relay connection and sends **0 bytes**, including lease requests.
+With five enrolled computers, the following counts are for HTTP bodies in each
+direction or for sealed mail including its 17-byte relay header, once per delivery.
+They exclude HTTP headers, WebSocket framing and TLS.
+
+| Five computers | Bytes sent / received | When |
+| --- | ---: | --- |
+| Holder signs a renewal with `termFloor` | 1,128 / 278 | Once to pass a competing turn after restoring an older relay record |
+| Holder signs after a higher saved count arrives later | 1,110 / 278 | Once, if the ordinary connection renewal gets a refusal (25 / 9) |
+| Ordinary connection renewal | 25 / 21 | Every 40 seconds with an unchanged grant and roster |
+| Later main reclaims after all five followed it | 1,110 / 232 | One signed renewal after the restored grant expires and takeover is allowed |
+| Same main confirms its roster | 1,110 / 264 | Next signed renewal, including the new connection pass in the reply |
+| Returning Mac checks the expired grant | 415 / 222 | After the account service confirms erasure of the exact rental |
+| Returning Mac claims that grant | 428 / 231 | Once on success, after expiry and the relay's grace period |
+
+`lease-connection.test.ts` counts the signed requests and replies on the local relay.
+A one-digit floor adds 14 bytes before encoding, 18 or 19 after. A successful
+increase adds 14 bytes for `"raised":true`. A floor ignored by a 0.8.0 relay
+waits for another grant or connection. On reconnect the next signed renewal
+can carry it again. No extra timer runs. A 0.8.0 former main can keep retrying its
+old renewal every two seconds until the holder renews. In one run it sent 22
+requests of 1,111 bytes over 43 seconds. On a lower grant, newer computers
+wait 2, 4, 8, 16, 32, 64, 128, 256 and then 300 seconds, shortened to the
+takeover deadline. New grant announcements and reconnects prompt a fresh check.
+The rental check itself is one account request after each refused handover
+wake, outside the relay. For the same lapsed lease those attempts start two
+minutes apart and double up to thirty minutes.
+
+In `handover.test.mjs` all five computers had saved Lab's second turn.
+The relay loaded Studio's first turn from the previous day. The four members
+started before Lab. Counting through all five saving the third turn, the real
+lease endpoint saw reads of 415 / 221 bytes before recovery and 415 / 232
+afterwards. Lab's signed request took 1,059–1,110 / 232 bytes depending on
+whether the connection was open. Each member received one sealed grant notice.
+These samples include reads on startup and reconnection, and exclude unrelated
+peer synchronization. The test caps lease bodies at 24,000 bytes in all.
+
+| Versions on the five computers | Lease requests and replies | Four notices | Total bytes |
+| --- | ---: | ---: | ---: |
+| All updated | 8,967 | 1,070 | 10,037 |
+| Only Lab updated | 10,360 | 1,075 | 11,435 |
+| Only Lab on 0.8.0 | 7,746 | 1,010 | 8,756 |
+| All on 0.8.0 | 9,018 | 948 | 9,966 |
+
+With all five online, 3,000 items and 2,000 comments, two mains returned with
+the same setup number and lease term. In the run below the holder's signed
+request was 1,130 bytes with the longer number reservation. The four others
+each read the new grant once (415 / 232 bytes). The former main's setup
+documents totalled 9,349 bytes, below the test's 16 KiB limit.
+
+| Mail during that recovery | Former main | Holder | Other three together |
+| --- | --- | --- | --- |
+| Leadership certificate | 2 × 557 | 5 × 561 | 0 |
+| Checkpoint documents | 1 × 943 | 10 × 2,391–2,987 | 0 |
+| Request to the holder | 1 × 201 | 0 | 0 |
+| Grant announcement | 0 | 4 × 224 | 0 |
+| Inventory request / reply | 4 × 149 / 1 × 218 | 0 | 3 replies × 284 |
+| Inventory | 10 × 229–273 | 5 × 247–248 | 26 × 208–274 |
+| Availability / confirmation | 1 × 228 / 2 × 223–224 | 0 | 3 × 227–228 / 0 |
+| Computers / phones | 3 × 925–926 / 3 × 384–385 | 9 × 924–925 / 10 × 383–384 | 9 × 924–925 / 14 × 384 |
+| Signed settings / changes | 0 | 15 × 2,961–4,047 / 16 × 377–850 | 0 |
+
+These counts include ordinary synchronization until the holder went quiet.
+The former main answered a competing inventory and offered its checkpoint to
+the holder alone. The holder offered two checkpoint documents and a certificate
+to each peer. One peer asked again. A peer can discard the offer before seeing
+the grant, so its first request gets an immediate answer. Further requests for
+the same checkpoint wait at least one inventory interval (10 seconds) on that
+connection. A different checkpoint can go at once.
+
 ### Measuring idle traffic
 
 In the project session pack test, with 2,500 new files and 1,001 commits,

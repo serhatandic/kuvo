@@ -142,7 +142,7 @@ fn random<const N: usize>() -> Result<[u8; N], Error> {
 }
 
 pub use actor::{
-    AcceptedQueueLabels, LabelsNotSaved, ManagedDeviceChange, ManagedDeviceGrant, ManagedDeviceSave,
+    AcceptedQueueLabels, LabelsNotSaved, Lapsed, ManagedDeviceChange, ManagedDeviceGrant, ManagedDeviceSave,
     MarketplaceSetup, ModelStar, PersonalityChanges, PreparedSetup, QueueLabel, QueueLabelLibrary, MOST_LABELS,
     PrimaryBot, PrimaryDecision, QueueNumberAllocation, QueueNumberLease, QueueSetup, SetupHandle, SetupRuntime, UsageSetup, VaultCatalogChanges, VaultSetup,
 };

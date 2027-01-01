@@ -19,6 +19,13 @@ const RENEWED_FOR: u64 = 60_000;
 
 pub(crate) use kuvo_store::now_ms_u64 as wall;
 
+/// Like the relay, allow even a turn per second since 1970. A signature
+/// identifies the sender, but is no proof that the turn actually happened.
+/// Allow the relay's 30 seconds of clock skew when checking its answer.
+pub(crate) fn plausible_turn(turn: u64) -> bool {
+    (1..=wall() / 1000 + 30).contains(&turn)
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct Timestamp {
     wall: u64,
@@ -135,6 +142,14 @@ pub(crate) enum Action {
     Transfer,
 }
 
+/// Evidence for reconciling a grant with a signed setup checkpoint after
+/// the relay has restarted its count. Only the holder can raise the count.
+pub(crate) enum Recovery {
+    None,
+    Raise(u64),
+    Follow(Vec<(String, String, u64)>),
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Request<'a> {
@@ -144,6 +159,8 @@ struct Request<'a> {
     sign: &'a str,
     at: u64,
     term: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    term_floor: Option<u64>,
     bootstrap: bool,
     always_on: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,6 +209,8 @@ struct Lease {
 #[serde(rename_all = "camelCase")]
 struct Reply {
     lease: Option<Lease>,
+    #[serde(default)]
+    raised: bool,
     #[serde(default)]
     remaining: u64,
     #[serde(default)]
@@ -280,6 +299,11 @@ pub(crate) struct Client {
     /// This computer's connection to the relay.
     pub(crate) relay: Option<RelayHandle>,
     renewable: Option<Renewable>,
+    /// A relay that renewed this grant without taking the requested floor
+    /// doesn't understand floors. Don't ask again on each ordinary renewal.
+    ignored_floor: Option<(u64, Option<Connection>)>,
+    /// Delay between questions while the relay's backup is behind us.
+    behind: Duration,
     pub seen: Option<Observation>,
     /// The same lease as `seen`, renewed since: by the word of the main that renewed it, which
     /// spares each member a request to the relay every 40 seconds. Shows that the main is there.
@@ -303,6 +327,8 @@ impl Client {
         self.seen = None;
         self.vouched = None;
         self.renewable = None;
+        self.ignored_floor = None;
+        self.behind = Duration::ZERO;
         self.observed_here = false;
         self.skill_wait = None;
         self.refusals = 0;
@@ -325,7 +351,22 @@ impl Client {
     /// It's connected anew, or its main writes to it: worth another question.
     pub(crate) fn ask_anew(&mut self) {
         self.refusals = 0;
+        self.behind = Duration::ZERO;
         self.keeps_removals = true;
+    }
+
+    pub(crate) fn retry_after_conflict(&self) -> Option<Duration> {
+        (!self.behind.is_zero()).then_some(self.behind)
+    }
+
+    fn behind(&mut self, takeover_in: u64) -> Error {
+        let wait = (self.behind * 2).clamp(Duration::from_secs(2), Duration::from_secs(300));
+        // The later main can reclaim at expiry. Don't sleep through the
+        // end of the restart grace, or ask in a tight loop just before it.
+        self.behind = if takeover_in == 0 { wait } else {
+            wait.min(Duration::from_millis(takeover_in.max(2_000)))
+        };
+        Error::Conflict
     }
 
     pub fn new(files: &Files, link: &Link, test_clock: bool) -> Result<Self, Error> {
@@ -345,6 +386,8 @@ impl Client {
             },
             relay: None,
             renewable: None,
+            ignored_floor: None,
+            behind: Duration::ZERO,
             seen,
             vouched: None,
             observed_here: false,
@@ -512,6 +555,7 @@ impl Client {
         let remaining = remaining.into();
         let reply = Reply {
             lease: Some(Lease { holder: seen.holder.clone(), sign: seen.sign.clone(), term: seen.term, expires, high: seen.high }),
+            raised: false,
             remaining,
             starts_in: 0,
             takeover_in: remaining,
@@ -594,6 +638,43 @@ impl Client {
         term: u64,
         target: Option<&str>,
     ) -> Result<Option<(Observation, u64)>, Error> {
+        self.ask_lease(files, link, identity, action, term, target, Recovery::None).await
+    }
+
+    /// After an update the relay may understand the request. Use the
+    /// signed renewal already needed for the new connection to find out.
+    pub(crate) fn retry_floor(&self, term: u64) -> bool {
+        let Some(connection) = self.relay.as_ref().and_then(RelayHandle::connection) else { return false };
+        self.ignored_floor.is_some_and(|(old, sent)| old == term && sent != Some(connection))
+    }
+
+    /// The relay restarted its count. Advance it before signing the next
+    /// checkpoint so a computer that remembers that term can follow us.
+    pub(crate) async fn renew_past(&mut self, files: &Files, link: &Link, own: &Identity, previous: u64) -> Result<(), Error> {
+        let term = self.seen.as_ref().ok_or(Error::Conflict)?.term;
+        if previous >= term {
+            if self.ignored_floor.is_some_and(|(old, _)| old == term) || previous >= kuvo_wire::documents::MAX_SEQUENCE - 1 {
+                return Err(Error::Conflict);
+            }
+            let (grant, _) = self.ask_lease(files, link, own, Action::Renew, term, None, Recovery::Raise(previous + 1))
+                .await?.ok_or(Error::Conflict)?;
+            if grant.term <= previous { return Err(Error::Conflict); }
+        }
+        if !self.can_promote(own) { return Err(Error::Conflict); }
+        Ok(())
+    }
+
+    pub(crate) async fn ask_lease(
+        &mut self,
+        files: &Files,
+        link: &Link,
+        identity: &Identity,
+        action: Action,
+        term: u64,
+        target: Option<&str>,
+        recovery: Recovery,
+    ) -> Result<Option<(Observation, u64)>, Error> {
+        let term_floor = match recovery { Recovery::Raise(term) => Some(term), _ => None };
         let setup = link.setup()?;
         let relay = link
             .relay
@@ -648,6 +729,9 @@ impl Client {
             }
             _ => Some(high),
         };
+        let connection = self.relay.as_ref().and_then(RelayHandle::connection);
+        // Raising the term needs a signature, but can still get a pass
+        // for the next renewal on this connection.
         let terms = matches!(action, Action::Renew).then(|| Terms {
             setup: setup.position.id.clone(),
             term,
@@ -657,14 +741,14 @@ impl Client {
         // (From before it's said: the relay counts from when it hears it, which is never earlier.)
         let mut since = self.clock.now();
         let mut renewed = None;
-        if let Some(terms) = &terms {
+        if term_floor.is_none() && let Some(terms) = &terms {
             renewed = self.renew_on_connection(identity, terms).await;
         }
         let reply = if let Some(reply) = renewed {
             reply
         } else {
             since = self.clock.now();
-            let connection = terms.as_ref().and_then(|_| self.relay.as_ref()?.connection());
+            let connection = terms.as_ref().and(connection);
             let body = serde_json::to_vec(&Request {
                 action,
                 setup: &setup.position.id,
@@ -672,6 +756,7 @@ impl Client {
                 sign: &identity.sign,
                 at: wall(),
                 term,
+                term_floor,
                 bootstrap,
                 always_on: self.always_on,
                 target,
@@ -691,9 +776,12 @@ impl Client {
                 Err(_) => {}
             }
             let reply = reply?;
-            if let (Some(terms), Some(connection), Some(pass)) =
+            if let (Some(mut terms), Some(connection), Some(pass)) =
                 (terms, connection, reply.pass.as_deref().and_then(kuvo_wire::keys::decode_exact::<16>))
             {
+                if let Some(grant) = &reply.lease {
+                    terms.term = grant.term;
+                }
                 self.renewable = Some(Renewable { connection, pass, terms });
             }
             reply
@@ -701,8 +789,11 @@ impl Client {
         let Some(lease) = reply.lease else {
             return Ok(None);
         };
-        if lease.term == 0
-            || kuvo_wire::keys::decode_exact::<32>(&lease.holder).is_none()
+        if !plausible_turn(lease.term) {
+            self.renewable = None;
+            return Err(self.behind(0));
+        }
+        if kuvo_wire::keys::decode_exact::<32>(&lease.holder).is_none()
             || kuvo_wire::keys::decode_exact::<32>(&lease.sign).is_none()
         {
             return Err(Error::Invalid("relay lease reply"));
@@ -719,15 +810,29 @@ impl Client {
             .seen
             .as_ref()
             .filter(|saved| saved.setup == setup.position.id);
-        if saved.is_some_and(|saved| {
-            saved.term > lease.term
-                || saved.term == lease.term
-                    && (saved.expires > lease.expires || saved.since.wall > since.wall)
-        }) {
-            return Err(Error::Conflict);
+        if let Some(saved) = saved && (saved.term > lease.term || saved.term == lease.term
+            && (saved.expires > lease.expires || saved.since.wall > since.wall))
+        {
+            // A computer can have reclaimed its grant several times after
+            // signing its last checkpoint. Only follow a different, enrolled
+            // signer at a strictly higher setup number, confirmed directly
+            // by the relay. Never claim, promote or accept a word this way.
+            let follows = matches!(&recovery, Recovery::Follow(tips) if tips.iter().any(|(key, sign, term)|
+                *key == lease.holder && *sign == lease.sign && *term <= lease.term));
+            if !follows || lease.holder == identity.public || saved.since.wall > since.wall
+                || reply.remaining == 0 || reply.starts_in > 0
+            {
+                return Err(self.behind(reply.takeover_in));
+            }
         }
+        // A stale renewal can also read back a higher term naming us.
+        // Only a receipt for this write preserves the reservation and
+        // confirms the roster that went with it.
+        let raised = reply.raised && matches!(action, Action::Renew) && lease.holder == identity.public
+            && lease.sign == identity.sign && lease.term > term
+            && saved.is_some_and(|old| old.term == term && old.holder == lease.holder && old.sign == lease.sign);
         let number_floor = saved
-            .filter(|saved| saved.term == lease.term)
+            .filter(|saved| saved.term == lease.term || raised)
             .map_or(lease.high, |saved| {
                 saved.number_floor.unwrap_or(saved.high.max(high))
             });
@@ -737,7 +842,7 @@ impl Client {
                 Action::Renew => {
                     lease.holder == identity.public
                         && saved.is_some_and(|saved| {
-                            saved.term == lease.term && lease.expires > saved.expires
+                            raised || saved.term == lease.term && lease.expires > saved.expires
                         })
                 }
                 Action::Transfer => {
@@ -767,6 +872,14 @@ impl Client {
             roster_digest,
         };
         files.write(RECORD, &observed)?;
+        self.behind = Duration::ZERO;
+        if !saved.is_some_and(|old| old.term == observed.term && old.holder == observed.holder) {
+            self.ignored_floor = None;
+        } else if term_floor.is_some() && observed.term == term && observed.holder == identity.public
+            && observed.sign == identity.sign && observed.fresh(&self.clock)
+        {
+            self.ignored_floor = Some((term, connection));
+        }
         if !Self::expired(&observed) || self.skill_wait.is_some_and(|(term, _)| term != observed.term) {
             self.skill_wait = None;
         }
@@ -961,6 +1074,8 @@ mod freshness_tests {
             clock: Clock { offset_file: Some(files.clone()) },
             relay: None,
             renewable: None,
+            ignored_floor: None,
+            behind: Duration::ZERO,
             seen: None,
             vouched: None,
             observed_here: true,

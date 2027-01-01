@@ -786,6 +786,7 @@ pub(super) fn writable(link: &Link, own: &Identity, lease: &lease::Client) -> Re
     let relay_roster_dirty =
         roster.boxes.len() == 1 && !roster.left.is_empty() && !lease.roster_current(link);
     if installer_pending(link)
+        || setup.extra.contains_key(replication::ERASED)
         || ["macRotation", "setupMerge", "localWipe"]
             .iter()
             .any(|field| link.extra.get(*field).is_some_and(|v| !v.is_null()))

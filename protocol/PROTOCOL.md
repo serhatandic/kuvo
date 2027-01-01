@@ -570,8 +570,8 @@ copy on, and no clock decides anything.
 ## Your setup
 
 One **main computer** (`primary`) signs who is in the setup, and every other computer is a
-**member**. `epoch` is the main's term. It goes up by one with each change of authority and never
-goes down on any box. The setup's id is `set_` followed by 16 random bytes. The first box you set up
+**member**. `epoch` is the setup number. A new main signs one above the last number it knows.
+The number never goes down. The setup's id is `set_` followed by 16 random bytes. The first box you set up
 on its own makes epoch 1. See [membership](../docs/architecture/membership-lifecycle.md).
 
 - **Lease.** The main holds a 60-second relay lease (`POST /setup-lease`) and renews it every 40 s.
@@ -688,8 +688,42 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   trust. Two computers that didn't hear of each other can each take over as the same epoch, one after
   the other. The relay counts each turn (`relayTerm` in the certificate), so a computer on the
   earlier one takes the certificate of the later turn, from the one that holds the lease. It asks for
-  it (`wantsTip`), as the other can't tell from the epoch that it's missing. Where the earlier turn
-  had the higher epoch, the one that holds the lease signs its next certificate above it.
+  it (`wantsTip`), as the other can't tell from the epoch that it's missing. When a verified competing
+  certificate has a higher epoch, or the same epoch without an earlier turn, the fresh lease holder
+  signs above it. A former main that knows the fresh holder offers its checkpoint
+  only to that computer. Even if it refused a lower lease reading, it can answer
+  a competing signer's inventory with its certificate. That exchange alone cannot
+  change the main. Epoch and relay term count independently.
+  The holder offers a checkpoint once per peer. A peer may discard it before learning
+  of the grant, so its first request can get it again immediately. Repeated requests
+  for the same checkpoint share one answer per ten-second inventory interval.
+  When a restored relay record trails the computers, the holder can give a signed renewal
+  a `termFloor` one above the competing turn. A concurrent write can cause HTTP 409, so
+  the holder keeps the certificate for another attempt. If a 0.8.0 relay renews the same
+  term despite the floor, the holder stops asking on that connection. On reconnection
+  it checks the certificate and membership again and includes any still-needed floor in
+  the next signed renewal. Updating the relay can thus unblock the same holder.
+  A former main may have reclaimed its lease several times since signing its last certificate.
+  Its signed renewal tells the relay the higher term. During a live lease only the
+  holder's signed renewal can advance past that count, while both rosters still name
+  the returning signer. Both relay and computer bound reported turns to one per second
+  since 1970, allowing 30 seconds of clock skew on receipt. The computer applies the
+  same bound to incoming signed setup numbers before following or passing them.
+  If *everyone* followed the later main, nobody can renew the restored grant.
+  After expiry, restart grace and the usual takeover delay, a fresh signed renewal
+  from a still enrolled computer reporting a higher term can claim the next turn
+  above it. This also works with a 0.8.0 main. The claim inherits the relay's roster
+  and removals and preserves the larger number reservation. The next signed renewal
+  confirms the roster and gives a connection pass. While waiting for a restored relay
+  to catch up, computers double the delay between questions from 2 seconds to 5 minutes,
+  asking again at the takeover deadline or on news of a grant.
+  The relay includes `raised: true` only when the existing holder's signed
+  renewal raised the term.
+  Only then can the holder carry its number reservation and roster confirmation into
+  that term. A connection pass cannot raise the term. A newer box can follow a lower
+  relay term only with a strictly higher signed setup number from another trusted computer
+  and a direct, current relay grant matching that signer and covering the certificate's term.
+  This exception cannot grant a computer authority over its own setup.
 - **Saving setup-wide changes.** The main that holds the lease commits membership, device grants,
   settings, personalities, labels and your starred models, then signs and publishes the accepted snapshot. Members verify
   it, keep it for the next main, and forward setup-wide changes to the main. When authority is stale

@@ -9,6 +9,9 @@ import path from "node:path";
 // old one ends (a bench that isn't about that minute skips it). `lasts`: how long a grant does.
 export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } = {}) {
   const leases = new Map();
+  const remembered = new Map();
+  let counts = true;
+  let restored;
   let offset = 0;
   const now = () => Date.now() + offset;
   let graceUntil = now() + 120_000;
@@ -37,6 +40,10 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   let keepsRemovals = true, losesDone = false;
   return {
     calls, unheard,
+    // Switch just the lease endpoint to the real relay reading a backup.
+    restore(handler) { restored = handler; },
+    // 0.8.0 renews the grant but ignores a higher term in the request.
+    countPastSavedTerms(enabled) { counts = enabled; remembered.clear(); },
     get wakes() { return wakes; },
     wakeTimes, holdReceipts,
     get starts() { return starts; },
@@ -60,6 +67,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
     get lease() { return leases.values().next().value; },
     leaseFor(setup) { return leases.get(setup); },
     seed(setup, roster, high) {
+      remembered.delete(setup.id);
       const at = now();
       const lease = { holder: setup.primary, sign: setup.sign, term: 1, starts: at, expires: at + lasts, high, roster };
       leases.set(setup.id, lease);
@@ -148,6 +156,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         return response.writeHead(404).end();
       }
       if (request.url !== "/setup-lease") return response.writeHead(404).end();
+      if (restored) return restored(request, response);
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = Buffer.concat(chunks), { data, done } = JSON.parse(body.toString());
@@ -166,8 +175,9 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         }
         return answer(200, { kept: true });
       }
-      const { setup, action, computer, sign, term, high, roster: listed, removed, alwaysOn, bootstrap, target, targetSign, operation, note } = JSON.parse(Buffer.from(data, "base64url"));
-      calls.push({ action, computer, term, bytes: body.length, ...(removed && { removed }) });
+      const { setup, action, computer, sign, term, termFloor, high, roster: listed, removed, alwaysOn, bootstrap, target, targetSign, operation, note } = JSON.parse(Buffer.from(data, "base64url"));
+      const call = { action, computer, term, bytes: body.length, ...(termFloor && { termFloor }), ...(removed && { removed }) };
+      calls.push(call);
       if (offline.has(computer) || unheard.has(action)) return response.writeHead(503).end();
       const at = now();
       let lease = leases.get(setup);
@@ -191,13 +201,24 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         return row?.sign === sign && row.note ? answer(200, { ...row.by, removal: row.note }) : answer(403, {});
       }
       if (lease?.roster && !member) return answer(403, {});
+      const past = remembered.get(setup);
+      if (counts && action === "renew" && member && lease.holder !== computer && term > lease.term && term > (past?.term ?? 0)) {
+        remembered.set(setup, { computer, sign, term });
+      }
       const takeoverAt = () => Math.max(graceUntil, (lease?.expires ?? 0) + (alwaysOn ? 0 : lasts));
       if (!lease && action === "claim" && bootstrap ||
           lease && action === "claim" && term === lease.term && at >= takeoverAt()) {
-        lease = { holder: computer, sign, term: (lease?.term ?? 0) + 1, starts: at, expires: at + lasts, high: Math.max(high, lease?.high ?? 0), roster, removed: gone };
+        // A non-bootstrap claim carries no roster. Like the relay it inherits
+        // the previous grant's membership, including permanent removals.
+        lease = { holder: computer, sign, term: (lease?.term ?? 0) + 1, starts: at, expires: at + lasts, high: Math.max(high, lease?.high ?? 0), roster: lease?.roster ?? roster, removed: gone };
       } else if (action === "renew" && lease?.holder === computer && term === lease.term && roster?.[computer] === sign &&
           (at < lease.expires || at < graceUntil)) {
-        lease = { ...lease, expires: Math.max(at, lease.starts) + lasts, high: Math.max(high, lease.high), roster, removed: gone };
+        const floor = counts && Number.isSafeInteger(termFloor) && termFloor < Number.MAX_SAFE_INTEGER ? termFloor : 0;
+        const next = Math.max(term, floor, past && lease.roster[past.computer] === past.sign &&
+          roster[past.computer] === past.sign ? past.term + 1 : 0);
+        remembered.delete(setup);
+        if (next > term) call.raisedTo = next;
+        lease = { ...lease, term: next, expires: Math.max(at, lease.starts) + lasts, high: Math.max(high, lease.high), roster, removed: gone };
       } else if (action === "transfer" && lease?.holder === computer && term === lease.term && target !== computer && roster?.[target] &&
           at >= lease.starts && at < lease.expires) {
         // The departing holder may still have a cached grant, so the new one starts when it ends.
@@ -205,11 +226,14 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         lease = { holder: target, sign: roster[target], term: lease.term + 1, starts, expires: starts + lasts, high: Math.max(high, lease.high), roster, removed: gone };
       }
       if (lease) leases.set(setup, lease);
-      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(lease
+      const reply = JSON.stringify(lease
         ? { lease: { holder: lease.holder, sign: lease.sign, term: lease.term, expires: lease.expires, high: lease.high },
           remaining: Math.max(0, lease.expires - at), startsIn: Math.max(0, lease.starts - at), takeoverIn: Math.max(0, takeoverAt() - at), relayHost: true,
+          ...(call.raisedTo ? { raised: true } : {}),
           ...(lease.holder === computer && Object.values(left).some(row => row.done) ? { done: true } : {}) }
-        : { lease: null }));
+        : { lease: null });
+      call.replyBytes = Buffer.byteLength(reply);
+      response.writeHead(200, { "content-type": "application/json" }).end(reply);
     },
   };
 }

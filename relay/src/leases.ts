@@ -148,6 +148,10 @@ export class SetupLeases {
   private readonly disk: Disk;
   // Routine renewals not on disk, the one renewed longest ago first.
   private readonly renewals = new Map<string, Renewal>();
+  // An earlier main signs a renewal with the last term it saved. It may
+  // have claimed several times since its last signed setup checkpoint.
+  // One hint per setup, with no authority to change the lease on its own.
+  private readonly remembered = new Map<string, { computer: string; sign: string; term: number }>();
   // While a setup's record is being saved, and after a save that may or may not have reached the
   // disk: what's certain (undefined: no lease). Reads answer from it, and nothing more is granted
   // until a save succeeds.
@@ -415,6 +419,7 @@ export class SetupLeases {
       ? connection(Buffer.from(body.connection, 'base64url')) : undefined;
     return reply(200, {
       ...(passes ? { pass: givePass(passes, { setup, computer, sign, term: lease.term }) } : {}),
+      ...(made && action === 'renew' && counter(term) && lease.term > term ? { raised: true } : {}),
       lease: { holder: lease.holder, sign: lease.roster[lease.holder], term: lease.term, expires: lease.expires, high: lease.high },
       remaining: Math.max(0, lease.expires - decided),
       startsIn: Math.max(0, lease.starts - decided),
@@ -494,6 +499,20 @@ export class SetupLeases {
     const roster = listed && without(listed, removed);
     const out = removed.length > 0 ? { removed } : {};
     const relayHost = signed?.relayHost ?? lease?.relayHost === true;
+    let past = this.remembered.get(setup);
+    if (past && (!lease || past.term < lease.term || lease.roster[past.computer] !== past.sign)) {
+      this.remembered.delete(setup);
+      past = undefined;
+    }
+    // The signature proves who reported a count, not that the relay ever
+    // granted it. Allow even one turn per second since 1970 (grants last
+    // a minute). The ceiling grows independently of anything a peer says.
+    const ceiling = Math.floor(now / 1000);
+    const later = lease && signed && action === 'renew' && roster &&
+      counter(term) && term > lease.term && term < ceiling;
+    if (lease && later && computer !== lease.holder && (!past || term > past.term)) {
+      this.remembered.set(setup, { computer, sign, term });
+    }
     let updated: Lease | undefined;
     if (signed && !lease && action === 'claim' && term === 0 && body.bootstrap === true && roster && counter(high)) {
       if (this.kept >= this.max && !this.inDoubt.has(setup)) {
@@ -504,12 +523,31 @@ export class SetupLeases {
       if (!this.roomToSave(setup)) return { status: 503 };
       if (!signed.mayStart()) return { status: 429 };
       updated = { holder: computer, term: 1, starts: now, expires: now + LEASE_MS, high, roster, lastWrite: at, relayHost, ...out };
-    } else if (lease && lease.term === term && counter(high)) {
-      if (action === 'claim' && now >= this.takeoverAt(lease, body.alwaysOn === true)) {
-        updated = { ...lease, holder: computer, term: lease.term + 1, starts: now, expires: now + LEASE_MS,
+    } else if (lease && (lease.term === term || later) && counter(high)) {
+      // After restoring a backup every member may remember a newer grant.
+      // The later main (including 0.8.0) signs renewals for it. Treat that
+      // request as a claim, with the same wait and inherited membership.
+      // It did not renew the old grant or install the submitted roster.
+      if ((action === 'claim' || later) && now >= this.takeoverAt(lease, body.alwaysOn === true)) {
+        updated = { ...lease, holder: computer, term: term + 1, starts: now, expires: now + LEASE_MS,
           high: Math.max(lease.high, high), lastWrite: 0, relayHost };
+      } else if (later) {
+        return { status: 200, lease, now };
+      } else if (lease.holder === computer && action === 'renew' && counter(body.termFloor)
+          && body.termFloor > term && at <= lease.lastWrite) {
+        // Distinguish a concurrent renewal from an earlier relay that
+        // renewed the lease but didn't understand the floor.
+        return { status: 409 };
       } else if (lease.holder === computer && at > lease.lastWrite && roster) {
-        if (action === 'renew' && (now < lease.expires || now < this.graceUntil)) updated = { ...lease, expires: Math.max(now, lease.starts) + LEASE_MS, high: Math.max(lease.high, high), roster, lastWrite: at, relayHost, ...out };
+        if (action === 'renew' && (now < lease.expires || now < this.graceUntil)) {
+          // Check the key against both rosters. A pass only moves the
+          // expiry, so ask the holder to sign this renewal if needed.
+          const remembered = past && roster[past.computer] === past.sign ? past.term + 1 : 0;
+          if (remembered && !signed) return { status: 409 };
+          const floor = signed && counter(body.termFloor) && body.termFloor <= ceiling ? body.termFloor : 0;
+          updated = { ...lease, term: Math.max(lease.term, floor, remembered), expires: Math.max(now, lease.starts) + LEASE_MS,
+            high: Math.max(lease.high, high), roster, lastWrite: at, relayHost, ...out };
+        }
         if (action === 'transfer' && key(target) && target !== computer && lease.roster[target] && roster[target] && now >= lease.starts && now < lease.expires) {
           // The departing holder may still have a cached grant in another process.
           updated = { holder: target, term: lease.term + 1, starts: lease.expires, expires: lease.expires + LEASE_MS,
@@ -518,6 +556,7 @@ export class SetupLeases {
       }
     }
     if (!updated) return { status: 200, lease, now };
+    if (!counter(updated.term)) return { status: 503 };
     if (lease && this.defer && !this.inDoubt.has(setup) && updated.term === lease.term && updated.high === lease.high
       && updated.removed?.at(-1) === lease.removed?.at(-1) && sameRoster(updated.roster, lease.roster)) {
       const { term, expires, lastWrite, relayHost } = updated;
@@ -527,6 +566,6 @@ export class SetupLeases {
     }
     if (!this.roomToSave(setup)) return { status: 503 };
     const saved = updated;
-    return this.save(setup, lease, saved).then(() => ({ status: 200, lease: saved, now, made: true }));
+    return this.save(setup, lease, saved).then(() => ({ status: 200, lease: saved, now, made: !later }));
   }
 }

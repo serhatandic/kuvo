@@ -194,23 +194,31 @@ enum Lookup<'a> {
     },
 }
 
-// Only pending purchases have a retry. Reuse the enrollment tick and
-// let a new main take over immediately, even during a long outage.
+// Reuse the enrollment tick. A different main or lapsed grant gets
+// its first attempt immediately, even during a long outage.
 #[derive(Default)]
-struct MainRetry {
-    epoch: Option<u64>,
+struct MainRetry<K = Option<u64>> {
+    key: K,
     pause: Duration,
     next: Option<Instant>,
 }
 
-impl MainRetry {
-    fn waiting(&mut self, epoch: Option<u64>, now: Instant) -> bool {
-        if self.epoch != epoch { *self = Self { epoch, ..Self::default() }; }
+impl<K: Default + Eq> MainRetry<K> {
+    fn waiting(&mut self, key: K, now: Instant) -> bool {
+        if self.key != key { *self = Self { key, ..Self::default() }; }
         self.next.is_some_and(|next| now < next)
     }
 
     fn failed(&mut self, now: Instant) {
-        self.pause = (self.pause * 2).clamp(Duration::from_secs(10), Duration::from_secs(300));
+        self.again(now, 10, 300);
+    }
+
+    fn asked_to_wake(&mut self, now: Instant) {
+        self.again(now, 120, 1800);
+    }
+
+    fn again(&mut self, now: Instant, first: u64, longest: u64) {
+        self.pause = (self.pause * 2).clamp(Duration::from_secs(first), Duration::from_secs(longest));
         self.next = Some(now + self.pause);
     }
 }
@@ -347,9 +355,6 @@ impl KnownAccount {
         kuvo_store::files::write_atomic_batch(folder, &writes, &gone, |_| {})
     }
 }
-
-/// How long before a sandbox holding a lapsed main is asked again to wake and hand main over.
-const HANDOVER_ASKED_AGAIN: Duration = Duration::from_secs(120);
 
 #[derive(Clone)]
 pub struct Account {
@@ -1881,6 +1886,15 @@ impl Account {
         if tail == EXPORT_TAIL && response.status() == StatusCode::UNPROCESSABLE_ENTITY {
             return Some(json!({"error":"export_key_missing"}));
         }
+        // A refused wake can be temporary. Read this rental afresh even
+        // after revocation, which can precede erasure of the disk.
+        let response = if tail == "/wake" {
+            if response.status() != StatusCode::CONFLICT { return None; }
+            let url = self.endpoint.as_ref()?.join(&format!("/v1/rentals/{id}")).ok()?;
+            self.http.as_ref()?.get(url).bearer_auth(&session.token).send().await.ok()?
+        } else {
+            response
+        };
         let mut response = response.error_for_status().ok()?;
         if (self.setup)() != scope || self.owner() != self.peers.view().roster.here { return None; }
         let mut bytes = zeroize::Zeroizing::new(Vec::new());
@@ -1989,7 +2003,7 @@ impl Account {
             let mut timer = tokio::time::interval(Duration::from_secs(5));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut inspected = None;
-            let mut handover_asked: Option<Instant> = None;
+            let mut wake = MainRetry::default();
             let mut offers = std::collections::BTreeMap::new();
             let mut retries = std::collections::BTreeMap::<String, MainRetry>::new();
             loop {
@@ -2007,14 +2021,23 @@ impl Account {
                 // A sandbox took main while this computer was away and has stopped since (asleep, or
                 // its plan ended): only it has what it wrote as main, so it's woken to hand main over.
                 // (The service wakes an ended one only for that, while it's still kept.)
-                if let Some(holder) = setup.main_lapsed_elsewhere()
-                    && handover_asked.is_none_or(|at| at.elapsed() >= HANDOVER_ASKED_AGAIN)
+                if let Some(lapsed) = setup.main_lapsed_elsewhere()
+                    && lapsed.setup == scope
+                    && !wake.waiting(Some(lapsed.clone()), Instant::now())
                     && let Some(rental) = account.known_rentals().into_iter().flatten().find(|rental| {
-                        matches!(&rental.computer_key, Some(kuvo_protocol::json::Nullable::Value(key)) if *key == encode(&holder))
+                        matches!(&rental.computer_key, Some(kuvo_protocol::json::Nullable::Value(key)) if *key == lapsed.holder)
                     })
                 {
-                    handover_asked = Some(Instant::now());
-                    let _ = account.rental_call(&scope, &rental.id, "/wake", Some(json!({"handover": true}))).await;
+                    wake.asked_to_wake(Instant::now());
+                    let answer = account.rental_call(&scope, &rental.id, "/wake", Some(json!({"handover": true}))).await;
+                    if answer.is_some_and(|view| {
+                        view["phase"] == "deleted" && view["joined"] == true
+                            && view["setupId"] == scope && view["computerKey"] == lapsed.holder
+                    })
+                        && let Err(error) = setup.rental_erased(lapsed).await
+                    {
+                        eprintln!("Remembering the erased sandbox: {error}");
+                    }
                 }
                 if !enrolled.follows_rentals() { continue; }
                 // Removal can outlive the credential or process that received the
@@ -2781,6 +2804,19 @@ mod tests {
     use super::{Answer, Call, awaiting_removal, endpoint, forwarded, refresh_after, rental_from_subscription, rentals_from};
     use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn a_handover_wake_backs_off_only_for_the_same_lapsed_grant() {
+        let mut retry = super::MainRetry::default();
+        let mut now = std::time::Instant::now();
+        for seconds in [120, 240, 480, 960, 1800, 1800] {
+            assert!(!retry.waiting(Some(5), now));
+            retry.asked_to_wake(now);
+            now += Duration::from_secs(seconds);
+            assert!(retry.waiting(Some(5), now - Duration::from_millis(1)));
+        }
+        assert!(!retry.waiting(Some(6), now - Duration::from_secs(100)));
+    }
 
     #[test]
     fn an_unavailable_main_is_asked_less_and_less_until_the_term_changes() {

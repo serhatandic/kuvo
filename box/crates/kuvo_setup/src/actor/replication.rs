@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::{Owner, installer_pending, new_setup, put_back::{HandedBack, apart, forgets}};
+use super::{Lapsed, Owner, installer_pending, new_setup, put_back::{HandedBack, apart, forgets}};
 use crate::{
     Error, checkpoint, document,
     lease::{self, Action},
@@ -23,6 +23,26 @@ use crate::{
 };
 
 const INVENTORY_INTERVAL: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Copy)]
+pub(super) enum Tip { Offered, Requested }
+
+pub(super) struct ToldTip {
+    signature: String,
+    sent: Instant,
+    times: u32,
+    requested: bool,
+}
+
+// Kept on the current position until a new tip replaces it, including across a
+// restart between the relay granting the claim and this computer signing its tip.
+pub(super) const ERASED: &str = "handoverErased";
+
+impl Lapsed {
+    fn observed(seen: &lease::Observation) -> Self {
+        Self { setup: seen.setup.clone(), holder: seen.holder.clone(), term: seen.term, expires: seen.expires }
+    }
+}
 
 // A report only suppresses an identical publication to its sender. It never
 // authorizes a document or advances the setup. Expire reports if a member
@@ -289,8 +309,24 @@ impl Owner {
         if observed.is_err() {
             // (No word now on who is main.)
             *self.handle.lease_holder.lock().unwrap() = None;
+            *self.handle.main_lapsed_elsewhere.lock().unwrap() = None;
         }
         observed
+    }
+
+    pub(super) async fn rental_erased(&mut self, lease: Lapsed) -> Result<(), Error> {
+        let setup = self.link.setup()?;
+        if self.handle.main_lapsed_elsewhere().as_ref() != Some(&lease)
+            || setup.position.id != lease.setup || setup.role != Role::Primary
+            || setup.extra.get(ERASED) == Some(&json!(lease))
+        {
+            return Ok(());
+        }
+        let mut next = self.link.clone();
+        next.setup.as_mut().ok_or(Error::Conflict)?.extra.insert(ERASED.into(), json!(lease));
+        self.commit(next).await?;
+        self.next = Some(Instant::now());
+        Ok(())
     }
 
     async fn read_lease(&mut self, vouched: Option<lease::Observation>) -> Result<(), Error> {
@@ -323,15 +359,40 @@ impl Owner {
         let by_word = vouched.is_some();
         let mut observation = match vouched {
             Some(lease) => Some((lease, 0)),
-            None => match self.lease.request(&self.files, &self.link, own, action, term, None).await {
-                Err(error) if lease::refused(&error) => {
-                    // (It may have been removed while it was off.)
-                    self.next = self.lease.after_refusal().map(|wait| Instant::now() + wait);
-                    self.take_left_removal().await?;
-                    return Err(error);
+            None => {
+                let retry = renew && self.lease.retry_floor(term);
+                let tips = self.pending_tips.iter().filter_map(|doc| {
+                    let cert = checkpoint::certificate(doc).ok()?;
+                    (cert.setup.id == setup.position.id
+                        && (cert.setup.epoch > setup.position.epoch || retry && cert.setup.epoch == setup.position.epoch)
+                        && cert.setup.primary != own.public && self.vouched_tip(doc, &cert).ok()?)
+                        .then(|| (cert.setup.primary, encode(&doc.origin), cert.relay_term))
+                });
+                let recovery = if retry {
+                    // Recheck membership before carrying a still-needed floor
+                    // on the first renewal after switching relays.
+                    tips.map(|(_, _, turn)| turn).filter(|turn| *turn >= term && *turn < documents::MAX_SEQUENCE - 1)
+                        .max().map_or(lease::Recovery::None, |turn| lease::Recovery::Raise(turn + 1))
+                } else {
+                    lease::Recovery::Follow(tips.collect())
+                };
+                let read = self.lease.ask_lease(&self.files, &self.link, own, action, term, None, recovery);
+                match read.await {
+                    Err(Error::Conflict) => {
+                        if let Some(wait) = self.lease.retry_after_conflict() {
+                            self.next = Some(Instant::now() + wait);
+                        }
+                        return Err(Error::Conflict);
+                    }
+                    Err(error) if lease::refused(&error) => {
+                        // (It may have been removed while it was off.)
+                        self.next = self.lease.after_refusal().map(|wait| Instant::now() + wait);
+                        self.take_left_removal().await?;
+                        return Err(error);
+                    }
+                    asked => asked?,
                 }
-                asked => asked?,
-            },
+            }
         };
         if setup.role == Role::Primary {
             match observation.as_ref() {
@@ -350,10 +411,17 @@ impl Owner {
                 _ => {}
             }
         }
+        let erased = setup.extra.get(ERASED).and_then(|value| Lapsed::deserialize(value).ok())
+            .filter(|left| setup.role == Role::Primary && left.setup == setup.position.id);
+        let recovering = |seen: &lease::Observation| {
+            erased.as_ref().is_some_and(|left| *left == Lapsed::observed(seen))
+                && checkpoint::vouched(&self.link, &seen.holder, &seen.sign, &[]).unwrap_or(false)
+                && !self.went_on_without_us()
+        };
         if let Some((seen, takeover_in)) = observation.as_ref()
             && takeover_in == &0
             && lease::Client::expired(seen)
-            && (setup.role == Role::Member || seen.holder == own.public || self.led_by_removed().is_some())
+            && (setup.role == Role::Member || seen.holder == own.public || self.led_by_removed().is_some() || !by_word && recovering(seen))
             && self.link.value(SharedKind::SetupDeparture).is_none()
             && !self.link.extra.contains_key("setupMerge")
             && !(setup.role == Role::Member && self.went_on_without_us())
@@ -376,7 +444,9 @@ impl Owner {
                     .await?;
             }
         }
-        if setup.role == Role::Member
+        // A claim may have succeeded just before a restart. Finish it only
+        // on a fresh grant here, with the same single step as any takeover.
+        if (setup.role == Role::Member || !by_word && erased.is_some())
             && self.lease.can_promote(own)
             && self.link.value(SharedKind::SetupDeparture).is_none()
             && !self.link.extra.contains_key("setupMerge")
@@ -387,8 +457,7 @@ impl Owner {
 
         self.try_pending_tips().await;
         let setup = self.link.setup()?;
-        // (Still main here, but another took the lease while this one was away and its lease has
-        // lapsed: this one can't claim it, as only that one has what it wrote as main.)
+        // Ask a stopped main to hand over what it wrote while this one was away.
         let own_key = self.identity.as_ref().map(|own| own.public.as_str());
         // (Told on only for a computer the setup itself names.)
         let named = observation.as_ref()
@@ -398,8 +467,9 @@ impl Owner {
                 setup.role == Role::Primary
                     && Some(seen.holder.as_str()) != own_key
                     && lease::Client::expired(seen)
+                    && setup.extra.get(ERASED) != Some(&json!(Lapsed::observed(seen)))
             })
-            .and_then(|(seen, _)| decode_exact::<32>(&seen.holder));
+            .map(|(seen, _)| Lapsed::observed(seen));
         *self.handle.main_lapsed_elsewhere.lock().unwrap() = lapsed;
         *self.handle.lease_holder.lock().unwrap() =
             named.map(|(seen, _)| self.lease.reading(seen));
@@ -497,16 +567,29 @@ impl Owner {
         self.lead_as(next).await
     }
 
-    /// Whether another main led by a higher number in an earlier turn, while this one didn't hear of
-    /// it: whoever followed it takes this one only by a number above that. (Each turn raises the
-    /// number by one at most, so one above its turn's isn't followed. Only a setup brought over from
-    /// before the relay counted turns can have one.)
-    fn outnumbered(&self, cert: &checkpoint::Certificate) -> Result<bool, Error> {
+    /// A setup number counts signed checkpoints. A lease term counts relay
+    /// grants and can start over. Neither bounds the other. Only the holder
+    /// can pass a competing checkpoint, including one received before the grant.
+    async fn follow_or_pass(&mut self, doc: &Document, cert: &checkpoint::Certificate) -> Result<(), Error> {
         let position = &self.link.setup()?.position;
-        Ok(self.can_write().is_ok()
-            && cert.setup.primary != position.primary
-            && cert.setup.epoch > position.epoch
-            && self.lease.seen.as_ref().is_some_and(|lease| cert.relay_term < lease.term && cert.setup.epoch < lease.term))
+        if cert.setup.id != position.id || cert.setup.epoch < position.epoch {
+            return Ok(());
+        }
+        if cert.setup.epoch == position.epoch && self.link.leadership.contains_key(&position.epoch)
+            && (cert.setup.primary == position.primary || cert.relay_term < self.followed_term())
+        {
+            return Ok(());
+        }
+        if cert.setup.primary != position.primary && self.can_write().is_ok()
+            && let Some(own) = self.identity.as_ref()
+            && self.lease.can_promote(own)
+            && self.vouched_tip(doc, cert)?
+        {
+            if cert.setup.epoch >= documents::MAX_SEQUENCE - 1 { return Err(Error::Conflict); }
+            self.lease.renew_past(&self.files, &self.link, own, cert.relay_term).await?;
+            return self.lead_as(cert.setup.epoch + 1).await;
+        }
+        self.take_tip(doc.clone()).await
     }
 
     async fn lead_as(&mut self, epoch: u64) -> Result<(), Error> {
@@ -724,8 +807,9 @@ impl Owner {
     async fn try_pending_tips(&mut self) {
         let mut candidates = std::mem::take(&mut self.pending_tips);
         while let Some(doc) = candidates.pop_front() {
-            let current = self.link.setup().map_or(0, |setup| setup.position.epoch);
-            if doc.n >= current && self.take_tip(doc.clone()).await.is_err() {
+            if let Ok(cert) = checkpoint::certificate(&doc)
+                && self.follow_or_pass(&doc, &cert).await.is_err()
+            {
                 self.pending_tips.push_back(doc);
             }
         }
@@ -759,6 +843,7 @@ impl Owner {
             }
             relay::RelayEvent::Connected(_) => {
                 self.unhear_usage();
+                self.tips_told.clear();
                 for held in self.member_documents.values_mut() { held.pending.clear(); }
                 if let Some(peers) = self.handle.heard.get() {
                     peers.confirm_documents(None);
@@ -953,7 +1038,9 @@ impl Owner {
         if let Some(mut have) = given.have {
             have.truncate(512);
             // (It started again, connected again or has something else now, where it says so only then.)
-            if !given.reply && self.knows_feature(&key, "line.activity-revisions") {
+            if !given.reply && self.knows_feature(&key, "line.activity-revisions")
+                && self.tips_told.get(&key).is_some_and(|tip| tip.sent.elapsed() >= INVENTORY_INTERVAL)
+            {
                 self.tips_told.remove(&key);
             }
             self.receive_digest(from, &have, given.reply).await?;
@@ -1020,21 +1107,28 @@ impl Owner {
         }
         let setup = self.link.setup()?.clone();
         let remote = given.iter().find(|entry| entry.1 == Kind::Leadership);
+        // A restored relay can be behind the grant saved here. Even if
+        // that keeps us from accepting its reading, the current holder
+        // needs our signed turn to pass it. The inventory grants nothing.
+        let competing = setup.role == Role::Primary
+            && remote.is_some_and(|entry| entry.2 == setup.position.epoch && entry.0 != setup.sign);
         let behind = remote.is_none_or(|entry| entry.2 < setup.position.epoch)
             || (!self.link.leadership.contains_key(&setup.position.epoch)
                 && remote.is_some_and(|entry| entry.2 == setup.position.epoch));
-        if behind && let Some(envelope) = self.link.leadership.get(&setup.position.epoch) {
-            // (It may not take it, so it isn't sent again and again.)
-            let members = self.roster()?;
-            self.tips_told.retain(|key, told| told.0 == envelope.s && members.boxes.iter().any(|each| each.key == encode(key)));
-            let (_, last, times) = self.tips_told.entry(peer.key).or_insert_with(|| (envelope.s.clone(), Instant::now(), 0));
-            if *times > 0 && last.elapsed() < tip_again(*times) {
-                return Ok(());
+        if competing && self.link.leadership.contains_key(&setup.position.epoch) {
+            // Only the signer can pass our turn. Its members report the
+            // same certificate but can't do anything with ours.
+            let envelope = &self.link.leadership[&setup.position.epoch];
+            if self.can_write().is_err()
+                && !self.tips_told.get(&peer.key).is_some_and(|tip|
+                    tip.signature == envelope.s && tip.sent.elapsed() < INVENTORY_INTERVAL)
+                && self.roster()?.boxes.iter().any(|row| row.key == from
+                    && row.sign.as_ref() == remote.map(|entry| &entry.0))
+            {
+                self.publish_document(&peer, Kind::Leadership, false, envelope.clone()).await;
             }
-            (*last, *times) = (Instant::now(), *times + 1);
-            for doc in checkpoint::packet(&self.files, envelope)? {
-                self.send_doc(&peer, doc).await;
-            }
+        } else if behind && self.link.leadership.contains_key(&setup.position.epoch) {
+            if !self.send_tip(&peer, Tip::Offered).await? { return Ok(()); }
         } else if setup.role == Role::Primary {
             self.member_documents.retain(|_, held| {
                 held.recent() || held.needs_inline()
@@ -1045,7 +1139,7 @@ impl Owner {
                 .filter_map(|entry| Some((entry.1, decode_exact(&entry.3)?)))
                 .collect();
             self.member_documents.entry(peer.key).or_default().reported(hashes);
-            self.publish_to(peer.clone(), false, None).await?;
+            self.publish_to(peer.clone(), None, None).await?;
         }
         if setup.role == Role::Member {
             // A member cannot filter a signed body. Withhold a copy the main
@@ -1081,7 +1175,7 @@ impl Owner {
                         known.2 < entry.2 || (known.2 == entry.2 && known.3 > entry.3)
                     })
         });
-        if !reply && (behind || has_later_tip || has_newer_export) {
+        if !reply && (behind || has_later_tip || has_newer_export || (competing && self.can_write().is_ok())) {
             self.send(
                 &peer,
                 json!({
@@ -1141,16 +1235,12 @@ impl Owner {
             }
             Kind::Leadership => {
                 let cert = checkpoint::certificate(&doc)?;
-                if cert.setup.id != self.link.setup()?.position.id
-                    || cert.setup.epoch < self.link.setup()?.position.epoch
-                    || self.link.leadership.contains_key(&cert.setup.epoch) && !self.later_turn(&cert)?
-                {
-                    return Ok(());
+                // Check before retaining, following or passing a foreign
+                // tip. Don't change what can be opened from local storage.
+                if !lease::plausible_turn(cert.setup.epoch) || !lease::plausible_turn(cert.relay_term) {
+                    return Err(Error::Invalid("leadership epoch or relay term"));
                 }
-                if self.outnumbered(&cert)? {
-                    return self.lead_as(cert.setup.epoch + 1).await;
-                }
-                if self.take_tip(doc.clone()).await.is_ok() {
+                if self.follow_or_pass(&doc, &cert).await.is_ok() {
                     return Ok(());
                 }
                 self.note_later_main(from, &doc, &cert).await?;
@@ -1299,7 +1389,7 @@ impl Owner {
             let view = peers.view();
             for (key, sequence) in std::mem::take(&mut self.awaiting_directory) {
                 if !view.away(&key) && let Some(peer) = self.host(&encode(&key)) {
-                    self.publish_to(peer, false, sequence).await?;
+                    self.publish_to(peer, None, sequence).await?;
                 }
             }
         }
@@ -1369,6 +1459,15 @@ impl Owner {
             if tip { self.offer_inventory(true).await?; }
             return Ok(());
         }
+        // We still have the old position. Only the current holder needs
+        // our checkpoint, and only it can sign above the missed turn.
+        if tip && let Some(grant) = self.lease.current()
+            && let Some(holder) = grant.holder().filter(|key| *key != setup.position.primary)
+            && let Some(peer) = self.host(holder)
+        {
+            self.send_tip(&peer, Tip::Offered).await?;
+            return Ok(());
+        }
         if let Some(peers) = self.handle.heard.get() {
             peers.confirm_documents(None);
         }
@@ -1388,23 +1487,42 @@ impl Owner {
                 held.recent() && self.link.leadership.get(&epoch)
                     .is_some_and(|doc| held.contains(Kind::Leadership, doc))
             });
-            self.publish_to(peer, tip && !known_tip, None).await?;
+            self.publish_to(peer, (tip && !known_tip).then_some(Tip::Offered), None).await?;
         }
         Ok(())
+    }
+
+    // A new turn, the peer's inventory and its request can all trigger the
+    // same packet. It may have discarded an offer before seeing the lease.
+    // Honour its first explicit request even then. A send isn't a receipt.
+    async fn send_tip(&mut self, peer: &Host, how: Tip) -> Result<bool, Error> {
+        let epoch = self.link.setup()?.position.epoch;
+        let Some(envelope) = self.link.leadership.get(&epoch) else { return Ok(false) };
+        let requested = matches!(how, Tip::Requested);
+        let last = self.tips_told.get(&peer.key).filter(|tip| tip.signature == envelope.s);
+        if let Some(last) = last {
+            let wait = if requested { INVENTORY_INTERVAL } else { INVENTORY_INTERVAL.max(tip_again(last.times)) };
+            if (!requested || last.requested) && last.sent.elapsed() < wait { return Ok(false); }
+        }
+        let times = last.map_or(1, |last| last.times.saturating_add(1));
+        for doc in checkpoint::packet(&self.files, envelope)? {
+            if !self.send_doc(peer, doc).await { return Ok(false); }
+        }
+        let members = self.roster()?;
+        self.tips_told.retain(|key, told| told.signature == envelope.s && members.boxes.iter().any(|each| each.key == encode(key)));
+        self.tips_told.insert(peer.key, ToldTip { signature: envelope.s.clone(), sent: Instant::now(), times, requested });
+        Ok(true)
     }
 
     pub(super) async fn publish_to(
         &mut self,
         peer: Host,
-        tip: bool,
+        tip: Option<Tip>,
         marketplace_sequence: Option<u64>,
     ) -> Result<(), Error> {
-        let setup = self.link.setup()?;
-        if tip && let Some(envelope) = self.link.leadership.get(&setup.position.epoch) {
-            for doc in checkpoint::packet(&self.files, envelope)? {
-                self.send_doc(&peer, doc).await;
-            }
-        }
+        if let Some(how) = tip { self.send_tip(&peer, how).await?; }
+        let tip = tip.is_some();
+        self.link.setup()?;
         if self.can_write().is_ok() {
             let held = self.member_documents.get(&peer.key).filter(|held| !tip && held.recent());
             // After a long absence or a restart, lease renewal and
