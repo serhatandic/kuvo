@@ -127,7 +127,7 @@ pub(super) fn started(analytics: &Analytics, steps: &[(&str, Instant)], began: I
 /// The setup's switch as it stands on this computer now, held there once this returns.
 async fn hand_on(analytics: &Analytics, setup: &SetupHandle) {
     let here = setup.analytics_here();
-    let switch = switch_of(setup.analytics(), &here);
+    let switch = switch_of(setup, &here);
     if here.heard {
         analytics.setup_switch(switch).await;
     } else {
@@ -135,8 +135,11 @@ async fn hand_on(analytics: &Analytics, setup: &SetupHandle) {
     }
 }
 
-fn switch_of(shared: SharedAnalytics, here: &AnalyticsHere) -> SetupSwitch {
-    match shared {
+fn switch_of(setup: &SetupHandle, here: &AnalyticsHere) -> SetupSwitch {
+    match setup.analytics() {
+        // A member may already have its own switch from before it joined. Until
+        // the shared ID arrives, only the original main can vouch for its own.
+        SharedAnalytics::Local if setup.usage_setup().is_some_and(|s| !s.primary || s.epoch != 1) => SetupSwitch::Unconfirmed,
         SharedAnalytics::Local => SetupSwitch::Local,
         SharedAnalytics::Kept(kept) => SetupSwitch::Kept {
             enabled: kept.enabled,

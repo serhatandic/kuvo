@@ -112,7 +112,10 @@ function loadCatalog(): Map<string, Spec> {
       fields.set(match[1]!, checker(match[2]!));
     }
   }
-  if (common.size !== 7 || !events.size) throw new Error("Incomplete analytics catalog");
+  // Ingest ships before the app. Both catalogs describe the same seven forwarded
+  // properties. The new one also lists the flag consumed by ingest alone.
+  const forwarded = common.size - Number(common.has("setup_origin"));
+  if (forwarded !== 7 || !events.size) throw new Error("Incomplete analytics catalog");
   return events;
 }
 

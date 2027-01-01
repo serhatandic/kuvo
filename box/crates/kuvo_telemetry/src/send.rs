@@ -69,8 +69,11 @@ impl Why {
 /// The setup's switch, as its main computer keeps it for all its computers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SetupSwitch {
-    /// Outside a setup, or not reached here yet: this computer's own holds.
+    /// Outside a setup or starting one. This computer's own switch holds.
     Local,
+    /// The setup's value hasn't reached this computer. Its own switch still holds,
+    /// but its own ID can't tell us who started the setup.
+    Unconfirmed,
     /// `revision`: which of the main computer's changes to the setup's value this is.
     /// `setup_since`: the UTC date (`YYYY-MM-DD`) the setup's random ID was made, when known.
     /// `taken`: the number of this computer's last choice in that value (0: none of its own is),
@@ -317,6 +320,7 @@ impl Analytics {
             store: store.clone(),
             config,
             identity: None,
+            own_setup: None,
             held: Vec::new(),
             local,
             setup: SetupSwitch::Local,
@@ -518,7 +522,7 @@ fn status(config: &Config, local: &Local, setup: &SetupSwitch, identity: Option<
     let (mut enabled, mut noted, readable, setup_wide) = match setup {
         SetupSwitch::Kept { enabled, noted, .. } => (*enabled, *noted, true, true),
         SetupSwitch::Unreadable => (false, false, false, true),
-        SetupSwitch::Local => match local {
+        SetupSwitch::Local | SetupSwitch::Unconfirmed => match local {
             Local::Kept { enabled, noted, .. } => (enabled.unwrap_or(true), *noted, true, false),
             Local::Unreadable => (false, false, false, false),
         },
@@ -560,6 +564,8 @@ struct Sender {
     store: Store,
     config: Config,
     identity: Option<Identity>,
+    /// The setup ID from identity.json, before adopting a shared ID in memory.
+    own_setup: Option<String>,
     /// What sending's start found, taken as soon as it sends.
     held: Vec<Outgoing>,
     local: Local,
@@ -867,6 +873,7 @@ impl Sender {
             let previous_uptime_s = uptime_s.and_then(Seconds::new);
             self.held.push(outgoing(catalog::SystemUncleanExit { previous_version, previous_uptime_s }.into()));
         }
+        self.own_setup = Some(identity.setup.clone());
         self.identity = Some(identity.clone());
         Ok(identity)
     }
@@ -1057,7 +1064,7 @@ impl Sender {
         let pauses = |i: usize| Count::new(daily.pauses[i]);
         let setup_since = match &self.setup {
             SetupSwitch::Kept { setup_since, .. } => setup_since.clone(),
-            SetupSwitch::Local => self.store.identity_created_day(),
+            SetupSwitch::Local | SetupSwitch::Unconfirmed => self.store.identity_created_day(),
             SetupSwitch::Unreadable => None,
         };
         let setup_weeks = setup_since
@@ -1100,7 +1107,7 @@ impl Sender {
         let event = Event::from(AnalyticsPreferenceChanged { enabled: Some(false) });
         let event = Outgoing { name: event.name().into(), at: now_ms(), properties: event.properties() };
         let Some(event) = self.complete(event, None) else { return };
-        let batch = [event];
+        let batch = [self.for_delivery(event)];
         // (A server that doesn't answer holds up what comes next, such as an "on", only this long.)
         let sent = tokio::time::timeout(Duration::from_secs(3), self.post(&endpoint, &batch)).await;
         if sent == Ok(true) {
@@ -1145,6 +1152,21 @@ impl Sender {
         written
     }
 
+    /// Use the event's IDs, since one batch can span a join. Add the flag only to the
+    /// outgoing copy (and sent log) so 0.8.0 can still read the durable queue, and
+    /// events it left there get the same check as new ones.
+    fn for_delivery(&self, mut event: Outgoing) -> Outgoing {
+        let origin = match (&self.setup, &self.identity, &self.own_setup) {
+            (SetupSwitch::Local | SetupSwitch::Kept { .. }, Some(identity), Some(own)) => {
+                event.properties.get("install_id").and_then(Value::as_str) == Some(identity.install.as_str())
+                    && event.properties.get("setup_id").and_then(Value::as_str) == Some(own.as_str())
+            }
+            _ => false,
+        };
+        event.properties.insert("setup_origin".into(), origin.into());
+        event
+    }
+
     /// Send one batch: whether the server took it.
     async fn post(&self, endpoint: &str, batch: &[Outgoing]) -> bool {
         self.client
@@ -1185,7 +1207,7 @@ impl Sender {
                 }
                 count += 1;
             }
-            let batch: Vec<Outgoing> = source[..count].to_vec();
+            let batch: Vec<Outgoing> = source[..count].iter().cloned().map(|event| self.for_delivery(event)).collect();
             let (mut offs, taken) = (self.offs.clone(), self.offs_taken);
             if *offs.borrow() != taken {
                 return;

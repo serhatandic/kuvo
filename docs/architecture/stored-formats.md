@@ -1147,6 +1147,10 @@ without a revision is never replayed by an updated computer.
 
 ### Usage waiting for the main computer
 
+Starting with 0.8.1, the sender adds the boolean `setup_origin` to each event's properties
+on delivery. Both versions read the open property map in `run/analytics/sent.log`. The
+field stays out of `queue.jsonl` because 0.8.0 drops queued events with unknown properties.
+
 `run/analytics/daily.json` can also hold `sharing`, a pair of the setup ID and the
 last switch revision seen while sharing was on. Beta 105 and 106 omit it. A cached
 switch supplies the starting point for an older file. A beta day's totals and waiting events without a reliable starting
