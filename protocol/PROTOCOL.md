@@ -1934,11 +1934,13 @@ A session started by another session can be waiting for a command. The active
 row keeps the client state `working`. Its quiet `sinceShort` and its section line
 say “waiting for a command” until the command and any automatic follow-up end.
 It counts neither as a question nor in `finished`. This doesn't change the
-sidebar's `atWork`. When Kuvo observes a TCP listener in the command’s own
-process tree, it leaves the service in Processes and releases the starter.
-Only the owner hears about that service ending. Without listener evidence,
-Kuvo waits for a reported command up to the existing six-hour limit. With no
-command signal the turn's outcome stands.
+sidebar's `atWork`. A TCP listener in the command’s own process tree releases
+the starter only if its port falls outside the range the system assigns for
+port zero. That range is 49152–65535 on macOS and Windows. On Linux, Kuvo
+reads `/proc/sys/net/ipv4/ip_local_port_range` and falls back to 32768–60999.
+The service stays in Processes and only its owner hears when it ends. Without
+that evidence, Kuvo waits for a reported command up to the existing six-hour
+limit. With no command signal the turn's outcome stands.
 
 Each section of Activity comes as one line (`{words, count, mark}`): `activity.line` for its
 sessions and `commandsLine` in that feed, `line` in `kuvo/work/subagents/<session>` and in

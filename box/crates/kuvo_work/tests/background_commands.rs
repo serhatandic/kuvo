@@ -841,9 +841,17 @@ async fn a_wrapped_listener_releases_the_starter_and_marks_its_exit() {
     commands.attach(background.clone());
     let mut changes = background.changes();
     let _unrelated = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let command = r#"cd . && python3 -c 'import socket
+    let command = r#"cd . && python3 -c 'import errno, socket
 with socket.socket() as s:
-    s.bind(("127.0.0.1", 0))
+    for port in range(20000, 20100):
+        try:
+            s.bind(("127.0.0.1", port))
+            break
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE:
+                raise
+    else:
+        raise RuntimeError("no free preview port")
     s.listen(1)
     print(s.getsockname()[1], flush=True)
     s.settimeout(30)

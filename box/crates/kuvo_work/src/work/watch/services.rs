@@ -1,4 +1,5 @@
-//! A TCP listener in a command's own tree is evidence that it was left up.
+//! A TCP listener outside the system's ephemeral range in a command's own
+//! tree is evidence that it was left up. Tests often ask for port zero.
 //! Snapshot only on changes, and check process identities across the two
 //! reads. A sibling of the command or a reused PID is never its listener.
 
@@ -7,6 +8,9 @@ use std::collections::BTreeMap;
 use kuvo_os::process::{self, ProcessIdentity, ProcessState};
 
 use super::super::stalls::{SAID_START_SLACK_MS, Table};
+
+#[cfg(any(target_os = "macos", windows))]
+const SERVICE_PORTS: std::ops::Range<u16> = 1..49152;
 
 pub(in crate::work) enum Root {
     Owned(ProcessIdentity),
@@ -94,7 +98,7 @@ async fn found_in(pids: Vec<u32>) -> BTreeMap<u32, Vec<u16>> {
         let port = line
             .strip_prefix('n')
             .and_then(|address| address.rsplit_once(':')?.1.parse::<u16>().ok());
-        if let Some(port) = port.filter(|port| *port > 0 && pids.contains(&pid)) {
+        if let Some(port) = port.filter(|port| SERVICE_PORTS.contains(port) && pids.contains(&pid)) {
             add(&mut found, pid, port);
         }
     }
@@ -112,6 +116,15 @@ async fn found_in(pids: Vec<u32>) -> BTreeMap<u32, Vec<u16>> {
 #[cfg(any(target_os = "linux", test))]
 fn from_proc(pids: &[u32], proc: &std::path::Path) -> BTreeMap<u32, Vec<u16>> {
     use std::{collections::HashMap, fs};
+    let ephemeral = fs::read_to_string(proc.join("sys/net/ipv4/ip_local_port_range"))
+        .ok()
+        .and_then(|text| {
+            let mut bounds = text.split_whitespace();
+            let first = bounds.next()?.parse::<u16>().ok()?;
+            let last = bounds.next()?.parse::<u16>().ok()?;
+            (first > 0 && first <= last && bounds.next().is_none()).then_some(first..=last)
+        })
+        .unwrap_or(32768..=60999);
     let mut listening: HashMap<String, u16> = HashMap::new();
     for table in ["tcp", "tcp6"] {
         let text = fs::read_to_string(proc.join("net").join(table)).unwrap_or_default();
@@ -124,7 +137,7 @@ fn from_proc(pids: &[u32], proc: &std::path::Path) -> BTreeMap<u32, Vec<u16>> {
                 .rsplit(':')
                 .next()
                 .and_then(|port| u16::from_str_radix(port, 16).ok());
-            if let Some(port) = port {
+            if let Some(port) = port.filter(|port| *port > 0 && !ephemeral.contains(port)) {
                 listening.insert(fields[9].to_owned(), port);
             }
         }
@@ -157,7 +170,7 @@ async fn found_in(pids: Vec<u32>) -> BTreeMap<u32, Vec<u16>> {
     tokio::task::spawn_blocking(move || {
         let mut found = BTreeMap::new();
         for (pid, port) in process::tcp_listeners().unwrap_or_default() {
-            if pids.contains(&pid) && port > 0 {
+            if pids.contains(&pid) && SERVICE_PORTS.contains(&port) {
                 add(&mut found, pid, port);
             }
         }
@@ -173,6 +186,16 @@ async fn found_in(_pids: Vec<u32>) -> BTreeMap<u32, Vec<u16>> {
 #[cfg(test)]
 mod tests {
     use super::from_proc;
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[tokio::test]
+    async fn a_test_server_on_port_zero_does_not_make_its_command_a_service() {
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let process = super::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
+        let ports = super::ports(super::Root::Owned(process)).await;
+        assert!(!ports.contains(&port), "the system assigned {port} to a test");
+    }
 
     #[test]
     fn a_command_owns_its_descendants_but_no_siblings_or_reused_pids() {
@@ -208,6 +231,19 @@ mod tests {
         #[cfg(not(unix))]
         assert!(found.is_empty());
         assert!(from_proc(&[71], root).is_empty());
+
+        // Without a readable setting, both endpoints of the default range count.
+        #[cfg(unix)]
+        for port in [32767u16, 32768, 60999, 61000] {
+            std::fs::write(root.join("net/tcp"), table.replace(":1435", &format!(":{port:04X}"))).unwrap();
+            assert_eq!(from_proc(&[77], root).is_empty(), matches!(port, 32768 | 60999));
+        }
+        // Linux can assign even the preview port when its range is configured that way.
+        std::fs::write(root.join("net/tcp"), table).unwrap();
+        let ipv4 = root.join("sys/net/ipv4");
+        std::fs::create_dir_all(&ipv4).unwrap();
+        std::fs::write(ipv4.join("ip_local_port_range"), "5000\t5173\n").unwrap();
+        assert!(from_proc(&[77], root).is_empty());
     }
 
     #[cfg(windows)]
@@ -216,8 +252,9 @@ mod tests {
         use kuvo_os::{platform::git_bash_spawn, process::Stdio};
         use std::io::BufRead as _;
         let folder = tempfile::tempdir().unwrap();
-        let source = "powershell.exe -NoProfile -Command '$l=[Net.Sockets.TcpListener]::new(\
-                      [Net.IPAddress]::Loopback,0);$l.Start();\
+        let source = "powershell.exe -NoProfile -Command 'foreach($port in 20000..20099){\
+                      $l=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,$port);\
+                      try{$l.Start();break}catch{}};if(!$l.Server.IsBound){exit 1};\
                       [Console]::WriteLine($l.LocalEndpoint.Port);Start-Sleep 60'";
         let env = std::env::vars_os().collect();
         let mut spawn = git_bash_spawn(env, folder.path(), source).unwrap();

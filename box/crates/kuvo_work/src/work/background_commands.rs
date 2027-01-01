@@ -404,12 +404,13 @@ impl BackgroundCommands {
     }
 
     // A server may only open its socket after the launching turn ended.
-    // Check on changes to its own log, never on an interval. Gather bursts
-    // of output into one observation, and stop after the first listener.
+    // Check on changes to its own log, never on an interval. A server usually
+    // announces itself early. Space out later checks for chatty builds.
     async fn follow_log(&self, id: String, mut done: watch::Receiver<State>) {
         use kuvo_os::watch::{Backend, Notice, WatchHub};
         let Ok(mut log) = WatchHub::default().subscribe(&self.inner.dir, Default::default()).await else { return };
         let name = PathBuf::from(format!("{id}.log"));
+        let mut pause = Duration::from_secs(1);
         while log.backend() == Backend::Native {
             tokio::select! {
                 _ = done.changed() => return,
@@ -421,7 +422,7 @@ impl BackgroundCommands {
             }
             tokio::select! {
                 _ = done.changed() => return,
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                _ = tokio::time::sleep(pause) => {}
             }
             // Consume notices for output already covered by this snapshot.
             while let Some(notice) = log.try_recv() {
@@ -432,6 +433,7 @@ impl BackgroundCommands {
             if log.backend() != Backend::Native || background.service(&id) { return; }
             self.check_listener(background, job).await;
             if background.service(&id) { return; }
+            pause = (pause * 2).min(Duration::from_secs(60));
         }
     }
 
@@ -987,6 +989,47 @@ impl BackgroundCommands {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn a_chatty_command_spaces_out_listener_checks() {
+    use kuvo_agents::background::CommandProcess;
+    use tokio::{sync::mpsc, time::Instant};
+
+    struct Build(mpsc::UnboundedSender<Instant>);
+    impl CommandSource for Build {
+        fn output(&self) -> BoxFuture<'_, Printed> { unreachable!() }
+        fn stop(&self) -> BoxFuture<'_, ()> { unreachable!() }
+        fn process(&self) -> BoxFuture<'_, CommandProcess> {
+            self.0.send(Instant::now()).unwrap();
+            Box::pin(async { CommandProcess::default() })
+        }
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let commands = BackgroundCommands::new(home.path());
+    std::fs::create_dir_all(&commands.inner.dir).unwrap();
+    let background = Background::default();
+    let (checked, mut looks) = mpsc::unbounded_channel();
+    let id = background.add("ses_test", "", "build", Arc::new(Build(checked)), now(), WorkOrder::next(), false);
+    commands.attach(background);
+    let path = commands.inner.dir.join(format!("{id}.log"));
+    let (done, finished) = watch::channel(State::Running);
+    let mut last = Instant::now();
+    let follower = tokio::spawn(async move { commands.follow_log(id, finished).await });
+    // The initial rescan covers the first output. Each new line then triggers
+    // one more check. Only the delay in follow_log advances the paused clock.
+    for (line, seconds) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
+        if line > 0 {
+            std::fs::write(&path, line.to_string()).unwrap();
+        }
+        let at = looks.recv().await.unwrap();
+        assert_eq!(at.duration_since(last).as_secs(), seconds);
+        last = at;
+    }
+    done.send_replace(State::Done);
+    follower.await.unwrap();
 }
 
 #[cfg(test)]
