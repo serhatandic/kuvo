@@ -716,6 +716,7 @@ impl WorkBars {
                 Ok((owner, context)) => {
                     // A GET started before this reply mustn't put the old number back.
                     this.context_reads += 1;
+                    cx.emit(ContextSaved(context.size));
                     this.take_context(owner, context);
                     this.summary_edit = None;
                 }
@@ -746,6 +747,11 @@ impl WorkBars {
     }
 
 }
+
+/// Where its conversation is summarized was changed here: its context, as its box answered.
+pub(crate) struct ContextSaved(pub Option<ContextSize>);
+
+impl gpui::EventEmitter<ContextSaved> for WorkBars {}
 
 /// What's known of something the card follows.
 enum Heard<T> {

@@ -36,6 +36,10 @@ mod usage_card;
 #[path = "shots/plan_caps.rs"]
 mod plan_caps;
 
+/// The ring under the message box, by how near the conversation is to its limit (`context-ring`).
+#[path = "shots/context_ring.rs"]
+mod context_ring;
+
 /// The bots and group chats pinned on top of the list, in every state (`pins-*`).
 #[path = "shots/group_faces.rs"]
 mod group_faces;
@@ -10721,6 +10725,7 @@ fn main() -> anyhow::Result<()> {
     bot_chat::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
     plan_caps::shots(&mut cx, &only, &out)?;
+    context_ring::shots(&mut cx, &only, &out)?;
     joined::shots(&mut cx, &only, &out)?;
     joined_sign_in::shots(&mut cx, &only, &out)?;
     group_faces::shots(&mut cx, &only, &out)?;

@@ -47,7 +47,7 @@ use kuvo_box::attachments::{Carried, How};
 use kuvo_box::pictures::Picture;
 use crate::entries::{self, BotRow, Entry, Fold};
 use crate::first_jobs::FirstJobs;
-use crate::work_bars::{ActivityRead, WorkBars};
+use crate::work_bars::{ActivityRead, ContextSaved, WorkBars};
 
 pub(crate) const HIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -657,6 +657,10 @@ impl ConversationView {
             }),
             cx.observe(&view.asks, |_, _, cx| cx.notify()),
             cx.observe(&view.limit_header, |_, _, cx| cx.notify()),
+            // (The ring under the message box moves with the limit set on Activity's bar.)
+            cx.subscribe(&view.bars, |this, _, saved: &ContextSaved, cx| {
+                this.composer.update(cx, |composer, cx| composer.context_saved(saved.0, cx));
+            }),
             cx.observe_global::<crate::yours::Store>(|_, cx| cx.notify()),
         ];
         view._waking = Some(cx.observe(&view.waking, |_, _, cx| cx.notify()));
