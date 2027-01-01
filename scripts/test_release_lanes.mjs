@@ -427,7 +427,65 @@ test("only a verified copy of the staged release can be reused for publication",
   assert.equal(reusable(next), 1);
 });
 
-test("a stable release checks the live Mac feed at Latest against the channel", async t => {
+const downloads = ["Kuvo.dmg", "KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe",
+  "install.sh", "install.ps1", "Kuvo-linux-x86_64.tar.gz", "Kuvo-linux-aarch64.tar.gz"];
+
+const downloadList = downloads.map(file => `${sha(file)}  ${file.length}  ${file}\n`).join("");
+
+test("publication waits for Latest to serve the actual downloads and both feeds", t => {
+  const home = folder(t), version = "0.8.1";
+  fs.writeFileSync(path.join(home, "plan.json"), JSON.stringify(plan(version, expected(version).filter(name => name !== "files.txt"))));
+  const result = spawnSync("bash", ["-c", `
+    source scripts/release.sh status 0.8.1 >/dev/null
+    PLAN="$HOME/plan.json"
+    public_addresses
+  `], { cwd: repo, encoding: "utf8", env: { HOME: home, PATH: process.env.PATH } });
+  assert.equal(result.status, 0, result.stderr);
+  for (const name of [...downloads, "boxes.json", "appcast.xml", "boxes-current.json", "appcast-current.xml"]) {
+    assert.ok(result.stdout.includes(`/kuvo/releases/latest/download/${name} `), name);
+  }
+});
+
+test("the standalone gateway checks every frozen address and the installers for older computers", t => {
+  const home = folder(t);
+  // Optionally replay the whole archived release through the real keys. No request leaves the process.
+  const archive = process.env.KUVO_TEST_RELEASE_ARCHIVE;
+  const mock = path.join(home, "downloads.mjs");
+  fs.writeFileSync(mock, `
+    import fs from "node:fs";
+    import path from "node:path";
+    const changed = JSON.parse(process.env.CHANGED);
+    globalThis.fetch = async url => {
+      const name = path.basename(url);
+      const bytes = process.env.ARCHIVE ? fs.readFileSync(path.join(process.env.ARCHIVE, name))
+        : Buffer.from(name === "files.txt" ? ${JSON.stringify(downloadList)} : name);
+      if (changed.some(address => url.endsWith(address))) bytes[0] ^= 1;
+      return { ok: true, arrayBuffer: async () => bytes };
+    };
+  `);
+  const check = changed => spawnSync(process.execPath, ["--import", mock, "scripts/release-check.mjs", "gateway"],
+    { cwd: repo, encoding: "utf8", env: { HOME: home, PATH: process.env.PATH, ARCHIVE: archive, CHANGED: JSON.stringify(changed) } });
+  const original = check([]);
+  if (archive) {
+    assert.equal(original.status, 0, original.stderr);
+    const changedList = check(["/download/v0.8.0/files.txt"]);
+    assert.equal(changedList.status, 1);
+    assert.ok(changedList.stderr.includes("/download/v0.8.0/files.txt"));
+  }
+  const frozen = [
+    ...["download/v0.8.0", "download/beta", "latest/download"].flatMap(at => ["boxes.json", "appcast.xml"].map(name => `/kuvo/releases/${at}/${name}`)),
+    "/kuvo-code/releases/latest/download/appcast.xml",
+  ];
+  const installers = downloads.map(name => "/download/v0.8.0/" + name);
+  for (const url of installers) assert.ok(!original.stderr.includes(url), url);
+  for (const changed of [frozen, installers]) {
+    const result = check(changed);
+    assert.equal(result.status, 1);
+    assert.deepEqual(changed.filter(url => !result.stderr.includes(url)), []);
+  }
+});
+
+test("a stable release checks the live Mac feed and every download by content at Latest", async t => {
   const { createServer } = await import("node:http");
   const { spawn } = await import("node:child_process");
   const { once } = await import("node:events");
@@ -435,6 +493,9 @@ test("a stable release checks the live Mac feed at Latest against the channel", 
   const requests = new Set();
   const server = createServer((request, response) => {
     requests.add(request.url);
+    const name = path.basename(request.url);
+    if (name === "files.txt") return response.end(downloadList);
+    if (downloads.includes(name)) return response.end(request.url.startsWith("/latest/") ? name.toUpperCase() : name);
     response.end(request.url === latest ? "another feed" : "");
   });
   server.listen(0, "127.0.0.1");
@@ -444,8 +505,18 @@ test("a stable release checks the live Mac feed at Latest against the channel", 
   const check = spawn(process.execPath, ["scripts/release-check.mjs", "served", base, "0.8.1"], { cwd: repo });
   let errors = "";
   check.stderr.on("data", bytes => { errors += bytes; });
-  const [code] = await once(check, "exit");
+  const [code] = await once(check, "close");
   assert.equal(code, 1);
+  for (const feed of ["appcast.xml", "boxes.json"]) {
+    for (const prefix of ["download/v0.8.0", "download/beta", "latest/download"]) {
+      assert.ok(errors.includes(`${base}/${prefix}/${feed}`));
+    }
+  }
   assert.ok(requests.has(latest));
   assert.ok(errors.includes(base + latest));
+  for (const name of downloads) {
+    assert.ok(requests.has("/latest/download/" + name), name);
+    assert.ok(errors.includes(base + "/latest/download/" + name), name);
+    assert.ok(!errors.includes(base + "/download/v0.8.1/" + name + " isn't what files.txt says"), name);
+  }
 });

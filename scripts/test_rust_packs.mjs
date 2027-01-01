@@ -199,6 +199,66 @@ test("0.8.1 uses six named packs and carries the unchanged signed bridge from 0.
       { KUVO_TEST_RELEASE_MEDIA: release, KUVO_TEST_RELEASE_KEY: record.key });
     assert.match(result, /hop::from_confirmed_0_8_0 \.\.\. ok/);
   }
+  // Intel Mac is packed after the unsigned checks. Even when both signatures
+  // and the pack digest agree, the keeper must be able to unpack the result.
+  const target = "x86_64-apple-darwin";
+  const dir = path.join(stage, "release");
+  const unpacked = path.join(stage, "packs", target, "extracted");
+  const pack = path.join(dir, `box-${version}-${target}.tar.gz`);
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(stage, "meta.json"), JSON.stringify({ version, commit, address: "https://test.invalid", test: true, testKeys: { release: record.key } }));
+  const contents = JSON.parse(fs.readFileSync(path.join(unpacked, "box.json")));
+  const helper = "bin/Kuvo Helper.app", program = "Contents/MacOS/Kuvo Helper";
+  fs.mkdirSync(path.join(unpacked, helper, "Contents/MacOS"), { recursive: true });
+  fs.writeFileSync(path.join(unpacked, helper, program), "helper", { mode: 0o700 });
+  contents.bundles = { [helper]: { [program]: sum(path.join(unpacked, helper, program)) } };
+  const write = (name, value) => {
+    const file = path.join(unpacked, name);
+    fs.writeFileSync(file, value, { mode: 0o700 });
+    contents.files[name] = sum(file);
+  };
+  for (const name of ["bin/kuvo-keeper", "bin/kuvo-box"]) write(name, commit);
+  const check = () => {
+    fs.writeFileSync(path.join(unpacked, "box.json"), JSON.stringify(contents));
+    run("tar", ["--format=ustar", "-czf", pack, "-C", unpacked, "."], { COPYFILE_DISABLE: "1" });
+    const packs = { ...staged.packs, [target]: { ...staged.packs[target], sha256: sum(pack), size: fs.statSync(pack).size } };
+    fs.writeFileSync(path.join(dir, "boxes-release.json"), envelope({ ...staged, packs }));
+    fs.writeFileSync(path.join(carried, "boxes.json"), envelope({ ...manifest, packs }));
+    // Only this target is staged. Check its verdict separately from the missing files.
+    try { run(process.execPath, ["scripts/release-check.mjs", "staged", stage], { RELEASE_GATEWAY: pins }); }
+    catch (error) {
+      assert.equal(error.status, 1);
+      assert.match(error.stderr, /No Kuvo\.dmg/);
+      assert.doesNotMatch(error.stderr, /Error:|signature doesn't hold/);
+      return error.stderr.split("\n").filter(line => line.includes(target)).join("\n");
+    }
+    assert.fail("accepted a partial release");
+  };
+  assert.equal(check(), "");
+  const marker = "bin/box-version";
+  fs.unlinkSync(path.join(unpacked, marker));
+  delete contents.files[marker];
+  assert.match(check(), /bin\/box-version/);
+  write(marker, "0.8.0");
+  assert.match(check(), /bin\/box-version/);
+  write(marker, version);
+  contents.formatVersion = 2;
+  assert.match(check(), /box\.json/);
+  contents.formatVersion = 1;
+  contents.bundles[helper][program] = "0".repeat(64);
+  assert.match(check(), /Kuvo Helper/);
+  contents.bundles[helper][program] = sum(path.join(unpacked, helper, program));
+  delete contents.files["bin/kuvo-start"];
+  fs.unlinkSync(path.join(unpacked, "bin/kuvo-start"));
+  assert.match(check(), /bin\/kuvo-start/);
+  write("bin/kuvo-start", "start");
+  fs.symlinkSync("kuvo-start", path.join(unpacked, "bin/link"));
+  assert.match(check(), /bin\/link/);
+  fs.unlinkSync(path.join(unpacked, "bin/link"));
+  assert.equal(check(), "");
+  delete contents.files["bin/kuvo-box"];
+  assert.match(check(), /bin\/kuvo-box/);
+
   // What isn't this release's apps is never signed.
   const other = fs.mkdtempSync(path.join(root, "other-"));
   const refused = (packs, why, at = "https://test.invalid", ...more) => assert.throws(() => again("--apps", signed, at, ...packs, ...more), why);

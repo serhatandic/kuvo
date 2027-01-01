@@ -11,6 +11,7 @@
 //   node scripts/release-lanes.mjs staged <version> appcast|boxes    the name it's staged under
 //   node scripts/release-lanes.mjs copies <version>                  "<copy> <of>" a line: staged under both names
 //   node scripts/release-lanes.mjs entries <plan.json> own|channel   "<name> <staged|scheduled|gateway> <source>" a line
+//   node scripts/release-lanes.mjs latest                            public download names on Latest, one per line
 //   node scripts/release-lanes.mjs pins <appcast.xml> <boxes.json>   0.8.0's pins, as release-gateway.json has them
 //   node scripts/release-lanes.mjs notes <version>                   the text of its release on GitHub: what's new, then how to get it
 //   node scripts/release-lanes.mjs plan <version> <files.txt>        what goes where, as JSON (scripts/release.sh)
@@ -51,8 +52,11 @@ export const RECORD = "boxes-release.json";
 export const MAC_DMG = "Kuvo.dmg";
 // Earlier betas build the manual download URL themselves. Old Latest links use this name too.
 export const OLD_MAC_DMG = "KuvoCode.dmg";
-const INSTALLERS = [MAC_DMG, OLD_MAC_DMG, "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe"];
-const SCRIPTS = ["install.ps1", "install.sh"];
+export const SETUPS = { "KuvoSetup-x64.exe": "x86_64-pc-windows-gnullvm", "KuvoSetup-arm64.exe": "aarch64-pc-windows-gnullvm" };
+export const ARCHIVES = { "Kuvo-linux-x86_64.tar.gz": "x86_64-unknown-linux-musl", "Kuvo-linux-aarch64.tar.gz": "aarch64-unknown-linux-musl" };
+export const INSTALLERS = [MAC_DMG, OLD_MAC_DMG, ...Object.keys(SETUPS)];
+export const SCRIPTS = ["install.ps1", "install.sh"];
+export const DOWNLOADS = [...INSTALLERS, ...SCRIPTS, ...Object.keys(ARCHIVES)];
 
 const valid = version => /^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(version);
 export const isStable = version => /^\d+\.\d+\.\d+$/.test(version);
@@ -208,6 +212,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     }
     else if (what === "staged" && rest.length === 2 && ["appcast", "boxes"].includes(rest[1])) console.log(staged(rest[0])[rest[1]]);
     else if (what === "copies" && rest.length === 1) for (const [copy, of] of stagedCopies(rest[0])) console.log(`${copy} ${of}`);
+    else if (what === "latest" && !rest.length) console.log([...GATEWAY, CURRENT_APPCAST, CURRENT_BOXES, ...DOWNLOADS].join("\n"));
     else if (what === "entries" && rest.length === 2 && ["own", "channel"].includes(rest[1])) {
       for (const { name, from } of JSON.parse(fs.readFileSync(rest[0], "utf8"))[rest[1]]) console.log(`${name} ${Object.keys(from)[0]} ${Object.values(from)[0]}`);
     } else if (what === "pins" && rest.length === 2) {

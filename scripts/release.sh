@@ -891,11 +891,9 @@ public_addresses() {
         # (0.7.x and beta.1 ask under the repository's old name.)
         [[ -n "$TEST" ]] || echo "v0.7.2 appcast.xml $old $R/out/latest/appcast.xml"
     elif [[ "$(json "$PLAN" latest)" == true ]]; then
-        while read -r name _ _; do
-            case "$name" in
-                appcast*.xml|boxes.json|boxes-current.json) echo "v$VERSION $name $GITHUB/latest/download/$name $R/out/own/$name" ;;
-            esac
-        done < <(lanes entries "$PLAN" own)
+        while read -r name; do
+            echo "v$VERSION $name $GITHUB/latest/download/$name $R/out/own/$name"
+        done < <(lanes latest)
         [[ -n "$TEST" ]] || echo "v$VERSION appcast.xml $old $R/out/own/appcast.xml"
     fi
 }
