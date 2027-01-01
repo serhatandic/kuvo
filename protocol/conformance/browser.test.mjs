@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { write } from "./adapter.mjs";
 import { bench as benchOf } from "./bench.mjs";
 import { browserMcp, indexOf, said, openView } from "./browser-mcp.mjs";
 import { toolDoor } from "./tool-door.mjs";
@@ -314,6 +315,12 @@ async function webPage(t,requests=[],download, cookies=[]){
   const server=http.createServer((req,res)=>{requests.push(req.url);if(req.url==="/")cookies.push(req.headers.cookie);if(req.url==="/pictures"){
     res.setHeader("content-type","text/html");
     res.end('<title>Browser fixture</title><h1>Fixture</h1><script>let i=0;function tick(){document.querySelector("h1").textContent="Frame "+i++;requestAnimationFrame(tick)}tick()</script>');
+    return;
+  }if(req.url==="/once"){
+    res.writeHead(200,{"content-type":"text/html","cache-control":"no-store"});
+    res.end(requests.filter(path=>path==="/once").length===1
+      ? `<!doctype html><title>Receipt</title><button onclick="document.title='Revealed';this.textContent='One-time detail'">Reveal</button>`
+      : "<title>Gone</title>Already read");
     return;
   }if(req.url==="/download"){if(download)return download(res);res.writeHead(200,{"content-type":"application/octet-stream","content-disposition":"attachment; filename=example.txt"});res.end("local download");}else if(req.url==="/favicon.ico"){res.writeHead(200,{"content-type":"image/png"});res.end(png);}else{res.writeHead(200,{"content-type":"text/html",...(req.url==="/session"?{"cache-control":"no-store"}:{}),...(req.url==="/cookie"?{"set-cookie":"fixture_login=synthetic; Max-Age=3600; Path=/"}:{})});res.end(req.url==="/session"?`<!doctype html><title>Session fixture</title><p>${req.headers.cookie?.split(/;\s*/).includes("fixture_login=synthetic")?"Saved site session":"No saved site session"}</p>`:req.url.startsWith("/panel-")?`<!doctype html><title>Panel sign-in</title><form method="post"><input name="username" autocomplete="username"><input name="password" type="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`:req.url==="/login"?login:req.url==="/frame"?`<!doctype html><title>Frame fixture</title><iframe style="position:fixed;inset:0;width:450px;height:280px;border:0" allow="publickey-credentials-get *" src="http://127.0.0.1:${server.address().port}/login"></iframe>`:main);}});
   server.listen(0,"127.0.0.1");await once(server,"listening");t.after(()=>new Promise(resolve=>server.close(resolve)));
@@ -2957,13 +2964,28 @@ test("a macOS Stable archive logs a failed strict ad-hoc seal check but accepts 
 // The two residents and their authenticated relay socket are real. Only the
 // Chrome DevTools pipe is scripted, to keep navigation pending deterministically.
 const remoteBrowserCases = {timeout: 60000, skip: process.platform === "win32"};
+async function pairBrowser(t,{relay,leases},a,b) {
+  const {relayDesktop}=await import("./paired.mjs");
+  const {until}=await import("./adapter.mjs");
+  const primary = a.connect(await a.start().ready());
+  const setup = (await primary("GET", "kuvo/setup")).json;
+  const invite = await primary("POST", "kuvo/computers/add/code", {}, {"x-kuvo-from":"mac"});
+  assert.equal(invite.status, 201, invite.text);
+  await until(() => leases.leaseFor(setup.setup), "The viewer computer did not claim its lease");
+  const joined = await b.join(invite.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  const running = b.start(), member = b.connect(await running.ready());
+  const desktop = await relayDesktop(t, relay, b, member, Buffer.alloc(32, 97), 423, "Viewer desktop", {pairOn:primary});
+  return {desktop,running};
+}
+
 async function remoteBrowser(t, multiTab = false) {
   const fs = await import("node:fs");
   const http = await import("node:http");
   const {once} = await import("node:events");
   const {write, until, readJSON} = await import("./adapter.mjs");
-  const {relayDesktop} = await import("./paired.mjs");
-  const {computer, relay, leases} = await bench(t);
+  const lab = await bench(t);
+  const {computer} = lab;
   const a = await computer("Viewer");
   const b = await computer("Browser", undefined, () => ({KUVO_BROWSER_IDLE:"1"}));
   let chrome;
@@ -2986,15 +3008,7 @@ async function remoteBrowser(t, multiTab = false) {
   await once(site, "listening");
   t.after(() => { release(); site.closeAllConnections(); site.close(); });
   const url = "http://127.0.0.1:" + site.address().port;
-  const primary = a.connect(await a.start().ready());
-  const setup = (await primary("GET", "kuvo/setup")).json;
-  const invite = await primary("POST", "kuvo/computers/add/code", {}, {"x-kuvo-from":"mac"});
-  assert.equal(invite.status, 201, invite.text);
-  await until(() => leases.leaseFor(setup.setup), "The viewer computer did not claim its lease");
-  const joined = await b.join(invite.json.code);
-  assert.equal(joined.code, 0, joined.log);
-  const running = b.start(), member = b.connect(await running.ready());
-  const desktop = await relayDesktop(t, relay, b, member, Buffer.alloc(32, 97), 423, "Viewer desktop", {pairOn:primary});
+  const {desktop,running}=await pairBrowser(t,lab,a,b);
   const socket = await desktop.socket("kuvo/browser/view");
   const send = (message) => socket.send(JSON.stringify(message) + "\n");
   const frames = [];
@@ -3407,19 +3421,113 @@ test("remote input stays on the tab shown by that socket", remoteBrowserCases, a
   }
 });
 
-async function twoBotTabs(t) {
+function seedBrowserBot(box,name) {
+  const id="bot_"+name, session="ses_"+name;
+  const folder=path.join(box.home,"bots",id);
+  write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,job:"",created:"2026-10-01T09:00:00Z"}));
+  write(path.join(folder,"session"),session);
+  conversation(box,{id:session,title:name,directory:box.home});
+  return session;
+}
+
+const wake = {metadata:{kuvo:{person:false,wake:{summary:"Check for updates"}}}};
+
+for (const older of [false,true]) test(
+  "a bot leaves a one-time page for the next turn and a viewer on "+(older?"the previous release":"another computer"),
+  {timeout:90000,skip:!chromeBuild || process.platform==="win32" || (older&&!process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN)},async t=>{
+  const {previousDebugBox}=await import("./bench.mjs");
+  const fs=await import("node:fs");
+  const lab=await bench(t);
+  const a=await lab.computer("Viewer",older?await previousDebugBox(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN):undefined);
+  const b=await lab.computer("Browser",undefined,()=>({KUVO_BROWSER_IDLE:"1"}));
+  const session=seedBrowserBot(b,"receipt");
+  fs.mkdirSync(path.join(b.home,"browser"),{recursive:true});
+  fs.symlinkSync(fs.realpathSync(chromeBuild),path.join(b.home,"browser","current"),"junction");
+  const {desktop,running}=await pairBrowser(t,lab,a,b);
+  const requests=[],url=await webPage(t,requests);
+  const tabs=await watchTabs(await running.ready());
+  const tools=await browserMcp(b,session);
+  t.after(async()=>{await tools.close();await tabs.close();});
+  await b.agents.holdTurn(session);
+  said(await tools.call("browser_new_tab",{url:url+"/scratch"}));
+  const scratch=(await tabs.ask("Kuvo.pages")).active;
+  const opened=said(await tools.call("browser_new_tab",{url:url+"/once"}));
+  const targetId=(await tabs.ask("Kuvo.pages")).active;
+  assert.match(said(await tools.call("browser_click",{index:indexOf(opened,/Reveal/)})),/One-time detail/);
+  // Someone else has taken the foreground. No one has viewed either task page yet.
+  await tabs.ask("Kuvo.newPanelTab",{panel:"",tab:"unrelated"});
+  await tabs.told(f=>tabs.page(f,targetId)?.title==="Revealed");
+  await b.agents.finishTurn(session);
+  await tabs.told(f=>!tabs.page(f,scratch));
+  assert.equal(tabs.page(await tabs.ask("Kuvo.pages"),targetId)?.title,"Revealed");
+  await tabs.close();
+
+  // Exercise the real one-second idle shutdown with no viewer or tool lease.
+  await new Promise(resolve=>setTimeout(resolve,1500));
+  const socket=await desktop.socket("kuvo/browser/view");
+  t.after(()=>socket.close());
+  const next=async method=>{
+    for (;;) {
+      const message=await socket.next();
+      assert.ok(!message.end,"Browser stream ended");
+      if(message.binary) {
+        const frame=JSON.parse(message.binary.subarray(4,4+message.binary.readUInt32BE(0)));
+        if (method===frame.method) return frame.params;
+      } else {
+        const event=JSON.parse(message.text);
+        if(event.method===method)return event.params;
+      }
+    }
+  };
+  const facts=await next("Kuvo.pages");
+  assert.equal(tabs.page(facts,targetId)?.title,"Revealed");
+  socket.send(JSON.stringify({id:1,method:"Kuvo.view",params:{targetId,width:480,height:320,session}})+"\n");
+  assert.equal((await next("Kuvo.frame")).targetId,targetId);
+  await b.agents.holdTurn(session);
+  assert.match(said(await tools.call("browser_snapshot")),/One-time detail/);
+  assert.equal(requests.filter(path=>path==="/once").length,1);
+  await b.agents.finishTurn(session);
+});
+
+for(const kind of ["question","proposal"]) test(
+  "a waiting "+kind+" keeps the bot's pages past the unused tab limit and dismissal releases them",tabCases,async t=>{
+  const {asksWhich}=await import("./acp.mjs");
+  const {sessionAsks,answerSessionAsk}=await import("./claude.mjs");
+  const {tabs,box,record,first,second}=await twoBotTabs(t,{KUVO_BROWSER_TAB_IDLE:"2"});
+  const proposal={name:"bot_propose",arguments:{name:"Scout",job:"Check the receipts."}};
+  const beforeEnd = kind==="question" ? [asksWhich("receipt","Did you copy it?",["Yes"])] : [
+    {update:{sessionUpdate:"tool_call",toolCallId:"suggest",kind:"other",title:"mcp__kuvo__call_tool",status:"in_progress",rawInput:proposal}},
+    {mcp:{name:"call_tool",arguments:proposal}},
+    {update:{sessionUpdate:"tool_call_update",toolCallId:"suggest",status:"completed",rawOutput:"Done."}}
+  ];
+  await box.agents.holdTurn("ses_second",null,{...wake,beforeEnd});
+  for(const suffix of ["/receipt","/instructions"]) said(await second.call("browser_new_tab",{url:site+suffix}));
+  await box.agents.finishTurn("ses_second");
+  const [ask]=await sessionAsks(record,"ses_second");
+  assert.equal(ask?.kind,kind==="question"?"question":"other",JSON.stringify(box.agents.heard().filter(line=>line.mcp)));
+
+  // The other bot's result expires later, proving the tidy passed both waiting pages.
+  await box.agents.holdTurn("ses_first");
+  const opened=performance.now();
+  said(await first.call("browser_new_tab",{url:site+"/unused"}));
+  const result=(await tabs.ask("Kuvo.pages")).active;
+  await tabs.told(f=>tabs.page(f,result)?.url===site+"/unused");
+  await box.agents.finishTurn("ses_first");
+  const waiting=f=>f.pages.filter(p=>p.session==="ses_second").map(p=>p.url);
+  const expired=await tabs.told(f=>!tabs.page(f,result));
+  assert.deepEqual(waiting(expired),[site+"/receipt",site+"/instructions"]);
+  assert.ok(performance.now()-opened>=2000,"The result closed before its unused tab limit");
+  await answerSessionAsk(record,"ses_second",ask.id,{dismiss:true});
+  await tabs.told(f=>waiting(f).length===0);
+});
+
+async function twoBotTabs(t,env={}) {
   const {computer} = await bench(t);
   const {tabsBrowser} = await import("./stand-ins/browser-tabs-stand-in.mjs");
-  const {write} = await import("./adapter.mjs");
-  const box = await computer("Two bots");
-  tabsBrowser(box.home);
-  for (const name of ["first","second"]) {
-    const id = "bot_"+name;
-    const folder = path.join(box.home,"bots",id);
-    write(path.join(folder,"bot.json"),JSON.stringify({kuvo:1,id,name,job:"",created:"2026-10-01T09:00:00Z"}));
-    write(path.join(folder,"session"),"ses_"+name);
-    conversation(box,{id:"ses_"+name,title:name,directory:box.home});
-  }
+  const box = await computer("Two bots",undefined,()=>env);
+  const chrome=tabsBrowser(box.home);
+  for (const name of ["first","second"]) seedBrowserBot(box,name);
+  write(path.join(box.home,"bin","bot-words.json"),readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   const record = await box.start().ready();
   await box.connect(record)("GET","kuvo/info");
   const tabs = await watchTabs(record);
@@ -3440,12 +3548,67 @@ async function twoBotTabs(t) {
   assert.equal(tabs.page(before,task).session,"ses_first");
   assert.equal(new URL(tabs.page(before,task).url).searchParams.get("id"),order);
   const tab = before.pages.findIndex(p=>p.targetId===task)+1;
-  return {tabs,box,second,task,targetId,tab,order};
+  return {tabs,box,record,first,second,task,targetId,tab,order,chrome};
 }
 
-test("turn cleanup keeps a task tab that is still on screen",tabCases,async t=>{
-  const {tabs,box,second}=await twoBotTabs(t);
+test("a late popup inherits the task without taking the page left for the person",tabCases,async t=>{
+  const {readJSON,until}=await import("./adapter.mjs");
+  const {tabs,box,chrome,second,targetId}=await twoBotTabs(t);
   await box.agents.holdTurn("ses_second");
+  said(await second.call("browser_new_tab",{url:site+"/result"}));
+  const opener=(await tabs.ask("Kuvo.pages")).active;
+  await tabs.ask("Kuvo.view",{targetId,width:480,height:320,session:"ses_first"});
+  const popup=await chrome.step("open",{url:"",opener});
+  await tabs.told(f=>tabs.page(f,popup)?.session==="ses_second");
+  await tabs.ask("Kuvo.go",{targetId:popup,input:site+"/popup"});
+  await tabs.told(f=>tabs.page(f,popup)?.url===site+"/popup");
+  // Both have the same time of last use. Check the tie independently of map order.
+  const saved=await until(()=>{
+    const pages=readJSON(path.join(box.home,"run","pages.json")).filter(p=>p.session==="ses_second");
+    return pages.length===2&&pages;
+  },"Both task pages were not saved");
+  assert.deepEqual(saved.filter(p=>p.current).map(p=>p.url),[site+"/result"]);
+  await box.agents.finishTurn("ses_second");
+  const after=await tabs.told(f=>!tabs.page(f,popup));
+  assert.equal(tabs.page(after,opener)?.url,site+"/result");
+});
+
+test("turn cleanup leaves the last open page until another request replaces it",tabCases,async t=>{
+  const {tabs,box,second}=await twoBotTabs(t);
+  const session="ses_second";
+  await box.agents.holdTurn(session);
+  said(await second.call("browser_new_tab",{url:site+"/scratch"}));
+  const scratch=(await tabs.ask("Kuvo.pages")).active;
+  said(await second.call("browser_new_tab",{url:site+"/result"}));
+  const result=(await tabs.ask("Kuvo.pages")).active;
+  said(await second.call("browser_new_tab",{url:site+"/temporary"}));
+  const open=await tabs.ask("Kuvo.pages");
+  const tab=open.pages.findIndex(p=>p.targetId===open.active)+1;
+  said(await second.call("browser_tabs",{action:"close",tab}));
+  await tabs.told(f=>tabs.page(f,result)?.url===site+"/result"&&!tabs.page(f,open.active));
+  await box.agents.finishTurn(session);
+  await tabs.told(f=>!tabs.page(f,scratch));
+
+  await box.agents.holdTurn(session,null,wake);
+  said(await second.call("browser_new_tab",{url:site+"/check"}));
+  const check=(await tabs.ask("Kuvo.pages")).active;
+  await tabs.told(f=>tabs.page(f,check)?.url===site+"/check");
+  await box.agents.finishTurn(session);
+  await tabs.told(f=>!tabs.page(f,check));
+  assert.equal(tabs.page(await tabs.ask("Kuvo.pages"),result)?.url,site+"/result");
+
+  await box.agents.holdTurn(session);
+  said(await second.call("browser_new_tab",{url:site+"/new"}));
+  const next=(await tabs.ask("Kuvo.pages")).active;
+  await tabs.told(f=>tabs.page(f,next)?.url===site+"/new");
+  await box.agents.finishTurn(session);
+  const after=await tabs.told(f=>!tabs.page(f,result));
+  assert.equal(tabs.page(after,next)?.url,site+"/new");
+});
+
+test("turn cleanup closes a wake-up’s leftovers and keeps a task tab that is still on screen",tabCases,async t=>{
+  const {tabs,box,second}=await twoBotTabs(t);
+  await box.agents.holdTurn("ses_second",null,wake);
   said(await second.call("browser_new_tab",{url:site+"/watched"}));
   const targetId=(await tabs.ask("Kuvo.pages")).active;
   await tabs.ask("Kuvo.view",{targetId,width:480,height:320,session:"ses_second"});

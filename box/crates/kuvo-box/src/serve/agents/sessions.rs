@@ -581,6 +581,12 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn waiting_in(&self, session: &str) -> bool {
+        self.running.as_ref().is_some_and(|runs| {
+            runs.asks().pending().borrow().keys().any(|key| key.session == session)
+        })
+    }
+
     fn waiting(&self) -> Option<watch::Receiver<Arc<Vec<AgentWaiting>>>> {
         let mut pending = self.running.as_ref()?.asks().pending();
         let (tell, waiting) = watch::channel(Arc::new(waiting_now(&pending.borrow_and_update())));

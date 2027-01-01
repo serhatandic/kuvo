@@ -443,6 +443,11 @@ pub trait AgentSessionSource: Send + Sync {
         None
     }
 
+    /// Check the source before discarding state a pending question might still need.
+    fn waiting_in(&self, session: &str) -> bool {
+        self.waiting().is_some_and(|asks| asks.borrow().iter().any(|ask| ask.session == session))
+    }
+
     /// A tool can reach the relay before the agent has projected its call.
     /// Listen to durable transcript writes, not the tool's claimed metadata.
     fn message_changes(&self) -> Option<watch::Receiver<u64>> {

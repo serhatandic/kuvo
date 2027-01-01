@@ -757,9 +757,6 @@ impl Browser {
             Ok(rights) => rights,
             Err(why) => return text(why, true),
         };
-        if let Some(session) = session && server.root_bot(rights.resources.root().unwrap_or(session)).await {
-            live.tabs.lock().await.tasks.insert(session.to_owned());
-        }
         let result = perform(live, server, session, session_bound, rights, params, &cancel).await;
         let mut said = match result {
             Ok(value) => value,

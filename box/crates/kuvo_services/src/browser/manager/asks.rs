@@ -130,6 +130,11 @@ impl BrowserAsks {
         self.cards(Some(sessions))
     }
 
+    pub fn waiting_in(&self, session: &str) -> bool {
+        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.waiting.values().any(|pending| pending.params["session"] == session)
+    }
+
     pub fn card_waiting(&self) -> Vec<ExternalWaiting> {
         self.cards(None).into_iter().filter_map(|ask| {
             let (id, session) = match ask.card {
@@ -422,6 +427,8 @@ mod tests {
         let id = asks.pending()[0]["id"].as_str().unwrap().to_owned();
         assert!(asks.session_cards(&["ses_other".into()]).is_empty());
         assert_eq!(asks.session_cards(&["ses_growth".into()]).len(), 1);
+        assert!(!asks.waiting_in("ses_other"));
+        assert!(asks.waiting_in("ses_growth"));
         assert_eq!(asks.card_waiting()[0].id, id);
         asks.mark_passkey("x.com");
         let cards = asks.session_cards(&["ses_growth".into()]);
@@ -435,6 +442,7 @@ mod tests {
         assert!(asks.answer_card("ses_growth", &id, ExternalDecision::Once, Some(&answer)));
         assert_eq!(pending.await.unwrap(), json!({"type":"signIn","username":"fixture"}));
         assert!(asks.card_waiting().is_empty());
+        assert!(!asks.waiting_in("ses_growth"));
     }
 
     /// What the person writes takes the card back, a subagent's as its conversation's: nothing given

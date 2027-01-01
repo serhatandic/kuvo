@@ -114,6 +114,10 @@ pub trait ExternalAsks: Send + Sync {
     ) -> AskResult<'a, Vec<ExternalAsk>>;
     fn reply<'a>(&'a self, answer: ExternalReply<'a>) -> AskResult<'a, ()>;
     fn waiting(&self) -> watch::Receiver<Arc<Vec<ExternalWaiting>>>;
+    fn waiting_in(&self, session: &str) -> bool {
+        self.waiting().borrow().iter().any(|ask| ask.session == session)
+    }
+
     /// A Mac permission belongs to this computer, even when the conversation moves.
     fn withdraw_mac_request<'a>(&'a self, _session: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(std::future::ready(()))
@@ -152,6 +156,12 @@ impl crate::Engine {
         if let Some(asks) = &self.external_asks {
             asks.withdraw_mac_request(session).await;
         }
+    }
+
+    /// Include posted questions and service cards, even when no turn is running.
+    pub fn waiting_in(&self, session: &str) -> bool {
+        self.agent_sessions.get().is_some_and(|source| source.waiting_in(session))
+            || self.external_asks.as_ref().is_some_and(|source| source.waiting_in(session))
     }
 
     pub fn with_external_asks(mut self, source: Arc<dyn ExternalAsks>) -> Self {

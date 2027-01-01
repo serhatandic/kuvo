@@ -27,6 +27,9 @@ pub(super) async fn perform(
             .await
             .map_err(io::Error::other)?,
     );
+    if let Some(session) = caller && server.root_bot(rights.resources.root().unwrap_or(session)).await {
+        live.note_task(session).await?;
+    }
     let mut p = if name == "browser_tabs" {
         let action = args["action"].as_str().unwrap_or("list");
         if action == "list" {
