@@ -437,7 +437,35 @@ fn sign_out(account: &Account, title: &str, agent: &str, computers: &[Computer])
     Some(action)
 }
 
-fn account(account: &Account, service: &str, agent: &str, computers: &[Computer]) -> Value {
+/// Derive the warning at read time, never on the relay. Claude gives the *last*
+/// instant of a three-day window. Neither boundary is proof of a refusal.
+pub fn sign_in_end(entry: &Value, computer: &Computer, now: u64) -> Option<Value> {
+    const DAY: u64 = 86_400_000;
+    if !computer.answers() || computer.down || entry["state"] != "signedIn"
+        || entry["metadata"]["unchecked"] == true || entry["side"] == "engine"
+    {
+        return None;
+    }
+    let latest = entry["metadata"]["signInEndsAt"].as_u64().filter(|at| *at > 0)?;
+    let earliest = match text(entry, "service") {
+        "claude" => latest.checked_sub(3 * DAY)?,
+        "cursor" => latest,
+        _ => return None,
+    };
+    let days = earliest.saturating_sub(now).div_ceil(DAY);
+    let mut fact = json!({
+        "earliest": earliest, "latest": latest, "days": days, "computerName": computer.name,
+    });
+    if entry["actions"].as_array().is_some_and(|actions| actions.iter().any(|action| {
+        action["id"] == "signInAgain" && (computer.here || action["here"] != true)
+    }))
+    {
+        fact["action"] = "signInAgain".into();
+    }
+    Some(fact)
+}
+
+fn account(account: &Account, service: &str, agent: &str, computers: &[Computer], now: u64) -> Value {
     let alone = computers.len() < 2;
     let first = account.on.iter().find(|found| !broken(found.entry)).unwrap_or(&account.on[0]);
     let engine = first.entry["side"] == "engine";
@@ -474,6 +502,9 @@ fn account(account: &Account, service: &str, agent: &str, computers: &[Computer]
         // (By this, a client finds the row of an account it knows from the computer it asked.)
         if computers[found.at].here {
             on["here"] = true.into();
+        }
+        if let Some(end) = sign_in_end(found.entry, &computers[found.at], now) {
+            on["signInEnd"] = end;
         }
         if let Some(out) = found.sign_out() {
             on["out"] = out["id"].clone();
@@ -626,7 +657,7 @@ fn add(agents: &[(String, String, bool)], computers: &[Computer]) -> Option<Valu
 }
 
 /// Accounts that are no coding agent's (GitHub for Work Queue), each once.
-fn apart(computers: &[Computer]) -> Vec<Value> {
+fn apart(computers: &[Computer], now: u64) -> Vec<Value> {
     let mut known: Vec<&Value> = Vec::new();
     for entry in computers.iter().flat_map(|computer| computer.apart) {
         if !known.iter().any(|other| other["id"] == entry["id"]) {
@@ -651,13 +682,18 @@ fn apart(computers: &[Computer]) -> Vec<Value> {
         }
         let service = entry["service"].as_str().unwrap_or("github");
         merged(found).iter().map(|has| {
-            account(has, service, text(entry, "name"), computers)
+            account(has, service, text(entry, "name"), computers, now)
         }).collect()
     }).collect()
 }
 
 /// The page. `down`: this computer's coding agents don't run (`agentsDown` of its catalog).
 pub fn page(computers: &[Computer], down: &Value) -> Value {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    page_at(computers, down, now.as_millis() as u64)
+}
+
+pub fn page_at(computers: &[Computer], down: &Value, now: u64) -> Value {
     let mut groups = Vec::new();
     let known = agents(computers);
     if let Some(row) = add(&known, computers).filter(|_| !down.is_object() || computers.len() > 1) {
@@ -686,7 +722,7 @@ pub fn page(computers: &[Computer], down: &Value) -> Value {
         if found.is_empty() {
             continue;
         }
-        let mut rows: Vec<(bool, Value)> = merged(found).iter().map(|has| (has.on[0].who.is_none(), account(has, service, name, computers))).collect();
+        let mut rows: Vec<(bool, Value)> = merged(found).iter().map(|has| (has.on[0].who.is_none(), account(has, service, name, computers, now))).collect();
         // (By name, those without one last.)
         let provider = service == "opencode";
         rows.sort_by_cached_key(|(nameless, row)| (*nameless && !provider, text(row, "title").to_lowercase(), text(&row["value"], "chip").to_lowercase()));
@@ -694,7 +730,7 @@ pub fn page(computers: &[Computer], down: &Value) -> Value {
         tell_apart(&mut rows);
         groups.push(json!({ "id": format!("agent-{service}"), "title": name, "mark": service, "rows": rows }));
     }
-    let other = apart(computers);
+    let other = apart(computers, now);
     if !other.is_empty() {
         groups.push(json!({ "id": "other", "title": "Other Accounts", "rows": other }));
     }
@@ -787,6 +823,27 @@ mod tests {
 
     fn at<'a>(id: &'a str, rows: &'a [Value]) -> Computer<'a> {
         Computer { id, name: if id == "mac" { "This Mac" } else { id }, here: id == "mac", rental: false, standing: Standing::Answers, rows: Some(rows), apart: &[], unread: None, down: false }
+    }
+
+    #[test]
+    fn sign_in_dates_follow_the_clock_and_only_confirmed_computers() {
+        const DAY: u64 = 86_400_000;
+        let mut row = signed("claude", "Fixture", None);
+        row["metadata"]["signInEndsAt"] = (10 * DAY).into();
+        let rows = [row];
+        let mut computer = at("lab", &rows);
+        for (day, days) in [(2, 5), (7, 0), (11, 0), (3, 4)] {
+            let page = page_at(&[computer.clone()], &Value::Null, day * DAY);
+            let fact = &group(&page, "agent-claude")[0]["value"]["on"][0]["signInEnd"];
+            assert_eq!(fact["earliest"], 7 * DAY);
+            assert_eq!(fact["days"], days);
+            assert_eq!(fact["computerName"], "lab");
+            assert_eq!(fact["action"], "signInAgain");
+        }
+        for standing in [Standing::Checking, Standing::Older, Standing::Away(None)] {
+            computer.standing = standing;
+            assert!(sign_in_end(&rows[0], &computer, DAY).is_none());
+        }
     }
 
     fn drawn(computers: &[Computer]) -> Value {

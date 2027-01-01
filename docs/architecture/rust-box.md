@@ -255,7 +255,8 @@ upkeep and sampler CPU. Leave the sampler out of memory totals.
   last catalog (or its own model cache; an incomplete catalog never makes an unlisted model look gone)
   and refreshes when its app-server starts for work or a sign-in completes; with nothing cached, the first
   ask for a signed-in account starts it once. Passive reads of Claude's default account use sign-in
-  metadata and a saved catalog. Opening a picker requests a refresh. For signed-in accounts with
+  metadata and a saved catalog. The account list can also ask for a [sign-in end](agent-accounts.md#when-a-sign-in-can-end)
+  once per Claude login file and program version. Opening a picker requests a refresh. For signed-in accounts with
   no list or one over an hour old, Claude Code lists models in the background. Until it answers,
   the picker keeps the last list or shows provisional aliases with their state. After Claude Code
   updates, the next picker refresh or turn asks again. Catalogs are kept per account under `run/agents`.

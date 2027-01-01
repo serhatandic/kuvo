@@ -899,7 +899,7 @@ async fn my_asks_keeps_the_asking_child_and_parent_without_changing_the_reply_ta
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path().join("ses_parent");
         std::fs::create_dir(&folder).unwrap();
-        std::fs::write(folder.join("session.json"), b"{}").unwrap();
+        kuvo_store::files::write_atomic(&folder.join("session.json"), b"{}").unwrap();
         let start = || LiveAsks::start_with(Some(temp.path().into()));
         let first = start();
         let mut child = first.for_turn("ses_parent".into(), "turn_a".into())

@@ -11,6 +11,8 @@ pub struct AccountStatus {
     pub signed_in: bool,
     pub label: Option<String>,
     pub identity: Option<String>,
+    /// Unix milliseconds for the sign-in itself, never a rotating access token.
+    pub sign_in_ends_at: Option<u64>,
     pub label_describes_method: bool,
     pub message: Option<String>,
     pub ended: bool,
@@ -69,6 +71,13 @@ impl KnownAccount {
         }
     }
 
+    fn current_at(&self, at: Instant, known: &AccountStatus) -> bool {
+        // A key that has just expired cannot authorize work for the rest of
+        // the cache lifetime. Recheck it locally, including after a clock jump.
+        at.elapsed() < self.keep
+            && known.sign_in_ends_at.is_none_or(|end| end > kuvo_store::now_ms_u64())
+    }
+
     pub async fn read<F, Fut>(&self, fresh: bool, check: F) -> Answer
     where
         F: Fn() -> Fut,
@@ -80,7 +89,7 @@ impl KnownAccount {
                 if !fresh
                     && state.failure.is_none()
                     && let Some((at, known)) = &state.known
-                    && at.elapsed() < self.keep
+                    && self.current_at(*at, known)
                 {
                     return Ok(known.clone());
                 }
@@ -134,7 +143,7 @@ impl KnownAccount {
     pub async fn current(&self) -> Option<AccountStatus> {
         let state = self.state.lock().await;
         let (at, known) = state.known.as_ref()?;
-        (state.failure.is_none() && at.elapsed() < self.keep && !known.unchecked)
+        (state.failure.is_none() && self.current_at(*at, known) && !known.unchecked)
             .then(|| known.clone())
     }
 
@@ -179,10 +188,28 @@ fn unchecked(known: Option<&(Instant, AccountStatus)>, failure: &CheckFailure) -
             unchecked: true,
             label: None,
             identity: None,
+            sign_in_ends_at: None,
             label_describes_method: false,
             message: None,
             ended: false,
         });
     }
     Err(failure.clone())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sign_in_end_invalidates_cached_readiness_at_the_key_deadline() {
+    let known = KnownAccount::new(Duration::from_secs(60));
+    let expired = AccountStatus {
+        installed: true, signed_in: false, label: None, identity: None, sign_in_ends_at: None,
+        label_describes_method: false, message: None, ended: true, unchecked: false,
+    };
+    // A check started before the deadline and returned just after it.
+    let first = AccountStatus {
+        signed_in: true, sign_in_ends_at: Some(kuvo_store::now_ms_u64()), ended: false, ..expired.clone()
+    };
+    known.read(false, || std::future::ready(Ok(first.clone()))).await.unwrap();
+    assert!(known.current().await.is_none());
+    assert!(known.read(false, || std::future::ready(Ok(expired.clone()))).await.unwrap().ended);
 }

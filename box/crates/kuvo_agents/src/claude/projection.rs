@@ -233,6 +233,16 @@ impl Projection {
                 limit: Some(limit),
             });
         }
+        // Claude can stop at login before emitting an assistant frame. Only
+        // accept its own failure heading, never a mention in a successful turn.
+        let ended = |line: &str| matches!(line.trim().split(" · ").next(),
+            Some("Login reached its time limit" | "Login expired"));
+        if frame["error"] == "authentication_failed" || ended(text)
+            || self.problem.as_deref().is_some_and(ended)
+            || frame["errors"].as_array().is_some_and(|errors| errors.iter().filter_map(Value::as_str).any(ended))
+        {
+            return Some(sign_in_error(SIGN_IN_TURNED_AWAY.into()));
+        }
         let errors = frame["errors"]
             .as_array()
             .filter(|errors| !errors.is_empty())
@@ -1187,6 +1197,17 @@ pub(super) fn heard_windows(info: &Value) -> Vec<LimitWindow> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_end_is_a_refusal_only_on_a_failed_result() {
+        let projection = Projection::default();
+        for message in ["Login expired", "Login reached its time limit · Run /login"] {
+            let error = projection.failure(&json!({"is_error":true,"errors":[message]})).unwrap();
+            assert_eq!(error.kind, "signin");
+            assert!(projection.failure(&json!({"subtype":"success","result":message})).is_none());
+        }
+        assert_eq!(projection.failure(&json!({"is_error":true,"result":"Test: Login expired"})).unwrap().kind, "agent");
+    }
 
     #[test]
     fn billing_refusals_survive_projection_without_becoming_usage_limits() {

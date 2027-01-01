@@ -2393,7 +2393,10 @@ draw `line` and `limit.said` as for other limits, and keep the existing Send Now
   `"updated"`; `action: "update"` where a client may offer Update (`POST
   kuvo/agents/api/kuvo/updates/<provider>`). The box marks one the agent did on its own with
   `system: "0"`: the bell lists it, and clients never post it as a system notification.
-- `kuvo/notices` lists the last ten minutes, oldest first, plus still-pending agent updates;
+- `kuvo/notices` lists the last ten minutes, oldest first, plus still-pending agent updates
+  and blocked sign-in notices. A blocked notice with `data.signInWait` identifies one account
+  on its owning computer. The owner withdraws it when the last wait clears. It ages out
+  after seven days, subject to the usual history limit.
   `kuvo/setup/notices/events` merges them with their owning computers. Ordinary system
   notifications are posted once by `id`, and none on the first read. An agent update with
   `data.pending: "1"` is shown even on the first read: its stable `id` identifies this
@@ -2603,6 +2606,12 @@ What a client must know that the routes don't say.
   or `why` there's none). A row `pageAction` is drawn beside the page's title (`value.main`: it's
   what to do first), a row `said` as a line on the page (`value.busy`: still being asked). The page's
   `needs` is said beside its name while something there needs the person.
+  An agent's catalog row can include `metadata.signInEndsAt`, the latest expected end in Unix
+  milliseconds. A single Accounts row also keeps it in `value.signInEndsAt`. On the combined page
+  each confirmed `value.on[]` target can have `signInEnd` with `earliest`, `latest` (Unix milliseconds),
+  `days` (remaining 24-hour periods to the earliest end, rounded up and floored at zero),
+  `computerName` and, when offered there, `action: "signInAgain"` on the source account.
+  The range is advisory. Missing or stale readings give no forecast.
   On Accounts, a group whose first row has `value.layout` set to `program` starts a separate card even without a
   group title. Its `signIn` rows keep their own action IDs. A healthy sign-in's `title` is the
   account's name (login, label, or “Default account” when none was read); `value.glyph` is

@@ -1,6 +1,6 @@
 //! The one welcome bot of a fresh setup. All its words are kept here.
 //! The originating computer alone has the intent; the receipt survives the bot itself.
-use std::{io, path::Path};
+use std::{collections::BTreeSet, io, path::Path};
 
 use kuvo_agents::accounts::AgentKind;
 use serde_json::{Value, json};
@@ -330,7 +330,8 @@ impl Bots {
             let mut changes = bots.changes();
             let mut holds = bots.inner.engine.work_engine().limit_changes();
             let mut sessions = bots.inner.sessions.clone();
-            bots.sign_in_notices().await;
+            let mut last_waits = None;
+            bots.sign_in_notices(&mut last_waits).await;
             let mut plans = true;
             loop {
                 let snapshot = bots.clone();
@@ -358,7 +359,7 @@ impl Bots {
                         if result.is_err() { break; }
                         plans = true;
                         bots.changed();
-                        bots.sign_in_notices().await;
+                        bots.sign_in_notices(&mut last_waits).await;
                     },
                     result = sessions.changed() => if !result { break; },
                 }
@@ -366,22 +367,32 @@ impl Bots {
         })
     }
 
-    async fn sign_in_notices(&self) {
+    async fn sign_in_notices(&self, last_waits: &mut Option<BTreeSet<String>>) {
         let Some(notices) = self.notices() else { return };
         let computer = self.inner.peers.view().roster.local().name;
-        for wait in self.inner.engine.sign_in_notices().await {
+        // A failed queue read cannot retire an outstanding notice.
+        let Ok((waiting, pending)) = self.inner.engine.sign_in_notices().await else { return };
+        if last_waits.as_ref() != Some(&waiting) {
+            *last_waits = notices.apart(move |notices| {
+                notices.retire_sign_in_waits(&waiting).then_some(waiting)
+            }).await.flatten();
+        }
+        for wait in pending {
             let session = wait.session.clone();
             let notice = crate::notices::Notice {
                 title: format!("{} needs a sign-in on {computer}", wait.name),
                 category: "blocked".into(),
                 thread: Some(wait.session.clone()),
-                body: Some(wait.detail),
-                data: serde_json::Map::from_iter([("session".into(), json!(session))]),
+                body: Some(wait.detail.clone()),
+                data: serde_json::Map::from_iter([
+                    ("session".into(), json!(session)),
+                    ("signInWait".into(), json!(wait.provider)),
+                ]),
                 ..Default::default()
             };
             let kept = notices.apart(move |notices| notices.sign_in_wait(notice, &session, wait.since)).await;
             if kept == Some(true) {
-                self.inner.engine.sign_in_notice_kept(&wait.session, wait.since).await;
+                self.inner.engine.sign_in_notice_kept(wait).await;
             }
         }
     }

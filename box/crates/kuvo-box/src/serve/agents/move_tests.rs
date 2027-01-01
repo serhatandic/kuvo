@@ -110,6 +110,7 @@ impl Agent for ExternalAgent {
                 signed_in: true,
                 label: Some("Fixture".into()),
                 identity: Some("fixture".into()),
+                sign_in_ends_at: None,
                 label_describes_method: false,
                 message: None,
                 ended: false,

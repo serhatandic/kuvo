@@ -761,6 +761,7 @@ impl Flavour for Antigravity {
                 signed_in,
                 label: signed_in.then(|| "Google account".into()),
                 identity: signed_in.then(|| self.credential()).flatten(),
+                sign_in_ends_at: None,
                 label_describes_method: signed_in,
                 message: message.map(str::to_owned),
                 ended: false,

@@ -135,6 +135,7 @@ fn known_sign_in(label: &str) -> kuvo_agents::account_check::AccountStatus {
         signed_in: true,
         label: Some(label.into()),
         identity: None,
+        sign_in_ends_at: None,
         label_describes_method: false,
         message: None,
         ended: false,

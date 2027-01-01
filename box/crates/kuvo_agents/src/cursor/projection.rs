@@ -362,7 +362,7 @@ pub fn classify_error(message: String, err: &Value, model_id: &str, now_ms: u64)
         message
     };
     let kind = if err["auth"] == true || status == Some(401) {
-        "auth"
+        "signin"
     } else {
         "agent"
     };
@@ -778,6 +778,13 @@ fn head_chars(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sign_in_end_from_the_sdk_holds_the_queue() {
+        for error in [json!({"auth":true}), json!({"status":401})] {
+            assert_eq!(classify_error(String::new(), &error, "fixture", 1).reason()["type"], "signin");
+        }
+    }
 
     #[test]
     fn a_capacity_error_does_not_exhaust_the_account() {

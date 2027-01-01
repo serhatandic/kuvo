@@ -133,6 +133,9 @@ pub fn remember_agents(catalog: &mut Value, last: &mut Vec<Value>) {
 /// drawn from, and nothing else.
 pub fn shown_metadata(metadata: &Value) -> Value {
     let mut shown = serde_json::Map::new();
+    if let Some(end) = metadata["signInEndsAt"].as_u64() {
+        shown.insert("signInEndsAt".into(), end.into());
+    }
     for key in ["accountLabel", "accountName", "accountShortName", "plan", "version", "latestVersion", "goBack"] {
         if let Some(text) = metadata[key].as_str() {
             shown.insert(key.into(), text.into());
@@ -286,6 +289,9 @@ pub(super) fn sign_in(entry: &Value, here: bool) -> Value {
         (title, line, None, None)
     };
     row["value"]["layout"] = json!("signIn");
+    if healthy && let Some(end) = entry["metadata"]["signInEndsAt"].as_u64() {
+        row["value"]["signInEndsAt"] = end.into();
+    }
     if let Some(glyph) = glyph {
         row["value"]["glyph"] = json!(glyph);
     }

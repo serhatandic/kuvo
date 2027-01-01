@@ -135,3 +135,30 @@ pub struct Told {
     /// Its Kuvo is from before accounts were told.
     pub older: bool,
 }
+
+#[test]
+fn sign_in_end_costs_one_date_in_an_account_delta() {
+    use crate::copy_delta;
+    use kuvo_protocol::settings_pages::accounts::shown_metadata;
+    use serde_json::json;
+
+    let mut accounts = Accounts::default();
+    accounts.rows = (0..2000).map(|i| json!({
+        "id":format!("claude-code@{i}"), "state":"signedIn",
+        "metadata":shown_metadata(&json!({"version":"2.1.318"}))
+    })).collect();
+    let history = (0..4000).map(|i| json!({"session":i,"message":i})).collect::<Vec<_>>();
+    let bytes = |accounts: &Accounts| serde_json::to_vec(&json!({"accounts":accounts,"history":history})).unwrap();
+    let old = bytes(&accounts);
+    accounts.rows[1000]["metadata"] = shown_metadata(&json!({
+        "version":"2.1.318","signInEndsAt":1_800_000_000_000_u64, "expiresAt":42
+    }));
+    let dated = bytes(&accounts);
+    assert_eq!(dated.len() - old.len(), br#""signInEndsAt":1800000000000,"#.len());
+    for (before, after) in [(&old, &dated), (&dated, &old)] {
+        let delta = copy_delta::between(before, after).unwrap();
+        let size = serde_json::to_vec(&delta).unwrap().len();
+        assert!(size < 256, "{size} bytes");
+        assert!(copy_delta::apply(before, delta).as_ref() == Some(after));
+    }
+}

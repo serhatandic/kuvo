@@ -2441,3 +2441,43 @@ async fn a_native_result_after_approval_cannot_jump_a_cut_or_the_waiting_line() 
         .map(|row| row["message"]["id"].as_str().unwrap()).collect::<Vec<_>>();
     assert_eq!(ids, [super::move_message_id(SESSION, "msg_turn").as_str(), "msg_waiting", "msg_result"]);
 }
+
+#[tokio::test]
+async fn sign_in_end_holds_letters_and_shares_one_notice_until_the_account_returns() {
+    use crate::{LetterDelivery, LetterPrompt, LetterText, LetterTiming};
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Accepts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agents.clone());
+    for (session, account, count) in [
+        (SESSION, "claude-code", 1),
+        ("ses_second", "claude-code", 0),
+        ("ses_third", "claude-code@other", 1),
+    ] {
+        engine.queues.put(session, move |q| {
+            q.hold.wait = super::Wait::SignIn(serde_json::from_value(json!({
+                "account":{"id":account,"name":"Claude Code","shortName":"Claude"},
+                "side":"agents","first":"signIn","why":"ended","since":crate::disk::now()
+            })).unwrap());
+        }).await.unwrap();
+        engine.queues.checked(session, Some(false));
+        for id in ["msg_first", "msg_next"] {
+            let letter = LetterPrompt {
+                id: id.into(), words: "News".into(), from: "Sender".into(), timing: LetterTiming::Turn,
+                immediate: LetterText { text: "News".into(), metadata: Some(json!({"kuvo":{
+                    "person":false, "parts":{"words":"News","mail":{"session":"ses_sender","name":"Sender"}}
+                }})) },
+                when_queued: None,
+            };
+            let delivery = engine.deliver_letter(session, letter).await.ok().unwrap();
+            assert!(matches!(delivery, LetterDelivery::Queued(_)));
+        }
+        let pending = engine.sign_in_notices().await.unwrap().1;
+        assert_eq!(pending.len(), count);
+        for notice in pending { engine.sign_in_notice_kept(notice).await; }
+        assert!(engine.sign_in_notices().await.unwrap().1.is_empty());
+        let q = engine.queues.get(session).await.unwrap();
+        assert_eq!(q.waiting.iter().map(|w| w.prompt.id.as_str()).collect::<Vec<_>>(), ["msg_first", "msg_next"]);
+    }
+    assert!(agents.0.lock().unwrap().is_empty());
+}
