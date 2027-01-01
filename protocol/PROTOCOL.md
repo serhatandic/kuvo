@@ -712,7 +712,12 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   If *everyone* followed the later main, nobody can renew the restored grant.
   After expiry, restart grace and the usual takeover delay, a fresh signed renewal
   from a still enrolled computer reporting a higher term can claim the next turn
-  above it. This also works with a 0.8.0 main. The claim inherits the relay's roster
+  above it. This also works with a 0.8.0 main. A member gives that main a minute
+  from the first time the relay says takeover is allowed. If a second direct
+  check still shows the same expired, lower grant, an eligible member signs
+  a renewal with its saved term. The usual takeover checks, including the
+  wait for a computer with all the skills, apply. Only a fresh grant lets
+  the winner lead. The claim inherits the relay's roster
   and removals and preserves the larger number reservation. The next signed renewal
   confirms the roster and gives a connection pass. While waiting for a restored relay
   to catch up, computers double the delay between questions from 2 seconds to 5 minutes,
