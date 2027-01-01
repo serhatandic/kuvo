@@ -144,6 +144,49 @@ async fn a_relay_behind_the_saved_grant_is_asked_less_often_until_it_catches_up(
 }
 
 #[tokio::test]
+async fn a_member_only_offers_its_saved_turn_after_the_relay_and_main_have_had_their_time() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member) = pair(root.path()).await;
+    let (mut member, task) = member.owner(None).unwrap();
+    let main = main.identity.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    member.link.relay = Some(format!("ws://{}", listener.local_addr().unwrap()));
+    member.lease = lease::Client::new(&member.files, &member.link, true).unwrap();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let takeover = Arc::new(AtomicUsize::new(120_000));
+    let relay = tokio::spawn({
+        let (calls, takeover) = (calls.clone(), takeover.clone());
+        lease_relay(listener, move |request| {
+            let mut calls = calls.lock().unwrap();
+            calls.push((request["action"].as_str().unwrap().to_owned(), request["term"].as_u64().unwrap()));
+            let first = calls.len() == 1;
+            // A relay on the earlier release keeps returning the lower term even to a signed renewal.
+            json!({"lease":{"holder":main.public,"sign":main.sign,"term":if first {7} else {1},
+                "expires":61000,"high":100},"remaining":if first {60000} else {0},
+                "takeoverIn":takeover.load(Ordering::SeqCst)})
+        })
+    });
+    member.tick().await.unwrap();
+    for (offset, wait) in [(65_000, 55_000), (120_000, 0), (170_000, 0), (181_000, 0)] {
+        takeover.store(wait, Ordering::SeqCst);
+        member.files.write("run/test-setup-clock.json", &json!({"offset":offset})).unwrap();
+        assert!(matches!(member.tick().await, Err(Error::Conflict)));
+        assert_eq!(member.lease.seen.as_ref().unwrap().term, 7);
+        assert!(member.can_write().is_err());
+        assert!(member.handle.lease_holder().is_none());
+        let calls = calls.lock().unwrap();
+        if offset < 181_000 {
+            assert!(calls.iter().all(|(action, _)| action == "read"));
+        } else {
+            assert_eq!(calls.last().unwrap(), &("renew".to_string(), 7));
+            assert!(member.next.unwrap() > Instant::now() + Duration::from_secs(2));
+        }
+    }
+    task.abort();
+    relay.abort();
+}
+
+#[tokio::test]
 async fn an_impossible_checkpoint_cannot_consume_the_remaining_setup_numbers() {
     let root = tempfile::tempdir().unwrap();
     let (main, other) = pair(root.path()).await;

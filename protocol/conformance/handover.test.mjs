@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { realRelay } from "./real-relay.mjs";
@@ -662,8 +663,11 @@ for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous),
 
 const five = ["Studio", "Lab", "Spare", "Attic", "Office"];
 
-for (const old of ["members", "main", "all", "none"]) {
-  test("everyone saw the later main before restoring the relay, 0.8.0 on " + old, {
+for (const [old, late] of [
+  ["members"], ["main"], ["all"], ["none"],
+  ["none", "absent"], ["main", "wakes first"], ["none", "wakes second"],
+]) {
+  test("everyone saw the later main before restoring the relay, 0.8.0 on " + old + (late ? ", Lab " + late : ""), {
     timeout: 120_000, skip: old !== "none" && !previous && "Supply the last release's executable.",
   }, async t => {
     const { SetupLeases } = await import("../../relay/src/leases.ts");
@@ -689,39 +693,79 @@ for (const old of ["members", "main", "all", "none"]) {
     let started = false;
     const server = new SetupLeases(root, () => started ? Date.now() : then);
     started = true;
-    const traffic = [];
+    const traffic = [], reads = new Set(), contenders = new Set();
+    const memberArrived = Promise.withResolvers(), labArrived = Promise.withResolvers();
+    const decided = Promise.withResolvers();
+    t.after(() => decided.resolve());
     leases.restore(async (request, response) => {
+      // Keep the signed bytes intact. For the race, let both requests
+      // arrive before delivering them to the real relay in either order.
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      const call = JSON.parse(Buffer.from(JSON.parse(bytes).data, "base64url"));
+      const competing = late && call.action === "renew" && call.term === 2;
+      if (competing) {
+        contenders.add(call.computer);
+        if (late !== "absent") {
+          const main = call.computer === lab.key;
+          (main ? labArrived : memberArrived).resolve();
+          if (main === (late === "wakes first")) await (main ? memberArrived : labArrived).promise;
+          else await decided.promise;
+        }
+      }
       const end = response.end;
       response.end = function(body) {
-        traffic.push([Number(request.headers["content-length"]), Buffer.byteLength(body)]);
+        if (call.action === "read") reads.add(call.computer);
+        traffic.push([bytes.length, Buffer.byteLength(body)]);
         return end.call(this, body);
       };
-      await server.handle(request, response, false);
+      await server.handle(Object.assign(Readable.from([bytes]), { method: request.method }), response, false);
+      if (competing) decided.resolve();
     });
     t.after(() => server.close());
     const since = relay.delivered.length;
     await Promise.all(members.map(who => who.start(binary(who))));
-    await lab.start(binary(lab));
-    await until(() => computers.every(who => saved(who)?.term === 3 && saved(who)?.holder === lab.key),
+    if (late) {
+      await until(() => members.every(who => reads.has(who.key)), "not all members checked the relay", 15_000);
+      assert.equal(contenders.size, 0, "a member didn't give Lab a head start");
+      assert.ok(members.every(who => saved(who).term === 2));
+      leases.advance(61_000, members.map(who => who.box));
+      if (late !== "absent") {
+        await until(() => contenders.size > 0, "no member offered its saved turn", 12_000);
+      }
+    }
+    if (late !== "absent") await lab.start(binary(lab));
+    const online = late === "absent" ? members : computers;
+    await until(() => readJSON(file).term === 3,
       () => "the whole setup was ahead of the restored relay, which stayed at " + readJSON(file).term, 18_000);
-    assert.equal(readJSON(file).holder, lab.key);
-    assert.ok(computers.every(who => who.follows(lab, 2)));
+    const winner = online.find(who => who.key === readJSON(file).holder);
+    assert.ok(winner);
+    assert.equal(winner === lab, !late || late === "wakes first");
+    if (late) {
+      assert.ok(members.some(who => contenders.has(who.key)));
+      assert.equal(contenders.has(lab.key), late !== "absent");
+    }
+    await until(() => online.every(who => saved(who)?.term === 3 && saved(who)?.holder === winner.key
+        && who.follows(winner, winner === lab ? 2 : 3)), "the computers disagreed about who leads", 30_000);
     const bytes = traffic.reduce((sum, [up, down]) => sum + up + down, 0);
     t.diagnostic(`Five, restore HTTP ${bytes} bytes: ` + traffic.map(pair => pair.join("/")).join(", "));
     assert.ok(traffic.every(([sent, received]) => sent < 1200 && received < 300));
     assert.ok(bytes < 24_000, "too many requests before all five saved the grant");
     if (hasWire()) {
-      const wire = await loadWire(lab.box.home, lab.box.env);
+      const wire = await loadWire(winner.box.home, winner.box.env);
       const sent = relay.delivered.slice(since);
-      const notices = members.flatMap(who => {
-        const mail = mailBetween(relay, wire, lab.box, who.box);
+      const notices = computers.filter(who => who !== winner).flatMap(who => {
+        const mail = mailBetween(relay, wire, winner.box, who.box);
         return sent.filter(packet => mail.read(packet)?.setupAuthority?.kind === "lease-changed");
       }).map(packet => packet.payload.length + 17);
       t.diagnostic("Five, restore grant notices: " + notices.join(", "));
       assert.ok(notices.length <= 8 && notices.every(n => n < 320));
     }
     await studio.writes("After recovery");
-    await Promise.all(computers.map(who => who.has("After recovery")));
+    await Promise.all(online.map(who => who.has("After recovery")));
+    assert.equal(readJSON(file).term, 3);
+    assert.equal(readJSON(file).holder, winner.key);
   });
 }
 

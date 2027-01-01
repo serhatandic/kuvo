@@ -357,6 +357,7 @@ impl Owner {
             (Action::Read, 0)
         };
         let by_word = vouched.is_some();
+        let mut offer = None;
         let mut observation = match vouched {
             Some(lease) => Some((lease, 0)),
             None => {
@@ -378,6 +379,11 @@ impl Owner {
                 };
                 let read = self.lease.ask_lease(&self.files, &self.link, own, action, term, None, recovery);
                 match read.await {
+                    Ok(lease::Check::Observed(value)) => value,
+                    Ok(lease::Check::OfferSavedTurn(term)) => {
+                        offer = Some(term);
+                        None
+                    }
                     Err(Error::Conflict) => {
                         if let Some(wait) = self.lease.retry_after_conflict() {
                             self.next = Some(Instant::now() + wait);
@@ -390,7 +396,7 @@ impl Owner {
                         self.take_left_removal().await?;
                         return Err(error);
                     }
-                    asked => asked?,
+                    Err(error) => return Err(error),
                 }
             }
         };
@@ -418,10 +424,15 @@ impl Owner {
                 && checkpoint::vouched(&self.link, &seen.holder, &seen.sign, &[]).unwrap_or(false)
                 && !self.went_on_without_us()
         };
-        if let Some((seen, takeover_in)) = observation.as_ref()
-            && takeover_in == &0
-            && lease::Client::expired(seen)
-            && (setup.role == Role::Member || seen.holder == own.public || self.led_by_removed().is_some() || !by_word && recovering(seen))
+        let takeover = match observation.as_ref() {
+            Some((seen, 0)) if lease::Client::expired(seen)
+                && (setup.role == Role::Member || seen.holder == own.public || self.led_by_removed().is_some() || !by_word && recovering(seen))
+                => Some((Action::Claim, seen.term)),
+            // A signed renewal above the restored term is a claim. Apply
+            // the same takeover rules before making either request.
+            _ => offer.map(|term| (Action::Renew, term)),
+        };
+        if let Some((action, term)) = takeover
             && self.link.value(SharedKind::SetupDeparture).is_none()
             && !self.link.extra.contains_key("setupMerge")
             && !(setup.role == Role::Member && self.went_on_without_us())
@@ -431,18 +442,22 @@ impl Owner {
             // (One that followed the removed computer has what was saved since: it goes first.)
             let after_others = self.led_by_removed().is_some() && self.roster()?.boxes.len() > 1;
             let grace = if setup.role == Role::Member || after_others {
-                self.lease.skill_grace(seen.term)
+                self.lease.skill_grace(term)
             } else {
                 Duration::ZERO
             };
             if grace.is_zero()
                 || !after_others && tokio::time::timeout(grace, self.marketplace_can_lead()).await.unwrap_or(true)
             {
-                observation = self
-                    .lease
-                    .request(&self.files, &self.link, own, Action::Claim, seen.term, None)
-                    .await?;
+                let claim = self.lease.request(&self.files, &self.link, own, action, term, None).await;
+                if claim.is_err() && let Some(wait) = self.lease.retry_after_conflict() {
+                    self.next = Some(Instant::now() + wait);
+                }
+                observation = claim?;
             }
+        }
+        if offer.is_some() && observation.is_none() {
+            return Err(Error::Conflict);
         }
         // A claim may have succeeded just before a restart. Finish it only
         // on a fresh grant here, with the same single step as any takeover.

@@ -150,6 +150,22 @@ pub(crate) enum Recovery {
     Follow(Vec<(String, String, u64)>),
 }
 
+/// A restored relay can be ready for takeover without being up to date.
+/// Its older grant must never become an observation here.
+pub(crate) enum Check {
+    Observed(Option<(Observation, u64)>),
+    OfferSavedTurn(u64),
+}
+
+impl Check {
+    fn observation(self) -> Result<Option<(Observation, u64)>, Error> {
+        match self {
+            Self::Observed(value) => Ok(value),
+            Self::OfferSavedTurn(_) => Err(Error::Conflict),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Request<'a> {
@@ -304,6 +320,8 @@ pub(crate) struct Client {
     ignored_floor: Option<(u64, Option<Connection>)>,
     /// Delay between questions while the relay's backup is behind us.
     behind: Duration,
+    /// Restored term, expiry and when the relay first allowed us to take it over.
+    restore_wait: Option<(u64, u64, Timestamp)>,
     pub seen: Option<Observation>,
     /// The same lease as `seen`, renewed since: by the word of the main that renewed it, which
     /// spares each member a request to the relay every 40 seconds. Shows that the main is there.
@@ -329,6 +347,7 @@ impl Client {
         self.renewable = None;
         self.ignored_floor = None;
         self.behind = Duration::ZERO;
+        self.restore_wait = None;
         self.observed_here = false;
         self.skill_wait = None;
         self.refusals = 0;
@@ -388,6 +407,7 @@ impl Client {
             renewable: None,
             ignored_floor: None,
             behind: Duration::ZERO,
+            restore_wait: None,
             seen,
             vouched: None,
             observed_here: false,
@@ -638,7 +658,7 @@ impl Client {
         term: u64,
         target: Option<&str>,
     ) -> Result<Option<(Observation, u64)>, Error> {
-        self.ask_lease(files, link, identity, action, term, target, Recovery::None).await
+        self.ask_lease(files, link, identity, action, term, target, Recovery::None).await?.observation()
     }
 
     /// After an update the relay may understand the request. Use the
@@ -657,7 +677,7 @@ impl Client {
                 return Err(Error::Conflict);
             }
             let (grant, _) = self.ask_lease(files, link, own, Action::Renew, term, None, Recovery::Raise(previous + 1))
-                .await?.ok_or(Error::Conflict)?;
+                .await?.observation()?.ok_or(Error::Conflict)?;
             if grant.term <= previous { return Err(Error::Conflict); }
         }
         if !self.can_promote(own) { return Err(Error::Conflict); }
@@ -673,7 +693,7 @@ impl Client {
         term: u64,
         target: Option<&str>,
         recovery: Recovery,
-    ) -> Result<Option<(Observation, u64)>, Error> {
+    ) -> Result<Check, Error> {
         let term_floor = match recovery { Recovery::Raise(term) => Some(term), _ => None };
         let setup = link.setup()?;
         let relay = link
@@ -741,7 +761,7 @@ impl Client {
         // (From before it's said: the relay counts from when it hears it, which is never earlier.)
         let mut since = self.clock.now();
         let mut renewed = None;
-        if term_floor.is_none() && let Some(terms) = &terms {
+        if setup.role == Role::Primary && term_floor.is_none() && let Some(terms) = &terms {
             renewed = self.renew_on_connection(identity, terms).await;
         }
         let reply = if let Some(reply) = renewed {
@@ -787,7 +807,8 @@ impl Client {
             reply
         };
         let Some(lease) = reply.lease else {
-            return Ok(None);
+            self.restore_wait = None;
+            return Ok(Check::Observed(None));
         };
         if !plausible_turn(lease.term) {
             self.renewable = None;
@@ -813,6 +834,29 @@ impl Client {
         if let Some(saved) = saved && (saved.term > lease.term || saved.term == lease.term
             && (saved.expires > lease.expires || saved.since.wall > since.wall))
         {
+            // Once takeover is allowed, give the later main one renewal
+            // period to return. Check the same expired grant again before
+            // offering our count. The relay still decides who gets it.
+            if setup.role == Role::Member && saved.term > lease.term && plausible_turn(saved.term)
+                && saved.since.wall <= since.wall && reply.remaining == 0
+                && reply.starts_in == 0 && reply.takeover_in == 0
+            {
+                if matches!(action, Action::Read) {
+                    let now = self.clock.now();
+                    let start = self.restore_wait
+                        .filter(|(term, expires, _)| (*term, *expires) == (lease.term, lease.expires))
+                        .map_or(now, |(_, _, start)| start);
+                    self.restore_wait = Some((lease.term, lease.expires, start));
+                    let left = RENEWED_FOR.saturating_sub((now.uptime - start.uptime).max(0.0) as u64);
+                    if left == 0 {
+                        return Ok(Check::OfferSavedTurn(saved.term));
+                    }
+                    self.behind = Duration::from_millis(left);
+                    return Err(Error::Conflict);
+                }
+            } else {
+                self.restore_wait = None;
+            }
             // A computer can have reclaimed its grant several times after
             // signing its last checkpoint. Only follow a different, enrolled
             // signer at a strictly higher setup number, confirmed directly
@@ -873,6 +917,7 @@ impl Client {
         };
         files.write(RECORD, &observed)?;
         self.behind = Duration::ZERO;
+        self.restore_wait = None;
         if !saved.is_some_and(|old| old.term == observed.term && old.holder == observed.holder) {
             self.ignored_floor = None;
         } else if term_floor.is_some() && observed.term == term && observed.holder == identity.public
@@ -886,7 +931,7 @@ impl Client {
         self.seen = Some(observed.clone());
         self.vouched = None;
         self.observed_here = true;
-        Ok(Some((observed, reply.takeover_in)))
+        Ok(Check::Observed(Some((observed, reply.takeover_in))))
     }
 
     /// `observation`, kept to say later who holds the lease, by this lease's own clock.
@@ -1076,6 +1121,7 @@ mod freshness_tests {
             renewable: None,
             ignored_floor: None,
             behind: Duration::ZERO,
+            restore_wait: None,
             seen: None,
             vouched: None,
             observed_here: true,
