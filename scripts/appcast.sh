@@ -14,6 +14,7 @@ set -eu
 VERSION=$1
 FILE=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 URL=$3
+case "$VERSION:$URL" in 0.8.0:https://github.com/*) echo "0.8.0's appcast is frozen." >&2; exit 1 ;; esac
 NOTES=${4:+$(cd "$(dirname "$4")" && pwd)/$(basename "$4")}
 cd "$(dirname "$0")/.."
 

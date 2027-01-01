@@ -8,8 +8,9 @@
 // For a Rust release, add one --target <triple> <pack> <URL> for each target.
 // Or pass --rust-packs in place of <box.json> to check and sign all the named
 // target archives beside the primary native pack.
-// During the switch add --bridge <signed TypeScript boxes.json> for returning betas.
-// The primary pack is the Apple silicon target pack; returning betas use the separately signed bridge.
+// A shareable release uses --gateway <0.8.0 boxes.json>. Older peers still need the bridge
+// announcement from their main computer. Copy the signed record verbatim, never its pack.
+// The required single pack field names the Apple silicon target itself.
 // COMPAT(2027-03-11): engine and its signed builds are only for older readers; remove them once
 // updates from TypeScript and pre-independent-agent Rust releases are no longer supported.
 //   KUVO_BOX_SPREADS=1   the user's private feed:
@@ -29,7 +30,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { gunzipSync } from "node:zlib";
 import { newerVersion } from "./release-version.mjs";
-import { lane, requires, STONE } from "./release-lanes.mjs";
+import { gatewayPins, isPinned, lane, requires, STONE } from "./release-lanes.mjs";
 
 /** The format a release of `version` is signed in: box/2 after 0.8.0, box/1 up to it. */
 function format(version) {
@@ -42,6 +43,13 @@ const targetNames = [
   "aarch64-apple-darwin", "x86_64-apple-darwin",
   "x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm", "aarch64-pc-windows-gnullvm",
 ];
+// The frozen release and the signed TypeScript record inside it both name files on v0.8.0.
+function protectGateway(version, url) {
+  if (url?.startsWith("https://github.com/") && (version === STONE || url.includes(`/download/v${STONE}/`))) {
+    throw new Error("The frozen release cannot be signed again.");
+  }
+}
+
 /** A signed manifest's body, once it's checked that the release key signed it; and how to sign it again. */
 function signedAlready(file) {
   if (!process.env.KUVO_BOX_SIGNING_KEY) throw new Error("Give the release signing key.");
@@ -56,7 +64,11 @@ function signedAlready(file) {
     throw new Error("The manifest is not signed by the release key.");
   }
   const body = JSON.parse(bytes);
+  protectGateway(body.version, body.pack?.url);
   if (body.kuvo !== format(body.version)) throw new Error("That is not a box release.");
+  if (body.kuvo === "box/2" && Object.hasOwn(body, "switchAt")) {
+    throw new Error("A release after 0.8.0 with switchAt must be staged again.");
+  }
   return { body, print() {
     const manifest = Buffer.from(JSON.stringify(body));
     const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifest]), signingKey);
@@ -69,7 +81,7 @@ if (process.argv[2] === "--schedule") {
   if (process.argv.length !== 4) throw new Error("Give the signed manifest and its release signing key.");
   const { body, print } = signedAlready(process.argv[3]);
   body.released = new Date().toISOString();
-  body.switchAt = body.released;
+  if (body.kuvo === "box/1") body.switchAt = body.released;
   print();
   process.exit(0);
 }
@@ -166,9 +178,10 @@ const fromPipe = process.argv[2] === "--key-stdin";
 const [version, pack, url, boxFile, ...options] = process.argv.slice(fromPipe ? 3 : 2);
 const pem = fromPipe ? fs.readFileSync(0, "utf8") : process.env.KUVO_BOX_SIGNING_KEY;
 if (!version || !pack || !url || !boxFile || !pem) {
-  console.error("Usage: KUVO_BOX_SIGNING_KEY=<PEM> node scripts/sign-box.mjs <version> <pack> <pack's URL> <box.json|--rust-packs> [--bridge <signed boxes.json>]");
+  console.error("Usage: KUVO_BOX_SIGNING_KEY=<PEM> node scripts/sign-box.mjs <version> <pack> <pack's URL> <box.json|--rust-packs> [--gateway <0.8.0 boxes.json>]");
   process.exit(2);
 }
+protectGateway(version, url);
 const key = crypto.createPrivateKey(pem);
 if (key.asymmetricKeyType !== "ed25519") {
   console.error("KUVO_BOX_SIGNING_KEY isn't an Ed25519 key.");
@@ -206,9 +219,13 @@ let bridge;
 if (targets.length) {
   for (let i = 0; i < targets.length;) {
     const [flag, target, file, address] = targets.slice(i, i + 4);
-    // COMPAT(2027-03-11): Sign the bridge for older readers; goes when all supported updates can read native targets.
-    if (flag === "--bridge" && target && bridge === undefined) {
-      bridge = fs.readFileSync(target, "utf8").trim();
+    // COMPAT(2027-03-11): Keep the signed announcement while a main can still meet a TypeScript peer.
+    if ((flag === "--gateway" || flag === "--bridge") && target && bridge === undefined) {
+      const frozen = flag === "--gateway";
+      if (frozen !== (format(version) === "box/2")) throw new Error("After 0.8.0 use its frozen feed for the bridge.");
+      const source = fs.readFileSync(target);
+      if (frozen && !isPinned(source, "boxes.json", gatewayPins())) throw new Error("Expected 0.8.0's pinned boxes.json.");
+      bridge = frozen ? JSON.parse(Buffer.from(JSON.parse(source).manifest, "base64")).bridge : source.toString().trim();
       const signed = JSON.parse(bridge);
       const bytes = Buffer.from(signed.manifest, "base64");
       const publicKey = crypto.createPublicKey(key);
@@ -225,9 +242,14 @@ if (targets.length) {
           !/^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(legacy.version)) {
         throw new Error("The bridge must name its own versioned pack.");
       }
-      const bridgePack = packed(path.join(path.dirname(target), bridgeName), legacy.pack.url);
-      if (bridgePack.sha256 !== legacy.pack.sha256 || bridgePack.size !== legacy.pack.size) {
-        throw new Error("The stored bridge pack doesn't match its signed manifest.");
+      if (frozen) {
+        if (!new URL(legacy.pack.url).pathname.endsWith(`/download/v${STONE}/${bridgeName}`)) throw new Error("The bridge must stay on v0.8.0.");
+      } else {
+        // Rehearsals of the original 0.8.0 transition have a local fixture.
+        const bridgePack = packed(path.join(path.dirname(target), bridgeName), legacy.pack.url);
+        if (bridgePack.sha256 !== legacy.pack.sha256 || bridgePack.size !== legacy.pack.size) {
+          throw new Error("The stored bridge pack doesn't match its signed manifest.");
+        }
       }
       i += 2;
       continue;
@@ -241,7 +263,7 @@ if (targets.length) {
   if (required.size || box.launch !== "rust") {
     throw new Error("A Rust release needs launch: rust and a pack for every supported target.");
   }
-  if (process.env.KUVO_BOX_SPREADS === "1" && !bridge) throw new Error("A shareable Rust release needs the stored signed bridge.");
+  if (process.env.KUVO_BOX_SPREADS === "1" && !bridge) throw new Error("A shareable Rust release needs the signed bridge.");
 }
 // (box/resources/install/kuvo-install reads this with `sed`, on a computer with nothing to parse JSON
 // yet: one line, with `version`, `engine` and `sha256` each named once, and each system's builds
@@ -253,14 +275,14 @@ const manifest = Buffer.from(JSON.stringify({
   version,
   ...(format(version) === "box/2" ? { requires: requires(version) } : {}),
   released: published,
-  switchAt: published,
+  ...(format(version) === "box/1" ? { switchAt: published } : {}),
   engine: box.engine,
   ...(layout ? { layout: Number(layout[1]) } : {}),
   linux: box.linux,
   darwin: box.darwin,
   ...(targets.length ? { launch: "rust", packs, windows: box.windows } : {}),
   ...(bridge ? { bridge } : {}),
-  pack: packed(pack, url),
+  pack: format(version) === "box/2" ? packs["aarch64-apple-darwin"] : packed(pack, url),
   ...(process.env.KUVO_BOX_SPREADS === "1" ? { spreads: true } : {}),
 }));
 const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), manifest]), key);
@@ -269,7 +291,8 @@ process.stdout.write(JSON.stringify({ manifest: manifest.toString("base64"), sig
 
 function collectTargetPacks(version, primaryPack, primaryAddress, options) {
   const address = new URL(primaryAddress);
-  const primaryName = `box-${version}.tar.gz`;
+  const rehearsal = format(version) === "box/1" && path.basename(primaryPack) === `box-${version}.tar.gz`;
+  const primaryName = rehearsal ? `box-${version}.tar.gz` : `box-${version}-aarch64-apple-darwin.tar.gz`;
   if (!/^\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(version) || path.basename(primaryPack) !== primaryName ||
       (address.protocol !== "https:" && !(address.protocol === "http:" && address.hostname === "127.0.0.1")) || path.posix.basename(address.pathname) !== primaryName) {
     throw new Error("Name the primary Rust pack and its HTTPS download URL for this version.");
@@ -295,9 +318,8 @@ function collectTargetPacks(version, primaryPack, primaryAddress, options) {
         (box && !isDeepStrictEqual(next.windows, box.windows))) {
       throw new Error(`${name} doesn't contain the expected Rust release and engine builds.`);
     }
-    if (target === "aarch64-apple-darwin" &&
-        !isDeepStrictEqual(packed(primaryPack, primaryAddress).sha256, packed(file, primaryAddress).sha256)) {
-      throw new Error("The primary pack must be the Apple silicon target pack.");
+    if (rehearsal && target === "aarch64-apple-darwin" && !fs.readFileSync(primaryPack).equals(fs.readFileSync(file))) {
+      throw new Error("The original primary archive must match the Apple silicon target.");
     }
     box ??= next;
     targets.push("--target", target, file, new URL(name, address).href);

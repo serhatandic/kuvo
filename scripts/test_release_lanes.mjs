@@ -36,7 +36,14 @@ test("each release is before 0.8.0, 0.8.0 itself, or after it, and is staged und
   assert.deepEqual(staged("0.8.1"), { appcast: "appcast-current.xml", boxes: "boxes-release.json" });
   assert.deepEqual(stagedCopies("0.8.0"), [["KuvoCode.dmg", "Kuvo.dmg"], ["appcast-current.xml", "appcast.xml"], ["boxes-release.json", "boxes.json"]]);
   // (What the build checks it staged: after 0.8.0, never the frozen names, which are 0.8.0's.)
-  const after = expected("0.8.1");
+  const after = expected("0.8.1", "0.8.0-beta.49");
+  assert.equal(after.length, 22);
+  assert.equal(plan("0.8.1", after.filter(name => name !== "files.txt")).own.length, 25);
+  assert.ok(!after.includes("box-0.8.1.tar.gz") && !after.includes("box-0.8.0-beta.49.tar.gz"));
+  assert.ok(after.includes("box-0.8.1-aarch64-apple-darwin.tar.gz"));
+  for (const obsolete of ["box-0.8.1.tar.gz", "box-0.8.0-beta.49.tar.gz"]) {
+    assert.throws(() => plan("0.8.1", [obsolete]), /obsolete/);
+  }
   assert.ok(after.includes("appcast-current.xml") && after.includes("boxes-release.json"));
   assert.ok(!after.includes("appcast.xml") && !after.includes("boxes.json"));
   assert.ok(expected("0.8.0").includes("boxes-release.json") && expected("0.8.0").includes("appcast.xml"));
@@ -50,12 +57,12 @@ test("0.7.2, beta.49 and beta.103 find the disk images offered by their Mac feed
   // Let the real appcast writer use a stand-in for Sparkle’s Mac signing tool.
   const scripts = path.join(root, "scripts");
   fs.mkdirSync(scripts);
-  for (const file of ["appcast.sh", "build-version.sh", "sparkle.sh"]) {
+  for (const file of ["appcast.sh", "build-version.sh"]) {
     fs.copyFileSync(path.join(repo, "scripts", file), path.join(scripts, file));
   }
-  const pinned = fs.readFileSync(path.join(scripts, "sparkle.sh"), "utf8").match(/^VERSION=(.+)$/m)[1];
-  const sparkle = path.join(root, "build/sparkle", pinned);
-  fs.mkdirSync(path.join(sparkle, "Sparkle.framework"), { recursive: true });
+  const sparkle = path.join(root, "sparkle");
+  fs.mkdirSync(sparkle);
+  fs.writeFileSync(path.join(scripts, "sparkle.sh"), '#!/bin/sh\necho "$HOME/sparkle"\n', { mode: 0o755 });
   fs.mkdirSync(path.join(sparkle, "bin"));
   fs.writeFileSync(path.join(sparkle, "bin/sign_update"), `#!/bin/sh
 echo 'sparkle:edSignature="fixture" length="17"'
@@ -234,6 +241,9 @@ test("publishing reads the tag's list as gh gives it, and refuses a tag short of
     .map((name, i) => change(`${name} ${fs.statSync(path.join(out, name)).size} ${sha(fs.readFileSync(path.join(out, name)))} ${100 + i} uploaded`)).join("\n");
   const whole = (input, pins = gateway) => lanes(["whole", path.join(root, "plan.json"), "channel", out], { input, gateway: pins });
   assert.equal(whole(listing()).status, 0, whole(listing()).stderr);
+  const stale = lanes(["whole", path.join(root, "plan.json"), "own", out],
+    { input: `box-0.8.0-beta.49.tar.gz 1 ${sha("x")} 112 uploaded\n`, gateway });
+  assert.match(stale.stderr, /obsolete/);
   const short = whole(listing("install.sh"));
   assert.equal(short.status, 1);
   assert.match(short.stderr, /No install\.sh\./);
@@ -319,6 +329,16 @@ test("what's new must be there and short before a release is built", () => {
   assert.match(faults("0.9.1", "## 0.9.0\n\nOld.\n")[0], /0\.9\.1/);
 });
 
+test("production commands stop at the frozen version before reaching release inputs", t => {
+  const home = folder(t);
+  for (const step of ["ship", "build", "sign", "publish"]) {
+    const result = spawnSync("scripts/release.sh", [step, "0.8.0"], { cwd: repo, encoding: "utf8", env: { HOME: home, PATH: process.env.PATH } });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /0\.8\.0 is frozen/);
+  }
+  assert.deepEqual(fs.readdirSync(home), []);
+});
+
 test("a retry refuses an unsigned copy of the scheduled manifest", t => {
   const root = folder(t), version = "0.8.0-beta.100", keys = path.join(root, "test");
   const stage = path.join(root, "test-releases", version);
@@ -332,7 +352,8 @@ test("a retry refuses an unsigned copy of the scheduled manifest", t => {
   fs.writeFileSync(path.join(keys, "release.pem"), privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
   fs.writeFileSync(path.join(stage, "meta.json"), JSON.stringify({ test: true, testKeys: { release: key } }));
   const list = names(plan(version, []).channel).filter(name => name !== "boxes.json");
-  for (const name of list) fs.writeFileSync(path.join(stage, "release", name), name);
+  for (const name of list) fs.writeFileSync(path.join(stage, "release", name), name,
+    { mode: name === "install.sh" || name.endsWith(".exe") ? 0o755 : 0o644 });
   fs.writeFileSync(path.join(stage, "release/files.txt"), list.map(name => `${sha(name)}  ${name.length}  ${name}\n`).join(""));
   const released = "2026-12-19T00:00:00Z";
   const bytes = Buffer.from(JSON.stringify({ kuvo: "box/1", version, released, switchAt: released }));
@@ -373,8 +394,9 @@ test("only a verified copy of the staged release can be reused for publication",
   const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
   const key = publicKey.export({ format: "jwk" }).x;
   fs.writeFileSync(path.join(root, "meta.json"), JSON.stringify({ test: true, testKeys: { release: key } }));
-  const envelope = (version, released, switchAt = released) => {
-    const bytes = Buffer.from(JSON.stringify({ version, released, switchAt }));
+  const envelope = (version, released, switchAt = version === "0.8.0" ? released : undefined) => {
+    const kuvo = version === "0.8.0" ? "box/1" : "box/2";
+    const bytes = Buffer.from(JSON.stringify({ kuvo, version, released, switchAt }));
     const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), privateKey);
     return { key, manifest: bytes.toString("base64"), signature: signature.toString("base64") };
   };
@@ -393,9 +415,77 @@ test("only a verified copy of the staged release can be reused for publication",
   assert.equal(reusable(envelope("0.8.0", "2026-12-20T00:00:00Z", "2026-12-19T00:00:00Z")), 1);
   fs.writeFileSync(original, JSON.stringify({ ...staged, signature: live.signature }));
   assert.equal(reusable(live), 1);
+  const next = envelope("0.8.1", "2026-12-31T00:00:00Z");
+  fs.writeFileSync(original, JSON.stringify(next));
+  const published = "2027-01-01T12:00:00Z";
+  assert.equal(reusable(envelope("0.8.1", published)), 0);
+  assert.equal(reusable(envelope("0.8.1", "bad")), 1);
+  for (const time of [published, "2099-01-01T00:00:00Z", null]) {
+    assert.equal(reusable(envelope("0.8.1", published, time)), 1);
+  }
+  fs.writeFileSync(original, JSON.stringify(envelope("0.8.1", published, published)));
+  assert.equal(reusable(next), 1);
 });
 
-test("a stable release checks the live Mac feed at Latest against the channel", async t => {
+const downloads = ["Kuvo.dmg", "KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe",
+  "install.sh", "install.ps1", "Kuvo-linux-x86_64.tar.gz", "Kuvo-linux-aarch64.tar.gz"];
+
+const downloadList = downloads.map(file => `${sha(file)}  ${file.length}  ${file}\n`).join("");
+
+test("publication waits for Latest to serve the actual downloads and both feeds", t => {
+  const home = folder(t), version = "0.8.1";
+  fs.writeFileSync(path.join(home, "plan.json"), JSON.stringify(plan(version, expected(version).filter(name => name !== "files.txt"))));
+  const result = spawnSync("bash", ["-c", `
+    source scripts/release.sh status 0.8.1 >/dev/null
+    PLAN="$HOME/plan.json"
+    public_addresses
+  `], { cwd: repo, encoding: "utf8", env: { HOME: home, PATH: process.env.PATH } });
+  assert.equal(result.status, 0, result.stderr);
+  for (const name of [...downloads, "boxes.json", "appcast.xml", "boxes-current.json", "appcast-current.xml"]) {
+    assert.ok(result.stdout.includes(`/kuvo/releases/latest/download/${name} `), name);
+  }
+});
+
+test("the standalone gateway checks every frozen address and the installers for older computers", t => {
+  const home = folder(t);
+  // Optionally replay the whole archived release through the real keys. No request leaves the process.
+  const archive = process.env.KUVO_TEST_RELEASE_ARCHIVE;
+  const mock = path.join(home, "downloads.mjs");
+  fs.writeFileSync(mock, `
+    import fs from "node:fs";
+    import path from "node:path";
+    const changed = JSON.parse(process.env.CHANGED);
+    globalThis.fetch = async url => {
+      const name = path.basename(url);
+      const bytes = process.env.ARCHIVE ? fs.readFileSync(path.join(process.env.ARCHIVE, name))
+        : Buffer.from(name === "files.txt" ? ${JSON.stringify(downloadList)} : name);
+      if (changed.some(address => url.endsWith(address))) bytes[0] ^= 1;
+      return { ok: true, arrayBuffer: async () => bytes };
+    };
+  `);
+  const check = changed => spawnSync(process.execPath, ["--import", mock, "scripts/release-check.mjs", "gateway"],
+    { cwd: repo, encoding: "utf8", env: { HOME: home, PATH: process.env.PATH, ARCHIVE: archive, CHANGED: JSON.stringify(changed) } });
+  const original = check([]);
+  if (archive) {
+    assert.equal(original.status, 0, original.stderr);
+    const changedList = check(["/download/v0.8.0/files.txt"]);
+    assert.equal(changedList.status, 1);
+    assert.ok(changedList.stderr.includes("/download/v0.8.0/files.txt"));
+  }
+  const frozen = [
+    ...["download/v0.8.0", "download/beta", "latest/download"].flatMap(at => ["boxes.json", "appcast.xml"].map(name => `/kuvo/releases/${at}/${name}`)),
+    "/kuvo-code/releases/latest/download/appcast.xml",
+  ];
+  const installers = downloads.map(name => "/download/v0.8.0/" + name);
+  for (const url of installers) assert.ok(!original.stderr.includes(url), url);
+  for (const changed of [frozen, installers]) {
+    const result = check(changed);
+    assert.equal(result.status, 1);
+    assert.deepEqual(changed.filter(url => !result.stderr.includes(url)), []);
+  }
+});
+
+test("a stable release checks the live Mac feed and every download by content at Latest", async t => {
   const { createServer } = await import("node:http");
   const { spawn } = await import("node:child_process");
   const { once } = await import("node:events");
@@ -403,6 +493,9 @@ test("a stable release checks the live Mac feed at Latest against the channel", 
   const requests = new Set();
   const server = createServer((request, response) => {
     requests.add(request.url);
+    const name = path.basename(request.url);
+    if (name === "files.txt") return response.end(downloadList);
+    if (downloads.includes(name)) return response.end(request.url.startsWith("/latest/") ? name.toUpperCase() : name);
     response.end(request.url === latest ? "another feed" : "");
   });
   server.listen(0, "127.0.0.1");
@@ -412,8 +505,18 @@ test("a stable release checks the live Mac feed at Latest against the channel", 
   const check = spawn(process.execPath, ["scripts/release-check.mjs", "served", base, "0.8.1"], { cwd: repo });
   let errors = "";
   check.stderr.on("data", bytes => { errors += bytes; });
-  const [code] = await once(check, "exit");
+  const [code] = await once(check, "close");
   assert.equal(code, 1);
+  for (const feed of ["appcast.xml", "boxes.json"]) {
+    for (const prefix of ["download/v0.8.0", "download/beta", "latest/download"]) {
+      assert.ok(errors.includes(`${base}/${prefix}/${feed}`));
+    }
+  }
   assert.ok(requests.has(latest));
   assert.ok(errors.includes(base + latest));
+  for (const name of downloads) {
+    assert.ok(requests.has("/latest/download/" + name), name);
+    assert.ok(errors.includes(base + "/latest/download/" + name), name);
+    assert.ok(!errors.includes(base + "/download/v0.8.1/" + name + " isn't what files.txt says"), name);
+  }
 });

@@ -90,9 +90,7 @@ if [ -z "$BOX_SIGNING_KEY" ]; then
     echo "No KUVO_BOX_SIGNING_KEY: the box's release is signed with a key made for this build, which no box trusts for an update."
 fi
 mkdir "$RELEASE_DIR"
-# One native release from staged programs, with all six target packs and
-# the stored signed bridge. The primary archive is the Apple silicon target.
-set --
+# One native release with six target packs. The primary archive is the Apple silicon target.
 for target in $RUST_TARGETS; do
     made="${MADE_PACKS:-}/$target/box-$VERSION-$target.tar.gz"
     if [ -n "${MADE_PACKS:-}" ] && [ -s "$made" ]; then cp "$made" "$PACKS/"; continue; fi
@@ -103,23 +101,17 @@ for target in $RUST_TARGETS; do
     cp "$work/rust-$target/box-$VERSION-$target.tar.gz" "$PACKS/"
     if [ "$target" = aarch64-apple-darwin ]; then
         cp "$work/rust-$target/kuvo-install-bin" "$work/rust-$target/kuvo-install" "$RELEASE_DIR/"
-        cp "$PACKS/box-$VERSION-$target.tar.gz" "$PACKS/box-$VERSION.tar.gz"
     fi
 done
-if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
-    # COMPAT(2027-03-11): Sign the bridge alongside native packs until all supported updates use native packs.
-    python3 scripts/release-modes.py "$TYPESCRIPT_BRIDGE"/box-*.tar.gz
-    set -- "$@" --bridge "$TYPESCRIPT_BRIDGE/boxes.json"
+set --
+if [ -n "${GATEWAY_BOXES:-}" ]; then
+    set -- --gateway "$GATEWAY_BOXES"
+elif [ -n "${PRIVATE_FEED_TEST:-}" ]; then
+    set -- --bridge "$PRIVATE_FEED_TEST/stand-in/bridge.json"
 fi
-printf '%s' "$BOX_SIGNING_KEY" | "$NODE" scripts/sign-box.mjs --key-stdin "$VERSION" "$PACKS/box-$VERSION.tar.gz" "$BOX_URL" \
+printf '%s' "$BOX_SIGNING_KEY" | "$NODE" scripts/sign-box.mjs --key-stdin "$VERSION" "$PACKS/box-$VERSION-aarch64-apple-darwin.tar.gz" "$BOX_URL" \
     --rust-packs "$@" >"$work/boxes.json"
 mv "$work/boxes.json" "$RELEASE_DIR/boxes.json"
-if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
-    # COMPAT(2027-03-11): Serve the bridge to returning computers from the feed.
-    bridge=$("$NODE" -e 'const signed = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
-        process.stdout.write(new URL(JSON.parse(Buffer.from(signed.manifest, "base64")).pack.url).pathname.split("/").pop())' "$TYPESCRIPT_BRIDGE/boxes.json")
-    cp -p "$TYPESCRIPT_BRIDGE/$bridge" "$PACKS/"
-fi
 # Local setup reads the target filename. SSH installs fetch other targets from the signed feed.
 cp "$PACKS/box-$VERSION-aarch64-apple-darwin.tar.gz" "$RELEASE_DIR/"
 

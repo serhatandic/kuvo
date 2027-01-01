@@ -33,14 +33,15 @@ test("0.7.2 and beta.1 read Latest through the last beta and the stable release"
     const stage = path.join(root, "test-releases", version), dir = path.join(stage, "release");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(stage, "meta.json"), JSON.stringify({ test: true, testKeys }));
-    const bytes = Buffer.from(JSON.stringify({ version, kuvo: "box/1" }));
+    const released = "2026-12-19T00:00:00Z";
+    const bytes = Buffer.from(JSON.stringify({ version, kuvo: "box/1", released, switchAt: released }));
     const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), key);
     const record = JSON.stringify({ manifest: bytes.toString("base64"), signature: signature.toString("base64"), key: testKeys.release });
     const xml = feed(version);
     for (const { name } of plan(version, []).channel) {
       if (name === "boxes-current.json") continue;
       const data = name.startsWith("appcast") ? xml : name.startsWith("boxes") ? record : version;
-      fs.writeFileSync(path.join(dir, name), data);
+      fs.writeFileSync(path.join(dir, name), data, { mode: name === "install.sh" || name.endsWith(".exe") ? 0o755 : 0o644 });
     }
     fs.writeFileSync(path.join(dir, staged(version).boxes), record);
     const list = fs.readdirSync(dir).filter(name => name !== "boxes.json").map(name => {

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Pack a native box executable and the resources that are installed alongside it.
 # Usage: scripts/box-release.sh --rust-pack <target> <executable> <version> <folder> [<bundle>.app…]
-# No key is needed. sign-box.mjs signs all target packs and the stored bridge.
+# No key is needed. sign-box.mjs signs the manifest for all six target packs.
 set -eu
 umask 022
 
@@ -61,7 +61,7 @@ pack=""
 trap 'rm -rf "$work"; [ -z "$pack" ] || rm -f "$pack.new"; rm -f "$OUT/box.json.new" "$OUT/boxes.json.new" "$OUT/kuvo-install.new" "$OUT/kuvo-install-bin.new"' EXIT
 box="$work/box"
 files "$box"
-pack="$OUT/box-$VERSION${RUST_TARGET:+-$RUST_TARGET}.tar.gz"
+pack="$OUT/box-$VERSION-$RUST_TARGET.tar.gz"
 
 # Its bundles, whole, and named in box.json's `bundles` file by file, as a box checks and swaps
 # them (a box from before bundles passes them over).

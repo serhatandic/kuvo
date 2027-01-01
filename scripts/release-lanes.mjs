@@ -11,6 +11,7 @@
 //   node scripts/release-lanes.mjs staged <version> appcast|boxes    the name it's staged under
 //   node scripts/release-lanes.mjs copies <version>                  "<copy> <of>" a line: staged under both names
 //   node scripts/release-lanes.mjs entries <plan.json> own|channel   "<name> <staged|scheduled|gateway> <source>" a line
+//   node scripts/release-lanes.mjs latest                            public download names on Latest, one per line
 //   node scripts/release-lanes.mjs pins <appcast.xml> <boxes.json>   0.8.0's pins, as release-gateway.json has them
 //   node scripts/release-lanes.mjs notes <version>                   the text of its release on GitHub: what's new, then how to get it
 //   node scripts/release-lanes.mjs plan <version> <files.txt>        what goes where, as JSON (scripts/release.sh)
@@ -51,8 +52,11 @@ export const RECORD = "boxes-release.json";
 export const MAC_DMG = "Kuvo.dmg";
 // Earlier betas build the manual download URL themselves. Old Latest links use this name too.
 export const OLD_MAC_DMG = "KuvoCode.dmg";
-const INSTALLERS = [MAC_DMG, OLD_MAC_DMG, "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe"];
-const SCRIPTS = ["install.ps1", "install.sh"];
+export const SETUPS = { "KuvoSetup-x64.exe": "x86_64-pc-windows-gnullvm", "KuvoSetup-arm64.exe": "aarch64-pc-windows-gnullvm" };
+export const ARCHIVES = { "Kuvo-linux-x86_64.tar.gz": "x86_64-unknown-linux-musl", "Kuvo-linux-aarch64.tar.gz": "aarch64-unknown-linux-musl" };
+export const INSTALLERS = [MAC_DMG, OLD_MAC_DMG, ...Object.keys(SETUPS)];
+export const SCRIPTS = ["install.ps1", "install.sh"];
+export const DOWNLOADS = [...INSTALLERS, ...SCRIPTS, ...Object.keys(ARCHIVES)];
 
 const valid = version => /^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(version);
 export const isStable = version => /^\d+\.\d+\.\d+$/.test(version);
@@ -92,6 +96,16 @@ export function stagedCopies(version) {
   return copies;
 }
 
+// Refuse stale staging directories and resumed drafts. Never delete an asset to make them pass.
+function checkArchives(version, names) {
+  if (lane(version) !== "after") return;
+  for (const name of names) {
+    if (name === `box-${version}.tar.gz` || name === "box-0.8.0-beta.49.tar.gz") {
+      throw new Error(`${name} is obsolete on v${version}. Keep the old archives on v${STONE}.`);
+    }
+  }
+}
+
 /**
  * Where each file of a release goes once it's published, and where from:
  *   {staged: name}      the file staged in release/
@@ -103,6 +117,7 @@ export function stagedCopies(version) {
  */
 export function plan(version, listedNames) {
   const kind = lane(version);
+  checkArchives(version, listedNames);
   const names = staged(version);
   const own = [...listedNames.map(name => ({ name, from: { staged: name } })), { name: "files.txt", from: { staged: "files.txt" } }];
   const scheduled = { scheduled: names.boxes };
@@ -197,6 +212,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     }
     else if (what === "staged" && rest.length === 2 && ["appcast", "boxes"].includes(rest[1])) console.log(staged(rest[0])[rest[1]]);
     else if (what === "copies" && rest.length === 1) for (const [copy, of] of stagedCopies(rest[0])) console.log(`${copy} ${of}`);
+    else if (what === "latest" && !rest.length) console.log([...GATEWAY, CURRENT_APPCAST, CURRENT_BOXES, ...DOWNLOADS].join("\n"));
     else if (what === "entries" && rest.length === 2 && ["own", "channel"].includes(rest[1])) {
       for (const { name, from } of JSON.parse(fs.readFileSync(rest[0], "utf8"))[rest[1]]) console.log(`${name} ${Object.keys(from)[0]} ${Object.values(from)[0]}`);
     } else if (what === "pins" && rest.length === 2) {
@@ -210,11 +226,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     } else if (what === "pinned" && rest.length === 2) {
       process.exit(isPinned(fs.readFileSync(rest[0]), rest[1], gatewayPins()) ? 0 : 1);
     } else if (what === "whole" && rest.length === 3 && ["own", "channel"].includes(rest[1])) {
-      const files = JSON.parse(fs.readFileSync(rest[0], "utf8"))[rest[1]];
+      const planned = JSON.parse(fs.readFileSync(rest[0], "utf8"));
+      const files = planned[rest[1]];
       // (gh's list: "<name> <size> <sha256> <id> <state>" a line. A SHA-256 GitHub doesn't give is filled in
       // by downloading the file (scripts/release.sh): "-" here is a fault, never a match.)
       const there = new Map(fs.readFileSync(0, "utf8").split("\n").filter(Boolean).map(line => line.split(" "))
         .map(([name, size, sum, , state]) => [name, { size: Number(size), sha256: sum, state }]));
+      if (rest[1] === "own") checkArchives(planned.version, there.keys());
       const have = {}, want = {};
       for (const { name } of files) {
         const file = path.join(rest[2], name);

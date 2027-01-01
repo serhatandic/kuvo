@@ -2223,11 +2223,12 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   followed by the manifest's bytes. The pack's `box.json` lists each file's SHA-256. A box holds the newest signed release and passes it on to its peers
   (`release` mail, in 30,000-byte parts), checked against the signed hash.
 - **Each computer switches by itself.** Its keeper prepares the newest signed release beside the
-  running one, checks the staged pieces, and switches at the release's signed time (`switchAt`), or
-  as soon as it's prepared after it. No main picks the target and nothing waits for the others;
-  away computers catch up when they're back. The switch is one rename. If the new release doesn't
-  start and answer within two minutes, the old one comes back. Running turns and background work
-  are let finish first. Staging, or being behind, never blocks ordinary work. Rows carry the box's
+  running one, checks the staged pieces and switches when ready. After 0.8.0 a release
+  signs `released` and omits `switchAt`. A keeper still waits for any later signed `switchAt`
+  and rejects a malformed one. Computers that were away catch up when they return.
+  The switch is one rename. If the new release doesn't start and answer within two minutes,
+  the old one comes back. Running turns and background work finish first. Staging, or being
+  behind, never blocks ordinary work. Rows carry the box's
   `line` and `phase` (`getting-ready`, `ready`, `switching`, `done`, `off`), which only move
   forward. `update.fleet` is still advertised for older computers' barrier flow.
 - **What an updater is doing** is said only by its own computer, never worked out from its version.
@@ -2239,7 +2240,7 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   `setupUpdate.updating` names the computers under way. A box without it also says `updating` and
   `getting-ready` of computers that are only behind: draw those as behind.
 - **Update All (Rust).** `POST kuvo/update {"now":true}` on any computer asks its keeper for a fresh
-  feed check; it can't advance a release's signed switch time. Draw the optional `setupUpdate.reason` and
+  feed check. It cannot override a signed delay. Draw the optional `setupUpdate.reason` and
   `setupUpdate.behindReasons[key]` from Computers, rather than deriving a reason from versions.
   Draw `setupUpdate.title` and `words` where given; a box that gives no row a `line` is older and
   says neither them nor a row's `status`, `compatibilityNotice` and `makeMain`.

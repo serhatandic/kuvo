@@ -35,9 +35,8 @@ for folder in "$programs"/rust-program-*; do
     scripts/box-release.sh --rust-pack "$target" "$folder/$program" "$version" "$work/$target" >/dev/null
     cp "$work/$target/box-$version-$target.tar.gz" "$work/"
 done
-cp "$work/box-$version-aarch64-apple-darwin.tar.gz" "$work/box-$version.tar.gz"
-KUVO_BOX_SIGNING_KEY=$(cat "$key") node scripts/sign-box.mjs "$version" "$work/box-$version.tar.gz" \
-    "https://github.com/serhatandic/kuvo/releases/download/v$version/box-$version.tar.gz" --rust-packs > "$work/boxes.json"
+KUVO_BOX_SIGNING_KEY=$(cat "$key") node scripts/sign-box.mjs "$version" "$work/box-$version-aarch64-apple-darwin.tar.gz" \
+    "https://github.com/serhatandic/kuvo/releases/download/v$version/box-$version-aarch64-apple-darwin.tar.gz" --rust-packs > "$work/boxes.json"
 commit=$(git rev-parse HEAD)
 for processor in x86_64 aarch64; do
     target=$processor-unknown-linux-musl

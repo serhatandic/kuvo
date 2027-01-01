@@ -39,9 +39,7 @@
 #               Without it, it's compiled here.
 #   MADE_PACKS  a folder of packs made already from these programs for this version, <target>/box-….tar.gz
 #               (scripts/box-release.sh). The others are made here.
-#   TYPESCRIPT_BRIDGE  with RUST_PROGRAMS: a folder with the signed TypeScript bridge release
-#               (its boxes.json and its pack), named in boxes.json. The pack stays in
-#               OUT/feed-packs for older computers to download.
+#   GATEWAY_BOXES  the pinned 0.8.0 boxes.json for a shareable release
 #   FEED_URL, UPDATE_PUBLIC_KEY   a feed of its own and the EdDSA key its updates are signed with,
 #               both, for a copy of its own (APP_ID not run.kuvo.code): a test's
 #               (scripts/try-desktop-update.sh), never the real app's.
@@ -161,19 +159,13 @@ if [ -n "${RUST_PROGRAMS:-}" ]; then
         done
     done
 fi
-# COMPAT(2027-03-11): Accept the signed transition pack until no supported returning release needs it.
-if [ -n "${TYPESCRIPT_BRIDGE:-}" ]; then
-    [ -n "${RUST_PROGRAMS:-}" ] || { echo "TYPESCRIPT_BRIDGE goes with RUST_PROGRAMS." >&2; exit 2; }
-    TYPESCRIPT_BRIDGE=$(cd "$TYPESCRIPT_BRIDGE" && pwd -P)
-    test -f "$TYPESCRIPT_BRIDGE/boxes.json" || { echo "TYPESCRIPT_BRIDGE has no boxes.json." >&2; exit 2; }
-fi
 [ -z "${MADE_PACKS:-}" ] || MADE_PACKS=$(cd "$MADE_PACKS" && pwd -P)
 MIN_SYSTEM="${MIN_SYSTEM:-26.0}"
 NODE="${NODE:-node}"
 OUT_GIVEN="${OUT:-build}"
 mkdir -p "$OUT_GIVEN"
 OUT=$(cd "$OUT_GIVEN" && pwd -P)
-BOX_URL="${BOX_URL:-https://github.com/serhatandic/kuvo/releases/download/v$VERSION/box-$VERSION.tar.gz}"
+BOX_URL="${BOX_URL:-https://github.com/serhatandic/kuvo/releases/download/v$VERSION/box-$VERSION-aarch64-apple-darwin.tar.gz}"
 
 command -v "$NODE" >/dev/null 2>&1 || { echo "scripts/build-desktop-app.sh needs Node: install it, or name one with NODE=." >&2; exit 1; }
 

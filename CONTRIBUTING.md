@@ -26,8 +26,8 @@ For a public release or beta use [the release guide](docs/releases.md).
 `scripts/private-feed.sh` is for the separate private channel.
 
 A local Mac bundle needs the six staged box programs. Use an existing stage for
-the source you want to try, or run `scripts/rust-release.sh "$VERSION" "$BRIDGE"`
-with a new version and the stored signed bridge directory ([release inputs](docs/releases.md#what-it-builds-on)).
+the source you want to try, or run `scripts/rust-release.sh "$VERSION"`
+with a new version ([release inputs](docs/releases.md#what-it-builds-on)).
 For the default staging location, with VERSION set to the staged version, run
 
 ```sh
