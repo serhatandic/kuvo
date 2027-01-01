@@ -6,7 +6,9 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { boxBinary, openLine, until, write } from "./adapter.mjs";
+import { boxBinary, openLine, relayAddress, until, write } from "./adapter.mjs";
+import { joined, linkFile, starts } from "./vault-list-fixture.mjs";
+import { readSetup } from "./setup-store.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
@@ -513,6 +515,53 @@ for (const outcome of ["renamed after a restart", "declined", "kept beside the o
     }
   });
 }
+
+test("my_asks cannot withdraw an Always waiting for the main computer, even after restart", { timeout: 150000 }, async t => {
+  const fixture = await bench(t, { agents: true });
+  let session;
+  const [main, desk] = await joined({ ...fixture, computer: async name => {
+    const machine = await fixture.computer(name);
+    if (name === "Lab") session = scout(machine).id;
+    return machine;
+  } });
+  const item = await addKey(main.ask, "FIXTURE", "test-only");
+  await until(async () => (await desk.ask("GET", VAULT, undefined, header)).json?.items?.some(row => row.id === item.id),
+    "The copy didn't arrive.", 30000);
+  const tool = async (ask, name, args) => {
+    await desk.computer.agents.holdTurn(session, { name, args });
+    const route = name.startsWith("vault_") ? VAULT + "/tools" : "kuvo/agent-tools";
+    const reply = await ask("POST", route, { session, name, arguments: args });
+    await desk.computer.agents.finishTurn(session);
+    return reply.json;
+  };
+  const asked = await tool(desk.ask, "vault_ask", { need: "the test key", kind: "api-key", why: "Test." });
+  assert.equal(asked.isError, false, asked.text);
+  const pathTo = "kuvo/sessions/" + session + "/asks";
+  const [card] = (await desk.ask("GET", pathTo, undefined, header)).json.asks;
+  const allowed = async () => (await main.ask("GET", VAULT + "/grants", undefined, header)).json.grants
+    .some(row => row.item === item.id && row.who.bot === "bot_scout" && row.how === "own");
+  const address = each => relayAddress(Buffer.from(readSetup(linkFile(each)).secret, "base64url"));
+  const release = fixture.relay.intercept(address(desk), address(main), () => true);
+  try {
+    const answer = await desk.ask("POST", pathTo + "/" + card.id, { answer: "always", item: item.id }, header, 60000);
+    assert.equal(answer.status, 503, answer.text);
+    const intents = path.join(desk.computer.home, "box/vault/grant-intents-v1");
+    assert.ok(fs.readdirSync(intents).some(name => name.length === 22));
+    assert.ok(!await allowed());
+    const withdraw = ask => tool(ask, "my_asks", { id: card.id, why: "No longer needed." });
+    const first = await withdraw(desk.ask);
+    assert.equal(first.isError, true, first.text);
+    assert.match(first.text, /answer/i);
+    await desk.process.stop();
+    const next = await starts(desk.computer);
+    assert.equal((await withdraw(next.ask)).isError, true);
+    assert.equal((await tool(next.ask, "vault_withdraw", { id: card.id })).isError, true);
+    assert.deepEqual((await next.ask("GET", pathTo, undefined, header)).json.asks, []);
+  } finally {
+    release();
+  }
+  await until(allowed, "The user's saved grant never reached the main.", 60000);
+});
 
 // Pair before either starts, so a released resident can run as either computer.
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;

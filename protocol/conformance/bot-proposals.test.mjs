@@ -2025,11 +2025,24 @@ test("my_asks can take back a skill, service or setting without disturbing the o
   assert.equal((await d.agent(["settings_read", setting]))[0].text, before.text);
 });
 
+test("my_asks leaves an interrupted project approval alone after its claim expires", { timeout: 90000 }, async t => {
+  const id = "wak_project_interrupted";
+  const d = await desk(t, { ready(box) {
+    write(path.join(box.home, "run/work/asks.json"), JSON.stringify({ asks: [{
+      id, action: "makeProject", session: SESSION, name: "Your chat", project: "Notes",
+      given: { name: "Notes" }, late: true, at: Date.now(), answering: Date.now() - 3600000,
+    }] }));
+  } });
+  const [list, closed] = await d.agent(["my_asks", {}], ["my_asks", { id, why: "Plans changed." }]);
+  assert.equal(closed.isError, true, closed.text);
+  assert.ok(!list.text.includes(id), list.text);
+});
+
 test("my_asks closes a make, clone or reset for both answer routes", { timeout: 90000 }, async t => {
   const asks = ["makeProject", "cloneProject", "resetLimits"].map((action, i) => ({
     id: i === 2 ? "wak_reset_once" : "wak_project" + i, action, session: SESSION, name: "Your chat",
     project: "Notes", late: true, at: Date.now(), given: { name: "Notes" }, folderName: "notes",
-    ...(i === 1 && { clone: "https://example.invalid/notes" }),
+    ...(i === 1 && { clone: "https://example.invalid/notes", child: CHILD }),
     ...(i === 2 && { words: { title: "Use a reset?", body: "One left." } }),
   }));
   const d = await desk(t, { ready(box) {
@@ -2037,9 +2050,11 @@ test("my_asks closes a make, clone or reset for both answer routes", { timeout: 
   } });
   const [list] = await d.agent(["my_asks", {}]);
   assert.equal((await d.cards()).length, 3);
+  const [own] = await d.agentIn(CHILD, ["my_asks", {}]);
+  assert.ok(own.text.includes(asks[1].id) && !own.text.includes(asks[0].id), own.text);
   for (const { id } of asks) {
     assert.ok(list.text.includes(id), list.text);
-    const [done] = await d.agent(["my_asks", { id, why: "Plans changed." }]);
+    const [done] = await d.agentIn(id === asks[1].id ? CHILD : SESSION, ["my_asks", { id, why: "Plans changed." }]);
     assert.equal(done.isError, false, done.text);
     assert.equal((await d.answer({ id }, { answer: "once" })).status, 404);
     assert.equal((await d.call("POST", "kuvo/work/asks/" + id, { answer: "allow" }, app)).status, 404);

@@ -133,6 +133,10 @@ impl Reader {
         let _ = self.engine.set(engine);
     }
 
+    pub async fn ask_author(&self, id: &str, name: &str, args: &Value) -> Option<String> {
+        self.engine.get()?.ask_author(id, name, args).await
+    }
+
     pub async fn native_running(&self, id: &str) -> bool {
         let Some(engine) = self.engine.get() else {
             return false;

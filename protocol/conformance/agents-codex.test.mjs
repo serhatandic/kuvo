@@ -3164,7 +3164,7 @@ test("Codex receives Kuvo skills, with a switch taking effect without a new app-
 });
 
 /** `kept`: Codex keeps its threads' history on disk, as a next process reads it. */
-async function childQuestion(check, asynchronous = false, kept = false, env = {}) {
+async function childQuestion(check, asynchronous = false, kept = false, env = {}, direct = false) {
   const codex = await scriptedCodex();
   Object.assign(codex.env, env);
   if (kept) write(path.join(codex.root, "codex-rewind-mode"), "unsupported");
@@ -3197,7 +3197,7 @@ async function childQuestion(check, asynchronous = false, kept = false, env = {}
     };
     codex.script("Delegate with approval", [
       ["item/started", { item: call }],
-      { spawn: native, direct: false },
+      { spawn: native, direct },
       ["turn/started", { threadId: native, turn: { id: childTurn } }],
       ["item/started", { ...lane, item: command }],
       { ...question, afterFile: "ask-child" },
@@ -3235,6 +3235,18 @@ for (const asynchronous of [false, true]) {
       assert.equal(reads(), read);
     }, asynchronous));
 }
+
+test("a direct message reminds just the child of its posted question", { timeout: 90000 }, () =>
+  childQuestion(async ({ codex, child, native }) => {
+    const text = "I picked the database already.";
+    codex.script(text, [["item/completed", { item: { type: "agentMessage", id: "noted", text: "OK." } }]]);
+    await codex.prompt(child, text, { id: "msg_childChoice" });
+    const turn = await until(() => codex.sent("turn/start").find(line =>
+      line.params.threadId === native && line.params.input[0].text.includes(text)), "No child prompt.");
+    assert.match(turn.params.input[0].text, /Still open: question.*my_asks/);
+    await codex.idles(child, 2);
+    assert.equal((await codex.rows(child)).find(row => row.id === "msg_childChoice").text, text);
+  }, true, false, {}, true));
 
 test("a refused child answer stays retryable across restart", { timeout: 90000 }, () =>
   childQuestion(async ({ codex, parent, child, native, form, starts }) => {

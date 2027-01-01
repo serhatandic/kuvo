@@ -14,8 +14,16 @@ pub(super) struct Waiter {
     pub id: String,
     pub permission: Permission,
     pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    child: Option<String>,
     pub why: String,
     pub at: u64,
+}
+
+impl Waiter {
+    pub fn asked_by(&self, session: &str) -> bool {
+        self.session == session || self.child.as_deref() == Some(session)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -131,13 +139,14 @@ impl Book {
                 id: first.id.clone(),
                 at: first.at,
                 session: first.session.clone(),
+                child: first.child.clone(),
                 kind: ExternalAskKind::Mac,
                 posted: true,
             })
             .collect()
     }
 
-    pub fn add(&mut self, permission: Permission, session: &str, why: String, now: u64) -> io::Result<()> {
+    pub fn add(&mut self, permission: Permission, session: &str, child: Option<&str>, why: String, now: u64) -> io::Result<()> {
         if self.switches.values().map(|s| s.waiters.len()).sum::<usize>() >= LIMIT {
             return Err(io::Error::other("Too many conversations waiting on this Mac."));
         }
@@ -154,6 +163,7 @@ impl Book {
             id,
             permission,
             session: session.into(),
+            child: child.map(str::to_owned),
             why,
             at,
         };

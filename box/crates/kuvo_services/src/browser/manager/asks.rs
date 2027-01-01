@@ -19,11 +19,20 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 struct Pending {
+    // The parent for a child card, or the identified child for a parent card.
+    // Keep this off the browser event and the user's card.
+    other: Option<String>,
     at: u64,
     params: Value,
     reply: oneshot::Sender<Value>,
     claimed: bool,
 }
+impl Pending {
+    fn asked_by(&self, session: &str) -> bool {
+        self.params["session"] == session || self.other.as_deref() == Some(session)
+    }
+}
+
 #[derive(Clone)]
 pub struct BrowserAsks(Arc<Inner>);
 struct Inner {
@@ -130,6 +139,18 @@ impl BrowserAsks {
         self.cards(Some(sessions))
     }
 
+    pub fn open_for(&self, session: &str) -> Vec<(String, String)> {
+        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.waiting.values()
+            .filter(|ask| !ask.claimed && ask.asked_by(session))
+            .filter_map(|ask| match card(ask.at, &ask.params)? {
+                ExternalCard::Browser(card) => Some((card.id, card.title)),
+                ExternalCard::SignIn(card) => Some((card.id, card.title)),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn waiting_in(&self, session: &str) -> bool {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         state.waiting.values().any(|pending| pending.params["session"] == session)
@@ -138,7 +159,7 @@ impl BrowserAsks {
     // A claimed answer still needs its page, but no longer needs a reminder.
     pub fn has_open_for(&self, session: &str) -> bool {
         let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.waiting.values().any(|ask| !ask.claimed && ask.params["session"] == session)
+        state.waiting.values().any(|ask| !ask.claimed && ask.asked_by(session))
     }
 
     pub fn card_waiting(&self) -> Vec<ExternalWaiting> {
@@ -148,7 +169,7 @@ impl BrowserAsks {
                 ExternalCard::SignIn(card) => (card.id, card.session),
                 _ => return None,
             };
-            Some(ExternalWaiting { posted: false, at: ask.at, id, session, kind: ExternalAskKind::Browser })
+            Some(ExternalWaiting { child: None, posted: false, at: ask.at, id, session, kind: ExternalAskKind::Browser })
         }).collect()
     }
 
@@ -251,7 +272,7 @@ impl BrowserAsks {
             .waiting
             .get(id)
             .is_none_or(|pending| pending.claimed != claimed
-                || owner.is_some_and(|session| pending.params["session"] != session))
+                || owner.is_some_and(|session| !pending.asked_by(session)))
         {
             return false;
         }
@@ -306,7 +327,10 @@ impl BrowserAsks {
             return json!({"type":"cancelled"});
         }
         let root = params.as_object_mut().and_then(|params| params.remove("root"));
+        let caller = params.as_object_mut().and_then(|params| params.remove("caller"));
         let session = params["session"].as_str();
+        let other = [root.as_ref(), caller.as_ref()].into_iter().flatten()
+            .filter_map(Value::as_str).find(|id| Some(*id) != session).map(str::to_owned);
         let wait = self.0.waits.get().zip(session).map(|(waits, session)| {
             waits.begin(session, root.as_ref().and_then(Value::as_str).unwrap_or(session))
         });
@@ -328,6 +352,7 @@ impl BrowserAsks {
             state.waiting.insert(
                 id.clone(),
                 Pending {
+                    other,
                     at: kuvo_store::now_ms_u64(),
                     params: params.clone(),
                     reply,
@@ -436,13 +461,14 @@ mod tests {
             let waiting = tokio::spawn({
                 let asks = asks.clone();
                 async move {
-                    asks.ask(json!({"kind":kind,"session":"ses_a","host":"example.test",
+                    asks.ask(json!({"kind":kind,"session":"ses_a","root":"ses_parent","host":"example.test",
                         "username":true,"instruction":"Help"}), &CancellationToken::new()).await
                 }
             });
             changes.changed().await.unwrap();
             let id = asks.card_waiting()[0].id.clone();
             assert!(asks.has_open_for("ses_a"));
+            assert!(asks.has_open_for("ses_parent"));
             assert!(!asks.has_open_for("ses_b"));
             assert!(!asks.withdraw("ses_b", &id));
             let claimed = asks.claim(&id).unwrap();
@@ -450,7 +476,7 @@ mod tests {
             assert!(!asks.has_open_for("ses_a"));
             assert!(!asks.withdraw("ses_a", &id));
             drop(claimed);
-            assert!(asks.withdraw("ses_a", &id));
+            assert!(asks.withdraw(if kind == "code" { "ses_parent" } else { "ses_a" }, &id));
             assert!(!asks.answer(&id, json!({"type":"done"})));
             assert_eq!(waiting.await.unwrap(), json!({"type":"cancelled"}));
             assert!(!asks.has_open_for("ses_a"));

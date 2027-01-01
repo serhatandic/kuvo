@@ -10,6 +10,7 @@ struct Shelf {
     called: Mutex<Option<&'static str>>,
     /// How many more steps what was said yes to takes (`Then::GoesOn`).
     steps: Mutex<u32>,
+    interrupt_after_write: std::sync::atomic::AtomicBool,
 }
 
 impl ProposalKind for Shelf {
@@ -44,6 +45,9 @@ impl ProposalKind for Shelf {
                 return Err(Refusal::new(StatusCode::CONFLICT, why));
             }
             *self.note.lock().unwrap() = text.to_owned();
+            if self.interrupt_after_write.load(std::sync::atomic::Ordering::Relaxed) {
+                panic!("lost the worker before recording completion");
+            }
             Ok(Done { line: "You saved the note.".into(), words: "Saved.".into(), told: "Saved.".into(), ..Done::default() })
         })
     }
@@ -187,6 +191,20 @@ async fn withdrawal_cannot_reopen_apply_or_take_a_replacement() {
 }
 
 #[tokio::test]
+async fn withdrawal_cannot_take_back_a_write_interrupted_after_apply() {
+    let desk = Desk::new();
+    desk.propose("Bread").await;
+    let card = desk.cards().await.remove(0);
+    let token = desk.proposals.open_for("ses_a").remove(0).0;
+    desk.shelf.interrupt_after_write.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(desk.answer(&card, ExternalDecision::Once, saw(&card)).await.is_err());
+    assert_eq!(desk.note(), "Bread");
+    let again = Proposals::new(desk._home.path());
+    assert!(!again.withdraw("ses_a", &token).unwrap());
+    assert!(again.open_for("ses_a").is_empty());
+}
+
+#[tokio::test]
 async fn my_asks_never_offers_the_persons_own_skill_editor() {
     let desk = Desk::new();
     desk.proposals.propose(Desk::asker(), Draft { quiet: true, ..Desk::draft("Text") }).await.unwrap();
@@ -201,13 +219,17 @@ async fn withdrawal_covers_every_proposal_kind_after_restart() {
     let desk = Desk::new();
     let kinds = ["bot", "setting", "service", "skill", "move", "report"];
     for kind in kinds {
-        desk.proposals.propose(Desk::asker(), Draft { kind, ..Desk::draft("Hi") }).await.unwrap();
+        let asker = Asker { child: Some("ses_child".into()), ..Desk::asker() };
+        desk.proposals.propose(asker, Draft { kind, ..Desk::draft("Hi") }).await.unwrap();
     }
     let again = Proposals::new(desk._home.path());
     let open = again.open_for("ses_a");
     assert_eq!(open.len(), kinds.len());
-    for (id, _) in open {
-        assert!(again.withdraw("ses_a", &id).unwrap());
+    assert_eq!(open, again.open_for("ses_child"));
+    assert!(again.open_for("ses_sibling").is_empty());
+    for (index, (id, _)) in open.into_iter().enumerate() {
+        assert!(!again.withdraw("ses_sibling", &id).unwrap());
+        assert!(again.withdraw(if index == 0 { "ses_a" } else { "ses_child" }, &id).unwrap());
     }
     assert!(again.waiting().borrow().is_empty());
     assert!(desk.cards().await.is_empty());
@@ -337,6 +359,7 @@ async fn kept_until_answered() {
 
     let again = Proposals::new(desk._home.path());
     assert_eq!(again.waiting().borrow().len(), 1);
+    assert_eq!(again.open_for("ses_a").len(), 1, "a refusal released the claim");
     // (Before its kind is there it says so, and offers no yes.)
     let desk = Desk { proposals: again, ..desk };
     let early = desk.cards().await.remove(0);

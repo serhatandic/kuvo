@@ -865,9 +865,10 @@ mod tests {
         assert_eq!(list[0].card.session, "ses_root");
         assert_eq!(serde_json::to_value(&list[0].card).unwrap()["kind"], "vault");
         assert_eq!(list[0].card.choices.len(), 2);
-        assert!(resident.open_for("ses_root").is_empty());
+        assert_eq!(resident.open_for("ses_root")[0].0, id);
         assert_eq!(resident.open_for("ses_child")[0].0, id);
-        assert!(!resident.cancel_session_ask("ses_root", &id));
+        assert!(resident.open_for("ses_sibling").is_empty());
+        assert!(!resident.cancel_session_ask("ses_sibling", &id));
 
         let reply = |decision| VaultAskReply {
             session: "ses_root",

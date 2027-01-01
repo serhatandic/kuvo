@@ -628,7 +628,7 @@ impl ToolServer {
         if name.starts_with("vault_") && let Some(session) = session {
             extensions.insert(crate::vault::VaultToolOrigin { session: session.into(), session_bound });
         }
-        if (name.starts_with("queue_") || name == "my_asks")
+        if (name.starts_with("queue_") || route == "kuvo/agent-tools")
             && let Some(session) = session
         {
             extensions.insert(kuvo_engine::QueueToolOrigin {

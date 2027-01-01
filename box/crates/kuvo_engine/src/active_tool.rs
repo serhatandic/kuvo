@@ -70,6 +70,10 @@ pub enum ToolApproved {
 /// How long a call that arrived before its step may wait for the transcript to have it.
 const CATCH_UP: std::time::Duration = std::time::Duration::from_secs(10);
 
+fn manages_asks(name: &str) -> bool {
+    matches!(name, "my_asks" | "vault_withdraw")
+}
+
 impl Engine {
     /// Look up the caller after matching the tool's own running or pending transcript block.
     pub async fn active_tool(
@@ -130,10 +134,20 @@ impl Engine {
         if !session_id(session) || origin.is_some_and(|origin| origin.session != session) {
             return None;
         }
-        if origin.is_none() {
-            return self.queue_active_tool_now(session, name, input, origin, None).await;
-        }
-        self.caught_up(cancel, || self.queue_active_tool_now(session, name, input, origin, None)).await
+        let unique = manages_asks(name);
+        let look = || self.queue_active_tool_now(session, name, input, origin, None, unique);
+        let caller = if origin.is_none() { look().await } else { self.caught_up(cancel, look).await };
+        // Ambiguity is final for this call. Waiting until one of the two
+        // callers finishes could hand its request to the other one.
+        caller.filter(|caller| !unique || caller.call.is_some())
+    }
+
+    /// Attribute a new card on a conversation-bound connection. A provider
+    /// that hasn't identified the step can leave it with the parent alone.
+    pub async fn ask_author(&self, session: &str, name: &str, input: &Value) -> Option<String> {
+        let origin = QueueToolOrigin { session: session.to_owned(), session_bound: true };
+        self.queue_active_tool_now(session, name, input, Some(&origin), None, true)
+            .await.filter(|caller| caller.call.is_some()).map(|caller| caller.session)
     }
 
     /// What `look` finds, now or as soon as the transcript has it.
@@ -211,7 +225,7 @@ impl Engine {
             if self.queue_tool_still_active(session, name, input, origin, &caller).await {
                 return Ok(ToolApproved::Yes(caller));
             }
-            if cancel.is_cancelled() || arrived.elapsed() >= CATCH_UP {
+            if manages_asks(name) || cancel.is_cancelled() || arrived.elapsed() >= CATCH_UP {
                 return Ok(ToolApproved::NotRunning);
             }
         }
@@ -237,7 +251,8 @@ impl Engine {
         origin: Option<&QueueToolOrigin>,
         caller: &ActiveTool,
     ) -> bool {
-        self.queue_active_tool_now(session, name, input, origin, Some(caller)).await
+        let unique = manages_asks(name);
+        self.queue_active_tool_now(session, name, input, origin, (!unique).then_some(caller), unique).await
             .is_some_and(|current| current.root == caller.root
                 && current.session == caller.session && current.call == caller.call)
     }
@@ -249,6 +264,7 @@ impl Engine {
         input: &Value,
         origin: Option<&QueueToolOrigin>,
         pinned: Option<&ActiveTool>,
+        unique: bool,
     ) -> Option<ActiveTool> {
         if !session_id(session) || origin.is_some_and(|origin| origin.session != session) {
             return None;
@@ -271,6 +287,7 @@ impl Engine {
         if pinned.is_some_and(|caller| caller.root != root_id) {
             return None;
         }
+        let mut candidate = None;
         // The shared engine key is not a per-conversation credential. Never
         // use it to search descendants of an id supplied in MCP metadata.
         if root_running && running.contains(session) && pinned.is_none_or(|caller| caller.session == session) {
@@ -278,7 +295,10 @@ impl Engine {
                 .match_active_tool(source.as_ref(), session, root.clone(), name, Some(input), pinned)
                 .await
             {
-                return Some(caller);
+                if !unique || !bound || root_id != session {
+                    return Some(caller);
+                }
+                candidate = Some(caller);
             }
         }
         if !bound || root_id != session {
@@ -286,7 +306,6 @@ impl Engine {
         }
         // An idle parent's session-bound key can name only an unambiguous live
         // child call. Never match an old block of the parent itself.
-        let mut candidate = None;
         for child in running.iter().filter(|id| {
             id.as_str() != session && pinned.is_none_or(|caller| caller.session == id.as_str())
         }) {
@@ -307,10 +326,13 @@ impl Engine {
                 .match_active_tool(source.as_ref(), child, root.clone(), name, Some(input), pinned)
                 .await
             {
-                if root_running {
+                if unique && candidate.is_some() {
+                    return Some(ActiveTool { call: None, ..caller });
+                }
+                if root_running && !unique {
                     return Some(caller);
                 }
-                if candidate.is_some() || caller.call.is_none() {
+                if !unique && (candidate.is_some() || caller.call.is_none()) {
                     return None;
                 }
                 candidate = Some(caller);
@@ -631,7 +653,7 @@ mod tests {
 
         fn session<'a>(&'a self, id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
             let record = match id {
-                HELPER => json!({ "id": id, "parentID": LEAD, "metadata": { "kuvoSubagent": true } }),
+                HELPER | "ses_sibling" => json!({ "id": id, "parentID": LEAD, "metadata": { "kuvoSubagent": true } }),
                 STRANGER => json!({ "id": id, "parentID": "ses_another", "metadata": { "kuvoSubagent": true } }),
                 _ => json!({ "id": id, "title": "Lead" }),
             };
@@ -721,6 +743,38 @@ mod tests {
         // Another conversation's subagent isn't this one's, whatever it runs.
         bench.runs(STRANGER, &["kuvo_queue_show"]);
         assert!(bench.show(&item()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn my_asks_requires_one_unambiguous_caller_on_a_shared_connection() {
+        let bench = Bench::new();
+        let agents = &bench.agents;
+        agents.running.send_modify(|ids| { Arc::make_mut(ids).insert("ses_sibling".into()); });
+        let ask = |session: &str| {
+            agents.rows.lock().unwrap().insert(session.into(), vec![json!({
+                "type":"assistant", "id":"msg_one", "content":[{"type":"tool", "id":"call_one",
+                "name":"mcp__kuvo__my_asks", "state":{"status":"running", "input":{}}}]
+            })]);
+        };
+        let who = || async {
+            bench.engine.queue_active_tool(LEAD, "my_asks", &json!({}), Some(&origin()), &CancellationToken::new())
+                .await.map(|c| c.session)
+        };
+        ask(STRANGER);
+        ask(HELPER);
+        assert_eq!(who().await.as_deref(), Some(HELPER));
+        assert_eq!(bench.engine.ask_author(LEAD, "my_asks", &json!({})).await.as_deref(), Some(HELPER));
+        ask(LEAD);
+        assert_eq!(who().await, None);
+        assert_eq!(bench.engine.ask_author(LEAD, "my_asks", &json!({})).await, None);
+        let approval = bench.engine.approved_tool(LEAD, "my_asks", &json!({}), Some(&origin()),
+            super::ToolApproval::Own, None, &CancellationToken::new()).await.unwrap();
+        assert!(matches!(approval, ToolApproved::NotRunning));
+        agents.rows.lock().unwrap().remove(LEAD);
+        ask("ses_sibling");
+        assert_eq!(who().await, None);
+        agents.rows.lock().unwrap().remove(HELPER);
+        assert_eq!(who().await.as_deref(), Some("ses_sibling"));
     }
 
     #[tokio::test]

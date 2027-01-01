@@ -507,6 +507,32 @@ async fn withdrawal_neither_decides_a_permission_nor_outlives_an_approval() {
 }
 
 #[tokio::test]
+async fn a_withdrawn_permission_still_interrupts_a_replayed_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("ses_one");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("session.json"), b"{}").unwrap();
+    let start = || LiveAsks::start_with(Some(temp.path().into()));
+    let ask = |book: &LiveAsks| {
+        let turn = book.for_turn("ses_one".into(), "turn_a".into());
+        tokio::spawn(async move { turn.permission(permission("edit")).await })
+    };
+    let book = start();
+    let mut pending = book.pending();
+    let first = ask(&book);
+    pending.wait_for(|asks| !asks.is_empty()).await.unwrap();
+    book.withdraw("ses_one", &book.open_for("ses_one")[0].0).await.unwrap();
+    assert_eq!(first.await.unwrap().unwrap_err().kind(), ErrorKind::Interrupted);
+    let again = start();
+    let mut cards = again.pending();
+    let result = tokio::select! {
+        result = ask(&again) => result.unwrap(),
+        _ = cards.wait_for(|asks| !asks.is_empty()) => panic!("the permission came back"),
+    };
+    assert_eq!(result.unwrap_err().kind(), ErrorKind::Interrupted);
+}
+
+#[tokio::test]
 async fn an_agents_withdrawal_survives_restart_and_replay_of_the_original_post() {
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().join("ses_one");

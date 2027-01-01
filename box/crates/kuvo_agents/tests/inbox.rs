@@ -4721,6 +4721,25 @@ async fn post_size(case: &Case, id: &str) -> kuvo_agents::live_asks::AskKey {
 }
 
 #[tokio::test]
+async fn open_asks_do_not_add_a_reminder_to_automatic_turns_or_steers() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_automatic");
+    post_size(&case, &id).await;
+    case.with(|s| { s.mode = Mode::Works; s.steering = Steering::Takes; });
+    case.hears(&id, "[Message from Mira] Finished", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    let input = background_result(1, kuvo_store::message_origin::routine_at());
+    case.runs.prompt(id.clone(), input, None).await.unwrap();
+    until("the command result", || case.with(|s| !s.steered.is_empty())).await;
+    case.hears(&id, "[Wake-up] Time for the report", Delivery::Steer).await;
+    until("the wake", || case.with(|s| s.steered.len() == 2)).await;
+    assert!(!case.runs()[0].contains("my_asks"));
+    case.with(|s| assert!(s.steered.iter().all(|text| !text.contains("my_asks")), "{:?}", s.steered));
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+}
+
+#[tokio::test]
 async fn only_the_asking_agent_hears_what_is_still_open_when_the_person_writes() {
     let mut case = Case::new().await;
     let id = case.create("ses_open");

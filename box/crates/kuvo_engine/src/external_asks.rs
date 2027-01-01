@@ -74,6 +74,8 @@ pub struct ExternalWaiting {
     pub posted: bool,
     pub id: String,
     pub session: String,
+    /// Local reminder recipient in addition to the conversation showing the card.
+    pub child: Option<String>,
     pub at: u64,
     pub kind: ExternalAskKind,
 }
@@ -156,7 +158,8 @@ pub trait ExternalAsks: Send + Sync {
 }
 
 impl crate::Engine {
-    pub async fn my_asks(&self, session: &str, args: &serde_json::Value) -> Result<String, String> {
+    pub async fn my_asks(&self, caller: &crate::ActiveTool, args: &serde_json::Value) -> Result<String, String> {
+        let session = &caller.session;
         let asks = self.external_asks.as_ref().ok_or("Kuvo isn't ready yet.")?;
         if args.as_object().is_some_and(|args| args.is_empty()) {
             let mut open = asks.open_for(session).await.map_err(|_| "Kuvo couldn't check your open requests.")?;
@@ -175,9 +178,15 @@ impl crate::Engine {
         let why = args["why"].as_str().and_then(crate::ask_reason)
             .ok_or("Say briefly why you no longer need it.")?;
         if !asks.withdraw(session, id).await.map_err(|_| "Kuvo couldn't withdraw the request.")? {
-            return Err("That request isn't open for you.".into());
+            return Err(if id.starts_with("q_") {
+                "That request isn't open for you. A Vault answer may still be taking effect."
+            } else {
+                "That request isn't open for you."
+            }.into());
         }
-        self.taken_back(session, id, Some(&why)).await?;
+        // The card and its closing line belong to the conversation the
+        // child works for. Only the verified caller can withdraw it here.
+        self.taken_back(&caller.root, id, Some(&why)).await?;
         Ok("Request withdrawn.".into())
     }
 

@@ -401,6 +401,7 @@ impl AskPort {
                         return Ok(reply);
                     }
                 }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
                 // An unreadable answer must not silently become an automatic
                 // decision. Keep the ask waiting without overwriting its record.
                 Err(_) => {}
@@ -444,6 +445,13 @@ impl AskPort {
     }
 }
 impl AskSink for AskPort {
+    fn for_caller(&self, caller: &str) -> Option<Arc<dyn AskSink>> {
+        Some(Arc::new(Self {
+            asks: self.asks.clone().with_caller(caller.to_owned()),
+            policy: self.policy.clone(),
+            store: self.store.clone(),
+        }))
+    }
     fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
         Some(Arc::new(Self {
             asks: self.asks.clone(),
@@ -557,6 +565,9 @@ impl AskSink for AfterTurn {
 }
 
 impl AskSink for ResidentSink {
+    fn for_caller(&self, caller: &str) -> Option<Arc<dyn AskSink>> {
+        self.port.for_caller(caller)
+    }
     fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
         self.port.for_role(rules)
     }

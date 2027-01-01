@@ -8,8 +8,8 @@ struct Card {
     turn: String,
     at: u64,
     question: QuestionAsk,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    child: Option<String>,
+    #[serde(flatten)]
+    route: AskRoute,
 }
 
 const FOLDER: &str = "open-questions-v1";
@@ -30,7 +30,7 @@ pub(super) async fn post(
     pending: &mut BTreeMap<AskKey, Pending>,
     key: AskKey,
     question: QuestionAsk,
-    child: Option<String>,
+    route: AskRoute,
 ) -> io::Result<()> {
     if pending.contains_key(&key) {
         return Ok(());
@@ -43,7 +43,7 @@ pub(super) async fn post(
         let lock = root.join(format!(".{}.lock", key.session));
         let card = Card {
             turn: key.turn.clone(),
-            child: child.clone(),
+            route: route.clone(),
             at,
             question,
         };
@@ -60,7 +60,7 @@ pub(super) async fn post(
         key,
         Pending {
             settlement: Some(Settlement::default()),
-            child,
+            route,
             ask,
             at,
             policy: None,
@@ -120,7 +120,7 @@ pub(super) async fn restore(root: &Path, pending: &mut BTreeMap<AskKey, Pending>
                 continue;
             }
             let ask = Ask::Question(card.question);
-            let target = card.child.as_deref().unwrap_or(&key.session);
+            let target = card.route.child.as_deref().unwrap_or(&key.session);
             match replies::read(Some(root), &key, &ask, Some(target)).await {
                 Ok(None) => {
                     pending.insert(
@@ -129,7 +129,7 @@ pub(super) async fn restore(root: &Path, pending: &mut BTreeMap<AskKey, Pending>
                             settlement: Some(Settlement::default()),
                             ask,
                             at: card.at,
-                            child: card.child,
+                            route: card.route,
                             policy: None,
                             answer: None,
                         },

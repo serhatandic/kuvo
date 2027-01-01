@@ -1404,6 +1404,12 @@ impl Service {
         Ok(None)
     }
 
+    fn remind_of_asks(&self, session: &str, input: &Input, prompt: &mut crate::session::Prompt) {
+        if !prompt.synthetic && !input.is_background_result() && persons(input) {
+            self.asks.remind(session, wrote(input), prompt);
+        }
+    }
+
     async fn enqueue_child(
         &self,
         state: &mut State,
@@ -1470,6 +1476,8 @@ impl Service {
             let thread=self.thread(parent,provider).await.map_err(|_|refused("This subagent's agent isn't connected: write to the conversation that started it."))?;
             let send=thread.child_input(session, input.card_answer).await?.ok_or_else(||refused(&format!("{name} has let this subagent go: write to the conversation that started it, which can pick it up again.")))?;
             input.delivery = Delivery::Steer;
+            let mut prompt = input.prompt();
+            self.remind_of_asks(session, &input, &mut prompt);
             let resume = crate::subagent::ResumeChild {
                 store: self.store.clone(),
                 feed: self.agents.feed().clone(),
@@ -1485,7 +1493,7 @@ impl Service {
                 // (In its line before it's sent, for the turn that reads it. Its card stands until
                 // the agent takes it, and a restart before then leaves only that.)
                 self.hold_for_child(session, &input, provider).await?;
-                let accepted = match send(input.prompt(), resume).await {
+                let accepted = match send(prompt, resume).await {
                     Ok(accepted) => accepted,
                     Err(error) => {
                         self.not_with_child(session, &input.id).await;
@@ -1502,7 +1510,7 @@ impl Service {
                 input: Box::new(input.clone()),
             });
             let name = name.to_owned();
-            let answer = send(input.prompt(), resume.clone()).await;
+            let answer = send(prompt, resume.clone()).await;
             state
                 .conversation(parent)
                 .child_inputs
@@ -1681,7 +1689,7 @@ impl Service {
             prompt.synthetic |= input.is_background_result();
             service.say_of_the_person(&input, &mut prompt);
             service.say_of_job(&session, &input, &mut prompt, Some(&earlier)).await;
-            service.asks.remind(&session, wrote(&input), &mut prompt);
+            service.remind_of_asks(&session, &input, &mut prompt);
             let mut receipt = None;
             let mut handed = !handing.cancelled.load(Ordering::SeqCst);
             if handed {
@@ -4161,7 +4169,7 @@ impl Service {
             }
             self.say_of_the_person(&input, &mut prompt);
         }
-        self.asks.remind(session, wrote(&input), &mut prompt);
+        self.remind_of_asks(session, &input, &mut prompt);
         let setup = turn_setup(
             &self.settings.home,
             folder,

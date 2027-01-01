@@ -79,10 +79,10 @@ impl VaultAsks {
             if asks.mac.has_open_for(session) { kinds.push("Mac permission"); }
             // This very message ends the browser's wait once delivered.
             if !wrote && asks.browser.has_open_for(session) { kinds.push("browser"); }
-            for ask in asks.work.waiting().borrow().iter().filter(|ask| ask.session == session) {
+            for ask in asks.work.waiting().borrow().iter().filter(|ask| ask.session == session || ask.child.as_deref() == Some(session)) {
                 kinds.push(if ask.kind == ExternalAskKind::Reset { "limit reset" } else { "project" });
             }
-            if asks.proposals.waiting().borrow().iter().any(|ask| ask.session == session) {
+            if asks.proposals.waiting().borrow().iter().any(|ask| ask.session == session || ask.child.as_deref() == Some(session)) {
                 kinds.push("proposal");
             }
         });
@@ -129,15 +129,8 @@ impl ExternalAsks for VaultAsks {
             open.extend(self.vault.open_for(session));
             open.extend(self.mac.open_for(session));
             open.extend(self.proposals.open_for(session));
-            let sessions = [session.to_owned()];
-            for ask in self.work.cards(&sessions).into_iter().chain(self.browser.session_cards(&sessions)) {
-                match ask.card {
-                    ExternalCard::Project(card) | ExternalCard::Reset(card) | ExternalCard::Browser(card) =>
-                        open.push((card.id, card.title)),
-                    ExternalCard::SignIn(card) => open.push((card.id, card.title)),
-                    _ => {}
-                }
-            }
+            open.extend(self.work.open_for(session));
+            open.extend(self.browser.open_for(session));
             Ok(open)
         })
     }
@@ -336,6 +329,7 @@ fn joined(
             .map(|row| ExternalWaiting {
                 id: row.id.clone(),
                 session: row.session.clone(),
+                child: None,
                 at: row.at,
                 kind: ExternalAskKind::Vault,
                 posted: row.posted,

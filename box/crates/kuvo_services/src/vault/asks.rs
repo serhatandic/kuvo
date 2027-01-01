@@ -165,7 +165,7 @@ struct Disk {
 impl Question {
     /// The calling agent can be a child of the conversation showing the card.
     pub(super) fn asked_by(&self, session: &str) -> bool {
-        self.caller_session.as_deref().or(self.session.as_deref()) == Some(session)
+        self.session.as_deref() == Some(session) || self.caller_session.as_deref() == Some(session)
     }
 
     /// As `save` writes them: one that isn't is damaged, and never left out in silence.
@@ -660,6 +660,7 @@ impl Book {
         let Some(entry) = open.get_mut(id).filter(|e| e.saving.as_ref().map(|save| save.ticket.as_str()) == Some(ticket)) else { return };
         entry.saving = None;
         entry.told = Some(interrupted_key(entry.question.kind));
+        entry.answering = false;
         entry.sender.take();
         if !entry.question.durable() {
             open.remove(id);
@@ -730,6 +731,21 @@ impl Book {
             }
             _ => {}
         }
+        // A permanent grant can outlive both this call and this process.
+        // Seal the decision under the withdrawal lock before the live tool
+        // or a detached worker can enqueue it. Only the result is uncertain.
+        let entry = if answer.decision == Decision::Always && entry.question.durable() {
+            let question = entry.question.clone();
+            entry.told = Some(format!("Vault request {id}: the user chose Always. Kuvo couldn't confirm the result. Access may still take effect."));
+            if let Err(error) = self.save(&open, &question) {
+                open.get_mut(id).expect("locked request").told = None;
+                return Err(error);
+            }
+            self.publish(&open);
+            open.get_mut(id).expect("locked request")
+        } else {
+            entry
+        };
         // (What's saved can't be taken back: its reservation stays until that's noted, in `finish`.)
         if answer.saved.is_none() || answer.decision != Decision::No { entry.saving = None; }
         if let Some(sender) = entry.sender.take() {
@@ -778,6 +794,7 @@ impl Book {
         }
         // No worker can read the delivery before its transient consent is installed.
         after_save();
+        open.get_mut(id).expect("locked request").answering = false;
         self.publish(&open);
         Ok(())
     }
@@ -804,7 +821,10 @@ impl Book {
             && let Some(entry) = open.get_mut(id)
             && entry.saving.is_none()
         {
-            entry.answering = false;
+            if entry.answering {
+                entry.answering = false;
+                if entry.told.is_some() { self.publish(&open); }
+            }
         }
     }
 
@@ -826,6 +846,7 @@ impl Book {
             .lock()
             .map(|open| {
                 open.values()
+                    .filter(|entry| !entry.answering)
                     .filter_map(|entry| Some((entry.question.clone(), entry.told.clone()?)))
                     .collect()
             })
@@ -1169,9 +1190,46 @@ mod tests {
         assert_eq!(book.list()[0].group.as_deref(), Some("grp_fixture"));
         assert_eq!(book.list()[0].group_name.as_deref(), Some("Team"));
         assert!(!book.cancel_for("ses_other", &id));
-        assert!(!book.cancel_for("ses_root", &id));
-        assert!(book.cancel_for("ses_child", &id));
+        assert!(book.cancel_for("ses_root", &id));
         assert!(Book::new(home.path()).list().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_uncertain_always_cannot_be_withdrawn_or_answered_again() {
+        for live in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let book = Arc::new(Book::new(home.path()));
+            let mut changes = book.events();
+            let question = Question {
+                session: Some("ses_root".into()), bot: Some("bot_scout".into()),
+                kind: if live { AskKind::Use } else { AskKind::Item }, always: true,
+                ..Question::default()
+            };
+            let cancel = CancellationToken::new();
+            let waiting = if live {
+                let book = book.clone();
+                Some(tokio::spawn(async move { book.ask(question, &cancel).await }))
+            } else {
+                book.post_item(question, &cancel).unwrap();
+                None
+            };
+            changes.changed().await.unwrap();
+            let id = book.list()[0].id.clone();
+            let always = || Answer { decision: Decision::Always, ..Default::default() };
+            let claim = book.reply(&id, None, always()).unwrap();
+            let receipt = if let Some(task) = waiting { Some(task.await.unwrap().unwrap()) } else { None };
+            assert!(book.deliveries().is_empty());
+            // The grant may already be in the retry journal. Lose the tool
+            // or the detached answer before it can acknowledge the result.
+            assert!(Book::new(home.path()).list().is_empty(), "restart during the grant");
+            drop((claim, receipt));
+            for state in [book.clone(), Arc::new(Book::new(home.path()))] {
+                assert!(!state.cancel_for("ses_root", &id));
+                assert!(state.reply(&id, None, always()).is_err());
+                assert!(state.list().is_empty());
+                assert_eq!(state.deliveries().len(), 1);
+            }
+        }
     }
 
     /// #5845: only the person's answer answers a request. A call that stops before one (before it

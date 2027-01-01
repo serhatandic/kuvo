@@ -159,7 +159,16 @@ impl Resident {
             .cloned()
             .unwrap_or_else(|| json!({}));
         let session = text(given, "session").unwrap_or_default();
-        let proved = self.broker.reader.calling(session, &[name], Some(&args)).await.is_some();
+        let author = if bound && name != "vault_items" {
+            self.broker.reader.ask_author(session, name, &args).await
+        } else {
+            None
+        };
+        if bound && name == "vault_withdraw" && author.is_none() {
+            return Ok(Answer::failure("Kuvo couldn't verify which agent is asking."));
+        }
+        let session = author.as_deref().unwrap_or(session);
+        let proved = author.is_some() || self.broker.reader.calling(session, &[name], Some(&args)).await.is_some();
         // A native agent's own connection (`bound`) is its conversation's, and some show their
         // tool call only once it has returned: every agent's call is proved one of these ways.
         if name.is_empty() || (!proved && !(bound && self.broker.reader.native_running(session).await)) {
@@ -183,13 +192,13 @@ impl Resident {
                     && ask.session.as_deref() == Some(&caller.root)
                     && ask.bot.as_deref() == caller.bot.as_ref().map(|bot| bot.id.as_str()));
                 if owns && self.cancel_session_ask(&caller.session, id) {
-                    if let Err(why) = self.broker.reader.taken_back(&caller.session, id).await {
+                    if let Err(why) = self.broker.reader.taken_back(&caller.root, id).await {
                         return Ok(Answer::failure(why));
                     }
                     Ok(Answer::spoken("Request withdrawn."))
                 } else {
                     // (Not said of one that may be among those that couldn't be read.)
-                    Ok(Answer::failure(self.broker.asks.unreadable().unwrap_or("That request isn't waiting in your conversation.")))
+                    Ok(Answer::failure(self.broker.asks.unreadable().unwrap_or("That request isn't waiting in your conversation. A Vault answer may still be taking effect.")))
                 }
             },
             _ => Ok(Answer::failure(format!(

@@ -1128,6 +1128,10 @@ pub enum Answer {
 /// Keep ask futures off the native output reader so it can process cancellation
 /// and further output. A cancelled or retired sink completes pending asks.
 pub trait AskSink: Send + Sync {
+    /// Identify a verified child on the parent's permission card.
+    fn for_caller(&self, _caller: &str) -> Option<Arc<dyn AskSink>> {
+        None
+    }
     fn for_role(&self, _rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
         None
     }

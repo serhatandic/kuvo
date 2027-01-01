@@ -306,6 +306,7 @@ struct Context<'a> {
     live: &'a Arc<Living>,
     p: Page,
     caller: Option<&'a str>,
+    ask_author: Option<String>,
     session_bound: bool,
     rights: Access,
     permit: Option<OwnedSemaphorePermit>,
@@ -351,6 +352,7 @@ impl<'a> Context<'a> {
             live,
             p,
             caller,
+            ask_author: None,
             session_bound,
             rights,
             permit: Some(permit),
@@ -631,6 +633,7 @@ impl<'a> Context<'a> {
         params["targetId"] = json!(self.p.target);
         if let Some(caller) = self.caller {
             params["session"] = json!(caller);
+            params["caller"] = json!(self.ask_author);
             params["root"] = json!(self.rights.resources.root());
         }
         self.pause().await;
