@@ -159,6 +159,28 @@ test('a renewal held up on its way, or said by a clock that jumped, renews nothi
   assert.equal((await main.renew(pass)).expires, lease.expires + 30_002);
 });
 
+test('a later main recovering on a signed renewal gets a pass only after confirming the roster', async t => {
+  const f = await fixture(t);
+  const connection = await f.connect(f.a);
+  for (const member of [identity(), identity()]) f.roster[member.computer] = member.sign;
+  const first = await f.claim({ high: 700 });
+  f.advance(120_000);
+  const fields = { high: 900, alwaysOn: false, bootstrap: false };
+  const claim = await f.renew({ ...fields, term: 2 });
+  assert.equal(claim.lease.term, 3);
+  assert.equal(claim.pass, undefined);
+  assert.equal(claim.raised, undefined);
+  f.advance(1);
+  assert.deepEqual(await connection.renew(first.pass), { at: f.now() });
+  const confirmed = await f.renew({ ...fields, term: 3 });
+  const [, recovery, confirmation] = f.sizes;
+  t.diagnostic(`Five computers, reclaim ${recovery.join('/')}, confirm ${confirmation.join('/')}`);
+  assert.ok(recovery[0] < 1200 && recovery[1] < 250);
+  assert.ok(confirmation[0] < 1200 && confirmation[1] < 300);
+  f.advance(40_000);
+  assert.equal((await connection.renew(confirmed.pass)).remaining, 60_000);
+});
+
 test('a later report of a saved count needs a fresh signature from the holder and then goes quiet', async t => {
   const f = await fixture(t);
   const main = await f.connect(f.a);

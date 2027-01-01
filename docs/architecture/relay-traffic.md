@@ -283,6 +283,8 @@ They exclude HTTP headers, WebSocket framing and TLS.
 | Holder signs a renewal with `termFloor` | 1,128 / 278 | Once to pass a competing turn after restoring an older relay record |
 | Holder signs after a higher saved count arrives later | 1,110 / 278 | Once, if the ordinary connection renewal gets a refusal (25 / 9) |
 | Ordinary connection renewal | 25 / 21 | Every 40 seconds with an unchanged grant and roster |
+| Later main reclaims after all five followed it | 1,110 / 232 | One signed renewal after the restored grant expires and takeover is allowed |
+| Same main confirms its roster | 1,110 / 264 | Next signed renewal, including the new connection pass in the reply |
 | Returning Mac checks the expired grant | 415 / 222 | After the account service confirms erasure of the exact rental |
 | Returning Mac claims that grant | 428 / 231 | Once on success, after expiry and the relay's grace period |
 
@@ -292,9 +294,28 @@ increase adds 14 bytes for `"raised":true`. A floor ignored by a 0.8.0 relay
 waits for another grant or connection. On reconnect the next signed renewal
 can carry it again. No extra timer runs. A 0.8.0 former main can keep retrying its
 old renewal every two seconds until the holder renews. In one run it sent 22
-requests of 1,111 bytes over 43 seconds. The rental check itself is one account
-request after each refused handover wake (at most once in two minutes while
-running), outside the relay.
+requests of 1,111 bytes over 43 seconds. On a lower grant, newer computers
+wait 2, 4, 8, 16, 32, 64, 128, 256 and then 300 seconds, shortened to the
+takeover deadline. New grant announcements and reconnects prompt a fresh check.
+The rental check itself is one account request after each refused handover
+wake, outside the relay. For the same lapsed lease those attempts start two
+minutes apart and double up to thirty minutes.
+
+In `handover.test.mjs` all five computers had saved Lab's second turn.
+The relay loaded Studio's first turn from the previous day. The four members
+started before Lab. Counting through all five saving the third turn, the real
+lease endpoint saw reads of 415 / 221 bytes before recovery and 415 / 232
+afterwards. Lab's signed request took 1,059–1,110 / 232 bytes depending on
+whether the connection was open. Each member received one sealed grant notice.
+These samples include reads on startup and reconnection, and exclude unrelated
+peer synchronization. The test caps lease bodies at 24,000 bytes in all.
+
+| Versions on the five computers | Lease requests and replies | Four notices | Total bytes |
+| --- | ---: | ---: | ---: |
+| All updated | 8,967 | 1,070 | 10,037 |
+| Only Lab updated | 10,360 | 1,075 | 11,435 |
+| Only Lab on 0.8.0 | 7,746 | 1,010 | 8,756 |
+| All on 0.8.0 | 9,018 | 948 | 9,966 |
 
 With all five online, 3,000 items and 2,000 comments, two mains returned with
 the same setup number and lease term. In the run below the holder's signed

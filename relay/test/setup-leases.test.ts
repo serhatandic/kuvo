@@ -71,6 +71,42 @@ test('setup lease authenticates the setup roster and renews only for the current
   assert.equal((await f.request(f.a, 'renew', { roster: f.roster, high: 900 })).lease.high, 400, 'replaying a write cannot extend the lease');
 });
 
+test('a count outside the recovery range cannot spend the next grant', async t => {
+  const f = await fixture(t);
+  await f.bootstrap(700);
+  const impossible = Number.MAX_SAFE_INTEGER - 2;
+  f.advance(1);
+  await f.request(f.c, 'renew', { roster: f.roster, term: impossible });
+  assert.equal((await f.request(f.a, 'renew', { roster: f.roster })).lease.term, 1);
+  f.advance(1);
+  assert.equal((await f.request(f.a, 'renew', { roster: f.roster, termFloor: impossible })).lease.term, 1);
+  f.advance(125_000);
+  await f.request(f.c, 'renew', { roster: f.roster, term: impossible });
+  assert.equal((await f.request(f.b, 'claim')).lease.term, 2);
+  await f.start();
+  f.advance(125_000);
+  assert.equal((await f.request(f.a, 'claim', { term: 2 })).lease.term, 3);
+});
+
+test('when every computer followed the later main it can reclaim after restart grace, with the restored roster', async t => {
+  const f = await fixture(t);
+  await f.bootstrap(700);
+  const term = 250_000; // more than five months of consecutive one-minute grants
+  const renewal = { term, roster: { [f.b.computer]: f.b.sign }, high: 900 };
+  await f.start();
+  f.advance(119_999);
+  assert.equal((await f.request(f.b, 'renew', renewal)).lease.holder, f.a.computer);
+  f.advance(1);
+  const [b, other] = await Promise.all([f.request(f.b, 'renew', renewal), f.request(f.c, 'renew', { ...renewal, roster: f.roster })]);
+  assert.deepEqual(b.lease, other.lease);
+  assert.equal(b.lease.term, term + 1);
+  assert.equal(b.raised, undefined);
+  assert.equal(b.lease.high, 900);
+  assert.equal((await f.request(f.a, 'read')).lease.term, term + 1);
+  await f.start();
+  assert.deepEqual((await f.request(f.c, 'read')).lease, b.lease);
+});
+
 test('only a current signed renewal can pass a turn from before the relay restarted counting', async t => {
   const f = await fixture(t);
   const first = (await f.bootstrap(700)).lease;

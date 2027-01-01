@@ -662,6 +662,69 @@ for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous),
 
 const five = ["Studio", "Lab", "Spare", "Attic", "Office"];
 
+for (const old of ["members", "main", "all", "none"]) {
+  test("everyone saw the later main before restoring the relay, 0.8.0 on " + old, {
+    timeout: 120_000, skip: old !== "none" && !previous && "Supply the last release's executable.",
+  }, async t => {
+    const { SetupLeases } = await import("../../relay/src/leases.ts");
+    const { id, lab, studio, computers, leases, relay } = await usedInTurn(t, { names: five });
+    const members = computers.filter(who => who !== lab);
+    const binary = who => old === "all" || old === (who === lab ? "main" : "members") ? boxBinary(previous) : undefined;
+    const backup = leases.leaseFor(id);
+    const saved = who => readJSON(path.join(who.box.home, "run/setup-relay-lease.json"));
+    await lab.leads(2, binary(lab));
+    await Promise.all(members.map(who => who.start(binary(who))));
+    await until(() => computers.every(who => who.follows(lab, 2) && saved(who)?.term === 2),
+      "not everyone saved Lab's grant", 30_000);
+    await lab.writes("After the backup");
+    await Promise.all(members.map(who => who.has("After the backup")));
+    await Promise.all(computers.map(who => who.process.stop()));
+
+    // The old lease and the relay restart grace have both elapsed.
+    const root = path.join(studio.box.home, "restored-relay");
+    const file = path.join(root, "setup-leases", id + ".json");
+    const then = Date.now() - 86_400_000;
+    write(file, JSON.stringify({ holder: studio.key, term: 1, roster: backup.roster, high: backup.high,
+      starts: then, expires: then + 60_000, lastWrite: then, relayHost: false }));
+    let started = false;
+    const server = new SetupLeases(root, () => started ? Date.now() : then);
+    started = true;
+    const traffic = [];
+    leases.restore(async (request, response) => {
+      const end = response.end;
+      response.end = function(body) {
+        traffic.push([Number(request.headers["content-length"]), Buffer.byteLength(body)]);
+        return end.call(this, body);
+      };
+      await server.handle(request, response, false);
+    });
+    t.after(() => server.close());
+    const since = relay.delivered.length;
+    await Promise.all(members.map(who => who.start(binary(who))));
+    await lab.start(binary(lab));
+    await until(() => computers.every(who => saved(who)?.term === 3 && saved(who)?.holder === lab.key),
+      () => "the whole setup was ahead of the restored relay, which stayed at " + readJSON(file).term, 18_000);
+    assert.equal(readJSON(file).holder, lab.key);
+    assert.ok(computers.every(who => who.follows(lab, 2)));
+    const bytes = traffic.reduce((sum, [up, down]) => sum + up + down, 0);
+    t.diagnostic(`Five, restore HTTP ${bytes} bytes: ` + traffic.map(pair => pair.join("/")).join(", "));
+    assert.ok(traffic.every(([sent, received]) => sent < 1200 && received < 300));
+    assert.ok(bytes < 24_000, "too many requests before all five saved the grant");
+    if (hasWire()) {
+      const wire = await loadWire(lab.box.home, lab.box.env);
+      const sent = relay.delivered.slice(since);
+      const notices = members.flatMap(who => {
+        const mail = mailBetween(relay, wire, lab.box, who.box);
+        return sent.filter(packet => mail.read(packet)?.setupAuthority?.kind === "lease-changed");
+      }).map(packet => packet.payload.length + 17);
+      t.diagnostic("Five, restore grant notices: " + notices.join(", "));
+      assert.ok(notices.length <= 8 && notices.every(n => n < 320));
+    }
+    await studio.writes("After recovery");
+    await Promise.all(computers.map(who => who.has("After recovery")));
+  });
+}
+
 // All eight combinations of the relay and two computers, on the same
 // saved setup across upgrades and rollback. The published box can run
 // as a pre-paired peer in the Mac test sandbox.

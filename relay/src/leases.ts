@@ -504,8 +504,13 @@ export class SetupLeases {
       this.remembered.delete(setup);
       past = undefined;
     }
-    if (lease && signed && action === 'renew' && roster && computer !== lease.holder &&
-        counter(term) && term > lease.term && term < Number.MAX_SAFE_INTEGER - 1 && (!past || term > past.term)) {
+    // The signature proves who reported a count, not that the relay ever
+    // granted it. Allow even one turn per second since 1970 (grants last
+    // a minute). The ceiling grows independently of anything a peer says.
+    const ceiling = Math.floor(now / 1000);
+    const later = lease && signed && action === 'renew' && roster &&
+      counter(term) && term > lease.term && term < ceiling;
+    if (lease && later && computer !== lease.holder && (!past || term > past.term)) {
       this.remembered.set(setup, { computer, sign, term });
     }
     let updated: Lease | undefined;
@@ -518,10 +523,16 @@ export class SetupLeases {
       if (!this.roomToSave(setup)) return { status: 503 };
       if (!signed.mayStart()) return { status: 429 };
       updated = { holder: computer, term: 1, starts: now, expires: now + LEASE_MS, high, roster, lastWrite: at, relayHost, ...out };
-    } else if (lease && lease.term === term && counter(high)) {
-      if (action === 'claim' && now >= this.takeoverAt(lease, body.alwaysOn === true)) {
-        updated = { ...lease, holder: computer, term: lease.term + 1, starts: now, expires: now + LEASE_MS,
+    } else if (lease && (lease.term === term || later) && counter(high)) {
+      // After restoring a backup every member may remember a newer grant.
+      // The later main (including 0.8.0) signs renewals for it. Treat that
+      // request as a claim, with the same wait and inherited membership.
+      // It did not renew the old grant or install the submitted roster.
+      if ((action === 'claim' || later) && now >= this.takeoverAt(lease, body.alwaysOn === true)) {
+        updated = { ...lease, holder: computer, term: term + 1, starts: now, expires: now + LEASE_MS,
           high: Math.max(lease.high, high), lastWrite: 0, relayHost };
+      } else if (later) {
+        return { status: 200, lease, now };
       } else if (lease.holder === computer && action === 'renew' && counter(body.termFloor)
           && body.termFloor > term && at <= lease.lastWrite) {
         // Distinguish a concurrent renewal from an earlier relay that
@@ -533,7 +544,7 @@ export class SetupLeases {
           // expiry, so ask the holder to sign this renewal if needed.
           const remembered = past && roster[past.computer] === past.sign ? past.term + 1 : 0;
           if (remembered && !signed) return { status: 409 };
-          const floor = signed && counter(body.termFloor) && body.termFloor < Number.MAX_SAFE_INTEGER ? body.termFloor : 0;
+          const floor = signed && counter(body.termFloor) && body.termFloor <= ceiling ? body.termFloor : 0;
           updated = { ...lease, term: Math.max(lease.term, floor, remembered), expires: Math.max(now, lease.starts) + LEASE_MS,
             high: Math.max(lease.high, high), roster, lastWrite: at, relayHost, ...out };
         }
@@ -545,6 +556,7 @@ export class SetupLeases {
       }
     }
     if (!updated) return { status: 200, lease, now };
+    if (!counter(updated.term)) return { status: 503 };
     if (lease && this.defer && !this.inDoubt.has(setup) && updated.term === lease.term && updated.high === lease.high
       && updated.removed?.at(-1) === lease.removed?.at(-1) && sameRoster(updated.roster, lease.roster)) {
       const { term, expires, lastWrite, relayHost } = updated;
@@ -554,6 +566,6 @@ export class SetupLeases {
     }
     if (!this.roomToSave(setup)) return { status: 503 };
     const saved = updated;
-    return this.save(setup, lease, saved).then(() => ({ status: 200, lease: saved, now, made: true }));
+    return this.save(setup, lease, saved).then(() => ({ status: 200, lease: saved, now, made: !later }));
   }
 }

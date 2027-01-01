@@ -188,6 +188,8 @@ administrative revoke bypasses retention.
 When a handover wake is refused, the returning computer checks the rental again. Only a fresh
 `phase=deleted` for the same joined computer and setup lets it try to claim that expired lease.
 Revocation can precede deletion. A renewal or a change of holder invalidates the check.
+For the same expired grant the returning computer waits 2, 4, 8, 16 and then
+30 minutes between wake attempts. A different grant gets an immediate first attempt.
 The relay must grant the claim before the returning computer signs the next setup number.
 
 `confirmRentalEnd` reads the subscription, settled transactions and outstanding

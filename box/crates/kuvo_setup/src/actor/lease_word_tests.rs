@@ -109,6 +109,62 @@ async fn an_earlier_relay_is_asked_to_raise_the_count_only_once_per_grant() {
 }
 
 #[tokio::test]
+async fn a_relay_behind_the_saved_grant_is_asked_less_often_until_it_catches_up() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, member) = pair(root.path()).await;
+    let (mut member, task) = member.owner(None).unwrap();
+    let main = main.identity.unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    member.link.relay = Some(format!("ws://{}", listener.local_addr().unwrap()));
+    member.lease.hold(&member.link);
+    member.lease.seen.as_mut().unwrap().term = 2;
+    let count = Arc::new(AtomicUsize::new(1));
+    let relay = tokio::spawn({
+        let count = count.clone();
+        lease_relay(listener, move |_| {
+            json!({"lease":{"holder":main.public,"sign":main.sign,"term":count.load(Ordering::SeqCst),
+                "expires":61000,"high":100},"remaining":60000,"takeoverIn":120000})
+        })
+    });
+    for seconds in [2, 4, 8, 16, 32, 64, 120, 120] {
+        let now = Instant::now();
+        member.next = Some(now + Duration::from_secs(2));
+        assert!(matches!(member.tick().await, Err(Error::Conflict)));
+        assert!(member.next.unwrap() >= now + Duration::from_secs(seconds));
+        assert_eq!(member.lease.seen.as_ref().unwrap().term, 2);
+    }
+    count.store(3, Ordering::SeqCst);
+    member.tick().await.unwrap();
+    assert_eq!(member.lease.seen.as_ref().unwrap().term, 3);
+    count.store(1, Ordering::SeqCst);
+    assert!(matches!(member.tick().await, Err(Error::Conflict)));
+    assert!(member.next.unwrap() <= Instant::now() + Duration::from_secs(2));
+    relay.abort();
+    task.abort();
+}
+
+#[tokio::test]
+async fn an_impossible_checkpoint_cannot_consume_the_remaining_setup_numbers() {
+    let root = tempfile::tempdir().unwrap();
+    let (main, other) = pair(root.path()).await;
+    let (mut main, task) = main.owner(None).unwrap();
+    main.lease.hold(&main.link);
+    main.lease.seen.as_mut().unwrap().term = 2;
+    let former = other.identity.as_ref().unwrap();
+    let impossible = documents::MAX_SEQUENCE - 2;
+    for (epoch, term) in [(impossible, 1), (2, impossible), (250_000, 1)] {
+        let mut position = other.link.setup().unwrap().position.clone();
+        position.primary = former.public.clone();
+        position.epoch = epoch;
+        let tip = checkpoint::build(&other.files, former, position, None, term, &other.link).unwrap();
+        let _ = main.take_doc(&former.public, tip).await;
+        assert_eq!(main.link.setup().unwrap().position.epoch, if epoch == 250_000 { 250_001 } else { 1 });
+        assert!(main.pending_tips.is_empty());
+    }
+    task.abort();
+}
+
+#[tokio::test]
 async fn the_holder_passes_a_verified_setup_number_even_after_the_relay_started_at_one() {
     let root = tempfile::tempdir().unwrap();
     let (main, other) = pair(root.path()).await;

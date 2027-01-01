@@ -378,6 +378,12 @@ impl Owner {
                 };
                 let read = self.lease.ask_lease(&self.files, &self.link, own, action, term, None, recovery);
                 match read.await {
+                    Err(Error::Conflict) => {
+                        if let Some(wait) = self.lease.retry_after_conflict() {
+                            self.next = Some(Instant::now() + wait);
+                        }
+                        return Err(Error::Conflict);
+                    }
                     Err(error) if lease::refused(&error) => {
                         // (It may have been removed while it was off.)
                         self.next = self.lease.after_refusal().map(|wait| Instant::now() + wait);
@@ -1229,6 +1235,11 @@ impl Owner {
             }
             Kind::Leadership => {
                 let cert = checkpoint::certificate(&doc)?;
+                // Check before retaining, following or passing a foreign
+                // tip. Don't change what can be opened from local storage.
+                if !lease::plausible_turn(cert.setup.epoch) || !lease::plausible_turn(cert.relay_term) {
+                    return Err(Error::Invalid("leadership epoch or relay term"));
+                }
                 if self.follow_or_pass(&doc, &cert).await.is_ok() {
                     return Ok(());
                 }

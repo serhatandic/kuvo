@@ -704,9 +704,21 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   it checks the certificate and membership again and includes any still-needed floor in
   the next signed renewal. Updating the relay can thus unblock the same holder.
   A former main may have reclaimed its lease several times since signing its last certificate.
-  Its signed renewal tells the relay the higher term. Only the current holder's signed
-  renewal can advance past that count, while both rosters still name the returning signer.
-  The relay includes `raised: true` only when this signed renewal raised the term.
+  Its signed renewal tells the relay the higher term. During a live lease only the
+  holder's signed renewal can advance past that count, while both rosters still name
+  the returning signer. Both relay and computer bound reported turns to one per second
+  since 1970, allowing 30 seconds of clock skew on receipt. The computer applies the
+  same bound to incoming signed setup numbers before following or passing them.
+  If *everyone* followed the later main, nobody can renew the restored grant.
+  After expiry, restart grace and the usual takeover delay, a fresh signed renewal
+  from a still enrolled computer reporting a higher term can claim the next turn
+  above it. This also works with a 0.8.0 main. The claim inherits the relay's roster
+  and removals and preserves the larger number reservation. The next signed renewal
+  confirms the roster and gives a connection pass. While waiting for a restored relay
+  to catch up, computers double the delay between questions from 2 seconds to 5 minutes,
+  asking again at the takeover deadline or on news of a grant.
+  The relay includes `raised: true` only when the existing holder's signed
+  renewal raised the term.
   Only then can the holder carry its number reservation and roster confirmation into
   that term. A connection pass cannot raise the term. A newer box can follow a lower
   relay term only with a strictly higher signed setup number from another trusted computer

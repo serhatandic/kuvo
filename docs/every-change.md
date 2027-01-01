@@ -7,7 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 - A returning Mac can take over once its former main sandbox has been erased. A sandbox that can still come back gets a chance to hand over its changes.
-- A former main computer can follow the new one again when it remembers more handovers than the relay’s restored record shows.
+- After the relay is restored from a backup, the main computer can lead again even when every computer remembers a later handover.
 - An agent’s first call to a connected service no longer fails when the service has been idle for a while.
 - A sandbox can still update after its disk removes the updater’s old file, and can sleep if both updaters lose contact with the release feed.
 - When a sandbox’s disk moves open files, a single updater stays in charge and agents finish their turns before the switch.

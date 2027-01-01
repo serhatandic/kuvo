@@ -19,6 +19,13 @@ const RENEWED_FOR: u64 = 60_000;
 
 pub(crate) use kuvo_store::now_ms_u64 as wall;
 
+/// Like the relay, allow even a turn per second since 1970. A signature
+/// identifies the sender, but is no proof that the turn actually happened.
+/// Allow the relay's 30 seconds of clock skew when checking its answer.
+pub(crate) fn plausible_turn(turn: u64) -> bool {
+    (1..=wall() / 1000 + 30).contains(&turn)
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) struct Timestamp {
     wall: u64,
@@ -295,6 +302,8 @@ pub(crate) struct Client {
     /// A relay that renewed this grant without taking the requested floor
     /// doesn't understand floors. Don't ask again on each ordinary renewal.
     ignored_floor: Option<(u64, Option<Connection>)>,
+    /// Delay between questions while the relay's backup is behind us.
+    behind: Duration,
     pub seen: Option<Observation>,
     /// The same lease as `seen`, renewed since: by the word of the main that renewed it, which
     /// spares each member a request to the relay every 40 seconds. Shows that the main is there.
@@ -319,6 +328,7 @@ impl Client {
         self.vouched = None;
         self.renewable = None;
         self.ignored_floor = None;
+        self.behind = Duration::ZERO;
         self.observed_here = false;
         self.skill_wait = None;
         self.refusals = 0;
@@ -341,7 +351,22 @@ impl Client {
     /// It's connected anew, or its main writes to it: worth another question.
     pub(crate) fn ask_anew(&mut self) {
         self.refusals = 0;
+        self.behind = Duration::ZERO;
         self.keeps_removals = true;
+    }
+
+    pub(crate) fn retry_after_conflict(&self) -> Option<Duration> {
+        (!self.behind.is_zero()).then_some(self.behind)
+    }
+
+    fn behind(&mut self, takeover_in: u64) -> Error {
+        let wait = (self.behind * 2).clamp(Duration::from_secs(2), Duration::from_secs(300));
+        // The later main can reclaim at expiry. Don't sleep through the
+        // end of the restart grace, or ask in a tight loop just before it.
+        self.behind = if takeover_in == 0 { wait } else {
+            wait.min(Duration::from_millis(takeover_in.max(2_000)))
+        };
+        Error::Conflict
     }
 
     pub fn new(files: &Files, link: &Link, test_clock: bool) -> Result<Self, Error> {
@@ -362,6 +387,7 @@ impl Client {
             relay: None,
             renewable: None,
             ignored_floor: None,
+            behind: Duration::ZERO,
             seen,
             vouched: None,
             observed_here: false,
@@ -763,8 +789,11 @@ impl Client {
         let Some(lease) = reply.lease else {
             return Ok(None);
         };
-        if lease.term == 0
-            || kuvo_wire::keys::decode_exact::<32>(&lease.holder).is_none()
+        if !plausible_turn(lease.term) {
+            self.renewable = None;
+            return Err(self.behind(0));
+        }
+        if kuvo_wire::keys::decode_exact::<32>(&lease.holder).is_none()
             || kuvo_wire::keys::decode_exact::<32>(&lease.sign).is_none()
         {
             return Err(Error::Invalid("relay lease reply"));
@@ -793,7 +822,7 @@ impl Client {
             if !follows || lease.holder == identity.public || saved.since.wall > since.wall
                 || reply.remaining == 0 || reply.starts_in > 0
             {
-                return Err(Error::Conflict);
+                return Err(self.behind(reply.takeover_in));
             }
         }
         // A stale renewal can also read back a higher term naming us.
@@ -843,6 +872,7 @@ impl Client {
             roster_digest,
         };
         files.write(RECORD, &observed)?;
+        self.behind = Duration::ZERO;
         if !saved.is_some_and(|old| old.term == observed.term && old.holder == observed.holder) {
             self.ignored_floor = None;
         } else if term_floor.is_some() && observed.term == term && observed.holder == identity.public
@@ -1045,6 +1075,7 @@ mod freshness_tests {
             relay: None,
             renewable: None,
             ignored_floor: None,
+            behind: Duration::ZERO,
             seen: None,
             vouched: None,
             observed_here: true,

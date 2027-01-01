@@ -11,6 +11,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   const leases = new Map();
   const remembered = new Map();
   let counts = true;
+  let restored;
   let offset = 0;
   const now = () => Date.now() + offset;
   let graceUntil = now() + 120_000;
@@ -39,6 +40,8 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   let keepsRemovals = true, losesDone = false;
   return {
     calls, unheard,
+    // Switch just the lease endpoint to the real relay reading a backup.
+    restore(handler) { restored = handler; },
     // 0.8.0 renews the grant but ignores a higher term in the request.
     countPastSavedTerms(enabled) { counts = enabled; remembered.clear(); },
     get wakes() { return wakes; },
@@ -153,6 +156,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         return response.writeHead(404).end();
       }
       if (request.url !== "/setup-lease") return response.writeHead(404).end();
+      if (restored) return restored(request, response);
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = Buffer.concat(chunks), { data, done } = JSON.parse(body.toString());

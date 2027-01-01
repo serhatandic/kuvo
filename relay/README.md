@@ -123,6 +123,21 @@ in an expiring store. The setup lease needs no migration.
 
 Back up `DATA_DIR/setup-leases` and restore it before starting the relay after data loss. Stop the previous relay, wait out outstanding grants (two minutes) and verify the backup includes all removals before serving it.
 
+If everyone followed a later main, leave that computer running. Its signed renewal
+can claim after the restored lease and restart grace end, provided its key and
+signing key are still enrolled in the restored roster. This works with 0.8.0.
+It requires a lease record. An empty directory cannot establish membership.
+
+If an earlier build already saved an impossible count, stop the relay and affected
+computers and preserve their state before repair. Recover the last known good
+grant, including subsequent removals and the highest reserved item number.
+Check the affected computers' saved grants (`run/setup-relay-lease.json`) against
+that backup before reconnecting them. A computer with an impossible grant needs
+a good copy of its own grant too. If a signed setup checkpoint already contains
+the bad number, recover from the last good signed setup and reconcile later edits
+before resuming. Never lower a signed number in place or discard the membership
+record. With no verified copy, keep the originals for assisted recovery.
+
 Each setup has one record in `DATA_DIR/setup-leases`. A new holder or term, roster or number floor
 is written there and flushed before it's answered, off the event loop; a setup's later changes wait
 for it. At most 128 saves wait at once, three of them being written; past that a change gets 503
