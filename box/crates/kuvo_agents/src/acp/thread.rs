@@ -1753,6 +1753,7 @@ impl Actor {
                             Err(RpcError::new(-32000, reply.words().unwrap_or("Declined.")))
                         }
                         Ok(_) => Ok(()),
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(RpcError::new(-32000, e.to_string())),
                         Err(_) => Err(RpcError::new(-32000, "Declined.")),
                     },
                 };

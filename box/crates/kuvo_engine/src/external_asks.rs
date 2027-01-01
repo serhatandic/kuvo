@@ -74,6 +74,8 @@ pub struct ExternalWaiting {
     pub posted: bool,
     pub id: String,
     pub session: String,
+    /// Local reminder recipient in addition to the conversation showing the card.
+    pub child: Option<String>,
     pub at: u64,
     pub kind: ExternalAskKind,
 }
@@ -107,6 +109,10 @@ pub struct ExternalReply<'a> {
 /// The owning service validates the live grant and consumes the ask together.
 /// Vault proofs stay with the services that hold the asks.
 pub trait ExternalAsks: Send + Sync {
+    /// Only for a verified local tool call. Never use the client's list: it
+    /// includes other sessions' cards and may contain private answer fields.
+    fn open_for<'a>(&'a self, session: &'a str) -> crate::AgentCall<'a, Vec<(String, String)>>;
+    fn withdraw<'a>(&'a self, session: &'a str, id: &'a str) -> crate::AgentCall<'a, bool>;
     fn list<'a>(
         &'a self,
         sessions: &'a [String],
@@ -152,6 +158,47 @@ pub trait ExternalAsks: Send + Sync {
 }
 
 impl crate::Engine {
+    pub async fn my_asks(&self, caller: &crate::ActiveTool, args: &serde_json::Value) -> Result<String, String> {
+        let session = &caller.session;
+        let asks = self.external_asks.as_ref().ok_or("Kuvo isn't ready yet.")?;
+        if args.as_object().is_some_and(|args| args.is_empty()) {
+            let mut open = asks.open_for(session).await.map_err(|_| "Kuvo couldn't check your open requests.")?;
+            open.sort_unstable();
+            let mut lines: Vec<_> = open.into_iter().map(|(id, title)| {
+                let title = crate::ask_reason(&title).unwrap_or_else(|| "Request".into());
+                format!("{id}  {title}")
+            }).collect();
+            if let Some(why) = asks.unreadable(session).await {
+                lines.push(why);
+            }
+            return Ok(if lines.is_empty() { "Nothing open.".into() } else { lines.join("\n") });
+        }
+        let id = args["id"].as_str().map(str::trim).filter(|v| !v.is_empty())
+            .ok_or("Give the ID from my_asks.")?;
+        let why = args["why"].as_str().and_then(crate::ask_reason)
+            .ok_or("Say briefly why you no longer need it.")?;
+        if !asks.withdraw(session, id).await.map_err(|_| "Kuvo couldn't withdraw the request.")? {
+            return Err(if id.starts_with("q_") {
+                "That request isn't open for you. A Vault answer may still be taking effect."
+            } else {
+                "That request isn't open for you."
+            }.into());
+        }
+        // The card and its closing line belong to the conversation the
+        // child works for. Only the verified caller can withdraw it here.
+        self.taken_back(&caller.root, id, Some(&why)).await?;
+        Ok("Request withdrawn.".into())
+    }
+
+    /// One quiet notice. It can't wake the agent or be answered.
+    pub async fn taken_back(&self, session: &str, id: &str, why: Option<&str>) -> Result<(), String> {
+        let wake = self.agents_wake_engine().ok_or("Request withdrawn. Couldn't leave a line in the chat.")?;
+        let line = why.map_or_else(|| "Taken back".to_owned(), |why| format!("Taken back · {why}"));
+        let key = format!("msg_withdraw{}", crate::disk::key(session, id));
+        wake.keep_line(session, &key, line, None).await
+            .map_err(|error| format!("Request withdrawn. Couldn't leave a line in the chat: {error}"))
+    }
+
     pub(crate) async fn withdraw_mac_request(&self, session: &str) {
         if let Some(asks) = &self.external_asks {
             asks.withdraw_mac_request(session).await;

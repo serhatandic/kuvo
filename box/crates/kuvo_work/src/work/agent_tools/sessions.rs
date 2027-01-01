@@ -522,6 +522,7 @@ impl Work {
             given["folder"] = json!(named);
         }
         let mut ask = json!({ "action": action, "session": caller.session, "name": asker, "project": name, "given": given });
+        if let Some(child) = &caller.child { ask["child"] = json!(child); }
         if let Some(bot) = bot {
             ask["bot"] = json!(bot.id);
             if automatic {
@@ -564,13 +565,13 @@ impl Work {
         if args.get("withdraw") == Some(&Value::Bool(true)) {
             // A saved row ID still works after an account disappears. If given a short
             // account name instead, resolve it exactly as the original reset request does.
-            let mut withdrawn = self.withdraw_reset(&caller.session, wanted);
+            let mut withdrawn = self.withdraw_reset(caller.child.as_deref().unwrap_or(&caller.session), wanted);
             if !withdrawn
                 && let Some(resets) = &self.resets
                 && let Ok(row) = resets.find(wanted).await
                 && let Some(id) = row["id"].as_str()
             {
-                withdrawn = self.withdraw_reset(&caller.session, id);
+                withdrawn = self.withdraw_reset(caller.child.as_deref().unwrap_or(&caller.session), id);
             }
             return if withdrawn {
                 said("The pending reset ask was withdrawn.")
@@ -622,6 +623,7 @@ impl Work {
                 "body": format!("Use 1 of {name}'s {count} available rate-limit resets."),
             },
         });
+        if let Some(child) = &caller.child { ask["child"] = json!(child); }
         if let Some(bot) = caller.works_for() {
             ask["bot"] = json!(bot.bot);
         }
@@ -644,7 +646,7 @@ impl Work {
             let before = asks.len();
             asks.retain(|ask| {
                 !(is_reset(ask)
-                    && ask["session"] == session
+                    && (ask["session"] == session || ask["child"] == session)
                     && !ask["answered"].is_object()
                     && !ask["answering"].is_number()
                     && named(ask))

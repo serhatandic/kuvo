@@ -306,6 +306,7 @@ struct Context<'a> {
     live: &'a Arc<Living>,
     p: Page,
     caller: Option<&'a str>,
+    ask_author: Option<String>,
     session_bound: bool,
     rights: Access,
     permit: Option<OwnedSemaphorePermit>,
@@ -351,6 +352,7 @@ impl<'a> Context<'a> {
             live,
             p,
             caller,
+            ask_author: None,
             session_bound,
             rights,
             permit: Some(permit),
@@ -631,6 +633,7 @@ impl<'a> Context<'a> {
         params["targetId"] = json!(self.p.target);
         if let Some(caller) = self.caller {
             params["session"] = json!(caller);
+            params["caller"] = json!(self.ask_author);
             params["root"] = json!(self.rights.resources.root());
         }
         self.pause().await;
@@ -676,7 +679,7 @@ impl<'a> Context<'a> {
 /// What a call is told whose card what the person wrote took back.
 const WROTE: &str = "The user wrote to you instead of answering, so the card is gone: nothing was done or given. Read what they wrote before you go on, and ask again only if it's still needed. If you're a subagent, it went to the agent that started you: stop here and tell it.";
 fn no_answer(answer: &Value, what: &str) -> String {
-    match words(&answer["type"]){"autopilot"=>"This is on Autopilot: nothing was put to the user, and nothing was chosen for you. If only the user can do it, don't do it or ask again: leave that step undone, carry on with everything else, and list what's left for them in your final reply.".into(),"nobody"=>"No one has Kuvo open to answer now. Carry on with what you can without it, and say in your reply what you need; if you work on your own (a bot), schedule a wake-up to try again later.".into(),"timedOut"=>"The user didn't answer in time. Carry on with what you can without it, and say in your reply what you need; if you work on your own (a bot), schedule a wake-up to try again later.".into(),"wrote"=>WROTE.into(),"lost"=>"The connection to the browser closed while the user was answering. Try again.".into(),_=>format!("The user didn't {what}. Ask them in the chat how to go on.")}
+    match words(&answer["type"]){"cancelled"=>"The request was cancelled.".into(),"autopilot"=>"This is on Autopilot: nothing was put to the user, and nothing was chosen for you. If only the user can do it, don't do it or ask again: leave that step undone, carry on with everything else, and list what's left for them in your final reply.".into(),"nobody"=>"No one has Kuvo open to answer now. Carry on with what you can without it, and say in your reply what you need; if you work on your own (a bot), schedule a wake-up to try again later.".into(),"timedOut"=>"The user didn't answer in time. Carry on with what you can without it, and say in your reply what you need; if you work on your own (a bot), schedule a wake-up to try again later.".into(),"wrote"=>WROTE.into(),"lost"=>"The connection to the browser closed while the user was answering. Try again.".into(),_=>format!("The user didn't {what}. Ask them in the chat how to go on.")}
 }
 fn describe(target: &Target, rights: &Access) -> String {
     if empty(&target.url) {

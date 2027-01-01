@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use http::StatusCode;
 use kuvo_engine::{
-    AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
+    AgentCall, AskResult, ExternalAsk, ExternalAskKind, ExternalAsks, ExternalCard, ExternalDecision,
     ExternalReply, ExternalWaiting,
 };
 use kuvo_server::{DispatchRequest, Refusal};
@@ -17,6 +17,7 @@ use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::task::AbortOnDropHandle;
 
 pub(crate) struct VaultAsks {
+    native: kuvo_agents::live_asks::LiveAsks,
     vault: Arc<Resident>,
     work: WorkAsks,
     browser: BrowserAsks,
@@ -27,7 +28,7 @@ pub(crate) struct VaultAsks {
 }
 
 impl VaultAsks {
-    pub fn new(vault: Arc<Resident>, work: WorkAsks, browser: BrowserAsks, proposals: Proposals, mac: MacAsks) -> Self {
+    pub fn new(native: kuvo_agents::live_asks::LiveAsks, vault: Arc<Resident>, work: WorkAsks, browser: BrowserAsks, proposals: Proposals, mac: MacAsks) -> Arc<Self> {
         let mut source = vault.session_waiting();
         let mut work_source = work.waiting();
         let mut proposed = proposals.waiting();
@@ -59,7 +60,8 @@ impl VaultAsks {
                 ));
             }
         });
-        Self {
+        let all = Arc::new(Self {
+            native: native.clone(),
             vault,
             work,
             browser,
@@ -67,7 +69,24 @@ impl VaultAsks {
             mac,
             waiting,
             updates,
-        }
+        });
+        let source = Arc::downgrade(&all);
+        native.set_more(move |session, wrote, kinds| {
+            let Some(asks) = source.upgrade() else { return };
+            // Read each owner's latest publication, even when the joined watch
+            // hasn't run since a change. Never render cards or ask a peer here.
+            if asks.vault.has_open_for(session) { kinds.push("Vault"); }
+            if asks.mac.has_open_for(session) { kinds.push("Mac permission"); }
+            // This very message ends the browser's wait once delivered.
+            if !wrote && asks.browser.has_open_for(session) { kinds.push("browser"); }
+            for ask in asks.work.waiting().borrow().iter().filter(|ask| ask.session == session || ask.child.as_deref() == Some(session)) {
+                kinds.push(if ask.kind == ExternalAskKind::Reset { "limit reset" } else { "project" });
+            }
+            if asks.proposals.waiting().borrow().iter().any(|ask| ask.session == session || ask.child.as_deref() == Some(session)) {
+                kinds.push("proposal");
+            }
+        });
+        all
     }
 }
 
@@ -78,6 +97,44 @@ impl Drop for VaultAsks {
 }
 
 impl ExternalAsks for VaultAsks {
+    fn withdraw<'a>(&'a self, session: &'a str, id: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            // A prefix only selects the owner. The owner checks session and
+            // current state under the same lock or claim as an answer.
+            if id.starts_with("msg_ask_") {
+                self.native.restored().await?;
+                match self.native.withdraw(session, id).await {
+                    Ok(()) => Ok(true),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                    Err(e) => Err(e),
+                }
+            } else if id.starts_with("prp_") {
+                self.proposals.withdraw(session, id)
+            } else if id.starts_with("mac_") {
+                self.mac.withdraw(session, id).await
+            } else if id.starts_with("q_") {
+                Ok(self.vault.cancel_session_ask(session, id))
+            } else if id.starts_with("wak_") {
+                self.work.withdraw(session, id)
+            } else {
+                Ok(self.browser.withdraw(session, id))
+            }
+        })
+    }
+
+    fn open_for<'a>(&'a self, session: &'a str) -> AgentCall<'a, Vec<(String, String)>> {
+        Box::pin(async move {
+            self.native.restored().await?;
+            let mut open = self.native.open_for(session);
+            open.extend(self.vault.open_for(session));
+            open.extend(self.mac.open_for(session));
+            open.extend(self.proposals.open_for(session));
+            open.extend(self.work.open_for(session));
+            open.extend(self.browser.open_for(session));
+            Ok(open)
+        })
+    }
+
     fn list<'a>(
         &'a self,
         sessions: &'a [String],
@@ -272,6 +329,7 @@ fn joined(
             .map(|row| ExternalWaiting {
                 id: row.id.clone(),
                 session: row.session.clone(),
+                child: None,
                 at: row.at,
                 kind: ExternalAskKind::Vault,
                 posted: row.posted,
@@ -314,9 +372,9 @@ mod tests {
         let mac = kuvo_services::mac_permissions::register(&mut Registry::new(), path, true, || "Studio".into());
         let vault = Resident::new_fixture(path, path.to_owned(), path, None);
         let work = WorkAsks::new(path, kuvo_work::work::WorkSettings::new(path, path, false));
-        let asks = VaultAsks::new(vault, work, BrowserAsks::for_home(path), Proposals::new(path), mac.clone());
+        let asks = VaultAsks::new(kuvo_agents::live_asks::LiveAsks::start(), vault, work, BrowserAsks::for_home(path), Proposals::new(path), mac.clone());
         let engine = Engine::new(path.to_owned(), Default::default()).unwrap()
-            .with_agent_sessions(Arc::new(Sessions)).with_external_asks(Arc::new(asks));
+            .with_agent_sessions(Arc::new(Sessions)).with_external_asks(asks);
         let args = json!({"permission":"screen","why":"Check the layout."});
         for session in ["ses_moved", "ses_here"] {
             mac.request(session, args.as_object().unwrap()).await.unwrap();

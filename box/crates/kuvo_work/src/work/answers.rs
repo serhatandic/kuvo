@@ -157,12 +157,20 @@ impl Work {
         &self,
         change: impl FnOnce(&mut Vec<Value>) -> T,
     ) -> Result<T, Refused> {
+        self.try_change_asks(|asks| Ok(change(asks)))
+    }
+
+    /// Only publish a change when the caller won the claim.
+    pub(super) fn try_change_asks<T>(
+        &self,
+        change: impl FnOnce(&mut Vec<Value>) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
         let folder = self.records.folder();
         std::fs::create_dir_all(folder).map_err(failed)?;
         let file = folder.join("asks.json");
         let turn = Turn::take(&file, Duration::from_secs(3)).map_err(failed)?;
         let mut asks = self.kept_asks();
-        let made = change(&mut asks);
+        let made = change(&mut asks)?;
         let week = 7 * 24 * 60 * MINUTE;
         let here = |bot: &str| BotHere::read(&self.bots, bot).is_some();
         asks.retain(|each| match &each["answered"] {
@@ -253,36 +261,29 @@ impl Work {
         overnight: bool,
     ) -> Result<Claimed, Refused> {
         self.end_asks_over();
-        let open = |each: &&mut Value| {
-            each["id"] == id && !each["answered"].is_object() && !being_answered(each)
-        };
-        let mut kept = self.kept_asks();
-        let Some(ask) = kept.iter_mut().find(open).map(Value::take) else {
-            return no(404, GONE);
-        };
-        if !["allow", "always", "deny"].contains(&answer) {
-            return no(400, "Answer allow, always or deny.");
-        }
-        let mut picked = None;
-        if answer != "deny" && needs_folder(&ask, &self.settings) {
-            let Some(folder) = folder else {
-                return no(400, "Pick the folder new projects go in.");
+        self.try_change_asks(|asks| {
+            let Some(kept) = asks.iter_mut().find(|each| {
+                each["id"] == id && !each["answered"].is_object() && !being_answered(each)
+            }) else {
+                return no(404, GONE);
             };
-            picked = Some(self.picked_folder(folder)?);
-        }
-        let claimed = self.change_asks(|asks| {
-            let kept = asks.iter_mut().find(open);
-            kept.map(|kept| {
-                kept["answering"] = json!(now());
-                // (Its tool has returned: one an older version asked, too, by now.)
-                kept["late"] = json!(true);
-            })
-            .is_some()
-        })?;
-        if !claimed {
-            return no(404, GONE);
-        }
-        Ok(Claimed { ask, answer: answer.to_owned(), picked, overnight })
+            if !["allow", "always", "deny"].contains(&answer) {
+                return no(400, "Answer allow, always or deny.");
+            }
+            // Picking the offered folder may create it. A withdrawal must
+            // compete before that first effect, under the same file lock.
+            let mut picked = None;
+            if answer != "deny" && needs_folder(kept, &self.settings) {
+                let Some(folder) = folder else {
+                    return no(400, "Pick the folder new projects go in.");
+                };
+                picked = Some(self.picked_folder(folder)?);
+            }
+            let ask = kept.clone();
+            kept["answering"] = json!(now());
+            kept["late"] = json!(true);
+            Ok(Claimed { ask, answer: answer.to_owned(), picked, overnight })
+        })
     }
 
     /// `folder` as the projects folder: one that's there, or the usual `~/Projects`, made now.

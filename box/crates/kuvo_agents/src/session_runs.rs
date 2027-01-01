@@ -973,6 +973,9 @@ impl SessionRuns {
         let Some(mut sink) = sink else {
             return Ok(false);
         };
+        if caller != session && let Some(child) = sink.for_caller(caller) {
+            sink = child;
+        }
         // Native child tools use their parent's approval card and remembered answers, but keep
         // the rules of the role that made the call, as their native permission hooks do.
         let role = if caller != session {
@@ -1051,12 +1054,13 @@ impl SessionRuns {
         if matches!(answer, Answer::Queued { .. }) {
             return Err(ErrorKind::InvalidInput.into());
         }
+        let _guard = self.asks.settling(&key).await?;
         let (ask, posted, child) = {
             let pending = self.asks.pending();
             let current = pending.borrow();
             let found = current.get(&key).ok_or(ErrorKind::NotFound)?;
             match &found.ask {
-                Ask::Question(ask) => (ask.clone(), found.posted, found.child.clone()),
+                Ask::Question(ask) => (ask.clone(), found.posted, found.reply_child()),
                 _ => return Err(ErrorKind::NotFound.into()),
             }
         };

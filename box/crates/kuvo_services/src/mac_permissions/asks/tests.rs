@@ -8,9 +8,9 @@ fn the_rest_of_an_answer_survives_a_restart_and_not_now_has_an_end() {
     let other = Permission::Accessibility;
     let mut book = Book::read(home.path());
     for session in ["ses_first", "ses_second"] {
-        book.add(key, session, "Check the sample.".into(), 100).unwrap();
+        book.add(key, session, None, "Check the sample.".into(), 100).unwrap();
     }
-    book.add(other, "ses_first", "Click the button.".into(), 101).unwrap();
+    book.add(other, "ses_first", None, "Click the button.".into(), 101).unwrap();
     assert_eq!(book.waiting().len(), 2);
     let mut book = Book::read(home.path());
     let first = book.get(key).owner().unwrap().clone();
@@ -56,7 +56,7 @@ fn a_long_wait_uses_the_settings_rows_help_and_the_released_permission_shape() {
     let home = tempfile::tempdir().unwrap();
     let mut book = Book::read(home.path());
     for key in Permission::ALL {
-        book.add(key, "ses_first", "Check one thing.".into(), 123).unwrap();
+        book.add(key, "ses_first", None, "Check one thing.".into(), 123).unwrap();
         let owner = book.get(key).owner().unwrap();
         let mut view = View::default();
         let draw = |view: &View| {
@@ -130,16 +130,23 @@ async fn a_skipped_setup_and_duplicate_calls_still_need_just_one_real_answer() {
     let args = json!({"permission":"screen","why":"Check the warning."});
     let request = |id| service.request(id, args.as_object().unwrap());
     let mut changes = service.waiting();
-    assert!(request("ses_first").await.unwrap().contains("on a card"));
+    assert!(service.request_for("ses_first", Some("ses_child"), args.as_object().unwrap()).await.unwrap().contains("on a card"));
     let id = changes.borrow_and_update()[0].id.clone();
     assert!(request("ses_first").await.unwrap().contains("already waiting"));
     assert!(!changes.has_changed().unwrap());
     request("ses_other").await.unwrap();
     assert_eq!(changes.borrow().len(), 1);
-    service.forget_session("ses_first").await;
+    let other = service.open_for("ses_other").remove(0).0;
+    assert!(!service.withdraw("ses_other", &id).await.unwrap());
+    assert!(!service.withdraw("ses_first", &other).await.unwrap());
+    assert_eq!(service.open_for("ses_child"), service.open_for("ses_first"));
+    assert!(!service.withdraw("ses_sibling", &id).await.unwrap());
+    assert!(service.withdraw("ses_child", &id).await.unwrap());
+    assert_eq!(changes.borrow()[0].id, other);
     assert_ne!(changes.borrow()[0].id, id);
     say(true);
     assert!(request("ses_other").await.unwrap().contains("already allowed"));
+    assert!(!service.withdraw("ses_other", &other).await.unwrap());
     assert!(changes.borrow().is_empty());
     let saved = Book::read(home.path());
     assert!(saved.get(key).decision.unwrap().allowed);

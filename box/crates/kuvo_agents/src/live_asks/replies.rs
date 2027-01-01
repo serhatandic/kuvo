@@ -57,12 +57,24 @@ fn location(sessions: &Path, key: &AskKey, question: bool) -> io::Result<(PathBu
     Ok((folder, record))
 }
 
-fn load(path: &Path) -> io::Result<Option<Reply>> {
+// No v1 permission reply represents a cancellation. An older reader
+// treats this as unknown and cannot overwrite it with a decision.
+const WITHDRAWN: &[u8] = br#"{"formatVersion":2,"withdrawn":true}"#;
+
+enum Record {
+    Answer(Reply),
+    Withdrawn,
+}
+
+fn load(path: &Path) -> io::Result<Option<Record>> {
     // Decode the envelope before the reply so an unknown version cannot
     // be mistaken for a missing answer or overwritten by an older reader.
     let Some(value) = files::read_json::<serde_json::Value>(path)? else {
         return Ok(None);
     };
+    if value == serde_json::json!({"formatVersion": 2, "withdrawn": true}) {
+        return Ok(Some(Record::Withdrawn));
+    }
     if value["formatVersion"].as_u64() != Some(VERSION.into()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -73,7 +85,7 @@ fn load(path: &Path) -> io::Result<Option<Reply>> {
         ));
     }
     let saved: Saved = serde_json::from_value(value)?;
-    Ok(Some(saved.into_reply()))
+    Ok(Some(Record::Answer(saved.into_reply())))
 }
 
 pub(super) async fn read(
@@ -88,7 +100,11 @@ pub(super) async fn read(
     let question = matches!(ask, Ask::Question(_));
     let (_, path) = location(sessions, key, question)?;
     let reply = tokio::task::spawn_blocking(move || {
-        let reply = load(&path)?;
+        let reply = match load(&path)? {
+            None => None,
+            Some(Record::Answer(reply)) => Some(reply),
+            Some(Record::Withdrawn) => return Err(io::Error::new(io::ErrorKind::Interrupted, "Request withdrawn.")),
+        };
         if reply
             .as_ref()
             .is_some_and(|reply| matches!(reply, Reply::Question(_)) != question)
@@ -173,17 +189,21 @@ pub(super) async fn prepare(
             return Ok(false);
         }
     }
-    keep(sessions, key, reply).await?;
+    let bytes = serde_json::to_vec(&Saved::of(reply))?;
+    keep(sessions, key, matches!(reply, Reply::Question(_)), bytes).await?;
     Ok(sessions.is_some())
 }
 
-async fn keep(sessions: Option<&Path>, key: &AskKey, reply: &Reply) -> io::Result<()> {
+pub(super) async fn withdraw_permission(sessions: Option<&Path>, key: &AskKey) -> io::Result<()> {
+    keep(sessions, key, false, WITHDRAWN.to_vec()).await
+}
+
+async fn keep(sessions: Option<&Path>, key: &AskKey, question: bool, bytes: Vec<u8>) -> io::Result<()> {
     let Some(sessions) = sessions else {
         return Ok(());
     };
-    let (folder, path) = location(sessions, key, matches!(reply, Reply::Question(_)))?;
+    let (folder, path) = location(sessions, key, question)?;
     let session = key.session.clone();
-    let reply = reply.clone();
     tokio::task::spawn_blocking(move || {
         let lock = folder.with_file_name(format!(".{session}.lock"));
         let _guard = crate::session_store::lock_conversation(&lock, &folder)?;
@@ -192,8 +212,6 @@ async fn keep(sessions: Option<&Path>, key: &AskKey, reply: &Reply) -> io::Resul
         }
         // The first accepted answer wins. No writer, including a rollback,
         // may replace a record it does not understand.
-        let saved = Saved::of(&reply);
-        let bytes = serde_json::to_vec(&saved)?;
         let _ = load(&path)?;
         match files::write_new(&path, &bytes) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {

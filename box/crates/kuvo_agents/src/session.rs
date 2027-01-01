@@ -1128,6 +1128,10 @@ pub enum Answer {
 /// Keep ask futures off the native output reader so it can process cancellation
 /// and further output. A cancelled or retired sink completes pending asks.
 pub trait AskSink: Send + Sync {
+    /// Identify a verified child on the parent's permission card.
+    fn for_caller(&self, _caller: &str) -> Option<Arc<dyn AskSink>> {
+        None
+    }
     fn for_role(&self, _rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
         None
     }
@@ -1155,10 +1159,15 @@ pub trait AskSink: Send + Sync {
     /// adapter enforces plan mode on its own.
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight>;
     /// Show the ask until it's answered. Keep `ask.id` the agent's own, so a
-    /// replay after a resident update shows the same ask, once. An `Err`
-    /// means the resident is going away: leave the native request unanswered
-    /// for the next resident, which asks again.
+    /// replay after a resident update shows the same ask, once. An interruption
+    /// cancels the step without a decision. During handover leave the native
+    /// request unanswered for the next resident, which asks again.
     fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply>;
+    /// For a check whose native protocol only has yes and no. An interrupted
+    /// call would be sent back as a denial, so the agent can't withdraw it.
+    fn permission_needing_decision(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
+        self.permission(ask)
+    }
     fn question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer>;
     /// Release a native question after the card is stored. Other forms still wait.
     fn post_question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {

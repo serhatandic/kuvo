@@ -107,6 +107,13 @@ struct ToolState {
 }
 
 impl Reader {
+    pub(super) async fn taken_back(&self, session: &str, id: &str) -> Result<(), String> {
+        if let Some(engine) = self.engine.get() {
+            engine.taken_back(session, id, None).await?;
+        }
+        Ok(())
+    }
+
     pub fn new(home: &Path, bots: &Path) -> Self {
         let http = reqwest::Client::builder()
             .no_proxy()
@@ -124,6 +131,10 @@ impl Reader {
 
     pub fn attach_engine(&self, engine: kuvo_engine::Engine) {
         let _ = self.engine.set(engine);
+    }
+
+    pub async fn ask_author(&self, id: &str, name: &str, args: &Value) -> Option<String> {
+        self.engine.get()?.ask_author(id, name, args).await
     }
 
     pub async fn native_running(&self, id: &str) -> bool {

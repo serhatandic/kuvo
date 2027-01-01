@@ -358,3 +358,29 @@ test("an overnight bot needs one answer in the bell until someone decides", opti
   assert.equal((await answer(ask, card, "reject")).status, 200);
   await until(async () => await count() === 0 && !(await inBell()), "The answered card stayed in the bell.", 20000);
 });
+
+test("my_asks takes back just its own Mac permission and the next waiter keeps the switch", options, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const box = await computer("Studio");
+  facts(box);
+  for (const id of [session, other]) box.agents.seed(id, { directory: box.home, ...full });
+  const listener = await box.start().ready();
+  const ask = box.connect(listener);
+  for (const id of [session, other]) assert.equal((await call(ask, id)).isError, false);
+  const [first] = await cards(ask);
+  const own = async (id, args) => {
+    await box.agents.holdTurn(id, { name: "my_asks", args });
+    const response = await ask("POST", "kuvo/agent-tools", { session: id, name: "my_asks", arguments: args });
+    await box.agents.finishTurn(id);
+    return response.json;
+  };
+  const next = (await own(other, {})).text.split(/\s/)[0];
+  assert.ok(next.startsWith("mac_") && next !== first.id);
+  const take = { id: first.id, why: "The screenshot arrived." };
+  assert.equal((await own(other, take)).isError, true);
+  assert.equal((await own(session, take)).isError, false);
+  assert.equal((await answer(ask, first, "once")).status, 404);
+  assert.deepEqual(await cards(ask), []);
+  assert.equal((await cards(ask, other))[0].id, next);
+  assert.deepEqual(await receipt(listener, session), []);
+});

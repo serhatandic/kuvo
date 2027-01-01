@@ -4693,7 +4693,7 @@ async fn a_posted_answer_keeps_its_message_id_across_restart_during_steer() {
     case.settled(&id, 2).await;
     let turns = case.with(|script| script.turns.clone());
     assert_eq!(turns.iter().map(|(id, _)| id).collect::<Vec<_>>(), [&first, &message]);
-    assert_eq!(case.runs(), ["other work", "Which size?\nLarge"]);
+    assert_eq!(case.runs(), ["other work\n\n[Still open: question. my_asks lists or withdraws them.]", "Which size?\nLarge"]);
     assert!(case.runs.asks().pending().borrow().is_empty());
     assert!(case.inbox(&id).await.is_empty());
 }
@@ -4721,6 +4721,104 @@ async fn post_size(case: &Case, id: &str) -> kuvo_agents::live_asks::AskKey {
 }
 
 #[tokio::test]
+async fn open_asks_do_not_add_a_reminder_to_automatic_turns_or_steers() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_automatic");
+    post_size(&case, &id).await;
+    case.with(|s| { s.mode = Mode::Works; s.steering = Steering::Takes; });
+    case.hears(&id, "[Message from Mira] Finished", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    let input = background_result(1, kuvo_store::message_origin::routine_at());
+    case.runs.prompt(id.clone(), input, None).await.unwrap();
+    until("the command result", || case.with(|s| !s.steered.is_empty())).await;
+    case.hears(&id, "[Wake-up] Time for the report", Delivery::Steer).await;
+    until("the wake", || case.with(|s| s.steered.len() == 2)).await;
+    assert!(!case.runs()[0].contains("my_asks"));
+    case.with(|s| assert!(s.steered.iter().all(|text| !text.contains("my_asks")), "{:?}", s.steered));
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+}
+
+#[tokio::test]
+async fn only_the_asking_agent_hears_what_is_still_open_when_the_person_writes() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_open");
+    let other = case.create("ses_elsewhere");
+    let key = post_size(&case, &id).await;
+    case.send(&other, "Hello", Delivery::Steer).await;
+    case.settled(&other, 1).await;
+    case.with(|script| {
+        script.mode = Mode::Works;
+        script.steering = Steering::Takes;
+    });
+    let sent = case.send(&id, "Use medium", Delivery::Steer).await;
+    turn_started(&mut case.events, &id).await;
+    let steered = case.send(&id, "I've set it already", Delivery::Steer).await;
+    until("the steer", || case.with(|s| !s.steered.is_empty())).await;
+    assert!(case.with(|s| s.steered[0].contains("my_asks")));
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&id, 1).await;
+    assert_eq!(case.runs()[0], "Hello");
+    assert!(case.runs()[1].contains("my_asks"), "{:?}", case.runs());
+    let rows = case.rows(&id).await;
+    assert_eq!(rows.iter().find(|row| row["id"] == sent).unwrap()["text"], "Use medium");
+    assert_eq!(rows.iter().find(|row| row["id"] == steered).unwrap()["text"], "I've set it already");
+    let book = case.runs.asks();
+    let (token, title) = book.open_for(&id).pop().unwrap();
+    assert_eq!(title, "Which size?");
+    assert!(book.open_for(&other).is_empty());
+    assert!(book.withdraw(&other, &token).await.is_err());
+    let mut ended = book.ended();
+    book.withdraw(&id, &token).await.unwrap();
+    assert!(ended.recv().await.unwrap().reply.is_none());
+    assert!(case.runs.reply_question_by(key, kuvo_agents::session::Answer::Submitted(
+        json!({"size":"Large"}).as_object().unwrap().clone(),
+    ), Some("Mira")).await.is_err());
+    assert!(case.inbox(&id).await.is_empty());
+    case.send(&id, "Thanks", Delivery::Steer).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.runs()[2], "Thanks");
+}
+
+#[tokio::test]
+async fn a_posted_answer_and_withdrawal_cannot_both_enter_the_conversation() {
+    for answer_first in [false, true] {
+        let mut case = Case::new().await;
+        let id = case.create("ses_race");
+        let key = post_size(&case, &id).await;
+        let message = key.posted_message();
+        let (answered, withdrawn) = {
+            let book = case.runs.asks();
+            let token = book.open_for(&id).remove(0).0;
+            let answer = case.runs.reply_question(key, kuvo_agents::session::Answer::Submitted(
+                json!({"size":"Large"}).as_object().unwrap().clone(),
+            ));
+            let withdraw = book.withdraw(&id, &token);
+            tokio::pin!(answer, withdraw);
+            // Pause each contender after it starts, before either can finish.
+            if answer_first {
+                assert!(futures_util::poll!(&mut answer).is_pending());
+                assert!(futures_util::poll!(&mut withdraw).is_pending());
+            } else {
+                assert!(futures_util::poll!(&mut withdraw).is_pending());
+                assert!(futures_util::poll!(&mut answer).is_pending());
+            }
+            tokio::join!(answer, withdraw)
+        };
+        assert_eq!(answered.is_ok(), answer_first);
+        assert_eq!(withdrawn.is_ok(), !answer_first);
+        assert!(case.runs.asks().pending().borrow().is_empty());
+        if answer_first {
+            case.settled(&id, 1).await;
+            assert_eq!(case.runs(), ["Which size?\nLarge"]);
+        }
+        assert_eq!(case.rows(&id).await.iter().any(|row| row["id"] == message), answer_first);
+        assert!(case.inbox(&id).await.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn stop_preserves_a_posted_answer_to_an_earlier_turn() {
     let mut case = Case::new().await;
     let id = case.create("ses_other_turn");
@@ -4742,7 +4840,7 @@ async fn stop_preserves_a_posted_answer_to_an_earlier_turn() {
     case.with(|script| script.mode = Mode::Replies);
     case.runs.set_delivery(id.clone(), message, Delivery::Steer, false).await.unwrap();
     case.settled(&id, 2).await;
-    assert_eq!(case.runs(), ["other work", "Which size?\nLarge"]);
+    assert_eq!(case.runs(), ["other work\n\n[Still open: question. my_asks lists or withdraws them.]", "Which size?\nLarge"]);
 }
 
 #[tokio::test]
@@ -5046,6 +5144,7 @@ async fn posted_answers_in_the_conversation_keep_their_author_and_are_readable_b
         assert_eq!(old.note, "askAnswer");
         assert_eq!(row["type"], "user");
         assert_eq!(row["text"], "Which size?\nLarge");
+        assert!(case.runs.asks().withdraw(&id, &message).await.is_err());
         let saved = &row["metadata"]["kuvo"]["questionAnswer"];
         assert_eq!(saved["by"], if lead { json!("Mira") } else { Value::Null });
         assert_eq!(saved["id"], "call_one");

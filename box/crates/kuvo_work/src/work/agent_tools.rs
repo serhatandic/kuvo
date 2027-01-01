@@ -51,6 +51,7 @@ pub const AGENT_TOOLS: &[&str] = &[
     "switch_model",
     "resume_session",
     "answer_ask",
+    "my_asks",
     "mac_ask",
     "settings_read",
     "settings_change",
@@ -126,6 +127,8 @@ pub(super) fn session_id(given: &str) -> bool {
 /// is, and whether the coding agents run it (else the engine).
 pub struct Caller {
     pub session: String,
+    /// Who asked, when the card is shown in its parent conversation.
+    pub child: Option<String>,
     pub data: Value,
     pub name: String,
     pub bot: Option<BotHere>,
@@ -227,6 +230,22 @@ impl Work {
             async move {
                 let given: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
                 let name = given["name"].as_str().unwrap_or_default();
+                if name == "my_asks" {
+                    let session = given["session"].as_str().unwrap_or_default();
+                    let args = &given["arguments"];
+                    let origin = call.extension::<kuvo_engine::QueueToolOrigin>();
+                    let engine = work.list.engine();
+                    let answer = match engine.queue_active_tool(session, name, args, origin, &call.cancel).await {
+                        Some(active) if active.call.is_some() => engine.my_asks(&active, args).await,
+                        _ => Err("Kuvo couldn't verify which agent is asking.".into()),
+                    };
+                    let failed = answer.is_err();
+                    let text = answer.unwrap_or_else(|why| why);
+                    return Ok(RouteReply::json::<200>(
+                        serde_json::from_value(json!({ "text": text, "isError": failed }))
+                            .map_err(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it."))?,
+                    ));
+                }
                 if let Some(instead) = kuvo_store::own_tools::gone(name) {
                     return Ok(RouteReply::json::<200>(
                         serde_json::from_value(json!({ "text": instead, "isError": true })).map_err(|_| {
@@ -253,6 +272,8 @@ impl Work {
                 let whole = rewrites_job || matches!(name, "schedule_wake_up" | "watch_for_change" | "cancel_wake_up" | "user_at_computer")
                     || given["arguments"]["user_request"].is_string() && accepts_user_request(name)
                     || name == "start_session" && given["arguments"]["worktree"] == true;
+                let bound = call.extension::<kuvo_engine::QueueToolOrigin>()
+                    .is_some_and(|origin| origin.session_bound && given["session"] == origin.session);
                 let internal = Access::Internal.admits(&call.request.caller);
                 let headers = call.request.headers;
                 let cancel = call.cancel;
@@ -355,6 +376,7 @@ impl Work {
                             given["inView"].as_bool(),
                             &cancel,
                             active.as_ref(),
+                            bound.then_some(&given["arguments"]),
                         )
                         .await
                     {
@@ -517,6 +539,7 @@ impl Work {
         let name = name.unwrap_or("New session").to_owned();
         Caller {
             session,
+            child: None,
             data,
             name,
             bot,
@@ -535,7 +558,7 @@ impl Work {
         in_view: Option<bool>,
         cancel: &CancellationToken,
     ) -> Result<Said, String> {
-        self.agent_tool_at(name, args, session, operation, in_view, cancel, None).await
+        self.agent_tool_at(name, args, session, operation, in_view, cancel, None, None).await
     }
 
     async fn agent_tool_at(
@@ -547,6 +570,7 @@ impl Work {
         in_view: Option<bool>,
         cancel: &CancellationToken,
         active: Option<&kuvo_engine::ActiveTool>,
+        bound_input: Option<&Value>,
     ) -> Result<Said, String> {
         if kuvo_store::own_tools::GROUP_CHAT_TOOLS.contains(&name) {
             return Ok(self.group_chat_tool(name, args, session, cancel).await);
@@ -587,7 +611,24 @@ impl Work {
             .map_err(|e| e.to_string());
         }
         let engine = self.list.engine().bot_engine();
-        let caller = root.map(|(session, data, agents)| self.caller_of(session, data, agents));
+        let mut caller = root.map(|(session, data, agents)| self.caller_of(session, data, agents));
+        if let (Some(caller), Some(session)) = (&mut caller, session) {
+            if session != caller.session {
+                caller.child = Some(session.into());
+            } else if let Some(input) = bound_input
+                && matches!(name, "make_project" | "use_limit_reset" | "mac_ask" | "set_job"
+                    | "bot_propose" | "bot_change" | "skill_propose" | "skill_add" | "skill_change"
+                    | "service_add" | "service_change" | "settings_change" | "report_problem" | "move_session")
+            {
+                // Match the original tool arguments, before removing any
+                // user_request the step couldn't substantiate.
+                let author = self.list.engine().ask_author(session, name, input).await;
+                if author.is_none() && name == "use_limit_reset" && input["withdraw"] == true {
+                    return Ok(refused("Kuvo couldn't verify which agent is asking."));
+                }
+                caller.child = author.filter(|id| id != session);
+            }
+        }
         // A subagent's tools run on behalf of its root. It can't quote a request
         // from that other conversation as one made to it.
         let mut indirect;
@@ -735,7 +776,7 @@ impl Work {
                     biased;
                     // A stop can arrive while the Helper checks the permission.
                     _ = cancel.cancelled() => refused("The conversation stopped before Kuvo could ask."),
-                    result = asks.request(&caller.session, args) => match result {
+                    result = asks.request_for(&caller.session, caller.child.as_deref(), args) => match result {
                         Ok(words) => said(words),
                         Err(why) => refused(why),
                     },
@@ -879,6 +920,8 @@ impl kuvo_services::browser::tools::ToolApproval for Work {
                 .await;
             match approved {
                 Ok(kuvo_engine::ToolApproved::Yes(_)) if !cancel.is_cancelled() => Ok(()),
+                Ok(kuvo_engine::ToolApproved::NotRunning) if matches!(name, "my_asks" | "vault_withdraw") =>
+                    Err("Kuvo couldn't verify which agent is asking.".into()),
                 Ok(kuvo_engine::ToolApproved::NotRunning) => {
                     let why = format!("Only a conversation's own tool call can run {name}, and this one isn't running in it.");
                     Err(unposted::not_taken(name, unposted::WHOSE, &why))

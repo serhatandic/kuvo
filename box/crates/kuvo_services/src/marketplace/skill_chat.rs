@@ -46,7 +46,7 @@ impl MarketplaceService {
         let Some(session) = opt(&said, "session").filter(|_| status == 200) else {
             return no(if status == 200 { 502 } else { status }, opt(&said, "message").unwrap_or("Couldn’t open a chat. Try again."));
         };
-        let asker = Asker { session: session.into(), bot: None, name: None };
+        let asker = Asker { session: session.into(), child: None, bot: None, name: None };
         if let Err(why) = proposals.propose(asker, card).await {
             return no(502, &why);
         }

@@ -507,6 +507,7 @@ impl Work {
         if let Some(work) = then { payload["then"] = work.into(); }
         let asker = Asker {
             session: caller.session.clone(),
+            child: caller.child.clone(),
             bot: caller.bot.as_ref().map(|bot| bot.id.clone()),
             name: caller.bot.is_some().then(|| caller.name.clone()),
         };

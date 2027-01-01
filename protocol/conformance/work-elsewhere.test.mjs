@@ -699,3 +699,28 @@ test("a starter on another computer already blocked on a question can pass on a 
   await begin(lab, labCall, "ses_pick", "Child", [asksWhich("child", "Which project?", ["App", "Library"])]);
   await until(async () => (await needs(labCall)).includes("ses_pick"), "Both conversations stayed blocked.", 20000);
 });
+
+test("my_asks closes the same question after a starter has passed it to the person", { skip, timeout: 90000 }, async t => {
+  const { lab, labCall, tool } = await askPair(t, leadFile);
+  const session = "ses_pick";
+  await begin(lab, labCall, session, "Pick one", [asksWhich("pick", "Which size?", ["Small", "Large"])]);
+  const needs = async () => (await labCall("GET", "kuvo/sessions/list")).json.needsYou.some(row => row.session === session);
+  const notices = async () => (await labCall("GET", "kuvo/notices")).json.notices.filter(row =>
+    row.notice.category === "question" && row.notice.data?.session === session);
+  await until(async () => await needs() && (await notices()).length === 1, "Lab never passed it on.", 30000);
+  const own = async args => {
+    await lab.agents.holdTurn(session, { name: "my_asks", args });
+    const said = (await labCall("POST", "kuvo/agent-tools", { session, name: "my_asks", arguments: args })).json;
+    await lab.agents.finishTurn(session);
+    assert.equal(said.isError, false, said.text);
+    return said.text;
+  };
+  const list = await own({});
+  assert.match(list, /Which size/);
+  const id = list.split(/\s/)[0];
+  await own({ id, why: "I found the size in the notes." });
+  await until(async () => !await needs() && !(await notices()).length, "The closed question still needs the person.", 20000);
+  const cards = await labCall("GET", "kuvo/sessions/ses_pick/asks", undefined, { "x-kuvo-from": "app" });
+  assert.deepEqual(cards.json.asks, []);
+  assert.ok((await tool("answer_ask", { session, answer: "Large", reason: "Plan" })).isError);
+});

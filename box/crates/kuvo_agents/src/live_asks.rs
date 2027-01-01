@@ -56,11 +56,16 @@ pub enum Ask {
 pub struct PendingAsk {
     pub ask: Ask,
     pub(crate) posted: bool,
-    pub(crate) child: Option<String>,
+    route: AskRoute,
+    settlement: Option<Settlement>,
     pub at: u64,
 }
 
 impl PendingAsk {
+    pub(crate) fn reply_child(&self) -> Option<String> {
+        self.route.child.clone()
+    }
+
     pub fn is_posted(&self) -> bool {
         self.posted
     }
@@ -78,12 +83,34 @@ pub enum Reply {
 
 type ResultSender<T> = oneshot::Sender<io::Result<T>>;
 
+/// Compete with a withdrawal only where the caller can cancel without
+/// making a choice. A native check requiring a yes or a no has no gate.
+type Settlement = Arc<tokio::sync::Mutex<()>>;
+
+/// The parent keeps the card. Only some providers route the answer
+/// directly to the child that asked it.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+struct AskRoute {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    child: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    caller: Option<String>,
+}
+
+impl AskRoute {
+    fn owns(&self, key: &AskKey, session: &str) -> bool {
+        session == key.session || self.child.as_ref().or(self.caller.as_ref()).is_some_and(|id| id == session)
+    }
+}
+
 enum Command {
     Restored(ResultSender<()>),
-    Post(AskKey, QuestionAsk, Option<String>, ResultSender<Option<Reply>>),
+    Post(AskKey, QuestionAsk, AskRoute, ResultSender<Option<Reply>>),
     Ask(
         AskKey,
         Ask,
+        AskRoute,
+        Option<Settlement>,
         Arc<AtomicBool>,
         Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
         /// Told once this ask is among those waiting.
@@ -101,11 +128,13 @@ enum Command {
 enum Withdrawal {
     Explicit,
     NativeClosed,
+    Agent(String),
 }
 
 struct Pending {
     ask: Ask,
-    child: Option<String>,
+    route: AskRoute,
+    settlement: Option<Settlement>,
     at: u64,
     policy: Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
     // Posted questions outlive the native request and its turn.
@@ -134,6 +163,7 @@ pub struct Ended {
 }
 
 type Allowances = watch::Sender<Vec<crate::permissions::Allowance>>;
+type MoreAsks = dyn Fn(&str, bool, &mut Vec<&'static str>) + Send + Sync;
 
 #[derive(Clone)]
 pub struct LiveAsks {
@@ -141,6 +171,7 @@ pub struct LiveAsks {
     pending: watch::Receiver<Arc<BTreeMap<AskKey, PendingAsk>>>,
     ended: broadcast::Sender<Ended>,
     remembered: Arc<Mutex<BTreeMap<String, Allowances>>>,
+    more: Arc<std::sync::OnceLock<Box<MoreAsks>>>,
 }
 
 impl LiveAsks {
@@ -160,6 +191,7 @@ impl LiveAsks {
             pending,
             ended,
             remembered: Default::default(),
+            more: Default::default(),
         }
     }
 
@@ -204,10 +236,66 @@ impl LiveAsks {
         self.call(Command::Restored).await
     }
 
+    /// Add the resident services' in-memory view. No card contents enter prompts.
+    pub fn set_more(&self, more: impl Fn(&str, bool, &mut Vec<&'static str>) + Send + Sync + 'static) {
+        let _ = self.more.set(Box::new(more));
+    }
+
+    pub(crate) fn remind(&self, session: &str, wrote: bool, prompt: &mut crate::session::Prompt) {
+        let mut kinds = Vec::new();
+        for (key, entry) in self.pending.borrow().iter() {
+            if entry.settlement.is_some() && entry.route.owns(key, session)
+                && key.posted_message() != prompt.id
+            {
+                kinds.push(match entry.ask {
+                    Ask::Question(_) => "question",
+                    Ask::Permission(_) => "permission",
+                });
+            }
+        }
+        if let Some(more) = self.more.get() {
+            more(session, wrote, &mut kinds);
+        }
+        if !kinds.is_empty() {
+            kinds.sort_unstable();
+            kinds.dedup();
+            prompt.text.push_str(&format!("\n\n[Still open: {}. my_asks lists or withdraws them.]", kinds.join(", ")));
+        }
+    }
+
+    /// The native request number alone can be reused, even by the same agent.
+    pub fn open_for(&self, session: &str) -> Vec<(String, String)> {
+        self.pending.borrow().iter().filter_map(|(key, entry)| {
+            if entry.settlement.is_none() || !entry.route.owns(key, session) {
+                return None;
+            }
+            let title = match &entry.ask {
+                Ask::Question(ask) => ask.fields.first().map_or(ask.title.as_str(), |f| f.asks(&ask.title)),
+                Ask::Permission(ask) => ask.message.as_deref().unwrap_or(&ask.action),
+            };
+            Some((key.posted_message(), title.to_owned()))
+        }).collect()
+    }
+
+    // A posted answer enters the message line before Command::Answer. Protect both
+    // steps together, without blocking other asks or the actor that admits the message.
+    pub(crate) async fn settling(&self, key: &AskKey) -> io::Result<tokio::sync::OwnedMutexGuard<()>> {
+        let gate = self.pending.borrow().get(key).and_then(|ask| ask.settlement.clone()).ok_or_else(gone)?;
+        Ok(gate.lock_owned().await)
+    }
+
+    pub async fn withdraw(&self, session: &str, id: &str) -> io::Result<()> {
+        let key = self.pending.borrow().iter().find(|(key, entry)| {
+            entry.route.owns(key, session) && key.posted_message() == id
+        }).map(|(key, _)| key.clone()).ok_or_else(gone)?;
+        let _guard = self.settling(&key).await?;
+        self.call(|result| Command::Cancel(key, Withdrawal::Agent(session.into()), result)).await
+    }
+
     pub fn for_turn(&self, session: String, turn: String) -> TurnAsks {
         TurnAsks {
             book: self.clone(),
-            child: None,
+            route: AskRoute::default(),
             session,
             turn,
             ended: Arc::new(AtomicBool::new(false)),
@@ -250,8 +338,7 @@ impl LiveAsks {
 #[derive(Clone)]
 pub struct TurnAsks {
     book: LiveAsks,
-    // Child cards are visible in the parent, but answered on the asking thread.
-    child: Option<String>,
+    route: AskRoute,
     session: String,
     turn: String,
     ended: Arc<AtomicBool>,
@@ -295,13 +382,17 @@ impl TurnAsks {
     }
 
     pub async fn permission(&self, ask: PermissionAsk) -> io::Result<PermissionReply> {
-        self.permission_with(ask, None, None).await
+        self.permission_with(ask, None, None, true).await
     }
-    pub(crate) fn child(&self, turn: String) -> Self {
-        self.book.for_turn(self.session.clone(), turn)
+    pub(crate) fn child(&self, turn: String, id: String) -> Self {
+        self.book.for_turn(self.session.clone(), turn).with_caller(id)
+    }
+    pub(crate) fn with_caller(mut self, id: String) -> Self {
+        self.route.caller = Some(id);
+        self
     }
     pub(crate) fn with_child_replies(mut self, child: String) -> Self {
-        self.child = Some(child);
+        self.route = AskRoute { child: Some(child), caller: None };
         self
     }
     /// Explicit answers precede a new automatic permission decision. The
@@ -331,8 +422,9 @@ impl TurnAsks {
         ask: PermissionAsk,
         policy: Arc<dyn crate::turn_sink::TurnPolicy>,
         waiting: oneshot::Sender<()>,
+        cancellable: bool,
     ) -> io::Result<PermissionReply> {
-        self.permission_with(ask, Some(policy), Some(waiting)).await
+        self.permission_with(ask, Some(policy), Some(waiting), cancellable).await
     }
     /// Let this turn's waiting ask go ahead once, unless it has its answer already.
     pub(crate) async fn allow_once(&self, id: &str) -> io::Result<()> {
@@ -345,6 +437,7 @@ impl TurnAsks {
         ask: PermissionAsk,
         policy: Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
         waiting: Option<oneshot::Sender<()>>,
+        cancellable: bool,
     ) -> io::Result<PermissionReply> {
         let key = self.key(&ask.id);
         match self
@@ -353,6 +446,8 @@ impl TurnAsks {
                 Command::Ask(
                     key,
                     Ask::Permission(ask),
+                    self.route.clone(),
+                    cancellable.then(Settlement::default),
                     self.ended.clone(),
                     policy,
                     waiting,
@@ -377,7 +472,7 @@ impl TurnAsks {
         // A native response sealed by an older resident still belongs to its RPC.
         if let Some(Reply::Question(answer)) = self
             .book
-            .call(|result| Command::Post(key, ask, self.child.clone(), result))
+            .call(|result| Command::Post(key, ask, self.route.clone(), result))
             .await?
             && !matches!(answer, Answer::Queued { .. })
         {
@@ -398,6 +493,8 @@ impl TurnAsks {
                 Command::Ask(
                     key,
                     Ask::Question(ask),
+                    self.route.clone(),
+                    Some(Settlement::default()),
                     self.ended.clone(),
                     None,
                     None,
@@ -464,7 +561,7 @@ async fn run(
                 let _ = result.send(Ok(()));
                 continue;
             }
-            Command::Answer(_, _, result) if kept => {
+            Command::Answer(_, _, result) | Command::Cancel(_, Withdrawal::Agent(_), result) if kept => {
                 let _ = result.send(Err(stopped()));
                 continue;
             }
@@ -477,16 +574,16 @@ async fn run(
         let mut answered = None;
         let mut joined = None;
         let reply = match command {
-            Command::Post(key, question, child, result) => {
+            Command::Post(key, question, route, result) => {
                 // Keep freezes user replies, but the holder can still send a new
                 // question until detach. Persist it before releasing the RPC so
                 // the next resident can restore it even without a holder replay.
                 let ask = Ask::Question(question.clone());
-                let target = child.as_deref().unwrap_or(&key.session);
+                let target = route.child.as_deref().unwrap_or(&key.session);
                 let outcome = match replies::read(sessions.as_deref(), &key, &ask, Some(target)).await {
                     Ok(None) => {
                         let saved = posted::post(
-                            sessions.as_deref(), &mut pending, key, question, child,
+                            sessions.as_deref(), &mut pending, key, question, route,
                         ).await;
                         if saved.is_ok() {
                             publish(&published, &pending);
@@ -507,7 +604,7 @@ async fn run(
                     Err(stopped())
                 } else {
                     let target = pending.get(&key)
-                        .and_then(|entry| entry.child.as_deref())
+                        .and_then(|entry| entry.route.child.as_deref())
                         .unwrap_or(&key.session);
                     replies::read(sessions.as_deref(), &key, &ask, Some(target)).await
                 };
@@ -530,13 +627,14 @@ async fn run(
                 );
                 continue;
             }
-            Command::Ask(key, ask, retired, policy, waiting, answer) => {
+            Command::Ask(key, ask, route, settlement, retired, policy, waiting, answer) => {
                 if answer.is_closed() {
                     continue;
                 }
                 if retired.load(Ordering::Acquire) {
                     Pending {
-                        child: None,
+                        route,
+                        settlement,
                         ask,
                         at: 0,
                         policy,
@@ -566,6 +664,10 @@ async fn run(
                             continue;
                         }
                         Ok(None) => {}
+                        Err(error) if error.kind() == ErrorKind::Interrupted => {
+                            let _ = answer.send(Err(error));
+                            continue;
+                        }
                         Err(error) => {
                             eprintln!("Kuvo could not restore an answered ask: {error}");
                             // Keep the native request waiting. An older reader may not
@@ -583,7 +685,8 @@ async fn run(
                 pending.insert(
                     key,
                     Pending {
-                        child: None,
+                        route,
+                        settlement,
                         ask,
                         at,
                         policy,
@@ -627,6 +730,43 @@ async fn run(
                     None => Err(gone()),
                 };
                 Some((result, outcome))
+            }
+            Command::Cancel(key, Withdrawal::Agent(session), result) => {
+                let Some(entry) = pending.get(&key).filter(|entry| {
+                    entry.settlement.is_some() && entry.route.owns(&key, &session)
+                }) else {
+                    let _ = result.send(Err(gone()));
+                    continue;
+                };
+                // A cancelled reply future can still have left its answer in the line.
+                // Use the existing no-selection marker so even a holder replay or
+                // rollback cannot post the question again.
+                if matches!(entry.ask, Ask::Question(_)) {
+                    let closed = async {
+                        let target = entry.route.child.as_deref().unwrap_or(&key.session);
+                        if replies::read(sessions.as_deref(), &key, &entry.ask, Some(target)).await?.is_some() {
+                            return Err(gone());
+                        }
+                        let mut marker = Reply::Question(Answer::Dismissed { reason: None });
+                        replies::prepare(sessions.as_deref(), &key, &entry.ask, &mut marker).await?;
+                        if entry.answer.is_none() && let Some(root) = &sessions {
+                            posted::forget(root, &key).await;
+                        }
+                        Ok(())
+                    }.await;
+                    if let Err(error) = closed {
+                        let _ = result.send(Err(error));
+                        continue;
+                    }
+                } else if let Err(error) = replies::withdraw_permission(sessions.as_deref(), &key).await {
+                    let _ = result.send(Err(error));
+                    continue;
+                }
+                // Interrupt the waiting operation. No user decision or allowance.
+                if let Some(send) = pending.remove(&key).and_then(|entry| entry.answer) {
+                    let _ = send.send(Err(io::Error::new(ErrorKind::Interrupted, "Request withdrawn.")));
+                }
+                Some((result, Ok(())))
             }
             Command::Cancel(key, withdrawal, result) => {
                 if pending.get(&key).is_some_and(|entry| entry.answer.is_none()) {
@@ -723,8 +863,9 @@ fn publish(published: &watch::Sender<Snapshot>, pending: &BTreeMap<AskKey, Pendi
                 (
                     key.clone(),
                     PendingAsk {
+                        settlement: entry.settlement.clone(),
                         posted: entry.answer.is_none(),
-                        child: entry.child.clone(),
+                        route: entry.route.clone(),
                         ask: entry.ask.clone(),
                         at: entry.at,
                     },
@@ -750,4 +891,34 @@ fn gone() -> io::Error {
 
 fn stopped() -> io::Error {
     io::Error::new(ErrorKind::BrokenPipe, "The coding agents are stopping.")
+}
+
+#[tokio::test]
+async fn my_asks_keeps_the_asking_child_and_parent_without_changing_the_reply_target() {
+    for direct in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("ses_parent");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("session.json"), b"{}").unwrap();
+        let start = || LiveAsks::start_with(Some(temp.path().into()));
+        let first = start();
+        let mut child = first.for_turn("ses_parent".into(), "turn_a".into())
+            .child("turn_child".into(), "ses_child".into());
+        if direct { child = child.with_child_replies("ses_child".into()); }
+        child.post_question(QuestionAsk {
+            id: "q".into(), title: "Where?".into(), fields: vec![],
+            tool_call_id: None, metadata: Default::default(),
+        }).await.unwrap();
+        let next = start();
+        next.restored().await.unwrap();
+        let opened = next.open_for("ses_parent");
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened, next.open_for("ses_child"));
+        let target = next.pending().borrow().values().next().unwrap().reply_child();
+        assert_eq!(target.as_deref(), direct.then_some("ses_child"));
+        assert!(next.open_for("ses_sibling").is_empty());
+        assert!(next.withdraw("ses_sibling", &opened[0].0).await.is_err());
+        next.withdraw(if direct { "ses_parent" } else { "ses_child" }, &opened[0].0).await.unwrap();
+        assert!(next.pending().borrow().is_empty());
+    }
 }

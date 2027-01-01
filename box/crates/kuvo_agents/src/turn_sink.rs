@@ -351,40 +351,8 @@ impl AskPort {
             }
         });
     }
-}
-impl AskSink for AskPort {
-    fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
-        Some(Arc::new(Self {
-            asks: self.asks.clone(),
-            policy: self.policy.for_role(rules)?,
-            store: self.store.clone(),
-        }))
-    }
-    fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
-        Some(Arc::new(AfterTurn(Some(self.policy.clone()))))
-    }
-    fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
-        self.policy.held()
-    }
-    fn said(&self) -> AdapterCall<'_, bool> {
-        self.policy.said()
-    }
-    fn by_what_you_said(&self, ask: PermissionAsk) -> AdapterCall<'_, Preflight> {
-        if self.asks.is_ended() {
-            Box::pin(async { Ok(Preflight::Deny) })
-        } else {
-            self.policy.by_what_you_said(ask)
-        }
-    }
-    fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
-        if self.asks.is_ended() {
-            Box::pin(async { Ok(Preflight::Deny) })
-        } else {
-            self.policy.preflight(ask, native_plan)
-        }
-    }
 
-    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
+    fn show_permission(&self, ask: PermissionAsk, cancellable: bool) -> AdapterCall<'_, PermissionReply> {
         Box::pin(async move {
             if self.asks.is_ended() {
                 return Ok(PermissionReply::denied(None));
@@ -433,6 +401,7 @@ impl AskSink for AskPort {
                         return Ok(reply);
                     }
                 }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
                 // An unreadable answer must not silently become an automatic
                 // decision. Keep the ask waiting without overwriting its record.
                 Err(_) => {}
@@ -441,7 +410,7 @@ impl AskSink for AskPort {
             self.count(card.clone());
             let asked = std::time::Instant::now();
             let (waiting, joined) = oneshot::channel();
-            let answer = self.asks.permission_with_policy(card, self.policy.clone(), waiting);
+            let answer = self.asks.permission_with_policy(card, self.policy.clone(), waiting, cancellable);
             tokio::pin!(answer);
             // Always remembers the approval before scanning pending asks. If it missed
             // this call, its approval is visible once the ask has joined that set.
@@ -473,6 +442,52 @@ impl AskSink for AskPort {
             }
             reply
         })
+    }
+}
+impl AskSink for AskPort {
+    fn for_caller(&self, caller: &str) -> Option<Arc<dyn AskSink>> {
+        Some(Arc::new(Self {
+            asks: self.asks.clone().with_caller(caller.to_owned()),
+            policy: self.policy.clone(),
+            store: self.store.clone(),
+        }))
+    }
+    fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
+        Some(Arc::new(Self {
+            asks: self.asks.clone(),
+            policy: self.policy.for_role(rules)?,
+            store: self.store.clone(),
+        }))
+    }
+    fn after_turn(&self) -> Option<Arc<dyn AskSink>> {
+        Some(Arc::new(AfterTurn(Some(self.policy.clone()))))
+    }
+    fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
+        self.policy.held()
+    }
+    fn said(&self) -> AdapterCall<'_, bool> {
+        self.policy.said()
+    }
+    fn by_what_you_said(&self, ask: PermissionAsk) -> AdapterCall<'_, Preflight> {
+        if self.asks.is_ended() {
+            Box::pin(async { Ok(Preflight::Deny) })
+        } else {
+            self.policy.by_what_you_said(ask)
+        }
+    }
+    fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
+        if self.asks.is_ended() {
+            Box::pin(async { Ok(Preflight::Deny) })
+        } else {
+            self.policy.preflight(ask, native_plan)
+        }
+    }
+
+    fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
+        self.show_permission(ask, true)
+    }
+    fn permission_needing_decision(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
+        self.show_permission(ask, false)
     }
 
     fn post_question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
@@ -550,6 +565,9 @@ impl AskSink for AfterTurn {
 }
 
 impl AskSink for ResidentSink {
+    fn for_caller(&self, caller: &str) -> Option<Arc<dyn AskSink>> {
+        self.port.for_caller(caller)
+    }
     fn for_role(&self, rules: Vec<crate::permissions::Rule>) -> Option<Arc<dyn AskSink>> {
         self.port.for_role(rules)
     }
@@ -570,6 +588,9 @@ impl AskSink for ResidentSink {
     }
     fn permission(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
         self.port.permission(ask)
+    }
+    fn permission_needing_decision(&self, ask: PermissionAsk) -> AdapterCall<'_, PermissionReply> {
+        self.port.permission_needing_decision(ask)
     }
     fn post_question(&self, ask: QuestionAsk) -> AdapterCall<'_, Answer> {
         Box::pin(self.port.post_question(ask))

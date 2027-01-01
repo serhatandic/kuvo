@@ -389,17 +389,21 @@ impl WakeEngine {
     /// Leaves in the conversation that nobody answered what it asked, with the card as it was. No
     /// work depends on it, so its agent isn't woken.
     pub async fn keep_unanswered(&self, left: &LateAnswer<'_>) -> Result<(), Unreachable> {
-        // (Gone with everything in it: there's nowhere to say it.)
-        let Some(source) = self.theirs(left.session).await? else { return Ok(()) };
-        let _turn = self.engine.turn(left.session).await;
-        let _admitted = crate::session_move::admit(&self.engine, left.session, None)
-            .await
-            .map_err(|_| Unreachable("The conversation is moving.".into()))?;
         let mut kuvo = json!({ "notice": true });
         if let Some(card) = left.card {
             kuvo["proposal"] = card.clone();
         }
-        source.keep_line(left.session, &left.message(), left.line.to_owned(), json!({ "kuvo": kuvo })).await
+        self.keep_line(left.session, &left.message(), left.line.to_owned(), Some(json!({ "kuvo": kuvo }))).await
+    }
+
+    pub(crate) async fn keep_line(&self, session: &str, id: &str, text: String, metadata: Option<Value>) -> Result<(), Unreachable> {
+        // (Gone with everything in it: there's nowhere to say it.)
+        let Some(source) = self.theirs(session).await? else { return Ok(()) };
+        let _turn = self.engine.turn(session).await;
+        let _admitted = crate::session_move::admit(&self.engine, session, None)
+            .await
+            .map_err(|_| Unreachable("The conversation is moving.".into()))?;
+        source.keep_line(session, id, text, metadata).await
             .map(|_| ())
             .map_err(|error| Unreachable(error.to_string()))
     }

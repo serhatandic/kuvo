@@ -75,6 +75,11 @@ impl Definitions {
             serde_json::from_str(include_str!("../../../../resources/browser/config.json"))
                 .map_err(io::Error::other)?;
         definitions.tools.push(super::help::definition());
+        definitions.tools.push(json!({
+            "name":"my_asks",
+            "description":"List your open questions and cards, or withdraw one with its id and a short reason (why).",
+            "inputSchema":{"type":"object","properties":{"id":{"type":"string"},"why":{"type":"string","maxLength":200}},"additionalProperties":false}
+        }));
         // The picker and tool schema share the same vocabulary.
         let kit: Value = serde_json::from_str(include_str!("../../../../resources/shared/bot-words.json"))
             .map_err(io::Error::other)?;
@@ -308,7 +313,8 @@ impl ToolServer {
                 fields.remove("item");
             }
         }
-        tools.extend(vault);
+        // Older agents can still invoke the original Vault-only name.
+        tools.extend(vault.into_iter().filter(|tool| tool["name"] != "vault_withdraw"));
         tools.extend(queue);
         (tools, note)
     }
@@ -622,7 +628,7 @@ impl ToolServer {
         if name.starts_with("vault_") && let Some(session) = session {
             extensions.insert(crate::vault::VaultToolOrigin { session: session.into(), session_bound });
         }
-        if name.starts_with("queue_")
+        if (name.starts_with("queue_") || route == "kuvo/agent-tools")
             && let Some(session) = session
         {
             extensions.insert(kuvo_engine::QueueToolOrigin {
@@ -963,6 +969,17 @@ mod wording_tests {
             let length = guide.chars().count();
             assert!(length <= 2048 - 80, "{length} characters for bot {bot:?}: {guide}");
         }
+    }
+
+    #[tokio::test]
+    async fn my_asks_is_found_without_adding_to_the_standing_tool_list() {
+        let home = tempfile::tempdir().unwrap();
+        let server = ToolServer::new(home.path().into(), false).unwrap();
+        let cancel = CancellationToken::new();
+        let tools = server.listed(Some("ses_plain"), cancel.clone()).await;
+        assert!(!tools.iter().any(|tool| tool["name"] == "my_asks"));
+        let found = server.find(Some("ses_plain"), &json!({"query":"withdraw"}), cancel).await;
+        assert!(found.to_string().contains("my_asks"));
     }
 
     // A conversation is told of the tools for the sessions it started, and find_tools gives them.

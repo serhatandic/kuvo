@@ -75,6 +75,35 @@ impl WorkAsks {
         self.0.waiting.subscribe()
     }
 
+    /// Take the same file lock as claim_ask. A claim isn't an open ask,
+    /// even if its project is still being cloned.
+    pub fn withdraw(&self, session: &str, id: &str) -> std::io::Result<bool> {
+        let work = self.0.work.lock().expect("work asks").upgrade()
+            .ok_or_else(|| std::io::Error::other("This computer is still starting."))?;
+        work.try_change_asks(|asks| {
+            let Some(index) = asks.iter().position(|ask| {
+                Self::withdrawable(ask, session) && ask["id"] == id
+            }) else { return Err((404, GONE.into())) };
+            asks.remove(index);
+            Ok(true)
+        }).or_else(|(status, why)| match status {
+            404 => Ok(false),
+            _ => Err(std::io::Error::other(why)),
+        })
+    }
+
+    fn withdrawable(ask: &Value, session: &str) -> bool {
+        // An expired claim can still have applied Always before a crash.
+        (ask["session"] == session || ask["child"] == session)
+            && !ask["answered"].is_object() && !ask["answering"].is_number()
+    }
+
+    pub fn open_for(&self, session: &str) -> Vec<(String, String)> {
+        self.open().iter().filter(|ask| Self::withdrawable(ask, session)).filter_map(|ask| {
+            Some((ask["id"].as_str()?.to_owned(), self.words(ask).0))
+        }).collect()
+    }
+
     /// What's asked and not answered, nor being answered now: of bots still here, and of other
     /// conversations.
     pub(super) fn open(&self) -> Vec<Value> {
@@ -105,6 +134,7 @@ impl WorkAsks {
                 Some(ExternalWaiting {
                     id: ask["id"].as_str()?.to_owned(),
                     session: ask["session"].as_str()?.to_owned(),
+                    child: ask["child"].as_str().map(str::to_owned),
                     at: ask["at"].as_u64().unwrap_or_default(),
                     kind: kind_of(ask),
                     posted: true,

@@ -12,6 +12,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A long OpenCode session can finish as soon as Kuvo saves its final answer and confirms it’s idle. Kuvo says separately when OpenCode hasn’t confirmed reading a message.
 - A returning Mac can take over once its former main sandbox has been erased. A sandbox that can still come back gets a chance to hand over its changes.
 - After the relay is restored from a backup, the main computer can lead again even when every computer remembers a later handover.
+- An agent can take back a question or request it no longer needs, including one its subagent asked. The card disappears on your computers and the reason stays in the conversation.
 - An agent’s first call to a connected service no longer fails when the service has been idle for a while.
 - A sandbox can still update after its disk removes the updater’s old file, and can sleep if both updaters lose contact with the release feed.
 - When a sandbox’s disk moves open files, a single updater stays in charge and agents finish their turns before the switch.

@@ -117,6 +117,11 @@ pub(super) async fn perform(
         cancel,
     )
     .await?;
+    if session_bound && let Some(session) = caller
+        && matches!(name, "browser_sign_in" | "browser_ask_code" | "browser_ask_user")
+    {
+        context.ask_author = live.engine.ask_author(session, name, args).await;
+    }
     let result = run_tool(&mut context, server, name, args).await;
     // (Looking at the page again could ask the person something else first.)
     if context.left { return result; }

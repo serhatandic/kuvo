@@ -268,6 +268,7 @@ impl Answer {
 
 /// Where a kind keeps what it's about to carry out, before it does: cut short, the card is that
 /// from then on, and only that is carried out when it's answered again.
+#[derive(Clone)]
 pub struct Keep {
     proposals: Proposals,
     id: String,
@@ -277,11 +278,15 @@ pub struct Keep {
 impl Keep {
     /// This payload in place of the proposal's own, on disk before it returns.
     pub fn payload(&self, payload: Value) -> Result<(), Refusal> {
+        self.update(|record| record.payload = payload)
+    }
+
+    fn update(&self, change: impl FnOnce(&mut Record)) -> Result<(), Refusal> {
         let unsaved = |error: std::io::Error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Your answer couldn't be kept, so nothing was done: {error}"));
         let _writing = self.proposals.0.writing.lock().expect("proposals");
         let mut record = self.proposals.open().into_iter().find(|record| record.id == self.id && record.revision == self.revision)
             .ok_or_else(|| Refusal::new(StatusCode::NOT_FOUND, GONE))?;
-        record.payload = payload;
+        change(&mut record);
         self.proposals.write(&record).map_err(unsaved)
     }
 }
@@ -339,6 +344,7 @@ impl Then {
 #[derive(Clone, Debug, Default)]
 pub struct Asker {
     pub session: String,
+    pub child: Option<String>,
     pub bot: Option<String>,
     pub name: Option<String>,
 }
@@ -423,6 +429,11 @@ struct Record {
     /// New each time it's proposed again.
     revision: String,
     session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    child: Option<String>,
+    /// An interrupted apply may already have changed the user's data.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    applying: bool,
     at: u64,
     kind: String,
     key: String,
@@ -446,6 +457,10 @@ struct Record {
 }
 
 impl Record {
+    fn withdrawable(&self, session: &str) -> bool {
+        !self.quiet && !self.applying && (self.session == session || self.child.as_deref() == Some(session))
+    }
+
     fn named(&mut self, view: &View) {
         if let Some(Named { title, declined, declined_words }) = view.named.clone() {
             (self.title, self.declined, self.declined_words) = (title, declined, declined_words);
@@ -577,10 +592,35 @@ impl Proposals {
         self.0.waiting.subscribe()
     }
 
+    /// A new proposal can replace one under the same card ID. An agent only
+    /// gets to take back the revision it saw. Reading never renders a card
+    /// (which could contact another computer for its current settings).
+    pub fn open_for(&self, session: &str) -> Vec<(String, String)> {
+        self.open().into_iter().filter(|r| r.withdrawable(session) && !self.is_applying(&r.id))
+            .map(|r| (format!("{}.{}", r.id, r.revision), r.title)).collect()
+    }
+
+    pub fn withdraw(&self, session: &str, token: &str) -> std::io::Result<bool> {
+        let Some((id, revision)) = token.split_once('.') else { return Ok(false) };
+        {
+            // Reply reads the current revision under this same lock *after*
+            // claiming it. It either has the claim already or will find it gone.
+            let _writing = self.0.writing.lock().expect("proposals");
+            let Some(record) = self.open().into_iter().find(|r| {
+                r.withdrawable(session) && r.id == id && r.revision == revision
+            }) else { return Ok(false) };
+            if self.is_applying(id) { return Ok(false); }
+            kuvo_store::files::remove_file_synced(&self.0.folder.join(format!("{}.json", record.id)))?;
+        }
+        self.changed();
+        Ok(true)
+    }
+
     /// Something the open cards show has changed: they're read again.
     pub fn changed(&self) {
         let open = self.open().iter().filter(|record| !record.quiet).map(|record| ExternalWaiting {
             posted: true,
+            child: record.child.clone(),
             id: record.id.clone(),
             session: record.session.clone(),
             at: record.at,
@@ -626,6 +666,8 @@ impl Proposals {
                 id: id.clone(),
                 revision: random(""),
                 session: asker.session,
+                child: asker.child,
+                applying: false,
                 at: u64::try_from(now_ms()).unwrap_or_default(),
                 kind: draft.kind.into(),
                 key: draft.key,
@@ -697,6 +739,8 @@ impl Proposals {
             id: format!("prp_{tail}"),
             revision: random(""),
             session: asker.session,
+            child: asker.child,
+            applying: false,
             at: u64::try_from(now_ms()).unwrap_or_default(),
             kind: done.kind.into(),
             key: key.unwrap_or_default().into(),
@@ -783,7 +827,7 @@ impl Proposals {
                         proposals.keep(&format!("und_{tail}.json"), &record).map_err(|error| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, format!("That couldn't be kept: {error}")))?;
                     }
                     Offered::Card(draft) => {
-                        let asker = Asker { session: record.session, bot: record.bot, name: record.name };
+                        let asker = Asker { session: record.session, child: record.child, bot: record.bot, name: record.name };
                         proposals.propose(asker, draft).await.map_err(|why| Refusal::new(StatusCode::CONFLICT, why))?;
                         let _ = std::fs::remove_file(&file);
                     }
@@ -794,7 +838,7 @@ impl Proposals {
             let confirm = kind.confirm_undo(&record.payload).await?;
             if !confirm.is_empty() {
                 for draft in confirm {
-                    let asker = Asker { session: record.session.clone(), bot: record.bot.clone(), name: record.name.clone() };
+                    let asker = Asker { session: record.session.clone(), child: record.child.clone(), bot: record.bot.clone(), name: record.name.clone() };
                     proposals.propose(asker, draft).await.map_err(|why| Refusal::new(StatusCode::CONFLICT, why))?;
                 }
                 return Ok(());
@@ -971,7 +1015,25 @@ impl Proposals {
             let left = record.quiet && view.by_hand;
             let base = view.base.clone();
             let keep = Keep { proposals: self.clone(), id: record.id.clone(), revision: record.revision.clone() };
-            let done = kind.apply(&record.payload, Answer { session: record.session.clone(), picked, edited, base, request, keep }).await.inspect_err(|_| self.changed())?;
+            // The in-memory claim stops a concurrent withdrawal. Save the
+            // same fact for a future resident before the first effect.
+            let started = !record.applying && !record.quiet;
+            if started {
+                keep.update(|latest| latest.applying = true)?;
+            }
+            let done = kind.apply(&record.payload, Answer {
+                session: record.session.clone(), picked, edited, base, request, keep: keep.clone(),
+            }).await;
+            let done = match done {
+                Ok(done) => done,
+                Err(why) => {
+                    // A refusal releases this attempt, preserving edits and
+                    // any earlier approval whose result is still unknown.
+                    if started { keep.update(|latest| latest.applying = false)?; }
+                    self.changed();
+                    return Err(why);
+                }
+            };
             // (As the kind kept it meanwhile (`Keep::payload`): what goes on is followed by that.)
             if let Some(now) = self.open().into_iter().find(|now| now.id == record.id) { record.payload = now.payload; }
             let mut shown = json!({ "words": done.words });
@@ -989,6 +1051,7 @@ impl Proposals {
             Answered { accepted: true, line: done.line, told: done.told, at, card, delivered, left, then: done.then }
         };
         let following = answered.delivered && answered.then.goes_on();
+        record.applying = false;
         record.answered = Some(answered);
         {
             let _writing = self.0.writing.lock().expect("proposals");
