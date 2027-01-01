@@ -84,16 +84,14 @@ fn staged_and_unstaged_changes_in_a_worktree_travel_separately() {
     }
 }
 
-#[test]
-fn a_second_pack_contains_only_the_difference() {
+pub(super) fn long_history(root: &Path) -> PathBuf {
     use std::io::Write;
     use std::process::Stdio;
-    let root = tempdir().unwrap();
-    let home = repo(root.path());
+    let home = repo(root);
     let mut history = Command::new(kuvo_os::git::program())
         .args(["fast-import", "--quiet"])
         .current_dir(&home)
-        .env("HOME", root.path())
+        .env("HOME", root)
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
@@ -114,10 +112,17 @@ fn a_second_pack_contains_only_the_difference() {
     assert!(history.wait().unwrap().success());
     git(&home, &["checkout", "--quiet", "HEAD", "--", "history"]);
     assert_eq!(git(&home, &["rev-list", "--count", "HEAD"]), "1001");
-    let cache = root.path().join("cache");
     for n in 0..2500 {
         fs::write(home.join(format!("file-{n}")), format!("data {n}\n")).unwrap();
     }
+    home
+}
+
+#[test]
+fn a_second_pack_contains_only_the_difference() {
+    let root = tempdir().unwrap();
+    let home = long_history(root.path());
+    let cache = root.path().join("cache");
     let first = capture(&home, &cache, &Disk::default()).unwrap();
     let archive = root.path().join("pack");
     first.pack(&home, &cache, None, &archive).unwrap();

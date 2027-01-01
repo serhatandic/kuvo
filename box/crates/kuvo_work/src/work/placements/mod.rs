@@ -254,10 +254,12 @@ impl Placements {
         }
         let placements = self.clone();
         Some(tokio::spawn(async move {
-            loop {
-                placements.look_again();
-                tokio::time::sleep(LOOK_AGAIN).await;
-            }
+            tokio::join!(placements.resume_visits(), async {
+                loop {
+                    placements.look_again();
+                    tokio::time::sleep(LOOK_AGAIN).await;
+                }
+            });
         }))
     }
 
@@ -1677,6 +1679,8 @@ impl Placements {
     async fn answer(&self, from: ComputerKey, ask: Value) -> Result<Value, String> {
         if ask.get("tripDisk").is_some()
             || ask.get("tripPack").is_some()
+            || ask.get("tripCommits").is_some()
+            || ask.get("tripAccepted").is_some()
             || ask.get("tripAbort").is_some() || ask.get("tripClosed").is_some() || ask.get("tripStart").is_some() || ask.get("tripStarted").is_some()
         {
             return self

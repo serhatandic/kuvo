@@ -362,6 +362,12 @@ impl Placements {
         sending::awake(self.answer_pass(from, ask)).await
     }
     async fn answer_pass(&self, from: ComputerKey, ask: &Value) -> io::Result<Value> {
+        if let Some(id) = ask["tripAccepted"].as_str() {
+            return self.late_acceptance(&encode(&from), id);
+        }
+        if let Some(value) = ask.get("tripCommits") {
+            return self.receive_commits(from, value).await;
+        }
         if let Some(value) = ask.get("tripStart") {
             let own = self.clone();
             let value = value.clone();
@@ -540,6 +546,9 @@ impl Placements {
                 row.identity = identity;
                 write(&path, &row)?;
                 write(&at.join(format!("revisions-{}.json", offer.pass)), &revisions)?;
+            }
+            if offer.last {
+                home::commits::notice(&at, &row, ask)?;
             }
             write(&receipt, built)?;
         }

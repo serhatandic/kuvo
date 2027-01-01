@@ -216,7 +216,9 @@ impl Link {
         let id = question_id().map_err(|_| Unanswered::Unknown)?;
         let (reply, answer) = oneshot::channel();
         let (sent,progress) = tokio::sync::watch::channel(0);
-        let tracking = contents.pointer("/ask/tripPack/pack/id").and_then(Value::as_str).map(|id| (id.to_owned(),sent));
+        let tracking = contents.pointer("/ask/tripPack/pack/id")
+            .or_else(|| contents.pointer("/ask/tripCommits/pack/id"))
+            .and_then(Value::as_str).map(|id| (id.to_owned(),sent));
         let _registration = Registered(&self.waiting,id.clone());
         if let Ok(mut waiting) = self.waiting.lock() { waiting.insert(id.clone(), Pending {peer, reply, progress:tracking}); }
         let mut contents = contents;

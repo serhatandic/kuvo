@@ -1,6 +1,7 @@
 //! Only an earlier local departure can name a folder to receive a return.
 //! The owner transfer and the landing have independent durable receipts.
 mod combine;
+pub(super) mod commits;
 pub(super) mod lifetime;
 mod recovery;
 use super::*;
@@ -453,6 +454,18 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
             }
             let report = landing.finish()?;
             if state.action == Action::Land {
+                if report.uncommitted {
+                    // The selected commit is already in the cache. Protect it
+                    // even if some other history can't travel.
+                    if let Err(error) = commits::keep_head(&at, &kept.folder, &base.join("base"))
+                        && !at.join("commits-left").try_exists()?
+                    {
+                        return Err(error);
+                    }
+                }
+                if action != "arrive" && !returned(&base, id).is_file() {
+                    commits::late(&at, true)?;
+                }
                 remember(&at, &returned(&base, id))?;
                 if !report.conflicts.is_empty() {
                     return Ok(Resolution::ToCombine);
@@ -575,6 +588,14 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
         )
         .into();
     }
+    let remaining = if matches!(state.state, "landed" | "undone" | "separate") {
+        commits::line(&at)?
+    } else {
+        None
+    };
+    if let Some(line) = &remaining {
+        obj["words"] = format!("{}\n{line}", obj["words"].as_str().unwrap_or_default()).into();
+    }
     if let Some(why) = state.why {
         obj["why"] = why.into();
     }
@@ -592,7 +613,11 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
         if obj["why"].is_string() {
             obj["why"] = "Check the project folder and try again.".into();
         }
-        obj.as_object_mut().unwrap().remove("words");
+        if let Some(line) = remaining {
+            obj["words"] = line.into();
+        } else {
+            obj.as_object_mut().unwrap().remove("words");
+        }
     }
     Ok(obj)
 }
@@ -737,6 +762,9 @@ impl Placements {
         if matches!(action, "retry" | "resume") && reply["state"] == "combining" {
             self.combine(id);
         }
+        if matches!(action, "retry" | "resume") {
+            let _ = self.send_late_acceptance(id, &row);
+        }
         if matches!(action, "undo" | "putBack" | "resume" | "retry") {
             self.notify_sessions(id, &row).await;
         }
@@ -745,6 +773,13 @@ impl Placements {
         }
         Ok(reply)
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Finish {
+    Deleted,
+    Moved,
+    Reconnected,
 }
 
 impl Placements {
@@ -807,12 +842,6 @@ impl Placements {
         session: &str,
         folder: Option<&Path>,
     ) -> io::Result<()> {
-        let Some(engine) = self.engine.get() else {
-            return Ok(());
-        };
-        let Some(agent) = engine.agent_move() else {
-            return Ok(());
-        };
         // A deleted session supplies its last directory. On a move, the
         // local sending record owns that fact even for a newly begun root.
         let mut folders: BTreeSet<_> = if let Some(dir) = folder {
@@ -835,84 +864,113 @@ impl Placements {
             .only_trips()
             .filter(|(_, r)| !r.home && folders.contains(&r.folder))
             .collect();
+        let reason = if folder.is_some() { Finish::Deleted } else { Finish::Moved };
         for (id, old) in candidates {
-            let at = root(&self.home, &id)?;
-            let guard = try_file_lock(&at.join(".transfer"))?;
-            if !at.join("admitted").is_file()
-                || self
-                    .home
-                    .join("run/moves")
-                    .join(format!("{id}.json"))
-                    .exists()
-                || old.folder != at.join("work")
-                || !fs::symlink_metadata(&old.folder).is_ok_and(|m| m.is_dir())
-            {
-                continue;
-            }
-            let live = agent.project_sessions().await?;
-            let sessions = {
-                let kept = self.kept.lock().map_err(|_| damaged())?;
-                kept.placements.iter()
-                    .find(|p| p.directory.as_deref().map(Path::new) == Some(old.folder.as_path()))
-                    .into_iter()
-                    .flat_map(|p| p.sessions.iter().cloned())
-                    .collect::<BTreeSet<_>>()
-            };
-            if live.iter().any(|r| {
-                if r.header.get("id").and_then(Value::as_str).is_some_and(|id| sessions.contains(id)) {
-                    return true;
-                }
-                r.header
-                    .get("location")
-                    .and_then(|v| v.get("directory"))
-                    .or_else(|| r.header.get("directory"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|dir| Path::new(dir).starts_with(&old.folder))
-            }) {
-                continue;
-            }
-            let places = self.clone();
-            blocking(move || {
-                let _guard = guard;
-                retire_copy(&places.home, &id, &old)?;
-                let _ = places.tell_source(&id, &old);
-                Ok(())
-            }).await?;
+            self.finish_visit(id, old, reason).await?;
         }
         Ok(())
+    }
+
+    async fn finish_visit(&self, id: String, old: Record, reason: Finish) -> io::Result<()> {
+        let at = root(&self.home, &id)?;
+        let guard = try_file_lock(&at.join(".transfer"))?;
+        if !at.join("admitted").is_file()
+            || self
+                .home
+                .join("run/moves")
+                .join(format!("{id}.json"))
+                .exists()
+            || old.folder != at.join("work")
+            || !fs::symlink_metadata(&old.folder).is_ok_and(|m| m.is_dir())
+        {
+            return Ok(());
+        }
+        if reason == Finish::Moved && !at.join("closed").try_exists()? {
+            let _ = self.return_commits(&at, &old).await;
+        }
+        if self.visit_in_use(&old).await? {
+            return Ok(());
+        }
+        if reason == Finish::Reconnected {
+            let _ = self.return_commits(&at, &old).await;
+            if self.visit_in_use(&old).await? {
+                return Ok(());
+            }
+        }
+        let places = self.clone();
+        blocking(move || {
+            let _guard = guard;
+            retire_copy(&places.home, &id, &old)?;
+            let _ = places.tell_source(&id, &old);
+            Ok(())
+        }).await
+    }
+
+    async fn visit_in_use(&self, old: &Record) -> io::Result<bool> {
+        let Some(agent) = self.engine.get().and_then(|e| e.agent_move()) else {
+            return Ok(true);
+        };
+        let live = agent.project_sessions().await?;
+        let sessions = {
+            let kept = self.kept.lock().map_err(|_| damaged())?;
+            kept.placements.iter()
+                .find(|p| p.directory.as_deref().map(Path::new) == Some(old.folder.as_path()))
+                .into_iter()
+                .flat_map(|p| p.sessions.iter().cloned())
+                .collect::<BTreeSet<_>>()
+        };
+        Ok(live.iter().any(|r| {
+            if r.header.get("id").and_then(Value::as_str).is_some_and(|id| sessions.contains(id)) {
+                return true;
+            }
+            r.header
+                .get("location")
+                .and_then(|v| v.get("directory"))
+                .or_else(|| r.header.get("directory"))
+                .and_then(Value::as_str)
+                .is_some_and(|dir| Path::new(dir).starts_with(&old.folder))
+        }))
+    }
+
+    // COMPAT(2027-04-01): a 0.8.0 copy with a confirmed return may still
+    // own commits. Resume on connection, never from the periodic sweep.
+    pub(in crate::work::placements) async fn resume_visits(&self) {
+        let Ok(link) = link(self) else { return };
+        let mut changes = link.reader().watch();
+        let mut connected = BTreeSet::new();
+        loop {
+            let next = changes.view().roster.members.iter()
+                .filter(|m| link.reachable(&m.key))
+                .map(|m| encode(&m.key)).collect::<BTreeSet<_>>();
+            if !next.is_subset(&connected) {
+                let joined: BTreeSet<_> = next.difference(&connected).cloned().collect();
+                let places = self.clone();
+                tokio::spawn(async move {
+                    for (id, old) in places.only_trips() {
+                        if old.home {
+                            if joined.contains(&old.peer) {
+                                let _ = places.send_late_acceptance(&id, &old);
+                            }
+                            continue;
+                        }
+                        let Some(origin) = old.origin.as_ref() else { continue };
+                        if !joined.contains(&origin.computer) { continue; }
+                        let Ok(at) = root(&places.home, &id) else { continue };
+                        if at.join("admitted").is_file() && !at.join("closed").exists()
+                            && old.folder.is_dir() && matches!(Point::at(&at, origin), Ok(Point::Returned(_)))
+                        {
+                            let _ = places.finish_visit(id, old, Finish::Reconnected).await;
+                        }
+                    }
+                });
+            }
+            connected = next;
+            if changes.changed().await.is_err() { return; }
+        }
     }
     pub(in crate::work::placements) fn landing_held(&self, session: &str) -> bool {
         matches!(self.current_trip(session),Ok(Some((id,row))) if row.home && pending(&self.home,&id).unwrap_or_else(|e|transient(&e)))
     }
-}
-
-// Include detached HEAD and every ref, including tags and the stash. Exclude
-// history known at home or on a remote. Home can fast-forward only the
-// original branch, and only when that is the checkout coming back.
-fn has_local_commits(folder: &Path, base: &Trees) -> io::Result<bool> {
-    let git = Git::at(folder);
-    let head = base.head.as_deref().ok_or_else(damaged)?;
-    git::check_oid(head)?;
-    let mut args = vec!["rev-list", "-1", "HEAD", "--all"];
-    // Only the newest stash is a ref. Earlier entries can still be local
-    // even when the newest is shared.
-    let stashes = git.text(&["stash", "list", "--format=%H"])?;
-    for stash in stashes.lines() {
-        git::check_oid(stash)?;
-        args.push(stash);
-    }
-    args.extend(["--not", "--remotes", head]);
-    let tip;
-    if let Some(original) = &base.branch
-        && git.optional(&["symbolic-ref", "-q", "HEAD"])?.as_ref() == Some(original)
-    {
-        tip = git.text(&["rev-parse", "--verify", "HEAD"])?;
-        if tip != head && git.ancestor(head, &tip)? {
-            args.push(&tip);
-        }
-    }
-    args.push("--");
-    Ok(!git.run(&args)?.is_empty())
 }
 
 fn keep_copy(home: &Path, at: &Path, folder: &Path) -> io::Result<bool> {
@@ -926,7 +984,7 @@ fn keep_copy(home: &Path, at: &Path, folder: &Path) -> io::Result<bool> {
     let linked = git.join("worktrees");
     Ok(linked.try_exists()? && fs::read_dir(linked)?.next().is_some()
         || kuvo_services::git::Worktrees::needs_project(home, folder)
-        || has_local_commits(folder, &base)?)
+        || commits::outstanding(at, folder, &base)?)
 }
 
 /// Moves the visiting copy to the trash and says where it is. None: it stays where it was.
@@ -941,6 +999,11 @@ fn retire_copy(home: &Path, id: &str, old: &Record) -> io::Result<Option<PathBuf
         && (!same_folder(&old.folder, &old.identity).unwrap_or(false)
             || keep_copy(home, &at, &old.folder).unwrap_or(true))
     {
+        // A crash between the marker and rename followed by a new commit
+        // must not run Git on every sweep, or hide this live folder.
+        if !at.join("closed").try_exists()? && at.join("retired").try_exists()? {
+            files::remove_file_synced(&at.join("retired"))?;
+        }
         return Ok(None);
     }
     let path = at.join("retired");

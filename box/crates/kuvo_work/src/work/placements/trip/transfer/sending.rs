@@ -146,7 +146,15 @@ impl Placements {
                 pack: sent.pack,
                 last,
             };
-            let answer = link.ask(key, json!({"tripPack":offer}), Duration::from_secs(600)).await.map_err(refused)?;
+            let mut ask = json!({"tripPack":offer});
+            if last && self.trip_at(&t.folder).is_some() {
+                let (folder, returning) = (t.folder.clone(), t.home);
+                ask = blocking(move || {
+                    home::commits::describe(&mut ask, &folder, returning)?;
+                    Ok(ask)
+                }).await?;
+            }
+            let answer = link.ask(key, ask, Duration::from_secs(600)).await.map_err(refused)?;
             if answer["received"] != offer.pack.id {
                 return Err(damaged());
             }

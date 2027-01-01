@@ -857,6 +857,35 @@ Older placements remain independent and never authorize landing.
 An onward pack can carry the inverse delta for the original comparison
 or use from_head to reconstruct trees from the commit.
 
+The final project offer can also name the visiting copy in `visit`. Home saves
+that ID in v1 `commits-left` for the landing card. An onward trip passes the
+locations of unshared commits at earlier stops in `earlierVisits`. A later
+visitor cannot confirm their contents. The notice and receipt are each
+limited to 1 KiB. After the switch the visitor
+offers `tripCommits` over the project link, with the departure and return IDs,
+origin proof, visit ID, commit IDs and kinds, and an optional thin Git pack
+by digest and size. Only the original computer can confirm this return. It
+imports into private storage, publishes missing tips with create-only
+`refs/heads/kuvo/visit/<kind>-<12 hex digits>` transactions, checks reachability
+and objects in the actual repository and clears the notice. A reply lost
+at this point can be answered from Git without a second import. The list of
+IDs and kinds fits in 24 KiB. If it doesn't fit, a ref name is taken, or a
+history can't travel, the visitor keeps the copy and the card names it.
+
+If Try Again accepts files after the switch, `late` in the notice allows
+home to send `tripAccepted` with just the return ID, including on reconnect.
+The visitor still checks the peer, admission and pinned comparison before
+advancing. The sending record for a delayed return lasts up to a week.
+
+The visitor saves the confirmed digest of visit, return and sorted tips
+in v1 `commits.json` beside the accepted snapshot. Retirement and the check
+after the trash week each read the live refs, detached HEAD and all stash
+entries again. Only history in the departure, on remote tracking refs or
+covered by the matching receipt is safe. Missing or unknown receipts confer
+no authority. 0.8.0 ignores these files and the extra offer fields. A newer
+visitor can recover an older retained copy from its accepted return and the
+open departure once home is reachable.
+
 Home prepares a landing in `run/trips/<trip>/landing/`. A v2 `state.json`
 selects `land.json`, `undo.json` or `put-back.json`. Each plan records the
 folder identity, before and after Git trees, branch tips and report. The

@@ -6465,9 +6465,9 @@ function atTrip(place,id) {
   return readJSON(path.join(agentFolder(place), id, "session.json")).location.directory;
 }
 
-async function gitVisit(t, ignored = true) {
+async function gitVisit(t, ignored = true, homeBox, awayBox, interrupt = false) {
   const { computer, relay } = await conformanceBench(t, { agents: true, presenceEvents: true });
-  const here = await computer("trip-home"), there = await computer("trip-away");
+  const here = await computer("trip-home", homeBox), there = await computer("trip-away", awayBox);
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
   const id = "ses_gitFiles", directory = path.join(here.env.HOME, "website");
@@ -6483,6 +6483,7 @@ async function gitVisit(t, ignored = true) {
   git(directory, "add", ".");
   git(directory, "commit", "-qm", "before");
   here.agents.seed(id, { directory });
+  if (interrupt) here.env.KUVO_TEST_HOLD_TRIP = interrupt === "activation" ? interrupt : "landed:" + id;
   const from = here.start(), to = there.start();
   const [source, target] = await Promise.all([from.ready(), to.ready()]);
   const trip = await tripLeg(here, source, id, member);
@@ -6492,20 +6493,193 @@ async function gitVisit(t, ignored = true) {
     write(path.join(copy, "build/generated/main.js"), "compiled");
     write(path.join(copy, "private notes/draft.txt"), "only here");
   }
-  return { id, main, member, here, there, source, target, trip, copy, directory, git, to };
+  return { id, main, member, here, there, source, target, trip, copy, directory, git, to, from };
 }
+
+test("a visit interrupted after landing replays the return before retiring", { timeout: 120000 }, async t => {
+  const { id, main, here, there, target, trip, copy, directory, git, to, from } =
+    await gitVisit(t, false, undefined, undefined, true);
+  git(copy, "checkout", "-qb", "extra");
+  git(copy, "commit", "--allow-empty", "-qm", "Before the crash");
+  const commit = git(copy, "rev-parse", "HEAD");
+  git(copy, "checkout", "-q", "main");
+  await readyToMove(target, id, main);
+  const back = await request(target, "POST", "kuvo/moves",
+    { kind: "chat", id, to: main.key, project: true, receipt: true });
+  assert.equal(back.status, 202, back.text);
+  const move = back.json.move.id;
+  const accepted = path.join(here.home, "run/trips", trip, "accepted-" + move + ".json");
+  await until(() => fs.existsSync(accepted), "The files didn't land", 30000);
+  await from.stop();
+  await to.stop();
+  assert.equal(git(copy, "rev-parse", "extra"), commit);
+  assert.ok(!fs.existsSync(path.join(there.home, "run/trips", trip, "retired")));
+  delete here.env.KUVO_TEST_HOLD_TRIP;
+  const updated = there.start(), restarted = here.start();
+  await Promise.all([updated.ready(), restarted.ready()]);
+  await moveRetired(there, move, () => updated.log() + restarted.log(), 40000);
+  assert.equal(git(directory, "for-each-ref", "--format=%(objectname)", "refs/heads/kuvo/visit"), commit);
+  assert.ok(!fs.existsSync(await ageRetiredTrip(there, updated, trip)));
+});
+
+test("a visit interrupted before landing sends the commits after Try Again", { timeout: 120000 }, async t => {
+  const { id, main, here, there, target, trip, copy, directory, git, to, from } =
+    await gitVisit(t, false, undefined, undefined, "activation");
+  const commit = git(copy, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Still here");
+  git(copy, "branch", "side", commit);
+  await readyToMove(target, id, main);
+  const back = await request(target, "POST", "kuvo/moves",
+    { kind: "chat", id, to: main.key, project: true, receipt: true });
+  assert.equal(back.status, 202, back.text);
+  const move = back.json.move.id;
+  const journal = path.join(here.home, "run/moves", move + ".json");
+  await until(() => fs.existsSync(journal) && readJSON(journal).activation, () => from.log(), 30000);
+  await from.stop();
+  delete here.env.KUVO_TEST_HOLD_TRIP;
+  fs.renameSync(directory, directory + "-away");
+  const restarted = here.start(), home = await restarted.ready();
+  await moveRetired(there, move, () => to.log() + restarted.log(), 40000);
+  assert.equal((await openTrip(home, id, "landing")).state, "waits");
+  assert.equal(git(copy, "rev-parse", "side"), commit);
+  fs.renameSync(directory + "-away", directory);
+  const retry = await request(home, "POST", "kuvo/landings/" + move + "/action", { action: "retry" });
+  assert.equal(retry.status, 200, retry.text);
+  await until(() => !fs.existsSync(copy), "Late acceptance never reached the visitor", 20000);
+  assert.equal(git(directory, "for-each-ref", "--format=%(objectname)", "refs/heads/kuvo/visit"), commit);
+  assert.ok(!fs.existsSync(await ageRetiredTrip(there, to, trip)));
+});
+
+const released080 = namedBeta("KUVO_CONFORMANCE_080_BOX_BIN");
+for (const old of ["home", "visitor"]) {
+  test("a visit with 0.8.0 at " + old + " keeps the branch until both update",
+    { timeout: 150000, skip: released080.skip }, async t => {
+      const prior = await released080.load();
+      const { id, main, there, here, target, trip, copy, directory, git, to, from } =
+        await gitVisit(t, false, old === "home" ? prior : undefined, old === "visitor" ? prior : undefined);
+      git(directory, "commit", "--allow-empty", "-qm", "Meanwhile");
+      const own = git(directory, "rev-parse", "HEAD");
+      git(copy, "commit", "--allow-empty", "-qm", "Also on main");
+      const divergent = git(copy, "rev-parse", "HEAD");
+      git(copy, "checkout", "-qb", "side", "HEAD^");
+      git(copy, "commit", "--allow-empty", "-qm", "Unpublished");
+      const commit = git(copy, "rev-parse", "HEAD");
+      git(copy, "checkout", "-q", "main");
+      await tripLeg(there, target, id, main, true);
+      assert.equal(git(copy, "rev-parse", "side"), commit);
+      assert.equal(git(directory, "rev-parse", "HEAD"), own);
+      const saved = () => git(directory, "for-each-ref", "--format=%(objectname)", "refs/heads/kuvo/visit");
+      if (old === "visitor") assert.equal(saved(), divergent);
+      else assert.equal(git(copy, "rev-parse", "main"), divergent);
+      let updated = to;
+      if (old === "home") {
+        await from.stop();
+        await until(async () => (await request(target, "GET", "kuvo/computers")).json.computers
+          .some(row => row.key === main.key && row.reach === "away"), "Visitor never saw home disconnect");
+        await here.start(boxBinary()).ready();
+      } else {
+        await to.stop();
+        updated = there.start(boxBinary());
+        await updated.ready();
+      }
+      await until(() => !fs.existsSync(copy), "Previously kept visit didn't retire", 30000);
+      assert.deepEqual(saved().split("\n").sort(), [commit, divergent].sort());
+      assert.equal(git(directory, "rev-parse", "HEAD"), own);
+      assert.ok(!fs.existsSync(await ageRetiredTrip(there, updated, trip)));
+    });
+}
+
+test("a visit protects the exact commit when both computers commit on main", { timeout: 90000 }, async t => {
+  const { id, main, source, target, there, copy, directory, git, trip, to } = await gitVisit(t, false);
+  write(path.join(copy, "build/tracked"), "away");
+  git(copy, "commit", "-qam", "Away");
+  const away = git(copy, "rev-parse", "HEAD");
+  git(directory, "commit", "--allow-empty", "-qm", "Meanwhile");
+  const here = git(directory, "rev-parse", "HEAD");
+  await tripLeg(there, target, id, main, true);
+  assert.equal((await openTrip(source, id, "landing")).state, "landed");
+  assert.equal(git(directory, "rev-parse", "HEAD"), here);
+  assert.equal(git(directory, "for-each-ref", "--format=%(objectname)", "refs/heads/kuvo/visit"), away);
+  assert.equal(fs.readFileSync(path.join(directory, "build/tracked"), "utf8"), "away");
+  assert.ok(!fs.existsSync(await ageRetiredTrip(there, to, trip)));
+});
+
+test("a visit brings home every commit without changing home refs", { timeout: 150000 }, async t => {
+  const { id, main, there, source, target, trip, copy, directory, git, to } = await gitVisit(t, false);
+  git(directory, "commit", "--allow-empty", "-qm", "Meanwhile");
+  git(directory, "branch", "side");
+  git(directory, "tag", "saved");
+  write(path.join(directory, "build/tracked"), "home stash");
+  git(directory, "stash", "push");
+  const own = () => ["HEAD", "side", "saved", "refs/stash"].map(ref => git(directory, "rev-parse", ref));
+  const before = own();
+  const commits = [];
+  const save = name => {
+    git(copy, "commit", "--allow-empty", "-qm", name);
+    commits.push(git(copy, "rev-parse", "HEAD"));
+  };
+  save("Only on main");
+  git(copy, "checkout", "-qb", "side", "HEAD^");
+  save("On side");
+  git(copy, "checkout", "-q", "--detach", "main^");
+  save("Tagged");
+  git(copy, "tag", "-a", "saved", "-m", "Saved");
+  git(copy, "checkout", "-q", "--detach", "main^");
+  save("Detached");
+  for (const draft of ["older", "newer"]) {
+    write(path.join(copy, "build/tracked"), draft);
+    git(copy, "stash", "push");
+    commits.push(git(copy, "rev-parse", "refs/stash"));
+  }
+  await tripLeg(there, target, id, main, true);
+  const landing = await openTrip(source, id, "landing");
+  assert.equal(landing.state, "landed");
+  assert.deepEqual(own(), before);
+  const returned = git(directory, "for-each-ref", "--format=%(objectname)", "refs/heads/kuvo/visit");
+  assert.deepEqual(returned.split("\n").sort(), commits.sort());
+  assert.ok(!landing.words.includes(trip + "/work"), landing.words);
+  const retired = await ageRetiredTrip(there, to, trip);
+  assert.ok(!fs.existsSync(retired), "The returned copy stayed in the trash");
+});
+
+test("a visit tells where commits remain if Git cannot create a branch", { timeout: 90000 }, async t => {
+  const { id, main, there, source, target, copy, directory, git, trip, to } = await gitVisit(t, false);
+  git(directory, "branch", "kuvo/visit");
+  const occupied = git(directory, "rev-parse", "kuvo/visit");
+  git(copy, "checkout", "-qb", "side");
+  git(copy, "commit", "--allow-empty", "-qm", "Keep");
+  const commit = git(copy, "rev-parse", "HEAD");
+  git(copy, "checkout", "-q", "main");
+  await tripLeg(there, target, id, main, true);
+  const landing = await openTrip(source, id, "landing");
+  assert.equal(landing.state, "landed");
+  assert.equal(landing.words.split("\n").at(-1),
+    "Open ~/.kuvo-code/run/trips/" + trip + "/work on " + landing.from + " for the remaining commits.");
+  assert.equal(git(directory, "rev-parse", "kuvo/visit"), occupied);
+  assert.equal(git(copy, "rev-parse", "side"), commit);
+  assert.ok(!fs.existsSync(path.join(there.home, "run/trips", trip, "retired")));
+  await to.stop();
+  git(copy, "update-ref", "refs/remotes/test/side", commit);
+  const updated = there.start();
+  await updated.ready();
+  await until(() => !fs.existsSync(copy), "A remote now has the branch", 30000);
+  await until(async () => !(await openTrip(source, id, "landing")).words.includes(trip + "/work"),
+    "The card still points to the retired copy");
+  assert.ok(!fs.existsSync(await ageRetiredTrip(there, updated, trip)));
+});
 
 test("a branch left on a visit survives coming home and visiting again", { timeout: 150000 }, async t => {
   const { id, main, member, here, there, source, target, trip, copy, directory, git, to } = await gitVisit(t);
   git(copy, "checkout", "-qb", "side");
   write(path.join(copy, "build/tracked"), "only on side");
   git(copy, "commit", "-qam", "Away");
+  const saved = "kuvo/visit/branch-" + git(copy, "rev-parse", "HEAD").slice(0, 12);
   git(copy, "checkout", "-q", "main");
   await tripLeg(there, target, id, main, true);
   assert.equal((await openTrip(source, id, "landing")).state, "landed");
   assert.equal(atTrip(here, id), directory);
   assert.equal(git(directory, "branch", "--list", "side"), "");
-  assert.equal(git(copy, "show", "side:build/tracked"), "only on side");
+  assert.equal(git(directory, "show", saved + ":build/tracked"), "only on side");
+  assert.ok(!fs.existsSync(copy));
   await to.stop();
   // Observe the departure so tripLeg waits for the new connection. The
   // restarted computer can serve local requests before it joins the relay.
@@ -6518,7 +6692,7 @@ test("a branch left on a visit survives coming home and visiting again", { timeo
   await openTrip(restarted, id, "home");
   const second = atTrip(there, id);
   assert.notEqual(second, copy);
-  assert.equal(git(copy, "show", "side:build/tracked"), "only on side");
+  assert.equal(git(directory, "show", saved + ":build/tracked"), "only on side");
   // The original branch can itself be the one left behind.
   git(second, "commit", "--allow-empty", "-qm", "Only on main");
   git(second, "checkout", "-qb", "other", "HEAD^");
@@ -6601,7 +6775,8 @@ async function ageRetiredTrip(there, to, trip) {
   fs.renameSync(path.join(trash, kept), path.join(trash, aged));
   write(at + ".json", JSON.stringify({ ...readJSON(at + ".json"), created: old }));
   write(path.join(at, "retired"), String(old));
-  await there.start().ready();
+  // After an upgrade use the current version for expiry too.
+  await there.start(boxBinary()).ready();
   await until(() => !fs.existsSync(at + ".json"), "The retired trip's comparison data stayed");
   return path.join(trash, aged);
 }
@@ -6708,6 +6883,10 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
       if(!tracked){
         fs.unlinkSync(path.join(copy,"preserved"));
         fs.symlinkSync("page",path.join(copy,"preserved"));
+      }
+      if (tracked) {
+        const side = git(copy, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Left on the first visit");
+        git(copy, "branch", "other", side);
       }
       await tripLeg(there,target,id,spare);
       assert.deepEqual(await openTrip(other,id,"home"),home);
@@ -6880,6 +7059,7 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
     assert.ok(Buffer.byteLength(JSON.stringify(landing))<1024);
     assert.equal(atTrip(here,id),directory);
     if(third&&!tracked) assert.equal(fs.readFileSync(path.join(directory,"preserved"),"utf8"),"draft before departure");
+    if(third && tracked) assert.ok(landing.words.includes(trip + "/work"), landing.words);
     if(mode==="plain"){
       assert.ok(landing.from);
       assert.deepEqual(landing.stays,{files:["alias"],count:1});

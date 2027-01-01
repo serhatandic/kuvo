@@ -209,9 +209,24 @@ fn retirement_keeps_only_history_missing_at_home_and_on_remotes() -> io::Result<
             _ => { git(work, &["commit", "-qm", "Going home"]); }
         }
         retire_copy(t.temp.path(), BACK, &row)?;
-        let shared = matches!(case, "ordinary" | "fetched" | "pushed");
+        // A fast-forward on this computer does not prove it happened at home.
+        let shared = matches!(case, "fetched" | "pushed");
         assert_eq!(work.exists(), !shared, "{case}");
     }
+    Ok(())
+}
+#[test]
+fn an_unborn_branch_alone_does_not_keep_a_copy() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let mut row = record(&t.at)?;
+    row.folder = t.at.join("work");
+    row.home = false;
+    fs::create_dir(&row.folder)?;
+    git(&row.folder, &["init", "-q", "-b", "main"]);
+    row.identity = identity(&row.folder)?;
+    let shot = capture(&row.folder, &t.at.join("base"), &Disk::default())?;
+    write(&t.at.join("base.json"), &shot)?;
+    assert!(retire_copy(t.temp.path(), BACK, &row)?.is_some());
     Ok(())
 }
 #[test]
@@ -362,6 +377,24 @@ fn retirement_reuses_the_recorded_time() -> io::Result<()> {
         fs::read(t.temp.path().join("trash/123000-trip-mov_back/work/page"))?,
         b"before"
     );
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_retirement_cannot_authorize_a_later_commit() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let mut row = record(&t.at)?;
+    row.home = false;
+    row.folder = t.at.join("work");
+    fs::rename(&t.folder, &row.folder)?;
+    write(&t.at.with_extension("json"), &row)?;
+    files::write_new(&t.at.join("retired"), b"123")?;
+    git(&row.folder, &["commit", "-qm", "After the marker"]);
+    assert!(!t.places.expire_trip(BACK, &row, WEEK + 123)?);
+    assert!(row.folder.is_dir());
+    assert!(!t.at.join("retired").exists());
+    assert!(!t.places.expire_trip(BACK, &row, WEEK + 124)?);
+    assert_eq!(git(&row.folder, &["log", "-1", "--format=%s"]), "After the marker");
     Ok(())
 }
 #[test]

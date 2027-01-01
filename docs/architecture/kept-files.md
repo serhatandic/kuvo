@@ -275,6 +275,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/trips/*/quiet` | one each | 1 KB | Until Undo expires |
 | `run/trips/latest-*` | one each | 1 KB | Through the latest landing’s Undo week |
 | `run/trips/*/listed.json` | one each | 4 KB | While the new placement is away |
+| `run/trips/*/commits.json` | one each | 1 KB | Commit receipt until the visiting copy expires |
+| `run/trips/*/commits-left` | one each | 1 KB | Until commits arrive or the landing expires |
 | `run/trips/*/retired` | one each | 1 KB | A week in the trash |
 | `run/trips/*/visitor` | one each | 1 KB | A comparison point while away or through Undo |
 | `run/trips/*/accepted-*.json` | one each | 256 MB | One link per accepted return until the last copy retires and Undo ends |
