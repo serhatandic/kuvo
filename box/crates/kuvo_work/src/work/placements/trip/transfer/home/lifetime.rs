@@ -29,6 +29,15 @@ impl Placements {
             if !child.join("closed").try_exists()? {
                 files::write_new(&child.join("closed"), &[])?;
             }
+            // A push on the visitor can settle the last outstanding commit
+            // without another pack. Don't point to the retired directory.
+            for (back, _) in self.only_trips().filter(|(_, card)| {
+                card.home && card.peer == peer && card.origin == row.origin
+            }) {
+                let at = root(&self.home, &back)?;
+                notice::clear(&at, id)?;
+            }
+            self.told.send_modify(|n| *n = n.wrapping_add(1));
         }
         Ok(json!(true))
     }
@@ -94,6 +103,14 @@ impl Placements {
         let age = now.saturating_sub(row.created);
         if row.source {
             if row.home {
+                // Try Again can accept the switch's files later. Keep the
+                // pinned comparison while that visit is waiting, at most a week.
+                if age < WEEK && row.folder.is_dir()
+                    && let Some(visit) = row.folder.parent()
+                    && !returned(visit, id).is_file()
+                {
+                    return Ok(false);
+                }
                 return Ok(age >= DAY);
             }
             if !at.join("closed").is_file() {
@@ -116,6 +133,8 @@ impl Placements {
             {
                 return Ok(false);
             }
+            // Older homes put the only staged version in the Undo journal.
+            keep_staged(&self.home, id, &at)?;
             self.forget_pointers(id, row)?;
             if current {
                 files::remove_file_synced(&marker)?;
@@ -210,16 +229,10 @@ fn fully_returned(folder: &Path, at: &Path, accepted: &Snapshot) -> io::Result<b
             return Ok(false);
         }
         let git = Git::scratch(folder, &cache)?;
-        // Stashes, other branches and commits left only in a reflog
-        // need not be part of the three trees sent home.
-        if git
-            .text(&["for-each-ref", "--format=%(refname)"])?
-            .lines()
-            .any(|name| Some(name) != trees.branch.as_deref())
-            || trees.head.is_some()
-                && !git
-                    .run(&["rev-list", "--max-count=1", "--reflog", "--not", "HEAD"])?
-                    .is_empty()
+        // Read Git again after the rename. A new commit in the trash,
+        // including a new stash entry, is not covered by the old receipt.
+        let base = read::<Snapshot>(&at.join("base.json"))?.git.ok_or_else(damaged)?;
+        if commits::outstanding(at, folder, &base)?
             || !git::received(
                 folder,
                 &cache,
@@ -309,9 +322,17 @@ fn ordinary_metadata(meta: &Path) -> io::Result<bool> {
             }
             match name.as_str() {
                 "config" | "description" | "HEAD" | "index" | "packed-refs" | "info/exclude"
-                | "logs/HEAD" => {}
+                | "logs/HEAD" | "COMMIT_EDITMSG" | "ORIG_HEAD" | "FETCH_HEAD"
+                | "refs/stash" | "logs/refs/stash" => {}
                 s if s.starts_with("hooks/") && s.ends_with(".sample") => {}
-                s if s.starts_with("refs/heads/") || s.starts_with("logs/refs/heads/") => {}
+                s if ["refs/heads/", "refs/tags/", "refs/remotes/"].iter()
+                    .any(|prefix| s.strip_prefix("logs/").unwrap_or(s).starts_with(prefix)) => {}
+                "objects/info/commit-graph" => {
+                    if Git::at(meta.parent().ok_or_else(damaged)?)
+                        .run(&["commit-graph", "verify"]).is_err() {
+                        return Ok(false);
+                    }
+                }
                 s if s.starts_with("objects/") => {
                     let object = &s["objects/".len()..];
                     let Some((prefix, file)) = object.split_once('/') else {

@@ -336,6 +336,11 @@ impl<'a> Git<'a> {
                 }
             }
         }
+        self.pack_revisions(&revs, into)?;
+        Ok(true)
+    }
+
+    pub(super) fn pack_revisions(&self, revs: &str, into: &Path) -> io::Result<()> {
         kuvo_store::files::write_generated(into, |file| {
             self.pipe(
                 &[
@@ -350,8 +355,7 @@ impl<'a> Git<'a> {
                 Some(file.try_clone()?),
             )?;
             Ok(())
-        })?;
-        Ok(true)
+        })
     }
 
     pub(super) fn restore(&self, changes: &Changes, prior: Option<&Trees>) -> io::Result<()> {
@@ -507,7 +511,7 @@ impl<'a> Git<'a> {
     }
 
     pub(super) fn import(&self, path: &Path) -> io::Result<()> {
-        let args = ["index-pack", "--strict", "--stdin", "--fix-thin"];
+        let args = ["-c", "core.fsync=committed", "index-pack", "--strict", "--stdin", "--fix-thin"];
         check(
             &args,
             self.command(&args)?.stdin(fs::File::open(path)?).output()?,

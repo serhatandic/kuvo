@@ -42,6 +42,8 @@ use super::{WorkSettings, projects::{self, CloneFailure, refused_entry}};
 
 /// The feature of `GET kuvo/projects/startable`.
 pub const STARTABLE: &str = "projects.startable";
+/// Receipts for a visiting checkout's extra history and staged files.
+pub const TRIP_COMMITS: &str = "projects.tripCommits";
 
 /// How long the computer a project's on has to answer what it has of it.
 const FACTS_WITHIN: Duration = Duration::from_secs(20);
@@ -158,6 +160,8 @@ pub struct Placements {
     running: Arc<Mutex<HashMap<String, Running>>>,
     /// One release worker per session. A second release wakes its worker immediately.
     releasing: Arc<Mutex<HashMap<String, watch::Sender<()>>>>,
+    /// One return worker per visiting directory. A new event schedules a further pass.
+    returning: Arc<Mutex<HashMap<String, Option<trip::Finish>>>>,
     /// The engine, for the sessions whose messages waited for a placement.
     engine: Arc<OnceLock<kuvo_engine::Engine>>,
 }
@@ -242,6 +246,7 @@ impl Placements {
             told: watch::channel(0).0,
             running: Arc::default(),
             releasing: Arc::default(),
+            returning: Arc::default(),
             engine: Arc::default(),
         }
     }
@@ -254,10 +259,12 @@ impl Placements {
         }
         let placements = self.clone();
         Some(tokio::spawn(async move {
-            loop {
-                placements.look_again();
-                tokio::time::sleep(LOOK_AGAIN).await;
-            }
+            tokio::join!(placements.resume_visits(), async {
+                loop {
+                    placements.look_again();
+                    tokio::time::sleep(LOOK_AGAIN).await;
+                }
+            });
         }))
     }
 
@@ -1677,6 +1684,8 @@ impl Placements {
     async fn answer(&self, from: ComputerKey, ask: Value) -> Result<Value, String> {
         if ask.get("tripDisk").is_some()
             || ask.get("tripPack").is_some()
+            || ask.get("tripCommits").is_some()
+            || ask.get("tripAccepted").is_some()
             || ask.get("tripAbort").is_some() || ask.get("tripClosed").is_some() || ask.get("tripStart").is_some() || ask.get("tripStarted").is_some()
         {
             return self

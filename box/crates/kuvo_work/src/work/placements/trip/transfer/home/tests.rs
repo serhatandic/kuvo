@@ -148,16 +148,40 @@ fn staged_only_files_are_named_alongside_their_folder() -> io::Result<()> {
     let t = Trip::new(true)?;
     let reply = t.run("arrive")?;
     assert_eq!(
-        fs::read(t.at.join("landing/staged/staged"))?,
+        fs::read(staged(t.temp.path(), BACK).join("staged"))?,
         b"saved draft"
     );
     assert!(
         reply["words"]
             .as_str()
-            .is_some_and(|s| s.contains("landing/staged")),
+            .is_some_and(|s| s.contains("kept-files")),
         "{reply}"
     );
     Ok(())
+}
+#[test]
+fn expiry_moves_an_older_landings_only_staged_version_out_of_the_journal() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let home = t.temp.path();
+    t.run("arrive")?;
+    let folder = staged(home, BACK);
+    fs::rename(&folder, t.at.join("landing/staged"))?;
+    let row = record(&t.at)?;
+    // A preexisting destination must keep the journal alive.
+    fs::create_dir(&folder)?;
+    assert!(t.places.expire_trip(BACK, &row, now() + WEEK + 1).is_err());
+    fs::remove_dir(&folder)?;
+    assert!(t.places.expire_trip(BACK, &row, now() + WEEK + 1)?);
+    fs::remove_dir_all(&t.at)?;
+    assert_eq!(fs::read(folder.join("staged"))?, b"saved draft");
+    Ok(())
+}
+
+// The fixture starts as a landing. A visiting copy carries a comparison
+// point in place of the landing's seal.
+fn make_visitor(t: &Trip, row: &Record) -> io::Result<()> {
+    write(&t.at.with_extension("json"), row)?;
+    write(&t.at.join("visitor"), &Point::Departure(row.origin.as_ref().unwrap().trip.clone()))
 }
 #[test]
 fn retirement_keeps_only_history_missing_at_home_and_on_remotes() -> io::Result<()> {
@@ -167,6 +191,7 @@ fn retirement_keeps_only_history_missing_at_home_and_on_remotes() -> io::Result<
         row.folder = t.at.join("work");
         fs::rename(&t.folder, &row.folder)?;
         row.home = false;
+        make_visitor(&t, &row)?;
         let work = &row.folder;
         match case {
             "detached" | "tag" => {
@@ -209,9 +234,25 @@ fn retirement_keeps_only_history_missing_at_home_and_on_remotes() -> io::Result<
             _ => { git(work, &["commit", "-qm", "Going home"]); }
         }
         retire_copy(t.temp.path(), BACK, &row)?;
-        let shared = matches!(case, "ordinary" | "fetched" | "pushed");
+        // A fast-forward on this computer does not prove it happened at home.
+        let shared = matches!(case, "fetched" | "pushed");
         assert_eq!(work.exists(), !shared, "{case}");
     }
+    Ok(())
+}
+#[test]
+fn an_unborn_branch_alone_does_not_keep_a_copy() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let mut row = record(&t.at)?;
+    row.folder = t.at.join("work");
+    row.home = false;
+    fs::create_dir(&row.folder)?;
+    git(&row.folder, &["init", "-q", "-b", "main"]);
+    row.identity = identity(&row.folder)?;
+    make_visitor(&t, &row)?;
+    let shot = capture(&row.folder, &t.at.join("base"), &Disk::default())?;
+    write(&t.at.join("base.json"), &shot)?;
+    assert!(retire_copy(t.temp.path(), BACK, &row)?.is_some());
     Ok(())
 }
 #[test]
@@ -221,6 +262,7 @@ fn a_visiting_branch_survives_retirement_and_a_restart() -> io::Result<()> {
     row.folder = t.at.join("work");
     fs::rename(&t.folder, &row.folder)?;
     row.home = false;
+    make_visitor(&t, &row)?;
     let tree = t.temp.path().join("isolated");
     git(&row.folder, &["worktree", "add", "-b", "side", tree.to_str().unwrap()]);
     fs::write(tree.join("page"), "work done here")?;
@@ -243,7 +285,7 @@ fn a_visiting_checkout_stays_while_a_worktree_uses_its_git_directory() -> io::Re
     row.folder = t.at.join("work");
     fs::rename(&t.folder, &row.folder)?;
     row.home = false;
-    write(&t.at.with_extension("json"), &row)?;
+    make_visitor(&t, &row)?;
     let tree = t.temp.path().join("isolated");
     git(&row.folder, &["worktree", "add", "--detach", tree.to_str().unwrap()]);
     let head = git(&tree, &["rev-parse", "HEAD"]);
@@ -362,6 +404,24 @@ fn retirement_reuses_the_recorded_time() -> io::Result<()> {
         fs::read(t.temp.path().join("trash/123000-trip-mov_back/work/page"))?,
         b"before"
     );
+    Ok(())
+}
+
+#[test]
+fn an_interrupted_retirement_cannot_authorize_a_later_commit() -> io::Result<()> {
+    let t = Trip::new(true)?;
+    let mut row = record(&t.at)?;
+    row.home = false;
+    row.folder = t.at.join("work");
+    fs::rename(&t.folder, &row.folder)?;
+    make_visitor(&t, &row)?;
+    files::write_new(&t.at.join("retired"), b"123")?;
+    git(&row.folder, &["commit", "-qm", "After the marker"]);
+    assert!(!t.places.expire_trip(BACK, &row, WEEK + 123)?);
+    assert!(row.folder.is_dir());
+    assert!(!t.at.join("retired").exists());
+    assert!(!t.places.expire_trip(BACK, &row, WEEK + 124)?);
+    assert_eq!(git(&row.folder, &["log", "-1", "--format=%s"]), "After the marker");
     Ok(())
 }
 #[test]

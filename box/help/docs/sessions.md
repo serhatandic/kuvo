@@ -1,7 +1,7 @@
 ---
 title: Sessions
 description: Talk to a coding agent in a project, steer it while it works, and review what it changed.
-updated: 2026-12-27
+updated: 2027-01-01
 ---
 
 A session is a conversation with a coding agent, with or without a project. It keeps going on the computer you choose while the app is closed.
@@ -81,7 +81,11 @@ A session in a project can go on while your laptop is closed. Under the message 
 
 While it’s away, the session stays where it was in the sidebar, with the computer’s name beside it. Your files at home stay as you left them. A session never comes home by itself.
 
-To bring it home, pick your own computer in **Runs on**. The changes land in your project folder, uncommitted. If you changed other lines or files meanwhile, both are kept. If you both changed the same lines, the session’s agent combines them. **Review Changes** shows what came home, and **Undo** takes it out again for a week.
+To bring it home, pick your own computer in **Runs on**. Kuvo brings the files back and advances the original branch when it can do so safely. If you both committed on that branch, your branch stays where it is and the changes come back uncommitted. If you both changed the same lines, the session’s agent combines them. **Review Changes** shows what came home, and **Undo** takes the changes out again for a week.
+
+With Kuvo 0.8.1 on both computers, run `git branch --list 'kuvo/visit/*'` in your project to find commits from other branches, detached commits, tags, stashes and commits that couldn't go on your branch. Each name ends in the first 12 characters of the commit ID. You can inspect one with `git show` and its branch name, or use `git stash apply` with a saved stash branch. Your existing branches, tags and stash list stay as they were when Kuvo saves these extra commits. If any commits stay behind, the session shows which folder to open on the other computer.
+
+If you staged a file and edited it again while away, Kuvo may be unable to put the staged version back in Git without disturbing your changes at home. In that case the session shows where Kuvo saved it under `~/.kuvo-code/box/kept-files/` on your home computer. It stays there after the week for Undo ends.
 
 Both computers need Git and Kuvo 0.8.0 or newer. Projects with submodules or Git LFS can’t go yet: Kuvo says so before anything leaves.
 

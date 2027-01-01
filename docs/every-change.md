@@ -8,6 +8,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 - The GitHub downloads now list each computer’s update archive once. Older versions still get their files from 0.8.0.
 - For anonymous usage counts, Kuvo now estimates your country only from the computer that started your setup. Adding a server or sandbox no longer adds its location.
+- When a session comes home, you can find its other commits on `kuvo/visit/` branches. If any stay behind, the session shows where to find them.
+- If you staged a file on the other computer and changed it again, Kuvo keeps the staged version past the Undo week even when you already staged something at home.
 - When you ask a bot to do something in the browser, its last page stays open for an hour. While the bot waits for your answer, all its pages stay open.
 - A long OpenCode session can finish as soon as Kuvo saves its final answer and confirms it’s idle. Kuvo says separately when OpenCode hasn’t confirmed reading a message.
 - A returning Mac can take over once its former main sandbox has been erased. A sandbox that can still come back gets a chance to hand over its changes.
