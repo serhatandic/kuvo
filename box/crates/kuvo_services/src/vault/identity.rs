@@ -107,6 +107,13 @@ struct ToolState {
 }
 
 impl Reader {
+    pub(super) async fn taken_back(&self, session: &str, id: &str) -> Result<(), String> {
+        if let Some(engine) = self.engine.get() {
+            engine.taken_back(session, id, None).await?;
+        }
+        Ok(())
+    }
+
     pub fn new(home: &Path, bots: &Path) -> Self {
         let http = reqwest::Client::builder()
             .no_proxy()

@@ -135,6 +135,12 @@ impl BrowserAsks {
         state.waiting.values().any(|pending| pending.params["session"] == session)
     }
 
+    // A claimed answer still needs its page, but no longer needs a reminder.
+    pub fn has_open_for(&self, session: &str) -> bool {
+        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.waiting.values().any(|ask| !ask.claimed && ask.params["session"] == session)
+    }
+
     pub fn card_waiting(&self) -> Vec<ExternalWaiting> {
         self.cards(None).into_iter().filter_map(|ask| {
             let (id, session) = match ask.card {
@@ -230,12 +236,22 @@ impl BrowserAsks {
         self.finish(id, given, false)
     }
 
+    /// Never send a decline, or interrupt an answer already using the Vault.
+    pub fn withdraw(&self, session: &str, id: &str) -> bool {
+        self.finish_for(id, json!({"type":"cancelled"}), false, Some(session))
+    }
+
     fn finish(&self, id: &str, given: Value, claimed: bool) -> bool {
+        self.finish_for(id, given, claimed, None)
+    }
+
+    fn finish_for(&self, id: &str, given: Value, claimed: bool, owner: Option<&str>) -> bool {
         let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         if state
             .waiting
             .get(id)
-            .is_none_or(|pending| pending.claimed != claimed)
+            .is_none_or(|pending| pending.claimed != claimed
+                || owner.is_some_and(|session| pending.params["session"] != session))
         {
             return false;
         }
@@ -410,6 +426,37 @@ impl Drop for Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn withdrawal_closes_only_the_callers_page_request_and_never_a_claimed_answer() {
+        let home = tempfile::tempdir().unwrap();
+        let asks = BrowserAsks::for_home(home.path());
+        for kind in ["signIn", "code", "action"] {
+            let mut changes = asks.changes();
+            let waiting = tokio::spawn({
+                let asks = asks.clone();
+                async move {
+                    asks.ask(json!({"kind":kind,"session":"ses_a","host":"example.test",
+                        "username":true,"instruction":"Help"}), &CancellationToken::new()).await
+                }
+            });
+            changes.changed().await.unwrap();
+            let id = asks.card_waiting()[0].id.clone();
+            assert!(asks.has_open_for("ses_a"));
+            assert!(!asks.has_open_for("ses_b"));
+            assert!(!asks.withdraw("ses_b", &id));
+            let claimed = asks.claim(&id).unwrap();
+            assert!(asks.waiting_in("ses_a"));
+            assert!(!asks.has_open_for("ses_a"));
+            assert!(!asks.withdraw("ses_a", &id));
+            drop(claimed);
+            assert!(asks.withdraw("ses_a", &id));
+            assert!(!asks.answer(&id, json!({"type":"done"})));
+            assert_eq!(waiting.await.unwrap(), json!({"type":"cancelled"}));
+            assert!(!asks.has_open_for("ses_a"));
+            assert!(asks.card_waiting().is_empty());
+        }
+    }
 
     #[tokio::test]
     async fn browser_sign_in_reaches_the_asking_conversation_without_a_passkey() {

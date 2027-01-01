@@ -1681,6 +1681,7 @@ impl Service {
             prompt.synthetic |= input.is_background_result();
             service.say_of_the_person(&input, &mut prompt);
             service.say_of_job(&session, &input, &mut prompt, Some(&earlier)).await;
+            service.asks.remind(&session, wrote(&input), &mut prompt);
             let mut receipt = None;
             let mut handed = !handing.cancelled.load(Ordering::SeqCst);
             if handed {
@@ -4160,6 +4161,7 @@ impl Service {
             }
             self.say_of_the_person(&input, &mut prompt);
         }
+        self.asks.remind(session, wrote(&input), &mut prompt);
         let setup = turn_setup(
             &self.settings.home,
             folder,

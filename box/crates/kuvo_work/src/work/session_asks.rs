@@ -75,6 +75,24 @@ impl WorkAsks {
         self.0.waiting.subscribe()
     }
 
+    /// Take the same file lock as claim_ask. A claim isn't an open ask,
+    /// even if its project is still being cloned.
+    pub fn withdraw(&self, session: &str, id: &str) -> std::io::Result<bool> {
+        let work = self.0.work.lock().expect("work asks").upgrade()
+            .ok_or_else(|| std::io::Error::other("This computer is still starting."))?;
+        work.try_change_asks(|asks| {
+            let Some(index) = asks.iter().position(|ask| {
+                ask["session"] == session && ask["id"] == id
+                    && !ask["answered"].is_object() && !being_answered(ask)
+            }) else { return Err((404, GONE.into())) };
+            asks.remove(index);
+            Ok(true)
+        }).or_else(|(status, why)| match status {
+            404 => Ok(false),
+            _ => Err(std::io::Error::other(why)),
+        })
+    }
+
     /// What's asked and not answered, nor being answered now: of bots still here, and of other
     /// conversations.
     pub(super) fn open(&self) -> Vec<Value> {

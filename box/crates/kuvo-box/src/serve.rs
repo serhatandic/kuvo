@@ -455,7 +455,13 @@ pub async fn run(
         move || directory.view().roster.local().name
     });
     let proposals = kuvo_services::proposals::Proposals::new(home);
-    let engine = engine.with_external_asks(Arc::new(super::vault_asks::VaultAsks::new(vault.clone(), work_asks.clone(), browser_asks.clone(), proposals.clone(), mac_asks.clone())));
+    let sessions = resident_agents.as_ref().map_or_else(
+        || kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions")),
+        |(runtime, _)| runtime.sessions().clone(),
+    );
+    let engine = engine.with_external_asks(super::vault_asks::VaultAsks::new(
+        sessions.ask_book(), vault.clone(), work_asks.clone(), browser_asks.clone(), proposals.clone(), mac_asks.clone(),
+    ));
     // (OpenCode's models and sign-ins read on its one server, the agent's.)
     let engine = match opencode.clone() {
         Some(server) => engine.with_opencode_server(Arc::new(agents::OpenCodePort(server))),
@@ -508,10 +514,6 @@ pub async fn run(
         let home = home.to_owned();
         tokio::spawn(crate::app_deleted::follow(app, move || kuvo_setup::leaving::stop_without_app(&home)));
     }
-    let sessions = resident_agents.as_ref().map_or_else(
-        || kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions")),
-        |(runtime, _)| runtime.sessions().clone(),
-    );
     vault.attach_person_waits(sessions.person_waits().clone());
     browser_asks.attach_person_waits(sessions.person_waits().clone());
     if let Some(tools) = &browser_tools {

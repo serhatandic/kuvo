@@ -1051,6 +1051,7 @@ impl SessionRuns {
         if matches!(answer, Answer::Queued { .. }) {
             return Err(ErrorKind::InvalidInput.into());
         }
+        let _guard = self.asks.settling(&key).await?;
         let (ask, posted, child) = {
             let pending = self.asks.pending();
             let current = pending.borrow();

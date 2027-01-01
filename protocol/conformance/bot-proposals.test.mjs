@@ -772,7 +772,15 @@ test("the bot can rewrite its starting job with Undo, but reading outside still 
   ];
   await d.message(bot.session, "Read the board.", ["set_job", job, web]);
   assert.equal((await d.bot(bot.id)).jobDetails, JOB);
-  assert.equal((await d.card(bot.session)).proposal.accept, "Change Job");
+  const card = await d.card(bot.session);
+  assert.equal(card.proposal.accept, "Change Job");
+  const [list] = await d.agentIn(bot.session, ["my_asks", {}]);
+  const id = list.text.split(/\s/)[0];
+  assert.ok(id.startsWith(card.id + "."), list.text);
+  const [done] = await d.agentIn(bot.session, ["my_asks", { id, why: "Keeping the original job." }]);
+  assert.equal(done.isError, false, done.text);
+  assert.equal((await answer(card, { answer: "once", version: card.proposal.version })).status, 404);
+  assert.equal((await d.bot(bot.id)).jobDetails, JOB);
 });
 
 test("another job in place of a bot's own waits for the person, whoever asks and however it's given", { timeout: 240000 }, async t => {
@@ -1945,4 +1953,96 @@ test("only the user's own current request skips Create or Change Job", { timeout
     assert.deepEqual(cards.map(card => card.proposal.accept).sort(), ["Change Job", "Create"]);
     for (const card of cards) assert.equal((await d.answer(card, { dismiss: true })).status, 200);
   }
+});
+
+test("my_asks takes back one proposal through the agent's own tools, without a user answer", { timeout: 150000 }, async t => {
+  const d = await desk(t);
+  const [asked] = await d.agent(propose());
+  assert.equal(asked.isError, false, asked.text);
+  const card = await d.card();
+  await d.restart();
+  const [list] = await d.message(SESSION, "I'll do the release checks myself.", ["my_asks", {}]);
+  assert.equal(list.isError, false, list.text);
+  assert.ok(list.text.includes(card.id), list.text);
+  assert.match(d.box.agents.prompts().at(-1), /Still open: proposal.*my_asks/);
+  const id = list.text.split(/\s/)[0];
+  const why = "The release checks are covered.";
+  const [other, attempt] = await d.agentIn(CHILD, ["my_asks", {}], ["my_asks", { id, why }]);
+  assert.ok(!other.text.includes(id), other.text);
+  assert.equal(attempt.isError, true, attempt.text);
+  assert.equal((await d.card()).id, card.id);
+  const [missing, done, again] = await d.agent(["my_asks", { id }], ["my_asks", { id, why }], ["my_asks", { id, why }]);
+  assert.equal(missing.isError, true, missing.text);
+  assert.equal(done.isError, false, done.text);
+  assert.equal(again.isError, true, again.text);
+  assert.deepEqual(await d.cards(), []);
+  assert.equal((await d.yes(card)).status, 404);
+  assert.deepEqual(d.bots(), []);
+  const rows = await d.rows();
+  assert.equal(rows.filter(row => row.type === "system" && row.text === "Taken back · " + why).length, 1);
+  assert.ok(!rows.some(row => row.metadata?.kuvo?.answer?.ask === card.id));
+  const [empty] = await d.agent(["my_asks", {}]);
+  assert.equal(empty.text, "Nothing open.");
+  assert.doesNotMatch(d.box.agents.prompts().at(-1), /Still open:/);
+});
+
+test("my_asks and the previous Vault name reach the same request through call_tool", { timeout: 90000 }, async t => {
+  const d = await desk(t);
+  const [asked] = await d.agent(["vault_ask", { need: "a test token", why: "Check a fixture." }]);
+  assert.equal(asked.isError, false, asked.text);
+  const [card] = await d.cards();
+  const [list, done, empty] = await d.agent(["my_asks", {}], ["vault_withdraw", { id: card.id }], ["my_asks", {}]);
+  assert.ok(list.text.includes(card.id), list.text);
+  assert.equal(done.isError, false, done.text);
+  assert.equal(empty.text, "Nothing open.");
+  assert.deepEqual(await d.cards(), []);
+  assert.equal((await d.rows()).filter(row => row.type === "system" && row.text === "Taken back").length, 1);
+});
+
+test("my_asks can take back a skill, service or setting without disturbing the others", { timeout: 120000 }, async t => {
+  const d = await desk(t);
+  const setting = { page: "storage", row: "worktrees-folder" };
+  const [before] = await d.agent(["settings_read", setting]);
+  const was = before.text.match(/worktrees-folder:.* was=(\S+)/)?.[1];
+  assert.ok(was, before.text);
+  const asked = await d.agent(
+    ["skill_propose", { name: "release-checklist", description: "Review a release", instructions: "Read the notes." }],
+    ["service_add", { from: "node /nowhere/notes-mcp.mjs", name: "notes" }],
+    ["settings_change", { ...setting, was, value: path.join(path.dirname(d.box.home), "elsewhere") }],
+  );
+  for (const answer of asked) assert.equal(answer.isError, false, answer.text);
+  const cards = await d.cards();
+  assert.deepEqual(cards.map(c => c.proposal.kind).sort(), ["service", "setting", "skill"]);
+  for (const card of cards) {
+    const [list] = await d.agent(["my_asks", {}]);
+    const id = list.text.split("\n").find(row => row.startsWith(card.id + "."))?.split(/\s/)[0];
+    assert.ok(id, list.text);
+    const [done] = await d.agent(["my_asks", { id, why: "I found another way." }]);
+    assert.equal(done.isError, false, done.text);
+    assert.equal((await d.yes(card)).status, 404);
+  }
+  assert.deepEqual(await d.cards(), []);
+  assert.equal((await d.agent(["settings_read", setting]))[0].text, before.text);
+});
+
+test("my_asks closes a make, clone or reset for both answer routes", { timeout: 90000 }, async t => {
+  const asks = ["makeProject", "cloneProject", "resetLimits"].map((action, i) => ({
+    id: i === 2 ? "wak_reset_once" : "wak_project" + i, action, session: SESSION, name: "Your chat",
+    project: "Notes", late: true, at: Date.now(), given: { name: "Notes" }, folderName: "notes",
+    ...(i === 1 && { clone: "https://example.invalid/notes" }),
+    ...(i === 2 && { words: { title: "Use a reset?", body: "One left." } }),
+  }));
+  const d = await desk(t, { ready(box) {
+    write(path.join(box.home, "run/work/asks.json"), JSON.stringify({ asks }));
+  } });
+  const [list] = await d.agent(["my_asks", {}]);
+  assert.equal((await d.cards()).length, 3);
+  for (const { id } of asks) {
+    assert.ok(list.text.includes(id), list.text);
+    const [done] = await d.agent(["my_asks", { id, why: "Plans changed." }]);
+    assert.equal(done.isError, false, done.text);
+    assert.equal((await d.answer({ id }, { answer: "once" })).status, 404);
+    assert.equal((await d.call("POST", "kuvo/work/asks/" + id, { answer: "allow" }, app)).status, 404);
+  }
+  assert.deepEqual(await d.cards(), []);
 });

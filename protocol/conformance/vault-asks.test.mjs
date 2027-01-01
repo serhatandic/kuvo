@@ -6,8 +6,9 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { openLine, until, write } from "./adapter.mjs";
+import { boxBinary, openLine, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { providers, seedAcpSession, seedAgyAuth, standInAcp } from "./acp.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
@@ -271,6 +272,8 @@ test("a bot can withdraw its own open Vault request", { timeout: 60000 }, async 
   assert.deepEqual((await ask("GET", VAULT + "/asks", undefined, header)).json.asks, []);
   await until(async () => !rowFor(await bell(record), card.id), "Withdrawn request stayed in the bell.");
   await box.agents.finishTurn(session.id);
+  const rows = await box.agents.rows(record, session.id);
+  assert.equal(rows.filter(row => row.type === "system" && row.text === "Taken back").length, 1);
 });
 
 test("the step that used a Vault item says what the person allowed", { timeout: 60000, skip: process.platform === "win32" }, async t => {
@@ -507,6 +510,79 @@ for (const outcome of ["renamed after a restart", "declined", "kept beside the o
     for (const text of [JSON.stringify([posted.json, card, noticed, result.json, done.json, tried.json, box.agents.prompts(), transcript, await bell(record)]),
       ...boxes.map(each => each.log()), ...files]) {
       assert.ok(!text.includes(value) && !text.includes(old), "A value left the Vault.");
+    }
+  });
+}
+
+// Pair before either starts, so a released resident can run as either computer.
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+for (const older of ["neither", "viewer", "asker"]) {
+  test(`my_asks clears both bells and defeats a late approval (previous release on ${older})`, {
+    skip: older !== "neither" && !previous, timeout: 150000,
+  }, async t => {
+    const fixture = await bench(t, { agents: true });
+    const studio = await fixture.computer("Studio", older === "viewer" ? boxBinary(previous) : undefined);
+    const lab = await fixture.computer("Lab", older === "asker" ? boxBinary(previous) : undefined);
+    const { main, member } = seedPeerSetup(studio.home, fixture.relay.url, 1);
+    seedPeerSetup(lab.home, fixture.relay.url, 2);
+    const session = scout(lab).id;
+    const [studioRecord, record] = await Promise.all([studio.start().ready(), lab.start().ready()]);
+    const here = lab.connect(record);
+    const there = studio.connect(studioRecord);
+    const peer = `kuvo/peer-session/${member.key}/${session}`;
+    await until(async () => (await here("GET", "kuvo/computers")).json?.computers?.some(row =>
+      row.key === main.key && row.reach === "connected"), "No connection.", 30000);
+    const call = async (name, args) => {
+      await lab.agents.holdTurn(session, { name, args });
+      const path = name.startsWith("vault_") ? VAULT + "/tools" : "kuvo/agent-tools";
+      const response = await here("POST", path, { name, arguments: args, session });
+      assert.equal(response.status, 200, response.text);
+      assert.equal(response.json.isError, false, response.text);
+      await lab.agents.finishTurn(session);
+      return response.json.text;
+    };
+    const cards = `kuvo/sessions/${session}/asks`;
+    const item = await addKey(here, "TEST_ITEM", "fixture-only");
+    await until(async () => (await there("GET", peer + "/asks", undefined, header)).status === 200, "No remote session.");
+    const events = await openLine(studioRecord, "", peer + "/asks/events", header, 45000);
+    t.after(() => events.close());
+    const stream = events.frames();
+    assert.deepEqual((await stream.next()).value.asks, []);
+    for (const name of ["vault_ask", "vault_ask_to_save"]) {
+      await call(name, { need: "the test key", why: "Check a fixture.", name: "TEST", kind: "api-key" });
+      const [card] = (await here("GET", cards, undefined, header)).json.asks;
+      assert.ok(card?.id);
+      assert.equal((await stream.next()).value.asks[0].id, card.id);
+      for (const listener of [record, studioRecord]) {
+        await until(async () => rowFor(await bell(listener), card.id)?.row, "No live notice.", 30000);
+      }
+      if (older === "asker") {
+        await call("vault_withdraw", { id: card.id });
+      } else {
+        assert.ok((await call("my_asks", {})).includes(card.id));
+        const args = { id: card.id, why: "The fixture is gone." };
+        const unverified = await here("POST", "kuvo/agent-tools", { name: "my_asks", arguments: args, session });
+        assert.equal(unverified.json.isError, true);
+        await call("my_asks", args);
+      }
+      // The same card can say whether its turn is waiting as each tool
+      // starts and finishes. Follow those updates to its removal.
+      let update;
+      do {
+        update = (await stream.next()).value.asks;
+        if (update.length) assert.deepEqual(update.map(row => row.id), [card.id]);
+      } while (update.length);
+      for (const listener of [record, studioRecord]) {
+        await until(async () => !rowFor(await bell(listener), card.id), "The closed request stayed in the bell.", 30000);
+      }
+      assert.deepEqual((await here("GET", cards, undefined, header)).json.asks, []);
+      assert.equal((await here("POST", cards + "/" + card.id, { answer: "once", item: item.id }, header)).status, 404);
+      if (older !== "asker") {
+        const view = await there("GET", peer + "/messages?limit=20", undefined, header);
+        assert.equal(view.status, 200, view.text);
+        assert.ok(view.json.data.some(row => row.type === "system" && row.text === "Taken back · The fixture is gone."));
+      }
+      assert.ok(!lab.agents.prompts().some(text => text.includes("[The user answered]")));
     }
   });
 }

@@ -2491,7 +2491,9 @@ impl Listener {
                 }
                 // (It's allowed there, but some of its kind never is.)
                 Ok(_) if ask.message.as_deref() == Some(&turn.caller.mark()) && crate::permissions::understood(&ask) => Ok(Decision::Once.into()),
-                _ => sink.permission(ask).await,
+                // The native reply has only once, always and reject. A
+                // rejection can also refuse the session's other open steps.
+                _ => sink.permission_needing_decision(ask).await,
             };
             let reply = match reply {
                 Ok(reply) => reply,

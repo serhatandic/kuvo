@@ -182,7 +182,10 @@ impl Resident {
                 let owns = self.broker.asks.list().iter().any(|ask| ask.id == id
                     && ask.session.as_deref() == Some(&caller.root)
                     && ask.bot.as_deref() == caller.bot.as_ref().map(|bot| bot.id.as_str()));
-                if owns && self.broker.asks.cancel_for(&caller.root, id) {
+                if owns && self.cancel_session_ask(&caller.session, id) {
+                    if let Err(why) = self.broker.reader.taken_back(&caller.session, id).await {
+                        return Ok(Answer::failure(why));
+                    }
                     Ok(Answer::spoken("Request withdrawn."))
                 } else {
                     // (Not said of one that may be among those that couldn't be read.)
@@ -198,7 +201,7 @@ impl Resident {
 
     async fn list_tool(&self, caller: &Identity) -> Result<Answer> {
         let caller = caller.clone();
-        let pending = self.broker.asks.list().into_iter().filter(|ask| ask.session.as_deref() == Some(&caller.root)
+        let pending = self.broker.asks.list().into_iter().filter(|ask| ask.asked_by(&caller.session) && ask.session.as_deref() == Some(&caller.root)
             && ask.bot.as_deref() == caller.bot.as_ref().map(|bot| bot.id.as_str()))
             .map(|ask| format!("{}: {}", ask.id, super::session_asks::plain(&ask))).collect::<Vec<_>>();
         let mut answer = match self.list_available(&caller).await {
@@ -207,7 +210,7 @@ impl Resident {
             Err(error) => return Err(error),
         };
         if !pending.is_empty() {
-            answer.text += &format!("\nYour open requests (use vault_withdraw to take one back):\n{}", pending.join("\n"));
+            answer.text += &format!("\nYour open requests (use my_asks to take one back):\n{}", pending.join("\n"));
         }
         if caller.bot.is_some() && let Some(why) = self.broker.asks.unreadable() {
             answer.text += &format!("\n{why} Ones you made before may still be waiting.");
@@ -448,7 +451,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         }),
         json!({
             "name": "vault_ask", "title": "Ask for a vault item",
-            "description": "Ask for a sign-in, SSH key, API key, file or note. Kuvo checks the Vault automatically for a matching name or site and kind. The user can give an existing item, add one or decline. This returns at once: go on with other work, and the answer comes to your conversation as a message. Withdraw it with vault_withdraw if you no longer need it.",
+            "description": "Ask for a sign-in, SSH key, API key, file or note. Kuvo checks the Vault automatically for a matching name or site and kind. The user can give an existing item, add one or decline. This returns at once: go on with other work, and the answer comes to your conversation as a message. Withdraw it with my_asks.",
             "inputSchema": { "type": "object", "properties": {
               "need": { "type": "string", "description": "What you need, in a few words, like “a sign-in for play.google.com” or “an OpenAI API key”." },
               "why": { "type": "string", "description": "Why you need it, in one sentence the user reads." },
@@ -479,7 +482,7 @@ pub(crate) fn definitions() -> Vec<Value> {
         // for access.)
         json!({
             "name": "vault_ask_to_save", "title": "Ask to save something in the Vault",
-            "description": "Ask the user to save a sign-in, SSH key, API key, file or note in their Vault, without you getting to use it: for later, or for someone else. They enter it on a card, and you never see it. This returns at once: go on with other work, and a message tells you the name it was saved under, or that they chose not to. If you need to use an item yourself, use vault_ask. Withdraw it with vault_withdraw if it's no longer needed.",
+            "description": "Ask the user to save a sign-in, SSH key, API key, file or note in their Vault, without you getting to use it: for later, or for someone else. They enter it on a card, and you never see it. This returns at once: go on with other work, and a message tells you the name it was saved under, or that they chose not to. If you need to use an item yourself, use vault_ask. Withdraw it with my_asks.",
             "inputSchema": { "type": "object", "properties": {
               "need": { "type": "string", "description": "What to save, in a few words, like “the staging server's API key”. Never the value." },
               "kind": { "type": "string", "enum": ASKED_KINDS, "description": "What kind of item it is." },

@@ -577,6 +577,30 @@ impl Proposals {
         self.0.waiting.subscribe()
     }
 
+    /// A new proposal can replace one under the same card ID. An agent only
+    /// gets to take back the revision it saw. Reading never renders a card
+    /// (which could contact another computer for its current settings).
+    pub fn open_for(&self, session: &str) -> Vec<(String, String)> {
+        self.open().into_iter().filter(|r| !r.quiet && r.session == session && !self.is_applying(&r.id))
+            .map(|r| (format!("{}.{}", r.id, r.revision), r.title)).collect()
+    }
+
+    pub fn withdraw(&self, session: &str, token: &str) -> std::io::Result<bool> {
+        let Some((id, revision)) = token.split_once('.') else { return Ok(false) };
+        {
+            // Reply reads the current revision under this same lock *after*
+            // claiming it. It either has the claim already or will find it gone.
+            let _writing = self.0.writing.lock().expect("proposals");
+            let Some(record) = self.open().into_iter().find(|r| {
+                !r.quiet && r.session == session && r.id == id && r.revision == revision
+            }) else { return Ok(false) };
+            if self.is_applying(id) { return Ok(false); }
+            kuvo_store::files::remove_file_synced(&self.0.folder.join(format!("{}.json", record.id)))?;
+        }
+        self.changed();
+        Ok(true)
+    }
+
     /// Something the open cards show has changed: they're read again.
     pub fn changed(&self) {
         let open = self.open().iter().filter(|record| !record.quiet).map(|record| ExternalWaiting {

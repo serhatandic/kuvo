@@ -57,6 +57,7 @@ pub struct PendingAsk {
     pub ask: Ask,
     pub(crate) posted: bool,
     pub(crate) child: Option<String>,
+    settlement: Option<Settlement>,
     pub at: u64,
 }
 
@@ -78,12 +79,18 @@ pub enum Reply {
 
 type ResultSender<T> = oneshot::Sender<io::Result<T>>;
 
+/// Compete with a withdrawal only where the caller can cancel without
+/// making a choice. A native check requiring a yes or a no has no gate.
+type Settlement = Arc<tokio::sync::Mutex<()>>;
+
 enum Command {
     Restored(ResultSender<()>),
     Post(AskKey, QuestionAsk, Option<String>, ResultSender<Option<Reply>>),
     Ask(
         AskKey,
         Ask,
+        Option<String>,
+        Option<Settlement>,
         Arc<AtomicBool>,
         Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
         /// Told once this ask is among those waiting.
@@ -101,11 +108,13 @@ enum Command {
 enum Withdrawal {
     Explicit,
     NativeClosed,
+    Agent(String),
 }
 
 struct Pending {
     ask: Ask,
     child: Option<String>,
+    settlement: Option<Settlement>,
     at: u64,
     policy: Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
     // Posted questions outlive the native request and its turn.
@@ -134,6 +143,7 @@ pub struct Ended {
 }
 
 type Allowances = watch::Sender<Vec<crate::permissions::Allowance>>;
+type MoreAsks = dyn Fn(&str, bool, &mut Vec<&'static str>) + Send + Sync;
 
 #[derive(Clone)]
 pub struct LiveAsks {
@@ -141,6 +151,7 @@ pub struct LiveAsks {
     pending: watch::Receiver<Arc<BTreeMap<AskKey, PendingAsk>>>,
     ended: broadcast::Sender<Ended>,
     remembered: Arc<Mutex<BTreeMap<String, Allowances>>>,
+    more: Arc<std::sync::OnceLock<Box<MoreAsks>>>,
 }
 
 impl LiveAsks {
@@ -160,6 +171,7 @@ impl LiveAsks {
             pending,
             ended,
             remembered: Default::default(),
+            more: Default::default(),
         }
     }
 
@@ -202,6 +214,62 @@ impl LiveAsks {
     /// for idle sessions without a holder to reattach.
     pub async fn restored(&self) -> io::Result<()> {
         self.call(Command::Restored).await
+    }
+
+    /// Add the resident services' in-memory view. No card contents enter prompts.
+    pub fn set_more(&self, more: impl Fn(&str, bool, &mut Vec<&'static str>) + Send + Sync + 'static) {
+        let _ = self.more.set(Box::new(more));
+    }
+
+    pub(crate) fn remind(&self, session: &str, wrote: bool, prompt: &mut crate::session::Prompt) {
+        let mut kinds = Vec::new();
+        for (key, entry) in self.pending.borrow().iter() {
+            if entry.settlement.is_some() && entry.child.as_deref().unwrap_or(&key.session) == session
+                && key.posted_message() != prompt.id
+            {
+                kinds.push(match entry.ask {
+                    Ask::Question(_) => "question",
+                    Ask::Permission(_) => "permission",
+                });
+            }
+        }
+        if let Some(more) = self.more.get() {
+            more(session, wrote, &mut kinds);
+        }
+        if !kinds.is_empty() {
+            kinds.sort_unstable();
+            kinds.dedup();
+            prompt.text.push_str(&format!("\n\n[Still open: {}. my_asks lists or withdraws them.]", kinds.join(", ")));
+        }
+    }
+
+    /// The native request number alone can be reused, even by the same agent.
+    pub fn open_for(&self, session: &str) -> Vec<(String, String)> {
+        self.pending.borrow().iter().filter_map(|(key, entry)| {
+            if entry.settlement.is_none() || entry.child.as_deref().unwrap_or(&key.session) != session {
+                return None;
+            }
+            let title = match &entry.ask {
+                Ask::Question(ask) => ask.fields.first().map_or(ask.title.as_str(), |f| f.asks(&ask.title)),
+                Ask::Permission(ask) => ask.message.as_deref().unwrap_or(&ask.action),
+            };
+            Some((key.posted_message(), title.to_owned()))
+        }).collect()
+    }
+
+    // A posted answer enters the message line before Command::Answer. Protect both
+    // steps together, without blocking other asks or the actor that admits the message.
+    pub(crate) async fn settling(&self, key: &AskKey) -> io::Result<tokio::sync::OwnedMutexGuard<()>> {
+        let gate = self.pending.borrow().get(key).and_then(|ask| ask.settlement.clone()).ok_or_else(gone)?;
+        Ok(gate.lock_owned().await)
+    }
+
+    pub async fn withdraw(&self, session: &str, id: &str) -> io::Result<()> {
+        let key = self.pending.borrow().iter().find(|(key, entry)| {
+            entry.child.as_deref().unwrap_or(&key.session) == session && key.posted_message() == id
+        }).map(|(key, _)| key.clone()).ok_or_else(gone)?;
+        let _guard = self.settling(&key).await?;
+        self.call(|result| Command::Cancel(key, Withdrawal::Agent(session.into()), result)).await
     }
 
     pub fn for_turn(&self, session: String, turn: String) -> TurnAsks {
@@ -295,7 +363,7 @@ impl TurnAsks {
     }
 
     pub async fn permission(&self, ask: PermissionAsk) -> io::Result<PermissionReply> {
-        self.permission_with(ask, None, None).await
+        self.permission_with(ask, None, None, true).await
     }
     pub(crate) fn child(&self, turn: String) -> Self {
         self.book.for_turn(self.session.clone(), turn)
@@ -331,8 +399,9 @@ impl TurnAsks {
         ask: PermissionAsk,
         policy: Arc<dyn crate::turn_sink::TurnPolicy>,
         waiting: oneshot::Sender<()>,
+        cancellable: bool,
     ) -> io::Result<PermissionReply> {
-        self.permission_with(ask, Some(policy), Some(waiting)).await
+        self.permission_with(ask, Some(policy), Some(waiting), cancellable).await
     }
     /// Let this turn's waiting ask go ahead once, unless it has its answer already.
     pub(crate) async fn allow_once(&self, id: &str) -> io::Result<()> {
@@ -345,6 +414,7 @@ impl TurnAsks {
         ask: PermissionAsk,
         policy: Option<Arc<dyn crate::turn_sink::TurnPolicy>>,
         waiting: Option<oneshot::Sender<()>>,
+        cancellable: bool,
     ) -> io::Result<PermissionReply> {
         let key = self.key(&ask.id);
         match self
@@ -353,6 +423,8 @@ impl TurnAsks {
                 Command::Ask(
                     key,
                     Ask::Permission(ask),
+                    self.child.clone(),
+                    cancellable.then(Settlement::default),
                     self.ended.clone(),
                     policy,
                     waiting,
@@ -398,6 +470,8 @@ impl TurnAsks {
                 Command::Ask(
                     key,
                     Ask::Question(ask),
+                    self.child.clone(),
+                    Some(Settlement::default()),
                     self.ended.clone(),
                     None,
                     None,
@@ -464,7 +538,7 @@ async fn run(
                 let _ = result.send(Ok(()));
                 continue;
             }
-            Command::Answer(_, _, result) if kept => {
+            Command::Answer(_, _, result) | Command::Cancel(_, Withdrawal::Agent(_), result) if kept => {
                 let _ = result.send(Err(stopped()));
                 continue;
             }
@@ -530,13 +604,14 @@ async fn run(
                 );
                 continue;
             }
-            Command::Ask(key, ask, retired, policy, waiting, answer) => {
+            Command::Ask(key, ask, child, settlement, retired, policy, waiting, answer) => {
                 if answer.is_closed() {
                     continue;
                 }
                 if retired.load(Ordering::Acquire) {
                     Pending {
-                        child: None,
+                        child,
+                        settlement,
                         ask,
                         at: 0,
                         policy,
@@ -583,7 +658,8 @@ async fn run(
                 pending.insert(
                     key,
                     Pending {
-                        child: None,
+                        child,
+                        settlement,
                         ask,
                         at,
                         policy,
@@ -627,6 +703,39 @@ async fn run(
                     None => Err(gone()),
                 };
                 Some((result, outcome))
+            }
+            Command::Cancel(key, Withdrawal::Agent(session), result) => {
+                let Some(entry) = pending.get(&key).filter(|entry| {
+                    entry.settlement.is_some() && entry.child.as_deref().unwrap_or(&key.session) == session
+                }) else {
+                    let _ = result.send(Err(gone()));
+                    continue;
+                };
+                // A cancelled reply future can still have left its answer in the line.
+                // Use the existing no-selection marker so even a holder replay or
+                // rollback cannot post the question again.
+                if matches!(entry.ask, Ask::Question(_)) {
+                    let closed = async {
+                        if replies::read(sessions.as_deref(), &key, &entry.ask, Some(&session)).await?.is_some() {
+                            return Err(gone());
+                        }
+                        let mut marker = Reply::Question(Answer::Dismissed { reason: None });
+                        replies::prepare(sessions.as_deref(), &key, &entry.ask, &mut marker).await?;
+                        if entry.answer.is_none() && let Some(root) = &sessions {
+                            posted::forget(root, &key).await;
+                        }
+                        Ok(())
+                    }.await;
+                    if let Err(error) = closed {
+                        let _ = result.send(Err(error));
+                        continue;
+                    }
+                }
+                // Interrupt the waiting operation. No user decision or allowance.
+                if let Some(send) = pending.remove(&key).and_then(|entry| entry.answer) {
+                    let _ = send.send(Err(io::Error::new(ErrorKind::Interrupted, "Request withdrawn.")));
+                }
+                Some((result, Ok(())))
             }
             Command::Cancel(key, withdrawal, result) => {
                 if pending.get(&key).is_some_and(|entry| entry.answer.is_none()) {
@@ -723,6 +832,7 @@ fn publish(published: &watch::Sender<Snapshot>, pending: &BTreeMap<AskKey, Pendi
                 (
                     key.clone(),
                     PendingAsk {
+                        settlement: entry.settlement.clone(),
                         posted: entry.answer.is_none(),
                         child: entry.child.clone(),
                         ask: entry.ask.clone(),

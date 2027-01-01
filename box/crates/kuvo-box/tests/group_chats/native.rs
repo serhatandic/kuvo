@@ -289,7 +289,7 @@ impl AgentSessionSource for Agent {
             Ok(true)
         })
     }
-    fn keep_line<'a>(&'a self, id: &'a str, message: &'a str, text: String, metadata: Value) -> AgentCall<'a, bool> {
+    fn keep_line<'a>(&'a self, id: &'a str, message: &'a str, text: String, metadata: Option<Value>) -> AgentCall<'a, bool> {
         Box::pin(async move {
             let line = json!({"type":"assistant","id":message,"time":{"created":self.tick()},"content":[{"type":"text","text":text}],"metadata":metadata});
             self.store.write_messages(id, vec![line]).await?;

@@ -379,7 +379,7 @@ impl SessionStore {
         self.own_turns.mark_handover();
     }
 
-    pub(crate) fn ask_book(&self) -> crate::live_asks::LiveAsks {
+    pub fn ask_book(&self) -> crate::live_asks::LiveAsks {
         self.ask_book
             .get_or_init(|| crate::live_asks::LiveAsks::start_with(Some(self.root.clone())))
             .clone()

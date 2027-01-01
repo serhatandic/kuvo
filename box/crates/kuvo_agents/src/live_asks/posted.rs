@@ -59,6 +59,7 @@ pub(super) async fn post(
     pending.insert(
         key,
         Pending {
+            settlement: Some(Settlement::default()),
             child,
             ask,
             at,
@@ -125,6 +126,7 @@ pub(super) async fn restore(root: &Path, pending: &mut BTreeMap<AskKey, Pending>
                     pending.insert(
                         key,
                         Pending {
+                            settlement: Some(Settlement::default()),
                             ask,
                             at: card.at,
                             child: card.child,

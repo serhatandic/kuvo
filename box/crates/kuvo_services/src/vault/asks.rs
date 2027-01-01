@@ -163,6 +163,11 @@ struct Disk {
 }
 
 impl Question {
+    /// The calling agent can be a child of the conversation showing the card.
+    pub(super) fn asked_by(&self, session: &str) -> bool {
+        self.caller_session.as_deref().or(self.session.as_deref()) == Some(session)
+    }
+
     /// As `save` writes them: one that isn't is damaged, and never left out in silence.
     fn valid_record(&self) -> bool {
         self.bot.as_deref().is_none_or(|id| !id.trim().is_empty())
@@ -615,7 +620,7 @@ impl Book {
                 // Withdrawn (by the agent, or its bot or conversation deleted): the card's gone with it. One
                 // still open is still waiting for the person, whatever let its waiter go.
                 Err(_) if self.still_open(&id) => Err(if durable { pending(&id) } else { unanswered() }),
-                Err(_) => Ok(Answer::default()),
+                Err(_) => Err(unanswered()),
             },
             _ = cancel.cancelled() => Err(if durable { pending(&id) } else { unanswered() }),
             // (They wrote instead: it's read now, and their answer to this comes as a message too.)
@@ -866,7 +871,7 @@ impl Book {
         let mut open = self.open.lock().map_err(|_| stopped())?;
         if !open.get(id).is_some_and(|entry| {
             entry.saving.is_none() && session.is_none_or(|session| {
-                entry.question.session.as_deref() == Some(session)
+                entry.question.asked_by(session)
                     && !entry.answering
                     && entry.told.is_none()
             })
@@ -996,7 +1001,7 @@ fn pending(id: &str) -> Error {
 /// What an agent does while request `id` is open.
 pub(super) fn go_on(id: &str) -> String {
     format!(
-        "Request {id} stays open, and the answer comes to this conversation as a message. Go on with other work until then, and don't repeat the call. If nothing else is left to do, say what you're waiting for and end your turn. If you no longer need it, use vault_withdraw."
+        "Request {id} stays open, and the answer comes to this conversation as a message. Go on with other work until then, and don't repeat the call. If nothing else is left to do, say what you're waiting for and end your turn. If you no longer need it, use my_asks."
     )
 }
 
@@ -1164,7 +1169,8 @@ mod tests {
         assert_eq!(book.list()[0].group.as_deref(), Some("grp_fixture"));
         assert_eq!(book.list()[0].group_name.as_deref(), Some("Team"));
         assert!(!book.cancel_for("ses_other", &id));
-        assert!(book.cancel_for("ses_root", &id));
+        assert!(!book.cancel_for("ses_root", &id));
+        assert!(book.cancel_for("ses_child", &id));
         assert!(Book::new(home.path()).list().is_empty());
     }
 
@@ -1434,7 +1440,7 @@ mod tests {
         let second = task("bot_second", "ses_second");
         changes.changed().await.unwrap();
         book.withdraw_bot("bot_first").unwrap();
-        assert!(first.await.unwrap().unwrap().decision == Decision::No);
+        assert!(first.await.unwrap().is_err(), "deletion isn't a decision");
         assert_eq!(book.list()[0].bot.as_deref(), Some("bot_second"));
         second.abort();
         let _ = second.await;
@@ -1472,6 +1478,7 @@ mod tests {
             Reply::Live
         ));
         let mut received = task.await.unwrap().unwrap();
+        assert!(!book.cancel_for("ses_root", &id), "the answer is already claimed");
         let reopened = Book::new(home.path());
         assert_eq!(reopened.list()[0].id, id);
         drop(reopened);

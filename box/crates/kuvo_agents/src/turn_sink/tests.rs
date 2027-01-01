@@ -164,6 +164,10 @@ impl Case {
     }
 
     fn call(&self, session: &str, turn: &str, id: &str, action: &str, resource: &str) -> Call {
+        self.ask(session, turn, id, action, resource, false)
+    }
+
+    fn ask(&self, session: &str, turn: &str, id: &str, action: &str, resource: &str, requires_decision: bool) -> Call {
         let asks = self.runs.asks();
         let held = Arc::new(Held {
             rules: TurnRules {
@@ -205,7 +209,10 @@ impl Case {
                 id: id.into(),
             },
             held,
-            answer: tokio::spawn(async move { port.permission(ask).await }),
+            answer: tokio::spawn(async move {
+                if requires_decision { port.permission_needing_decision(ask).await }
+                else { port.permission(ask).await }
+            }),
         }
     }
 
@@ -256,6 +263,27 @@ impl Case {
         assert_eq!(late.held.weighed.load(Ordering::SeqCst), weighed);
         assert_eq!(late.answered().await, Decision::Reject);
     }
+}
+
+#[tokio::test]
+async fn withdrawal_cannot_turn_into_a_native_denial() {
+    let case = Case::new().await;
+    let asks = case.runs.asks();
+    let required = case.ask("ses_one", "turn_1", "check", "shell", "git status", true);
+    let cancellable = case.call("ses_one", "turn_1", "step", "shell", "git diff");
+    for call in [&required, &cancellable] {
+        call.go_on();
+        call.waits(asks).await;
+    }
+    assert!(asks.withdraw("ses_one", &required.key.posted_message()).await.is_err());
+    let open = asks.open_for("ses_one");
+    assert_eq!(open.len(), 1);
+    asks.withdraw("ses_one", &open[0].0).await.unwrap();
+    assert_eq!(cancellable.answer.await.unwrap().err().unwrap().kind(), ErrorKind::Interrupted);
+    assert!(case.runs.reply_permission(cancellable.key, Decision::Always, || false).await.is_err());
+    case.runs.reply_permission(required.key.clone(), Decision::Once, || false).await.unwrap();
+    assert_eq!(required.answered().await, Decision::Once);
+    assert!(asks.pending().borrow().is_empty());
 }
 
 #[tokio::test]

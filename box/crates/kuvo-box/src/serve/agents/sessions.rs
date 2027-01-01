@@ -1238,13 +1238,19 @@ impl AgentSessionSource for Inventory {
         })
     }
 
-    fn keep_line<'a>(&'a self, id: &'a str, message: &'a str, text: String, metadata: Value) -> AgentCall<'a, bool> {
+    fn keep_line<'a>(&'a self, id: &'a str, message: &'a str, text: String, metadata: Option<Value>) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.taken(id).await?;
             if self.store.has_message(id, message).await? {
                 return Ok(true);
             }
             let at = u64::try_from(kuvo_store::now_ms()).unwrap_or_default();
+            // Plain system lines are visible in the conversation. Synthetic
+            // records without a card are only meant for the agent.
+            let Some(metadata) = metadata else {
+                let row = serde_json::json!({ "type": "system", "id": message, "time": { "created": at }, "text": text });
+                return self.store.write_messages(id, vec![row]).await;
+            };
             let row = serde_json::json!({ "type": "synthetic", "id": message, "time": { "created": at }, "text": text, "metadata": metadata });
             if !self.store.write_messages(id, vec![row]).await? {
                 return Ok(false);

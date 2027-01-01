@@ -136,10 +136,15 @@ async fn a_skipped_setup_and_duplicate_calls_still_need_just_one_real_answer() {
     assert!(!changes.has_changed().unwrap());
     request("ses_other").await.unwrap();
     assert_eq!(changes.borrow().len(), 1);
-    service.forget_session("ses_first").await;
+    let other = service.open_for("ses_other").remove(0).0;
+    assert!(!service.withdraw("ses_other", &id).await.unwrap());
+    assert!(!service.withdraw("ses_first", &other).await.unwrap());
+    assert!(service.withdraw("ses_first", &id).await.unwrap());
+    assert_eq!(changes.borrow()[0].id, other);
     assert_ne!(changes.borrow()[0].id, id);
     say(true);
     assert!(request("ses_other").await.unwrap().contains("already allowed"));
+    assert!(!service.withdraw("ses_other", &other).await.unwrap());
     assert!(changes.borrow().is_empty());
     let saved = Book::read(home.path());
     assert!(saved.get(key).decision.unwrap().allowed);

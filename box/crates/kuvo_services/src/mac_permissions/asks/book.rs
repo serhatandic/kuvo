@@ -118,6 +118,11 @@ impl Book {
             .any(|switch| switch.owner().is_some() && switch.opened_at.is_some_and(|at| at.elapsed() < WAITED))
     }
 
+    pub fn waiters(&self) -> Vec<Waiter> {
+        self.switches.values().filter(|s| s.decision.is_none())
+            .flat_map(|s| s.waiters.iter().cloned()).collect()
+    }
+
     pub fn waiting(&self) -> Vec<ExternalWaiting> {
         self.switches
             .values()

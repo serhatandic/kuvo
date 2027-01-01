@@ -797,13 +797,14 @@ pub trait AgentSessionSource: Send + Sync {
     }
 
     /// Keeps a line of Kuvo's own in the conversation without a turn for it, so its agent isn't
-    /// woken. Told again under the same `message`, it's kept once. False when it isn't here.
+    /// woken. Without metadata it's a plain system line. With metadata it's a
+    /// synthetic record. Told again under the same `message`, it's kept once.
     fn keep_line<'a>(
         &'a self,
         _id: &'a str,
         _message: &'a str,
         _text: String,
-        _metadata: Value,
+        _metadata: Option<Value>,
     ) -> AgentCall<'a, bool> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }

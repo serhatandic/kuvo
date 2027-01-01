@@ -1924,7 +1924,8 @@ impl Actor {
                         Preflight::Deny => (refused(None), false),
                         Preflight::PathRefused => (Some(kuvo_os::given_path::REFUSAL.into()), false),
                         Preflight::Ask => {
-                            let reply = sink.permission(ask).await?;
+                            // This hook takes only an allowance or a refusal.
+                            let reply = sink.permission_needing_decision(ask).await?;
                             let why = (reply.decision == Decision::Reject)
                                 .then(|| reply.words().map(str::to_owned).unwrap_or_else(|| "The user declined this.".into()));
                             (why, true)

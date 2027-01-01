@@ -956,7 +956,7 @@ impl AgentMove {
     pub async fn move_answer(&self, session: &str, movement: &str, line: &str, card: &Value) -> io::Result<()> {
         let id = format!("msg_answer{}", movement.trim_start_matches("mov_"));
         let metadata = json!({"kuvo":{"notice":true,"proposal":card}});
-        if !self.source.keep_line(session, &id, line.into(), metadata).await? {
+        if !self.source.keep_line(session, &id, line.into(), Some(metadata)).await? {
             return Err(io::Error::other("The conversation isn't ready."));
         }
         Ok(())
@@ -1032,7 +1032,7 @@ impl AgentMove {
     /// line in the moved conversation and starts no turn.
     pub async fn moved_notice(&self, session: &str, movement: &str, line: String) -> io::Result<()> {
         let id = format!("msg_moved{}", movement.trim_start_matches("mov_"));
-        if !self.source.keep_line(session, &id, line, json!({"kuvo":{"notice":true}})).await? {
+        if !self.source.keep_line(session, &id, line, Some(json!({"kuvo":{"notice":true}}))).await? {
             return Err(io::Error::other("The moved conversation isn't ready."));
         }
         Ok(())

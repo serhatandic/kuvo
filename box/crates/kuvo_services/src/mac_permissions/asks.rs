@@ -22,6 +22,8 @@ struct Inner {
     checking: Gate<()>,
     book: Gate<Book>,
     waiting: watch::Sender<Arc<Vec<ExternalWaiting>>>,
+    // A shared switch has one card, but every waiter can take back its own request.
+    waiters: watch::Sender<Vec<Waiter>>,
     changed: Notify,
 }
 
@@ -38,6 +40,7 @@ impl MacAsks {
             screen,
             name: Box::new(name),
             checking: Gate::default(),
+            waiters: watch::channel(book.waiters()).0,
             book: Gate::new(book),
             waiting,
             changed: Notify::new(),
@@ -55,7 +58,32 @@ impl MacAsks {
     }
 
     fn publish(&self, book: &Book) {
+        self.0.waiters.send_replace(book.waiters());
         self.0.waiting.send_replace(Arc::new(book.waiting()));
+    }
+
+    pub fn has_open_for(&self, session: &str) -> bool {
+        self.0.waiters.borrow().iter().any(|w| w.session == session)
+    }
+
+    pub fn open_for(&self, session: &str) -> Vec<(String, String)> {
+        self.0.waiters.borrow().iter().filter(|w| w.session == session)
+            .map(|w| (w.id.clone(), w.permission.title().to_owned())).collect()
+    }
+
+    pub async fn withdraw(&self, session: &str, id: &str) -> std::io::Result<bool> {
+        let _order = self.0.checking.lock().await;
+        let mut book = self.0.book.lock().await;
+        for key in Permission::ALL {
+            let switch = book.get(key);
+            if switch.decision.is_none() && switch.waiters.iter().any(|w| w.session == session && w.id == id) {
+                book.forget(key, id)?;
+                self.publish(&book);
+                self.0.changed.notify_one();
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub async fn title(&self, id: &str) -> Option<String> {

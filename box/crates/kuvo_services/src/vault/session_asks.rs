@@ -295,6 +295,17 @@ impl Resident {
         .map(Into::into)
     }
 
+    /// The card can sit in a parent conversation. Only the original
+    /// caller, including after a restart, may take it back.
+    pub fn has_open_for(&self, session: &str) -> bool {
+        self.broker.asks.events().borrow().iter().any(|ask| ask.asked_by(session))
+    }
+
+    pub fn open_for(&self, session: &str) -> Vec<(String, String)> {
+        self.broker.asks.events().borrow().iter().filter(|ask| ask.asked_by(session))
+            .map(|ask| (ask.id.clone(), plain(ask))).collect()
+    }
+
     /// Explicit withdrawal: an ask from another session stays open.
     pub fn cancel_session_ask(&self, session: &str, id: &str) -> bool {
         self.broker.asks.cancel_for(session, id)
@@ -854,7 +865,9 @@ mod tests {
         assert_eq!(list[0].card.session, "ses_root");
         assert_eq!(serde_json::to_value(&list[0].card).unwrap()["kind"], "vault");
         assert_eq!(list[0].card.choices.len(), 2);
-        assert!(!resident.cancel_session_ask("ses_child", &id));
+        assert!(resident.open_for("ses_root").is_empty());
+        assert_eq!(resident.open_for("ses_child")[0].0, id);
+        assert!(!resident.cancel_session_ask("ses_root", &id));
 
         let reply = |decision| VaultAskReply {
             session: "ses_root",
@@ -877,6 +890,7 @@ mod tests {
                 .is_ok()
         );
         let mut delivered = answer.await.unwrap().unwrap();
+        assert!(!resident.cancel_session_ask("ses_child", &id));
         assert!(delivered.decision == Decision::Once);
         delivered.acknowledge().unwrap();
         waiting.changed().await.unwrap();
@@ -898,7 +912,8 @@ mod tests {
         assert!(resident.cancel_session_ask("ses_root", &id));
         waiting.changed().await.unwrap();
         assert!(waiting.borrow().is_empty());
-        assert!(answer.await.unwrap().unwrap().decision == Decision::No);
+        assert!(answer.await.unwrap().is_err(), "withdrawal is not a decision");
+        assert!(resident.broker.asks.reply(&id, None, Default::default()).is_err());
     }
 
     #[test]

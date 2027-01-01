@@ -1415,6 +1415,14 @@ says where it is (`of`, "2 of 3"), and so does each of a question's several ques
 these fields, Return answers a permission with its first choice and Escape picks
 `instead`, else `reject`. In the app Escape only puts the card away, folded to a line on the
 message box: it gives no answer.
+
+An agent can list its own open requests with `my_asks` and take one back with `id` and `why`.
+Only a verified call from the asking session can do this. The ID names that request, including
+the revision of a proposal. Taking it back competes with the first claim of an answer. It gives
+no answer or permission. The card leaves the existing asks stream and the bell, and the conversation
+keeps one `system` line. A native permission check that only accepts a decision stays
+with the person. The Vault-only `vault_withdraw` still accepts its original ID.
+
 `unreadable` (also on `kuvo/vault/asks`) says why some asks couldn't be read: `asks` still has the
 rest, but isn't all there is, so an empty one never means nothing waits.
 A Vault request or a permission with `posted: true` (a project, a limit reset) leaves the agent

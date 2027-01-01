@@ -154,6 +154,66 @@ fn saw(card: &Value) -> Value {
 }
 
 #[tokio::test]
+async fn withdrawal_cannot_reopen_apply_or_take_a_replacement() {
+    for answer_first in [false, true] {
+        let desk = Desk::new();
+        desk.propose("Milk").await;
+        let token = || desk.proposals.open_for("ses_a").remove(0).0;
+        let old = token();
+        desk.propose("Bread").await;
+        let card = desk.cards().await.remove(0);
+        let current = token();
+        assert!(!desk.proposals.withdraw("ses_a", &old).unwrap());
+        assert!(!desk.proposals.withdraw("ses_b", &current).unwrap());
+        let withdraw = || desk.proposals.withdraw("ses_a", &current).unwrap();
+        let allow = desk.answer(&card, ExternalDecision::Once, saw(&card));
+        tokio::pin!(allow);
+        if answer_first {
+            // Let reply acquire its claim and spawn the application. Without
+            // the claim a withdrawal here could win and the action still run.
+            assert!(futures_util::poll!(&mut allow).is_pending());
+            assert!(!withdraw());
+            allow.await.unwrap();
+            assert!(!withdraw());
+            assert_eq!(desk.note(), "Bread");
+        } else {
+            assert!(withdraw());
+            assert_eq!(allow.await, Err(StatusCode::NOT_FOUND));
+            assert!(desk.proposals.reopen("ses_a", card["id"].as_str().unwrap()).is_err());
+            assert_eq!(desk.note(), "");
+        }
+        assert!(desk.cards().await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn my_asks_never_offers_the_persons_own_skill_editor() {
+    let desk = Desk::new();
+    desk.proposals.propose(Desk::asker(), Draft { quiet: true, ..Desk::draft("Text") }).await.unwrap();
+    let record = desk.proposals.open().remove(0);
+    assert!(desk.proposals.open_for("ses_a").is_empty());
+    assert!(!desk.proposals.withdraw("ses_a", &format!("{}.{}", record.id, record.revision)).unwrap());
+    assert_eq!(desk.cards().await.len(), 1);
+}
+
+#[tokio::test]
+async fn withdrawal_covers_every_proposal_kind_after_restart() {
+    let desk = Desk::new();
+    let kinds = ["bot", "setting", "service", "skill", "move", "report"];
+    for kind in kinds {
+        desk.proposals.propose(Desk::asker(), Draft { kind, ..Desk::draft("Hi") }).await.unwrap();
+    }
+    let again = Proposals::new(desk._home.path());
+    let open = again.open_for("ses_a");
+    assert_eq!(open.len(), kinds.len());
+    for (id, _) in open {
+        assert!(again.withdraw("ses_a", &id).unwrap());
+    }
+    assert!(again.waiting().borrow().is_empty());
+    assert!(desk.cards().await.is_empty());
+}
+
+#[tokio::test]
 async fn a_proposals_reason_is_only_for_the_person_and_kept_short() {
     let desk = Desk::new();
     let mut draft = Desk::draft("Bread");

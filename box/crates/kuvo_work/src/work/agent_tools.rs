@@ -51,6 +51,7 @@ pub const AGENT_TOOLS: &[&str] = &[
     "switch_model",
     "resume_session",
     "answer_ask",
+    "my_asks",
     "mac_ask",
     "settings_read",
     "settings_change",
@@ -227,6 +228,22 @@ impl Work {
             async move {
                 let given: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();
                 let name = given["name"].as_str().unwrap_or_default();
+                if name == "my_asks" {
+                    let session = given["session"].as_str().unwrap_or_default();
+                    let args = &given["arguments"];
+                    let origin = call.extension::<kuvo_engine::QueueToolOrigin>();
+                    let engine = work.list.engine();
+                    let answer = match engine.queue_active_tool(session, name, args, origin, &call.cancel).await {
+                        Some(active) if active.call.is_some() => engine.my_asks(&active.session, args).await,
+                        _ => Err("Kuvo couldn't verify which agent is asking.".into()),
+                    };
+                    let failed = answer.is_err();
+                    let text = answer.unwrap_or_else(|why| why);
+                    return Ok(RouteReply::json::<200>(
+                        serde_json::from_value(json!({ "text": text, "isError": failed }))
+                            .map_err(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "Couldn't say it."))?,
+                    ));
+                }
                 if let Some(instead) = kuvo_store::own_tools::gone(name) {
                     return Ok(RouteReply::json::<200>(
                         serde_json::from_value(json!({ "text": instead, "isError": true })).map_err(|_| {
