@@ -100,8 +100,8 @@ fn the_box_holds_only_what_you_write_and_the_row_under_it_the_rest(cx: &mut Test
     }
     assert!(at(cx, "attach").right() < at(cx, "model-chip").left(), "+ on the left, the model on the right");
     assert!(!shown(cx, "mode-chip"), "the mode belongs in the model card");
-    // Idle: the status slot is a ring of how full its context is (76k of 200k).
-    assert!(shown(cx, "composer-context-38"), "the context ring, 38% round");
+    // Idle: the status slot is a ring of how full its context is (76k of the 160k it's summarized at).
+    assert!(shown(cx, "composer-context-48"), "the context ring, 48% round");
     assert!(!shown(cx, "composer-working"));
 
     // Typed: the words in the box; the row stays where it was.
@@ -116,8 +116,58 @@ fn the_box_holds_only_what_you_write_and_the_row_under_it_the_rest(cx: &mut Test
     let model = at(cx, "model-chip");
     composer.update(cx, |composer, cx| composer.set_running(true, cx));
     cx.run_until_parked();
-    assert!(!shown(cx, "composer-working") && shown(cx, "composer-context-38"));
+    assert!(!shown(cx, "composer-working") && shown(cx, "composer-context-48"));
     assert_eq!(at(cx, "model-chip"), model, "the model chip stays put");
+}
+
+/// The ring's full circle is where the conversation is summarized, else its model's window. Past
+/// it, it stays full. A limit set or let go on Activity's bar moves it at once, while the agent works.
+#[gpui::test]
+fn the_context_rings_full_circle_is_the_limit_thats_set(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (workspace, cx) = window(cx, stand_in.clone());
+    let composer = open(&workspace, "ses_signup", cx);
+    for (used, limit, percent) in [
+        (150_000, Some(300_000), 50),
+        (276_000, Some(300_000), 92),
+        (310_000, Some(300_000), 100),
+        (276_000, None, 28),
+        (276_000, Some(0), 28),
+        (500_000, Some(2_000_000), 50),
+    ] {
+        stand_in.set_context("ses_signup", json!({ "used": used, "window": 1_000_000, "summarizeAt": limit }));
+        composer.update(cx, |composer, cx| composer.read_at_once(cx));
+        cx.run_until_parked();
+        assert!(shown(cx, &format!("composer-context-{percent}")), "{used} with the limit {limit:?} is {percent}% round");
+    }
+
+    // No limit, then 300k set on the Activity card, then its own let go for the setting's 400k.
+    let control = |value: &str, effective: Option<u64>| json!({
+        "kind": "text", "label": "Summarize at", "suffix": "k", "value": value, "placeholder": "400k", "line": "Summarizes",
+        "can": true, "canFollow": !value.is_empty(), "followTitle": "Follow Settings", "effective": effective, "maxTokens": 967_000,
+    });
+    let context = |limit: Option<u64>| json!({ "used": 276_000, "window": 1_000_000, "summarizeAt": limit });
+    stand_in.set_context("ses_signup", context(None));
+    stand_in.set_summarize("ses_signup", control("", None));
+    for (value, now, limit) in [("300", "300", 300_000), ("", "", 400_000)] {
+        stand_in.summary_reply("ses_signup", value, json!({ "id": "ses_signup", "context": context(Some(limit)), "summarize": control(now, Some(limit)) }));
+    }
+    composer.update(cx, |composer, cx| {
+        composer.read_at_once(cx);
+        composer.set_running(true, cx);
+    });
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "composer-context-28"), "no limit yet: 276k of 1M");
+    click(cx, "summary-change");
+    cx.simulate_input("300");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(shown(cx, "composer-context-92"), "276k of the 300k just set");
+    let bar = at(cx, "activity-context-pause").center();
+    cx.simulate_mouse_down(bar, gpui::MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(bar, gpui::MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+    assert!(shown(cx, "composer-context-69"), "276k of the setting's 400k");
 }
 
 /// The +'s square is as tall as the row's chips, so it's as easy to hit (#5381; its mark is drawn

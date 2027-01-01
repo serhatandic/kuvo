@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- The ring beside the model’s name is now full where your conversation gets summarized, and moves as soon as you change that on Activity. With no limit set, it still shows the model’s whole window.
 - The GitHub downloads now list each computer’s update archive once. Older versions still get their files from 0.8.0.
 - For anonymous usage counts, Kuvo now estimates your country only from the computer that started your setup. Adding a server or sandbox no longer adds its location.
 - When a session comes home, you can find its other commits on `kuvo/visit/` branches. If any stay behind, the session shows where to find them.

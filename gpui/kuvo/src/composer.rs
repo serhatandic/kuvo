@@ -3703,20 +3703,41 @@ pub fn row_saying(left: impl IntoIterator<Item = AnyElement>, notices: Vec<kuvo_
         .children(status)
 }
 
+/// What the context ring shows of `context`, and its words on hover. Its full circle is where the
+/// conversation is summarized by itself, or its model's window where nothing's set (or it's past
+/// the window).
+pub struct ContextRing {
+    /// 0 to 1: past the full circle it stays full.
+    pub share: f32,
+    pub near: bool,
+    pub words: String,
+}
+
+impl ContextRing {
+    /// None where its box gives no reading, or no window.
+    pub fn of(context: ContextSize) -> Option<Self> {
+        let window = context.window.filter(|window| *window > 0)?;
+        let set = context.summarize_at.filter(|at| *at > 0).map(|at| at.min(window));
+        let full = set.unwrap_or(window);
+        let near = crate::work_bars::context_near(&ContextSize { summarize_at: set, ..context });
+        let mut words = format!("{} of {}", short_tokens(context.used), short_tokens(full));
+        if set.is_some() {
+            words.push_str(if near { " · summarizes soon" } else { " · then it’s summarized" });
+        }
+        if full < window {
+            words.push_str(&format!(" · the model holds {}", short_tokens(window)));
+        }
+        Some(Self { share: (context.used as f64 / full as f64).min(1.) as f32, near, words })
+    }
+}
+
 /// The status slot, 32 px wide, under Send (#5269): a ring of how full the conversation's context
 /// is (its words on hover), whether or not the agent works (the conversation says that). None
 /// where its box gives no reading.
 pub fn status_slot(context: Option<ContextSize>, cx: &App) -> Option<AnyElement> {
     let c = cx.theme().colors.clone();
-    let context = context.filter(|context| context.window.is_some_and(|window| window > 0))?;
+    let ContextRing { share, near, words } = ContextRing::of(context?)?;
     let slot = div().id("composer-status").debug_selector(|| "composer-status".into()).flex_none().w(px(32.)).h(px(28.)).flex().items_center().justify_center();
-    let window = context.window.unwrap_or(1) as f32;
-    let share = context.used as f32 / window;
-    let near = crate::work_bars::context_near(&context);
-    let mut words = format!("{} of {}", short_tokens(context.used), short_tokens(context.window.unwrap_or_default()));
-    if let Some(at) = context.summarize_at {
-        words.push_str(&format!(" · summarizes at {}", short_tokens(at)));
-    }
     let selector = format!("composer-context-{}", (share * 100.).round() as u32);
     Some(
         slot.child(
@@ -3938,6 +3959,13 @@ impl Composer {
     pub fn take_context(&mut self, context: Option<ContextSize>, cx: &mut Context<Self>) {
         self.context = context;
         cx.notify();
+    }
+
+    /// The context as its box answered a change of where it's summarized (Activity's bar): a read
+    /// asked before that mustn't put the old limit back.
+    pub(crate) fn context_saved(&mut self, context: Option<ContextSize>, cx: &mut Context<Self>) {
+        self.context_reads += 1;
+        self.take_context_read(Ok(context), cx);
     }
 
     /// Reads how full the conversation's context is now, as its box says; where that fails, the
