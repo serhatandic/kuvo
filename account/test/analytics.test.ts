@@ -106,6 +106,28 @@ test("only catalog values get to OpenPanel, never private content or the source 
   assert.deepEqual(deps().db.all("SELECT * FROM rate_counters"), []);
 });
 
+test("only the setup's first computer and older versions supply a country, event by event", async () => {
+  const cases = [
+    { properties: { setup_origin: false }, ip: "0.0.0.0" },
+    { properties: { setup_origin: true }, ip: "2001:db8:abcd::" },
+    { properties: {}, ip: "2001:db8:abcd::" },
+    { properties: { setup_origin: "true" }, ip: "0.0.0.0" },
+    { properties: { setup_origin: null }, ip: "0.0.0.0" },
+  ];
+  const fields = (i: number) => ({ version: "setup_origin" in cases[i]!.properties ? "0.8.1" : "0.8.0", start_ms: i });
+  const response = await send(cases.map(({ properties }, i) =>
+    event("box_started", { ...properties, ...fields(i) })), "2001:db8:abcd:1234::5");
+  assert.equal(response.status, 202);
+  assert.equal(delivered.length, cases.length);
+  for (const [i, { ip }] of cases.entries()) {
+    const item = delivered.find(item => item.body.payload.properties.start_ms === i)!;
+    assert.equal(item.headers["x-client-ip"], ip);
+    assert.equal(item.headers["user-agent"], "Kuvo server/1.0");
+    assert.deepEqual(item.body, payload("box_started", fields(i), START, ip));
+  }
+  assert.deepEqual(response.json, { accepted: cases.length, dropped: 0, dropped_properties: 2 });
+});
+
 test("the sites older versions still send are dropped before anything is passed on", async () => {
   const response = await send([
     event("site_visited", { version: "0.8.0-beta.103", domain: "example.co.uk" }),

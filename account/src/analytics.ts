@@ -126,7 +126,7 @@ const object = (value: unknown): value is Body =>
 interface Track {
   name: string;
   profileId: string;
-  properties: Record<string, Value>;
+  properties: Record<string, Value> & { __ip: string };
 }
 
 function clean(value: unknown, now: number, clientIp: string): { event: Track | null; droppedProperties: number } {
@@ -136,7 +136,15 @@ function clean(value: unknown, now: number, clientIp: string): { event: Track | 
   if (!spec) return { event: null, droppedProperties: 0 };
   const props: Record<string, Value> = {};
   let droppedProperties = 0;
+  // COMPAT(2027-04-01): through 0.8.0 there was no flag. Keep shortening for those
+  // versions until they retire. A present but invalid flag never grants a lookup.
+  let lookup = true;
   for (const [key, v] of Object.entries(value.properties)) {
+    if (key === "setup_origin") {
+      lookup = v === true;
+      if (typeof v !== "boolean") droppedProperties++;
+      continue; // Only the ingest service needs the answer.
+    }
     if (spec.fields.get(key)?.(v)) props[key] = v as Value;
     else droppedProperties++;
   }
@@ -155,8 +163,7 @@ function clean(value: unknown, now: number, clientIp: string): { event: Track | 
       platform: props.os,
       event_schema_version: props.schema,
       __timestamp: new Date(Math.max(now - 7 * DAY, Math.min(now, value.at))).toISOString(),
-      // OpenPanel uses __ip for country/region; only the shortened address (/24 or /48) leaves here.
-      __ip: clientIp,
+      __ip: lookup ? clientIp : PLACEHOLDER_IP,
     },
   } };
 }
@@ -257,7 +264,7 @@ export class Analytics {
       // Bound both concurrent upstream calls and the time of the entire batch.
       const signal = AbortSignal.timeout(10_000);
       for (let i = 0; i < tracks.length; i += 8) {
-        const results = await Promise.allSettled(tracks.slice(i, i + 8).map((event) => this.forward(event, clientIp, signal)));
+        const results = await Promise.allSettled(tracks.slice(i, i + 8).map((event) => this.forward(event, signal)));
         if (results.some((result) => result.status === "rejected")) {
           // Never print upstream errors/bodies, credentials or submitted data.
           console.error("analytics: OpenPanel delivery failed");
@@ -270,14 +277,14 @@ export class Analytics {
     }
   }
 
-  private async forward(event: Track, clientIp: string, signal: AbortSignal): Promise<void> {
+  private async forward(event: Track, signal: AbortSignal): Promise<void> {
     const response = await fetch(this.#config.trackUrl, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "openpanel-client-id": this.#config.clientId,
         "openpanel-client-secret": this.#config.clientSecret,
-        "x-client-ip": clientIp,
+        "x-client-ip": event.properties.__ip,
         "user-agent": "Kuvo server/1.0",
       },
       body: JSON.stringify({ type: "track", payload: event }),

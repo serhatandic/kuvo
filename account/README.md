@@ -830,8 +830,14 @@ expire after a day; maps have hard caps. It sends only the validated payload, wi
 OpenPanel's profile ID, `platform` from `os`, `event_schema_version` from `schema`,
 a clamped timestamp, and a shortened client address (IPv4 `/24`, IPv6 `/48`, or `0.0.0.0` for
 6to4, private, loopback, Tailscale `100.64.0.0/10` or unreadable addresses) in `__ip` and `x-client-ip`
-so OpenPanel can work out the country and roughly the region or city. Cloudflare sees
-the whole address when forwarding the request. The account service never stores it or
+so OpenPanel can work out the country and roughly the region or city.
+Starting with Kuvo 0.8.1, only events with `properties.setup_origin: true` get a shortened
+address. The service uses `0.0.0.0` in both places for every other computer and for an
+invalid flag. It consumes the flag here, before forwarding. Events without it (through
+0.8.0) keep the previous address rules. Deploy the service first. This needs no migration
+or record of which computer started a setup.
+
+Cloudflare sees the whole address when forwarding the request. The account service never stores it or
 passes it on. Frame names must be known Kuvo steps, and model names must be `other`,
 on the server's shipped price lists, or a slash-free name
 starting with a known maker's model family (custom providers never carry a model other than
