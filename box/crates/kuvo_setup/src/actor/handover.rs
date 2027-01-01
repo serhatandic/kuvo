@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{sync::oneshot, time::Instant};
 
-use super::{Owner, Response, replication::AuthoritySendError};
+use super::{Owner, Response, replication::{AuthoritySendError, Tip}};
 use crate::{
     Error, edits,
     lease::Action,
@@ -50,7 +50,7 @@ impl Owner {
                     let tip = epoch != Some(setup.position.epoch)
                         || value.get("wantsTip") == Some(&Value::Bool(true));
                     self.note_marketplace_reader(peer.key, value);
-                    self.publish_to(peer.clone(), tip, self.link.marketplace_peer_sequence(value)).await?;
+                    self.publish_to(peer.clone(), tip.then_some(Tip::Requested), self.link.marketplace_peer_sequence(value)).await?;
                     if value["skillFiles"] != true {
                         self.publish_inline(&peer, value).await?;
                     }

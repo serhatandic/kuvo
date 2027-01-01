@@ -107,7 +107,11 @@ can supply a visitor address. It overwrites the forwarded address. Keep request 
 bodies out of logs. The index is a digest of the short code. A request carries the applicant’s
 public key, name, system and proof. The relay supplies the source address. A single applicant
 can wait on each code. Only after approval does the issuing computer send an encrypted invite.
-Collection consumes that reply, leaving only a spent marker until expiry. All operations check the
+Collection consumes that reply, leaving only a spent marker until expiry.
+The applicant can also spend the claim with `cancel` using the same private reader token.
+Desktop claims with `v:2` get an empty 204 on success. The version in the owner’s poll
+tells it that it can use `check` with its owner token to learn
+whether the request still stands without receiving the applicant details again. All operations check the
 deadline even between sweeps. The limit is 10,000 slots, each for at most 15 minutes, three claim
 attempts per code and eight per source with one replenished every 7½ minutes (IPv6 by /64).
 

@@ -3,7 +3,7 @@ use std::time::Duration;
 use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Pixels, Styled, Window, canvas, div, prelude::FluentBuilder as _, px};
 use kuvo_ui::{
     ActiveTheme, Avatar, AvatarFrame, AvatarSize, ChangedLine, Disclosure, DotSize, EndKept, Icon, IconName, IconSize, Meter, PathLine, ScrollFade,
-    LineWords, MessageActions, MessageFace, TextRole, PlaceLine, QuoteChip, StatusDot, StatusMark, StepCount, StyledType, Tab, TypeSize, UnderlineTabs, WayBack, Worker, WorkingLine, bot_message_inset,
+    LineWords, MessageActions, MessageFace, TextRole, PlaceLine, QuoteChip, StatusDot, StatusMark, StyledType, Tab, TypeSize, UnderlineTabs, WayBack, Worker, WorkingLine, bot_message_inset,
     bot::{Actor, Attention, Expression, Look, Manner, Material, Moment, Motion, Movement, Pose, Shape, State, Wears, paint_bot, seed_of},
     row::ListRow,
     small::{Checkbox, Chip, ChipTone, FilterChip, Switch, count_badge, spinner, words_action},
@@ -305,12 +305,11 @@ fn working() -> impl IntoElement {
         (Look::Shut, "Can’t reach Studio Mini"),
     ];
     let since = std::time::Instant::now().checked_sub(Duration::from_secs(125));
-    let lines = |who: &'static str, worker: Worker, counts: bool| {
+    let lines = |who: &'static str, worker: Worker| {
         div().w(px(320.)).flex().flex_col().gap(space::S1).children(states.into_iter().enumerate().map(move |(n, (look, words))| {
             WorkingLine::new((who, n), worker.clone(), look, LineWords::new(words))
                 .why((n == 2).then(|| "Working for Kuvo Foreman".into()))
                 .since(since)
-                .steps(counts.then(|| StepCount::new(("steps-of", n), Some(n + 1), false)))
         }))
     };
     let (ren, wren, neon) = (|| wears(Shape::Round, "coral"), || wears(Shape::Capsule, "lime"), || wears(Shape::Gem, "violet"));
@@ -328,9 +327,8 @@ fn working() -> impl IntoElement {
         .flex()
         .gap(space::S8)
         .items_start()
-        .child(div().flex().flex_col().gap(space::S4).child(lines("bot-at-work", bot(), false)).child(group))
-        .child(lines("agent-at-work", Worker::Agent("anthropic".into()), true))
-        .child(div().flex().flex_col().gap(space::S1).child(StepCount::new("steps-folded", Some(8), false)).child(StepCount::new("steps-open", Some(8), true)).child(StepCount::new("steps-thought", Some(0), false).saying("Thought")))
+        .child(div().flex().flex_col().gap(space::S4).child(lines("bot-at-work", bot())).child(group))
+        .child(lines("agent-at-work", Worker::Agent("anthropic".into())))
 }
 
 /// Each movement with each expression, in the one picture of it where nothing may move, and each moment
@@ -398,6 +396,11 @@ fn avatars(cx: &App) -> impl IntoElement {
             .child(label("Matrix", cx))
             .children(State::ALL.iter().map(|&state| face_of(Material::Matrix, state, "mira", "violet", "round", px(72.))))
             .children(State::ALL.iter().map(|&state| face_of(Material::Matrix, state, "mira", "violet", "round", AvatarSize::Small.pixels())))
+            .into_any_element(),
+        line()
+            .child(label("Yarn", cx))
+            .children(State::ALL.iter().map(|&state| face_of(Material::Yarn, state, "mira", "violet", "round", px(72.))))
+            .children(State::ALL.iter().map(|&state| face_of(Material::Yarn, state, "mira", "violet", "round", AvatarSize::Small.pixels())))
             .into_any_element(),
         line()
             .child(label("Black", cx))
@@ -491,7 +494,6 @@ fn meters(cx: &App) -> impl IntoElement {
             .child(Disclosure::new(false).vertical())
             .child(Disclosure::new(true).vertical())
             .child(Disclosure::new(false).opens_up())
-            .child(Disclosure::new(true).above())
             .child(Disclosure::new(true).color(c.warning_text))
             .into_any_element(),
         line()

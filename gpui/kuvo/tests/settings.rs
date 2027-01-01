@@ -1873,7 +1873,7 @@ fn a_computers_plans_wait_until_they_are_known(cx: &mut TestAppContext) {
     assert!(shown(cx, "computer-plans-waits-0"));
     // Every other plan is a press away meanwhile.
     click(cx, "computer-plans-more");
-    assert!(workspace.read_with(cx, |workspace, cx| workspace.opening().is_some_and(|opening| opening.read(cx).title() == "Sign in on This Mac.")));
+    assert!(workspace.read_with(cx, |workspace, cx| workspace.opening().is_some_and(|opening| opening.read(cx).title() == format!("Sign in on {}.", kuvo::launch::HERE))));
     workspace.update(cx, |workspace, cx| workspace.drop_opening(cx));
     // Nobody uses any elsewhere: every plan there is, as soon as the computer has heard so.
     told_late(cx, &stand_in, &[], |cx| rows(cx).is_some_and(|rows| rows > 3));

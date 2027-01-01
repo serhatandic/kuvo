@@ -294,7 +294,7 @@ pub(crate) struct Client {
     renewable: Option<Renewable>,
     /// A relay that renewed this grant without taking the requested floor
     /// doesn't understand floors. Don't ask again on each ordinary renewal.
-    ignored_floor: Option<u64>,
+    ignored_floor: Option<(u64, Option<Connection>)>,
     pub seen: Option<Observation>,
     /// The same lease as `seen`, renewed since: by the word of the main that renewed it, which
     /// spares each member a request to the relay every 40 seconds. Shows that the main is there.
@@ -615,19 +615,23 @@ impl Client {
         self.ask_lease(files, link, identity, action, term, target, Recovery::None).await
     }
 
+    /// After an update the relay may understand the request. Use the
+    /// signed renewal already needed for the new connection to find out.
+    pub(crate) fn retry_floor(&self, term: u64) -> bool {
+        let Some(connection) = self.relay.as_ref().and_then(RelayHandle::connection) else { return false };
+        self.ignored_floor.is_some_and(|(old, sent)| old == term && sent != Some(connection))
+    }
+
     /// The relay restarted its count. Advance it before signing the next
     /// checkpoint so a computer that remembers that term can follow us.
     pub(crate) async fn renew_past(&mut self, files: &Files, link: &Link, own: &Identity, previous: u64) -> Result<(), Error> {
         let term = self.seen.as_ref().ok_or(Error::Conflict)?.term;
         if previous >= term {
-            if self.ignored_floor == Some(term) || previous >= kuvo_wire::documents::MAX_SEQUENCE - 1 {
+            if self.ignored_floor.is_some_and(|(old, _)| old == term) || previous >= kuvo_wire::documents::MAX_SEQUENCE - 1 {
                 return Err(Error::Conflict);
             }
             let (grant, _) = self.ask_lease(files, link, own, Action::Renew, term, None, Recovery::Raise(previous + 1))
                 .await?.ok_or(Error::Conflict)?;
-            if grant.term == term && self.can_promote(own) {
-                self.ignored_floor = Some(term);
-            }
             if grant.term <= previous { return Err(Error::Conflict); }
         }
         if !self.can_promote(own) { return Err(Error::Conflict); }
@@ -699,7 +703,10 @@ impl Client {
             }
             _ => Some(high),
         };
-        let terms = (matches!(action, Action::Renew) && term_floor.is_none()).then(|| Terms {
+        let connection = self.relay.as_ref().and_then(RelayHandle::connection);
+        // Raising the term needs a signature, but can still get a pass
+        // for the next renewal on this connection.
+        let terms = matches!(action, Action::Renew).then(|| Terms {
             setup: setup.position.id.clone(),
             term,
             high: outgoing.unwrap_or_default(),
@@ -708,14 +715,14 @@ impl Client {
         // (From before it's said: the relay counts from when it hears it, which is never earlier.)
         let mut since = self.clock.now();
         let mut renewed = None;
-        if let Some(terms) = &terms {
+        if term_floor.is_none() && let Some(terms) = &terms {
             renewed = self.renew_on_connection(identity, terms).await;
         }
         let reply = if let Some(reply) = renewed {
             reply
         } else {
             since = self.clock.now();
-            let connection = terms.as_ref().and_then(|_| self.relay.as_ref()?.connection());
+            let connection = terms.as_ref().and(connection);
             let body = serde_json::to_vec(&Request {
                 action,
                 setup: &setup.position.id,
@@ -838,6 +845,10 @@ impl Client {
         files.write(RECORD, &observed)?;
         if !saved.is_some_and(|old| old.term == observed.term && old.holder == observed.holder) {
             self.ignored_floor = None;
+        } else if term_floor.is_some() && observed.term == term && observed.holder == identity.public
+            && observed.sign == identity.sign && observed.fresh(&self.clock)
+        {
+            self.ignored_floor = Some((term, connection));
         }
         if !Self::expired(&observed) || self.skill_wait.is_some_and(|(term, _)| term != observed.term) {
             self.skill_wait = None;

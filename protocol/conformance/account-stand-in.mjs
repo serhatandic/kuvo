@@ -140,7 +140,10 @@ export async function accountStandIn(t, rental = undefined) {
     pay(id) {
       const hold = holds.get(id); assert.ok(hold); hold.state="paid"; if (!subscriptions.length) hold.askHeard = true;
       const sandbox = hold.plan ? {id:rental?.id ?? "sandbox-"+(subscriptions.filter(s=>s.sandbox).length+1),name:"runner",plan:hold.plan,billing:hold.billing,state:"starting",pendingPlan:null,pendingBilling:null,overCapacity:false,region:"test-region"} : null;
-      const sandboxes = hold.count ? Array.from({length:hold.count},(_, i)=>({...sandbox,id:"sandbox-"+(i+1),name:"runner-"+(i+1),state:"ready",computerKey:null,endsAt:null})) : undefined;
+      const sandboxes = hold.count ? Array.from({length:hold.count},(_, i)=>({
+        ...sandbox, id:rental?.id ? (i ? rental.id+"_"+(i+1) : rental.id) : "sandbox-"+(i+1),
+        name:"runner-"+(i+1), state:rental?.id ? "starting" : "ready", computerKey:null, endsAt:null
+      })) : undefined;
       subscriptions.push({id:"sub-"+id,kind:sandbox?"sandbox":"licence",status:"active",billing:hold.billing,periodEnd:end,sandbox:sandboxes?.[0]??sandbox,sandboxes,...(sandboxes && {changes:{starter:"room",pro:"room",max:"sold_out"}})});
       if (sandbox && ["pro","max"].includes(sandbox.plan)) subscriptions.filter(s=>s.kind==="licence").forEach(s=>s.status="canceled");
     },

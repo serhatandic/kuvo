@@ -160,7 +160,7 @@ pub fn adapt(
         State::Missing
     } else if kind == Kind::Picture {
         match picture {
-            Some(PictureRead::Shown { thumb, width, height, .. }) => State::Ready {
+            Some(PictureRead::Shown { thumb, width, height, .. } | PictureRead::Preview { thumb, width, height, .. }) => State::Ready {
                 picture: Some(ReadyPicture { thumb: thumb.clone(), width: *width, height: *height }),
                 opening: false,
                 open_error: None,

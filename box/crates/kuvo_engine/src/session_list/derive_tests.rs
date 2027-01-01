@@ -96,6 +96,7 @@ impl AgentSessionSource for Stand {
             let mut headers = self.headers.lock().unwrap();
             Ok(headers.get_mut(id).map(|header| {
                 let header = Arc::make_mut(header);
+                header.extend(patch.title.map(|title| ("title".to_owned(), title.into())));
                 header.extend(patch.metadata.map(|metadata| ("metadata".to_owned(), metadata.into())));
                 header.clone()
             }))
@@ -667,23 +668,36 @@ async fn a_bots_own_conversation_and_its_delegated_work_are_distinct() {
 #[tokio::test]
 async fn a_session_made_for_a_group_chat_is_in_no_list() {
     let home = tempfile::tempdir().unwrap();
-    let made = json!({"metadata":{"kuvo":{"groupChatAdmission":"receipt"}}});
+    let origin = kuvo_protocol::group_chats::GroupChatRef { host: "A".into(), id: "group_chat_a".parse().unwrap() };
+    let other = kuvo_protocol::group_chats::GroupChatRef { host: "B".into(), ..origin.clone() };
+    let made = json!({"metadata":{"kuvo":{"groupChatAdmission":"receipt", "groupChatOrigin":origin}}});
     std::fs::create_dir_all(home.path().join("agents")).unwrap();
     let stand = Arc::new(Stand::new());
     stand.write(header("ses_own", "Mine", "/work/app", json!({})));
-    stand.write(header("ses_made", "Neon", "/work/app", made.clone()));
+    stand.write(header("ses_made", "Neon", "/work/app", made));
+    stand.write(header("ses_old", "Neon", "/work/app", json!({"metadata":{"kuvo":{"groupChatAdmission":"old"}}})));
     let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand);
     let list = from_store(engine.clone());
     let catalog = until(&list, "both rows", |list| list.row("ses_own").is_some() && list.row("ses_made").is_some()).await;
     assert_eq!((catalog.row("ses_made").unwrap().flag("groupChat"), catalog.row("ses_own").unwrap().fact("groupChat")), (true, None));
     assert_eq!((&said(&catalog)["chats"]["shown"], &said(&catalog)["chats"]["total"]), (&json!(["ses_own"]), &json!(1)));
 
-    for id in ["ses_own", "ses_made"] {
-        assert!(engine.outlives_group_chat(id).await.is_ok());
+    let names = kuvo_protocol::group_chats::PartingTitle::new("Neon", "Website launch").unwrap();
+    // Deleting another chat it was invited to must leave it hidden for its own.
+    assert!(engine.outlives_group_chat("ses_made", &other, None).await.is_ok());
+    // An older host sends no names. A replay after updating doesn't rename a listed session.
+    assert!(engine.outlives_group_chat("ses_old", &origin, None).await.is_ok());
+    for id in ["ses_own", "ses_made", "ses_made", "ses_old"] {
+        assert!(engine.outlives_group_chat(id, &origin, Some(&names)).await.is_ok());
     }
     list.refresh();
-    let catalog = until(&list, "it's a chat of its own", |list| list.row("ses_made").is_some_and(|row| !row.flag("groupChat"))).await;
-    assert_eq!(said(&catalog)["chats"]["total"], json!(2));
+    let catalog = until(&list, "they're chats of their own", |list| {
+        ["ses_made", "ses_old"].iter().all(|id| list.row(id).is_some_and(|row| !row.flag("groupChat")))
+    }).await;
+    assert_eq!(said(&catalog)["chats"]["total"], json!(3));
+    assert_eq!(catalog.title("ses_old"), Some("Neon"));
+    assert_eq!(catalog.title("ses_made"), Some("Neon · Website launch"));
+    assert_eq!(catalog.title("ses_own"), Some("Mine"));
 }
 
 #[tokio::test]

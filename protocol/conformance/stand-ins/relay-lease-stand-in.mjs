@@ -10,6 +10,7 @@ import path from "node:path";
 export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } = {}) {
   const leases = new Map();
   const remembered = new Map();
+  let counts = true;
   let offset = 0;
   const now = () => Date.now() + offset;
   let graceUntil = now() + 120_000;
@@ -38,6 +39,8 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
   let keepsRemovals = true, losesDone = false;
   return {
     calls, unheard,
+    // 0.8.0 renews the grant but ignores a higher term in the request.
+    countPastSavedTerms(enabled) { counts = enabled; remembered.clear(); },
     get wakes() { return wakes; },
     wakeTimes, holdReceipts,
     get starts() { return starts; },
@@ -195,7 +198,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
       }
       if (lease?.roster && !member) return answer(403, {});
       const past = remembered.get(setup);
-      if (action === "renew" && member && lease.holder !== computer && term > lease.term && term > (past?.term ?? 0)) {
+      if (counts && action === "renew" && member && lease.holder !== computer && term > lease.term && term > (past?.term ?? 0)) {
         remembered.set(setup, { computer, sign, term });
       }
       const takeoverAt = () => Math.max(graceUntil, (lease?.expires ?? 0) + (alwaysOn ? 0 : lasts));
@@ -206,7 +209,7 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         lease = { holder: computer, sign, term: (lease?.term ?? 0) + 1, starts: at, expires: at + lasts, high: Math.max(high, lease?.high ?? 0), roster: lease?.roster ?? roster, removed: gone };
       } else if (action === "renew" && lease?.holder === computer && term === lease.term && roster?.[computer] === sign &&
           (at < lease.expires || at < graceUntil)) {
-        const floor = Number.isSafeInteger(termFloor) && termFloor < Number.MAX_SAFE_INTEGER ? termFloor : 0;
+        const floor = counts && Number.isSafeInteger(termFloor) && termFloor < Number.MAX_SAFE_INTEGER ? termFloor : 0;
         const next = Math.max(term, floor, past && lease.roster[past.computer] === past.sign &&
           roster[past.computer] === past.sign ? past.term + 1 : 0);
         remembered.delete(setup);
@@ -219,12 +222,14 @@ export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } 
         lease = { holder: target, sign: roster[target], term: lease.term + 1, starts, expires: starts + lasts, high: Math.max(high, lease.high), roster, removed: gone };
       }
       if (lease) leases.set(setup, lease);
-      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(lease
+      const reply = JSON.stringify(lease
         ? { lease: { holder: lease.holder, sign: lease.sign, term: lease.term, expires: lease.expires, high: lease.high },
           remaining: Math.max(0, lease.expires - at), startsIn: Math.max(0, lease.starts - at), takeoverIn: Math.max(0, takeoverAt() - at), relayHost: true,
           ...(call.raisedTo ? { raised: true } : {}),
           ...(lease.holder === computer && Object.values(left).some(row => row.done) ? { done: true } : {}) }
-        : { lease: null }));
+        : { lease: null });
+      call.replyBytes = Buffer.byteLength(reply);
+      response.writeHead(200, { "content-type": "application/json" }).end(reply);
     },
   };
 }

@@ -256,6 +256,7 @@ impl Navigation {
             ("More places", "workspace/column.rs", "column-more"),
             ("New Item", "queue/page.rs", "queue-new"),
             ("Session actions", "title_bar.rs", "session-more"),
+            ("More actions", "marketplace/integration.rs", "market-page-more-open"),
         ] {
             let parsed = parse(root, &format!("{APP}/{file}"));
             let mut anchor = Anchor { id, label: None };
@@ -362,6 +363,9 @@ impl Navigation {
             path.push(self.market["Yours"].clone());
             if function == "app_card" {
                 path.push("{app}".into());
+            }
+            if function == "sign_in_row" {
+                path.extend(["{app}".into(), "{computer}".into(), "More".into()]);
             }
             if function == "skill_get" {
                 path.push("{skill}".into());
@@ -504,6 +508,7 @@ impl Navigation {
             ("browser_view/element.rs" | "browser_view/mod.rs", _) => &["Browser"],
             ("terminal/element.rs" | "terminal/mod.rs", _) => &["Terminal"],
             ("settings/sign_in.rs", _) => &["Add Account…", "{account}"],
+            ("marketplace/integration.rs", "page_menu") => &["Yours", "{app}", "More actions"],
             ("marketplace.rs", "app_sheet") => &["Yours", "{app}"],
             ("marketplace.rs", "skill_sheet" | "preview_sheet") => &["Yours", "{skill}"],
             ("marketplace/home.rs", "add_menu") => &["Add"],
@@ -589,6 +594,13 @@ impl Scanner<'_> {
         // (The menu's way to a server's address or command.)
         if self.source.ends_with("/marketplace/home.rs") && label == "Integration…" {
             keywords.push("mcp server custom tools api key token header".into());
+        }
+        if self.function == "page_menu" || self.function == "sign_in_row" {
+            match label.as_str() {
+                "Sign Out" => keywords.push("disconnect app sign out this computer".into()),
+                "Remove…" => keywords.push("remove app all computers".into()),
+                _ => {}
+            }
         }
         // Search words describe an action without changing the literal UI label.
         if label.starts_with("New ") {
@@ -757,6 +769,26 @@ impl Scanner<'_> {
                 && let Ok(s) = syn::parse_str::<syn::LitStr>(&label.to_string())
             {
                 let mut label = s.value();
+                // Browser owns the data. Only its search engine is in General.
+                if self.source.ends_with("/settings_pages/browser.rs") {
+                    match id.as_deref() {
+                        Some("offers" | "offer-again") => {
+                            self.emit_at(self.nav.settings("vault", true), label, kind, part.span(),
+                                &self.platforms.clone(), vec!["browser".into()]);
+                            continue;
+                        }
+                        // Vault draws a count here, only with excluded sites.
+                        Some("never") => continue,
+                        _ => {}
+                    }
+                }
+                // The desktop names these actions in its own menu below.
+                if self.function == "app_card" && matches!(id.as_deref(), Some("disconnect" | "remove")) {
+                    continue;
+                }
+                if self.function == "sign_in_row" && id.as_deref() != Some("sign-out") {
+                    continue;
+                }
                 if self.source == SESSION_MENU && kind == "control" {
                     if matches!(id.as_deref(), Some("rename" | "delete")) {
                         label.push('…');
@@ -943,6 +975,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
             "Button::new" | "NavRow::new" | "SectionHeader::new" | "Row::new"
             | "TextField::new" | "kind" => (1, "control"),
             "Button::icon_only" => (2, "tooltip"),
+            "entry" if self.source.ends_with("/marketplace/integration.rs") && self.function == "page_menu" => (0, "menu item"),
             "MenuEntry::new"
             | "MenuItem::action"
             | "MenuItem::os_action"
@@ -1119,6 +1152,7 @@ impl<'ast> Visit<'ast> for Scanner<'_> {
     fn visit_macro(&mut self, node: &'ast syn::Macro) {
         let view = self.source.starts_with(SETTINGS)
             || self.source.starts_with(PAGES)
+            || self.source.ends_with("/marketplace/checklist.rs") && self.function == "sign_in_row"
             || self.source.ends_with("/marketplace/routes.rs")
                 && matches!(
                     self.function.as_str(),
@@ -1148,6 +1182,7 @@ pub fn generate(root: &Path) -> Value {
     paths.extend(
         [
             "box/crates/kuvo_services/src/marketplace/routes.rs",
+            "box/crates/kuvo_services/src/marketplace/checklist.rs",
             SESSION_MENU,
             "box/crates/kuvo_peers/src/manage.rs",
             COMPUTER_WORDS,

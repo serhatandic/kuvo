@@ -45,11 +45,15 @@ async function fixture(t: TestContext, options: Partial<RelayOptions> = {}) {
     rmSync(folder, { recursive: true, force: true });
   });
   await start();
+  const sizes: number[][] = [];
   async function request(who: Who, action: string, fields: Record<string, unknown> = {}) {
     const bytes = Buffer.from(JSON.stringify({ action, setup, at: now, computer: who.computer, sign: who.sign, term: 1, high: 0, connection: addressText(who), ...fields }));
-    const response = await fetch(`http://127.0.0.1:${port}/setup-lease`, { method: 'POST', body: JSON.stringify({ data: bytes.toString('base64url'),
-      signature: sign(null, Buffer.concat([Buffer.from('kuvo-link setup lease v1\0'), bytes]), who.privateKey).toString('base64url') }) });
-    return { status: response.status, ...await response.json().catch(() => ({})) };
+    const body = JSON.stringify({ data: bytes.toString('base64url'),
+      signature: sign(null, Buffer.concat([Buffer.from('kuvo-link setup lease v1\0'), bytes]), who.privateKey).toString('base64url') });
+    const response = await fetch(`http://127.0.0.1:${port}/setup-lease`, { method: 'POST', body });
+    const reply = await response.text();
+    sizes.push([Buffer.byteLength(body), Buffer.byteLength(reply)]);
+    return { status: response.status, ...JSON.parse(reply || '{}') };
   }
   // A computer's connection. `renew` says so with a pass, and gives the relay's answer to it.
   async function connect(who: Who) {
@@ -83,7 +87,7 @@ async function fixture(t: TestContext, options: Partial<RelayOptions> = {}) {
     };
     return { socket, closed, say, answer, pings: () => pings, renew: (pass: string, at = now) => { say(pass, at); return answer(); } };
   }
-  return { a, b, c, roster, setup, request, connect, start,
+  return { a, b, c, roster, setup, request, connect, start, sizes,
     now: () => now, advance: (ms: number) => { now += ms; },
     disk: (next: Partial<Disk>) => { faulty = next; },
     stop: () => relays.at(-1)!.close(),
@@ -158,17 +162,24 @@ test('a renewal held up on its way, or said by a clock that jumped, renews nothi
 test('a later report of a saved count needs a fresh signature from the holder and then goes quiet', async t => {
   const f = await fixture(t);
   const main = await f.connect(f.a);
+  for (const member of [identity(), identity()]) f.roster[member.computer] = member.sign;
   await f.claim({ high: 700 });
   f.advance(1);
-  const raised = await f.renew({ termFloor: 4 });
+  const fields = { high: 700, alwaysOn: false, bootstrap: false };
+  const raised = await f.renew({ ...fields, termFloor: 4 });
   assert.equal(raised.lease.term, 4);
   f.advance(1);
   const old = await f.request(f.b, 'renew', { term: 5, high: 900, roster: f.roster });
   assert.deepEqual(old.lease, raised.lease);
   assert.deepEqual(await main.renew(raised.pass), { at: f.now() });
   assert.deepEqual((await f.request(f.a, 'read')).lease, raised.lease);
-  const next = await f.renew({ term: 4 });
+  const next = await f.renew({ ...fields, term: 4 });
   assert.deepEqual(next.lease, { ...raised.lease, term: 6, expires: raised.lease.expires + 1 });
+  const [, floor, , , saved] = f.sizes;
+  t.diagnostic(`Five computers, signed request/reply with a floor ${floor.join('/')}, after a refused pass ${saved.join('/')}`);
+  assert.ok(floor[0] < 1200 && floor[1] < 300);
+  assert.ok([18, 19].includes(floor[0] - saved[0]));
+  assert.equal(floor[1], saved[1]);
   f.advance(1);
   assert.equal((await main.renew(next.pass)).remaining, 60_000);
   assert.deepEqual(await main.renew(raised.pass), { at: f.now() });

@@ -181,6 +181,7 @@ impl ChangesView {
             self.busy.clear();
         }
         let again = moved || shown != self.shown;
+        self.client = self.client.for_pictures(place.as_ref().and_then(|p| p.session.as_deref()));
         self.place = place;
         self.shown = shown;
         if again {
@@ -876,7 +877,7 @@ impl ChangesView {
                     local_path: here.then(|| std::path::PathBuf::from(&file_path)),
                     read: crate::pictures::Read::Reading,
                     wakes: Some(self.client.clone()),
-                    loader: Some(std::sync::Arc::new(move || crate::pictures::read(&client, &kuvo_box::pictures::Source::File(uri.clone())))),
+                    loader: Some(crate::pictures::viewer_loader(client, kuvo_box::pictures::Source::File(uri))),
                 }
             })
             .collect();

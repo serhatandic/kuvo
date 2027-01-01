@@ -573,6 +573,7 @@ fn group_has_live_members(group: u32) -> io::Result<bool> {
 
 #[cfg(target_os = "linux")]
 struct LinuxStat {
+    parent: u32,
     group: u32,
     start: u64,
     /// Its processor time, its own and the system's for it.
@@ -612,8 +613,13 @@ fn linux_stat(pid: u32) -> io::Result<Option<LinuxStat>> {
     let state = fields
         .next()
         .ok_or_else(|| io::Error::other("missing process state"))?;
+    let parent = fields
+        .next()
+        .and_then(|field| std::str::from_utf8(field).ok())
+        .and_then(|field| field.parse().ok())
+        .ok_or_else(|| io::Error::other("missing parent process ID"))?;
     let group = fields
-        .nth(1)
+        .next()
         .and_then(|field| std::str::from_utf8(field).ok())
         .and_then(|field| field.parse().ok())
         .ok_or_else(|| io::Error::other("missing process group ID"))?;
@@ -627,12 +633,49 @@ fn linux_stat(pid: u32) -> io::Result<Option<LinuxStat>> {
         .and_then(|field| field.parse().ok())
         .ok_or_else(|| io::Error::other("missing process start time"))?;
     Ok(Some(LinuxStat {
+        parent,
         group,
         start,
         cpu_ticks,
         live: !matches!(state, b"Z" | b"X" | b"x"),
         stopped: matches!(state, b"T" | b"t"),
     }))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn parent_pid(pid: u32) -> io::Result<Option<u32>> {
+    Ok(linux_stat(pid)?.map(|stat| stat.parent).filter(|pid| *pid != 0))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn boot_id() -> Option<String> {
+    std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()
+        .map(|id| id.trim().to_owned()).filter(|id| !id.is_empty())
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn boot_id() -> Option<String> {
+    let mut id = [0u8; 64];
+    let mut len = id.len();
+    // SAFETY: sysctlbyname gets a writable buffer with its actual capacity.
+    let result = unsafe {
+        libc::sysctlbyname(c"kern.bootsessionuuid".as_ptr(), id.as_mut_ptr().cast(),
+            &mut len, std::ptr::null_mut(), 0)
+    };
+    (result == 0 && len > 1).then(|| String::from_utf8_lossy(&id[..len - 1]).into_owned())
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn users(pid: u32) -> Option<(u32, u32)> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let mut ids = status.lines().find_map(|line| line.strip_prefix("Uid:"))?.split_whitespace();
+    Some((ids.next()?.parse().ok()?, ids.next()?.parse().ok()?))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn users(pid: u32) -> Option<(u32, u32)> {
+    let record = mac_record(pid).ok()??;
+    Some((record.real_user, record.user))
 }
 
 #[cfg(target_os = "linux")]
@@ -721,6 +764,11 @@ fn listed_record(pid: u32) -> io::Result<Option<MacRecord>> {
         user: word(USER),
         real_user: word(REAL_USER),
     }))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn parent_pid(pid: u32) -> io::Result<Option<u32>> {
+    Ok(bsd_info(pid)?.map(|info| info.pbi_ppid))
 }
 
 #[cfg(target_os = "macos")]

@@ -14,7 +14,7 @@ use kuvo_ui::bot::{Manner, Motion, State, paint_bot, seed_of};
 use crate::bot_face::wears;
 use kuvo_ui::{
     ActiveTheme, AvatarFrame, Icon, IconName, IconSize, icon::Mark, sight,
-    theme::{MEDIUM, space},
+    theme::MEDIUM,
 };
 
 use crate::areas::{Bots, unknown_bot_look};

@@ -1,33 +1,53 @@
 // Changing the main computer (`kuvo/setup/handover`): what the handover sheet reads when it can't.
-// Real residents on the in-memory relay; one member stays stopped so a handover to it waits.
+// Real residents on the in-memory relay, or the two local relay versions for rolling updates.
 import { readSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { realRelay } from "./real-relay.mjs";
 import { boxBinary, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { accountStandIn } from "./account-stand-in.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
-import { fromMac, usedInTurn } from "./used-in-turn.mjs";
+import { fromMac, pause, usedInTurn } from "./used-in-turn.mjs";
 import { saveItems } from "./queue-store.mjs";
+import { hasWire, loadWire, mailBetween } from "./paired.mjs";
 
 const CHANGED = "The main computer changed. Refresh your setup and try again.";
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 
-for (const temporary of [false, true]) {
+function leaseBytes(calls) {
+  const counts = new Map();
+  for (const call of calls) {
+    const name = call.termFloor ? "floor" : call.raisedTo ? "raised" : call.action;
+    const pair = `${name} ${call.bytes}/${call.replyBytes ?? 0}`;
+    counts.set(pair, (counts.get(pair) ?? 0) + 1);
+  }
+  return [...counts].map(([pair, n]) => `${n} × ${pair}`).join(", ");
+}
+
+for (const scenario of ["deleted", "temporary", "rollback"]) {
+  const temporary = scenario === "temporary";
   test(temporary ? "a temporary refusal of a handover wake leaves the sandbox a chance to return"
-      : "when the last handover wake is refused after deletion the returning Mac takes a fresh turn with its own data", {
+      : "when the last handover wake is refused after deletion the returning Mac takes a fresh turn with its own data" +
+        (scenario === "rollback" ? ", including after going back to the last release" : ""), {
     timeout: 180_000,
+    skip: scenario === "rollback" && !previous && "Supply the last release's executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
   }, async t => {
     const rental = { id: "sbx_ended" };
     const service = await accountStandIn(t, rental);
     const { computer, relay, leases } = await bench(t);
     const mac = await computer("Mac", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: service.url, KUVO_TEST_RENTAL_BROKER: "1" }));
     const guest = await computer("Sandbox");
-    const { main, member, rows } = seedPeerSetup(mac.home, relay.url, 1);
-    seedPeerSetup(guest.home, relay.url, 2);
+    const seed = (box, n) => seedPeerSetup(box.home, relay.url, n, 5, undefined, {}, ({ boxes }) => {
+      boxes[4].name = "Office";
+    });
+    const { main, member, rows } = seed(mac, 1);
+    seed(guest, 2);
     const link = box => readSetup(path.join(box.home, "run/link.json"));
     const { id } = link(mac).setup;
     leases.seed({ id, primary: main.key, sign: main.sign }, Object.fromEntries(rows.map(row => [row.key, row.sign])), 1);
@@ -91,6 +111,24 @@ for (const temporary of [false, true]) {
       assert.equal(leases.leaseFor(id).holder, member.key);
       return;
     }
+    // A release rollback between receiving proof of deletion and the grant
+    // must preserve the proof without giving the old version a new power.
+    const since = leases.calls.length;
+    if (scenario === "rollback") {
+      leases.countPastSavedTerms(false);
+      leases.unheard.add("claim");
+      const waiting = mac.start();
+      await waiting.ready();
+      await until(() => link(mac).setup.handoverErased, "the proof was never saved", 30_000);
+      await waiting.stop();
+      const proof = link(mac).setup.handoverErased;
+      leases.unheard.delete("claim");
+      const earlier = mac.start(boxBinary(previous));
+      await earlier.ready();
+      await earlier.stop();
+      assert.equal(leases.leaseFor(id).holder, member.key);
+      assert.deepEqual(link(mac).setup.handoverErased, proof);
+    }
     const back = mac.connect(await mac.start().ready());
     await until(() => rental.refused, "the account never refused the wake", 30_000);
     await until(() => leases.leaseFor(id).holder === main.key && link(mac).setup.epoch > epoch,
@@ -98,6 +136,10 @@ for (const temporary of [false, true]) {
     assert.ok(leases.leaseFor(id).term > term);
     assert.equal(link(mac).setup.epoch, epoch + 1);
     assert.equal(link(mac).setup.handoverErased, undefined);
+    const calls = leases.calls.slice(since);
+    assert.equal(calls.filter(c => c.action === "claim" && c.replyBytes).length, 1);
+    assert.ok(calls.filter(c => c.action === "claim" || c.action === "read").every(c => c.bytes < 512));
+    t.diagnostic(`Five, erased rental: ${leaseBytes(calls)}`);
     const current = (await back("GET", "kuvo/setup")).json;
     assert.equal(current.you.role, "primary");
     assert.equal(current.computers.find(row => row.key === main.key).name, "My Mac");
@@ -520,7 +562,6 @@ test("a computer removed after leading by a higher setup number still leaves on 
   assert.equal(leases.leaseFor(id).holder, attic.key);
 });
 
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous), on: ", which is on an earlier Kuvo" }]) {
   test(`what a main computer removed alone stays removed under the one that took over without hearing of it${on}`, {
     timeout: 420_000, skip: on !== "" && !kuvo && "Supply the last release's executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
@@ -619,14 +660,130 @@ for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous),
   });
 }
 
-for (const higher of [false, true]) {
-  test("two mains with the same setup number and " + (higher ? "a higher saved count" : "relay term") + " follow the fresh holder", {
-    timeout: 180_000,
+const five = ["Studio", "Lab", "Spare", "Attic", "Office"];
+
+// All eight combinations of the relay and two computers, on the same
+// saved setup across upgrades and rollback. The published box can run
+// as a pre-paired peer in the Mac test sandbox.
+const earlierRelay = process.env.KUVO_CONFORMANCE_EARLIER_RELAY;
+const currentRelay = fileURLToPath(new URL("../../relay", import.meta.url));
+for (const turn of ["first", "second", "last"]) for (const mainFirst of [true, false]) {
+  test(`rolling updates with the relay ${turn} and the ${mainFirst ? "main" : "member"} before the other computer`, {
+    skip: !(previous && earlierRelay) && "Supply KUVO_CONFORMANCE_PREVIOUS_BOX_BIN and KUVO_CONFORMANCE_EARLIER_RELAY.",
+    timeout: 240_000,
   }, async t => {
-    const { id, studio, lab, spare, attic, holder, leases } = await usedInTurn(t);
+    const { studio, lab, relay, holder, id } = await usedInTurn(t, {
+      names: ["Studio", "Lab"], startRelay: data => realRelay({ data, source: earlierRelay }),
+    });
+    const earlier = boxBinary(previous);
+    await studio.start(earlier);
+    await until(() => holder() === studio.key, "no initial grant");
+    await lab.start(earlier);
+    const both = async words => {
+      await lab.writes(words);
+      await studio.has(words);
+      await lab.has(words);
+      assert.equal(holder(), studio.key);
+      assert.equal(relay.lease(id).term, 1);
+    };
+    await both("Before the update");
+    const changeRelay = async source => {
+      const since = Date.now();
+      await relay.restart(250, "SIGTERM", source);
+      await until(() => readJSON(path.join(studio.box.home, "run/setup-relay-lease.json")).since.wall >= since,
+        "the main never renewed after the relay restarted", 60_000);
+    };
+    const order = mainFirst ? [studio, lab] : [lab, studio];
+    order.splice(["first", "second", "last"].indexOf(turn), 0, relay);
+    let last = "Before the update";
+    for (const back of [false, true]) {
+      for (const [index, next] of (back ? order.toReversed() : order).entries()) {
+        if (next === relay) await changeRelay(back ? earlierRelay : currentRelay);
+        else {
+          await next.process.stop();
+          await next.start(back ? earlier : undefined);
+          await next.has(last);
+        }
+        last = (back ? "Going back " : "Updated ") + (index + 1);
+        await both(last);
+      }
+    }
+  });
+}
+
+test("alone, a computer neither asks for a grant nor sends a setup document", async t => {
+  const { studio, leases, relay } = await usedInTurn(t, { names: ["Studio"] });
+  await studio.start();
+  await studio.writes("Just here");
+  await studio.process.stop();
+  await studio.start();
+  await studio.has("Just here");
+  assert.deepEqual(leases.calls, []);
+  assert.equal(relay.connections().dialed, 0);
+  assert.deepEqual(relay.carried(studio.address), { frames: 0, bytes: 0 });
+});
+
+// Count each delivered message once, including its 17-byte relay header.
+// Exclude WebSocket framing and TLS.
+async function countHandover(t, relay, since, online, holder, former) {
+  const wire = await loadWire(former.box.home, former.box.env);
+  const formerSign = former.link().shared.membershipAndAccess.value.boxes.find(row => row.key === former.key).sign;
+  const sizes = new Map();
+  const limits = { leadership: 800, "setup-checkpoint": 8192, "lease-changed": 320, "relay-leadership": 320,
+    have: 512, ask: 192, reply: 512, available: 320 };
+  const delivered = relay.delivered.slice(since);
+  for (const from of online) for (const to of online) {
+    if (from === to) continue;
+    const mail = mailBetween(relay, wire, from.box, to.box);
+    const checkpoints = new Map();
+    for (const packet of delivered) {
+      const msg = mail.read(packet);
+      if (!msg?.docs && !msg?.setupAuthority) continue;
+      const doc = msg.docs?.give?.[0];
+      const signed = doc && JSON.parse(Buffer.from(doc.d, "base64url"));
+      const kind = msg.setupAuthority?.kind ?? signed?.kind ?? (msg.docs.reply ? "reply" : Object.keys(msg.docs)[0]);
+      const bytes = packet.payload.length + 17;
+      const limit = limits[kind];
+      if (limit) assert.ok(bytes <= limit, `${kind} took ${bytes} bytes`);
+      if (from === former && kind === "setup-checkpoint" && signed.origin === formerSign) {
+        assert.equal(to.key, holder.key, "a former main sent its checkpoint to a member");
+      }
+      const who = from === holder ? "holder" : from === former ? "former" : "members";
+      const key = who + " " + kind;
+      if (!sizes.has(key)) sizes.set(key, []);
+      sizes.get(key).push(bytes);
+      if (from === holder && kind === "setup-checkpoint") {
+        const times = checkpoints.get(doc.s) ?? [];
+        // An offer may arrive before the receiver has heard of the grant.
+        // One explicit request can get the same packet again straight away.
+        assert.ok(times.length < 2 || msg.at - times.at(-2) >= 9000, `Repeated a checkpoint at ${times},${msg.at}`);
+        times.push(msg.at);
+        checkpoints.set(doc.s, times);
+      }
+    }
+  }
+  assert.ok(sizes.has("holder setup-checkpoint"));
+  for (const who of ["former", "holder", "members"]) {
+    const report = [...sizes].filter(([key]) => key.startsWith(who + " ")).map(([key, bytes]) =>
+      `${key.split(" ")[1]} ${bytes.length} × ${Math.min(...bytes)}–${Math.max(...bytes)}`);
+    if (report.length) t.diagnostic(`Five, ${who}: ${report.join(", ")}`);
+  }
+}
+
+for (const [higher, old] of [[false], [true], [true, "former main"], [true, "holder"]]) {
+  test("two mains with the same setup number and " + (higher ? "a higher saved count" : "relay term") + " follow the fresh holder" +
+      (old ? ", earlier Kuvo on the " + old : ""), {
+    timeout: 180_000,
+    skip: old && !previous && "Supply the last release's executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
+  }, async t => {
+    const { id, studio, lab, spare, attic, holder, leases, relay, computers } = await usedInTurn(t, { names: five });
+    const earlier = old === "former main" ? boxBinary(previous) : undefined;
+    const online = higher ? [lab, spare] : computers;
     if (higher) {
       await attic.leads(2);
       await attic.process.stop();
+    }
+    {
       // The evidence needed to pass a competing turn stays small even
       // when both computers have a long queue and a long discussion.
       const stamp = { at: 1, by: { user: true } };
@@ -638,37 +795,73 @@ for (const higher of [false, true]) {
         ...stamp, id: `note-${i}`, number: i + 1, text: createHash("sha256").update(String(i)).digest("hex"),
       }));
       items[0].noteSequence = items[0].notes.length;
-      for (const computer of [lab, spare]) saveItems(path.join(computer.box.home, "run/work-queue"), "usr_you", items);
+      for (const computer of online) saveItems(path.join(computer.box.home, "run/work-queue"), "usr_you", items);
     }
-    await lab.leads(2);
+    await lab.leads(2, earlier);
     await lab.process.stop();
     const saved = readJSON(path.join(lab.box.home, "run/setup-relay-lease.json"));
     assert.equal(saved.term, higher ? 3 : 2);
     const { roster, high } = leases.leaseFor(id);
     leases.seed({ id, primary: studio.key, sign: roster[studio.key] }, roster, high);
-    await spare.leads(2);
+    await spare.leads(2, old === "holder" ? boxBinary(previous) : undefined);
     assert.equal(leases.leaseFor(id).term, 2);
-    await lab.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
-    await until(() => lab.follows(spare, 3) && spare.follows(spare, 3),
-      "both still use the same turn", 45_000, 250);
+    const others = online.filter(box => box !== lab && box !== spare);
+    await Promise.all(others.map(box => box.start()));
+    await until(() => others.every(box => box.follows(spare, 2)), "the members never followed Spare", 45_000);
+    // Keep startup traffic separate. Count late deliveries after everyone
+    // has taken the new checkpoint, up to a quiet half-second.
+    const settled = () => until(async () => {
+      const before = relay.carried(spare.address).bytes;
+      await pause(500);
+      return before === relay.carried(spare.address).bytes;
+    }, "Spare kept publishing after everyone caught up", 30_000);
+    if (others.length) {
+      await spare.writes("Before Lab returns");
+      await Promise.all(others.map(box => box.has("Before Lab returns")));
+      await settled();
+    }
+    const since = relay.delivered.length, firstCall = leases.calls.length;
+    await lab.start(earlier, { KUVO_TEST_RELAY_TRAFFIC: "1" });
+    if (old === "holder") {
+      await until(() => leases.calls.slice(firstCall).some(call => call.computer === lab.key && call.term === saved.term),
+        "the returning computer never reported its saved term", 30_000);
+      await spare.process.stop();
+      assert.equal(holder(), spare.key);
+      await spare.start();
+    }
+    await until(() => online.every(box => box.follows(spare, 3)),
+      "the computers never agreed on a single main", 70_000, 250);
+    if (others.length) await settled();
     assert.equal(holder(), spare.key);
     assert.ok(leases.leaseFor(id).term > saved.term);
     const frames = Array.from(lab.process.log().matchAll(/^relay-frame docs (\d+)/gm), match => Number(match[1]));
     const bytes = frames.reduce((a, b) => a + b, 0);
-    assert.ok(bytes > 0 && bytes < 16_384, `Lab sent setup documents in ${frames.join(", ")} bytes`);
-    t.diagnostic(`Lab sent setup documents in ${bytes} bytes (${frames.join(", ")})`);
+    if (!old) {
+      assert.ok(bytes > 0 && bytes < 16_384, `Lab sent setup documents in ${frames.join(", ")} bytes`);
+      t.diagnostic(`Lab sent setup documents in ${bytes} bytes (${frames.join(", ")})`);
+    }
+    const requests = leases.calls.slice(firstCall);
+    for (const who of [lab, spare, ...others]) {
+      const calls = requests.filter(c => c.computer === who.key);
+      if (calls.length) t.diagnostic(`Five, lease requests by ${five[computers.indexOf(who)]}: ${leaseBytes(calls)}`);
+    }
+    if (hasWire()) await countHandover(t, relay, since, online, spare, lab);
     await lab.writes("The two turns");
     await spare.has("The two turns");
   });
 }
 
-for (const [saved, older, reclaimed] of [[false, false], [true, false], [true, true], [true, false, true], [true, true, true]]) {
-  test("after the relay starts over a rightful main passes a higher setup number" +
+for (const [saved, older, reclaimed, relayLast] of [
+  [false, false], [true, false], [true, true], [true, false, true], [true, true, true], [false, false, false, true],
+]) {
+  test(relayLast ? "updating the relay last unblocks a waiting certificate without changing the holder" :
+    "after the relay starts over a rightful main passes a higher setup number" +
       (reclaimed ? ", after two further claims" : "") +
       (older ? ", with an earlier Kuvo returning" : saved && !reclaimed ? ", even with the previous lease saved" : ""), {
     timeout: 240_000, skip: older && !previous && "Supply the last release's executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
   }, async t => {
-    const { id, studio, lab, spare, attic, holder, leases } = await usedInTurn(t);
+    const { id, studio, lab, spare, attic, holder, leases, relay } = await usedInTurn(t, { names: five });
+    leases.countPastSavedTerms(!relayLast);
     const earlier = older ? boxBinary(previous) : undefined;
     await lab.leads(2);
     await spare.start(earlier);
@@ -687,13 +880,20 @@ for (const [saved, older, reclaimed] of [[false, false], [true, false], [true, t
         assert.equal(spare.link().setup.epoch, 3);
       }
     }
-    // Restore a previous relay record that still names Studio and all four computers.
+    // Restore a previous relay record that still names Studio and all five computers.
     const { roster, high } = leases.leaseFor(id);
     leases.seed({ id, primary: studio.key, sign: roster[studio.key] }, roster, high);
     if (!saved) fs.unlinkSync(path.join(spare.box.home, "run/setup-relay-lease.json"));
     await attic.leads(2);
     assert.equal(leases.leaseFor(id).term, 2);
     await spare.start(earlier);
+    if (relayLast) {
+      await until(() => leases.calls.some(call => call.termFloor), "the holder never asked to raise the count", 30_000);
+      assert.equal(holder(), attic.key);
+      const back = relay.disconnect(attic.address);
+      leases.countPastSavedTerms(true);
+      back();
+    }
     await until(() => attic.follows(attic, 4) && spare.follows(attic, 4),
       () => `setup numbers stayed at ${attic.link().setup.epoch} and ${spare.link().setup.epoch}`, 45_000, 250);
     assert.equal(holder(), attic.key);
@@ -705,9 +905,10 @@ for (const [saved, older, reclaimed] of [[false, false], [true, false], [true, t
     assert.deepEqual(raised.map(call => [call.computer, call.action, call.term, call.raisedTo]),
       [[attic.key, "renew", 2, reclaimed ? 6 : 4]]);
     assert.deepEqual(leases.calls.filter(call => call.termFloor).map(call => call.termFloor),
-      raised[0].termFloor || !saved ? [4] : []);
-    assert.ok(raised[0].bytes < 1200);
-    t.diagnostic(`One signed renewal to the relay for four computers, ${raised[0].bytes} bytes`);
+      relayLast ? [4, 4] : raised[0].termFloor || !saved ? [4] : []);
+    const requests = leases.calls.filter(call => call.termFloor || call.raisedTo);
+    assert.ok(requests.every(call => call.bytes < 1200 && call.replyBytes < 300));
+    t.diagnostic(`Five, signed renewals to pass the earlier turn: ${leaseBytes(requests)}`);
     if (older) {
       await attic.process.stop();
       await attic.start(earlier);

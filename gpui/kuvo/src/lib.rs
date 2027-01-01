@@ -109,7 +109,7 @@ use gpui::{App, KeyBinding, actions};
 pub use home::Home;
 pub use workspace::Workspace;
 
-actions!(kuvo, [NewSession, OpenFolder, ToggleAppearance, Quit, TogglePanel, ToggleSidebar, ShowChanges, ShowFiles, CheckForUpdates]);
+actions!(kuvo, [NewSession, OpenFolder, ToggleAppearance, Quit, TogglePanel, FillPanel, ToggleSidebar, ShowChanges, ShowFiles, CheckForUpdates]);
 
 /// Binds the app's keys, after the blocks' (so "/"'s list takes its keys ahead of the field's).
 pub fn bind_keys(cx: &mut App) {
@@ -126,6 +126,7 @@ pub fn bind_keys(cx: &mut App) {
     areas::pins::bind_keys(cx);
     panel::changes::bind_keys(cx);
     terminal::bind_keys(cx);
+    browser_view::zoom::bind_keys(cx);
     app_menu::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("cmd-n", NewSession, Some("Workspace")),
@@ -135,6 +136,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-0", ToggleSidebar, Some("Workspace")),
         // As the Mac app's: Show Panel, Show Changes, Show Files.
         KeyBinding::new("cmd-alt-0", TogglePanel, Some("Workspace")),
+        KeyBinding::new("cmd-alt-enter", FillPanel, Some("Workspace")),
         KeyBinding::new("cmd-alt-i", ShowChanges, Some("Workspace")),
         KeyBinding::new("cmd-alt-f", ShowFiles, Some("Workspace")),
         KeyBinding::new("cmd-shift-l", ToggleAppearance, Some("Workspace")),

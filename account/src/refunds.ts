@@ -58,7 +58,7 @@ export async function refundFailedRentals(deps: Deps): Promise<void> {
   for (const { sandbox_id: id } of due) {
     const rental = deps.db.get<{ subscription_id: string; joined_at: number | null; heart_at: number | null; refund_payments: string | null; refund_tries: number }>(
       `SELECT s.subscription_id, r.joined_at, r.heart_at, r.refund_payments, r.refund_tries FROM rentals r JOIN sandboxes s ON s.id = r.sandbox_id
-       WHERE r.sandbox_id = ?1 AND r.refund = 'due'`, id);
+       JOIN store_subscriptions b ON b.id=s.subscription_id WHERE r.sandbox_id = ?1 AND r.refund = 'due'`, id);
     if (rental) await refundOwed(deps, {
       name: `Sandbox ${id}`,
       because: "couldn't be made",
@@ -84,7 +84,7 @@ export async function refundFailedRentals(deps: Deps): Promise<void> {
  */
 export async function undoDoubledLicences(deps: Deps): Promise<void> {
   for (const { id, since } of deps.db.all<{ id: string; since: number }>(
-    "SELECT subscription_id AS id, created_at AS since FROM doubled_licences WHERE refund = 'check' AND refund_retry_at <= ?1 ORDER BY created_at, rowid", deps.clock.now())) {
+    "SELECT subscription_id AS id, created_at AS since FROM doubled_licences WHERE subscription_id IN (SELECT id FROM store_subscriptions) AND refund = 'check' AND refund_retry_at <= ?1 ORDER BY created_at, rowid", deps.clock.now())) {
     try {
       const undone = await licenceToUndo(deps, id, since);
       deps.db.transaction(() => {
@@ -100,7 +100,7 @@ export async function undoDoubledLicences(deps: Deps): Promise<void> {
   }
   const due = deps.db.all<{ subscription_id: string; email: string; refund_payments: string | null; refund_tries: number; created_at: number }>(
     `SELECT d.subscription_id, a.email, d.refund_payments, d.refund_tries, d.created_at FROM doubled_licences d
-     JOIN subscriptions s ON s.id = d.subscription_id JOIN accounts a ON a.id = s.account_id
+     JOIN store_subscriptions s ON s.id = d.subscription_id JOIN accounts a ON a.id = s.account_id
      WHERE d.refund = 'due' AND d.refund_retry_at <= ?1 ORDER BY d.created_at`, deps.clock.now());
   for (const { subscription_id: id, email, refund_payments, refund_tries, created_at } of due) {
     await refundOwed(deps, {

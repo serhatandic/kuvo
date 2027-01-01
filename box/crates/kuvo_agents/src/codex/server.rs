@@ -1014,9 +1014,8 @@ impl Shared {
                 }
                 self.account.server_stopped(server.id);
                 self.note_activity();
-                let gap = (signal.as_deref() == Some("replay-gap")).then(|| {
-                    server.rpc.stderr().lines().last().unwrap_or("Some agent output could not be replayed.").to_owned()
-                });
+                let gap = (signal.as_deref() == Some("replay-gap"))
+                    .then(|| crate::turn_projection::REPLAY_GAP_NOTICE.to_owned());
                 self.broadcast(server.id, || Event::Stopped { server: server.id, gap: gap.clone() });
             }
         }

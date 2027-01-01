@@ -680,34 +680,19 @@ async fn shell_switch(home: &Home, target: Release) -> io::Result<()> {
     // changed engine pin or plugin forever. No synchronous preflight can
     // strand the independent updater.
     // Goes when all supported peers, clients and rollback releases use the replacement.
+    // Compare a moved program before publishing previous. The shell can
+    // discard a switch which has not started by its next round.
+    let outgoing = crate::shell_kept::outgoing(home, &current)?;
     let previous = home.run().join("previous");
     files::write_new(&previous, current.to_string().as_bytes())?;
     if let Err(error) = update_status::mark_shell_trial(home, &current, &target) {
         eprintln!("Recording the shell keeper trial: {error}");
     }
-    // Identify the outgoing resident, not this separate updater. Its coding
-    // agents continue under the next resident.
-    let resident_pid = files::read_process::<kuvo_server::ServeRecord>(&home.run().join("serve.json"))
-        .ok()
-        .flatten()
-        .map(|record| record.pid);
-    if let Some(pid) = resident_pid
-        && let Ok(Some(resident)) = kuvo_os::process::ProcessIdentity::read(pid)
-        && let Ok(expected) = current.executable(home.root()).canonicalize()
-        && resident
-            .executable_path()
-            .ok()
-            .flatten()
-            .and_then(|path| path.canonicalize().ok())
-            .as_ref()
-            == Some(&expected)
+    if let Some(resident) = outgoing
+        && let Err(error) = crate::worker::announce_next(&home.run(), &resident)
     {
-        if let Err(error) = crate::worker::announce_next(&home.run(), &resident) {
-            // A verified live resident needs the handover marker to preserve
-            // its agents. Retry rather than interrupting an ordinary switch.
-            files::remove_file_synced(&previous)?;
-            return Err(error);
-        }
+        files::remove_file_synced(&previous)?;
+        return Err(error);
     }
     let mut command = kuvo_os::process::Spawn::new("/bin/sh", std::env::vars_os().collect());
     command

@@ -50,8 +50,13 @@ async fn request(stream: TcpStream, said: Shared) {
     let reply = {
         let mut said = said.lock().unwrap();
         said.expires += 1;
-        let mut reply = json!({"lease":{"holder":asked["computer"],"sign":asked["sign"],"term":1,"expires":said.expires,"high":asked["high"].as_u64().unwrap_or(0)},
+        let term = asked["term"].as_u64().unwrap_or(0).max(1);
+        let mut reply = json!({"lease":{"holder":asked["computer"],"sign":asked["sign"],"term":term,"expires":said.expires,"high":asked["high"].as_u64().unwrap_or(0)},
             "remaining":60000,"startsIn":0,"takeoverIn":60000,"relayHost":false});
+        if let Some(floor) = asked["termFloor"].as_u64() {
+            reply["lease"]["term"] = json!(floor);
+            reply["raised"] = json!(true);
+        }
         if asked["action"] == "renew" && asked["connection"].is_string() && let Some(pass) = &mut said.pass {
             pass[0] += 1;
             reply["pass"] = json!(encode(pass));
@@ -179,6 +184,20 @@ impl Main {
 }
 
 #[tokio::test]
+async fn raising_the_term_needs_no_second_signed_renewal() {
+    let mut main = Main::start(Some([0; 16])).await;
+    assert_eq!(main.renew().await, (2, 0));
+    let owner = &mut main.owner;
+    let own = owner.identity.as_ref().unwrap();
+    owner.lease.renew_past(&owner.files, &owner.link, own, 4).await.unwrap();
+    main.at(40_000);
+    assert_eq!(main.renew().await, (0, 1));
+    let said = main.said.lock().unwrap();
+    assert_eq!(said.requests[2]["termFloor"], 5);
+    assert_eq!(said.renewals[0].0[0], 2, "use the pass for the raised term");
+}
+
+#[tokio::test]
 async fn competing_inventories_need_only_one_certificate() {
     let mut main = Main::start(Some([0; 16])).await;
     let owner = &mut main.owner;
@@ -199,6 +218,24 @@ async fn competing_inventories_need_only_one_certificate() {
     assert_eq!(said.renewals.len(), 1);
     assert_eq!(said.documents.len(), 1, "frames over 400 bytes: {:?}", said.documents);
     assert!(said.documents[0] < 800);
+}
+
+#[tokio::test]
+async fn a_turn_offered_and_then_asked_for_is_retried_only_after_the_inventory_interval() {
+    let mut main = Main::start(Some([0; 16])).await;
+    let owner = &mut main.owner;
+    let setup = owner.link.setup().unwrap();
+    let other = owner.roster().unwrap().boxes.into_iter().find(|b| b.key != setup.position.primary).unwrap();
+    let peer = owner.host(&other.key).unwrap();
+    assert!(owner.send_tip(&peer, Tip::Offered).await.unwrap());
+    assert!(!owner.send_tip(&peer, Tip::Offered).await.unwrap());
+    // It couldn't accept the offer until it read the lease itself.
+    assert!(owner.send_tip(&peer, Tip::Requested).await.unwrap());
+    assert!(!owner.send_tip(&peer, Tip::Offered).await.unwrap());
+    assert!(!owner.send_tip(&peer, Tip::Requested).await.unwrap());
+    // A write to the relay is no assurance it was received.
+    owner.tips_told.get_mut(&peer.key).unwrap().sent -= INVENTORY_INTERVAL;
+    assert!(owner.send_tip(&peer, Tip::Requested).await.unwrap());
 }
 
 #[tokio::test]

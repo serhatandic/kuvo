@@ -123,7 +123,7 @@ export async function afterCheckout(deps: Deps, ipHash: string): Promise<void> {
 
   const fromIp = deps.db
     .all<{ account_id: string }>(
-      `SELECT DISTINCT c.account_id FROM checkouts c JOIN holds h ON h.id = c.hold_id
+      `SELECT DISTINCT c.account_id FROM store_checkouts c JOIN holds h ON h.id = c.hold_id
        WHERE c.ip_hash = ?1 AND c.created_at > ?2 AND h.state <> 'sold' AND h.expires_at > h.created_at`,
       ipHash,
       now - DAY,
@@ -138,21 +138,21 @@ export async function afterCheckout(deps: Deps, ipHash: string): Promise<void> {
   }
 
   const hourAgo = now - HOUR;
-  const checkouts = deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM checkouts WHERE created_at > ?1 AND grant_id IS NULL", hourAgo)?.n ?? 0;
+  const checkouts = deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM store_checkouts WHERE created_at > ?1 AND grant_id IS NULL", hourAgo)?.n ?? 0;
   const newAccounts =
     deps.db.get<{ n: number }>(
-      `SELECT COUNT(DISTINCT c.account_id) AS n FROM checkouts c JOIN accounts a ON a.id = c.account_id
+      `SELECT COUNT(DISTINCT c.account_id) AS n FROM store_checkouts c JOIN accounts a ON a.id = c.account_id
        WHERE c.created_at > ?1 AND a.created_at > ?1 AND c.grant_id IS NULL`,
       hourAgo,
     )?.n ?? 0;
   if (checkouts <= checkoutsPerHour && newAccounts <= newAccountsPerHour) return;
 
   const topIps = deps.db.all<{ ip_hash: string; n: number }>(
-    `SELECT ip_hash, COUNT(*) AS n FROM checkouts WHERE created_at > ?1 AND grant_id IS NULL GROUP BY ip_hash ORDER BY n DESC LIMIT 5`,
+    `SELECT ip_hash, COUNT(*) AS n FROM store_checkouts WHERE created_at > ?1 AND grant_id IS NULL GROUP BY ip_hash ORDER BY n DESC LIMIT 5`,
     hourAgo,
   );
   const topAccounts = deps.db.all<{ id: string; email: string; n: number }>(
-    `SELECT a.id, a.email, COUNT(*) AS n FROM checkouts c JOIN accounts a ON a.id = c.account_id
+    `SELECT a.id, a.email, COUNT(*) AS n FROM store_checkouts c JOIN accounts a ON a.id = c.account_id
      WHERE c.created_at > ?1 AND c.grant_id IS NULL GROUP BY a.id ORDER BY n DESC LIMIT 5`,
     hourAgo,
   );
@@ -174,7 +174,7 @@ export async function afterCheckout(deps: Deps, ipHash: string): Promise<void> {
 /** After a dispute was recorded: enough in 24 hours pause new sales. */
 export function afterDispute(deps: Deps): void {
   const { disputesPerDay } = deps.config.thresholds;
-  const lastDay = deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM disputes WHERE created_at > ?1", deps.clock.now() - DAY)?.n ?? 0;
+  const lastDay = deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM disputes WHERE subscription_id IN (SELECT id FROM store_subscriptions) AND created_at > ?1", deps.clock.now() - DAY)?.n ?? 0;
   if (lastDay < disputesPerDay) return;
   const summary = `${lastDay} disputes in 24 hours`;
   openPause(deps, "disputes", summary);

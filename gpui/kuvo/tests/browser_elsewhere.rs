@@ -21,10 +21,15 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use harness::TwoComputers;
 use kuvo::browser_view::{BrowserState, BrowserView};
 use kuvo_ui::{Appearance, Theme};
+use serde_json::json;
 
 /// A page of this test's own, on 127.0.0.1, until the test ends: its address, and how many times
 /// it was asked for.
 fn page(title: &'static str) -> (String, Arc<AtomicUsize>) {
+    serve(format!("<!doctype html><title>{title}</title><h1 style=\"font-size:80px\">{title}</h1>"))
+}
+
+fn serve(body: String) -> (String, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port());
     let asked = Arc::new(AtomicUsize::new(0));
@@ -34,7 +39,6 @@ fn page(title: &'static str) -> (String, Arc<AtomicUsize>) {
             counted.fetch_add(1, Ordering::SeqCst);
             let mut asked = [0u8; 4096];
             let _ = stream.read(&mut asked);
-            let body = format!("<!doctype html><title>{title}</title><h1 style=\"font-size:80px\">{title}</h1>");
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
         }
     });
@@ -266,4 +270,115 @@ fn the_new_tab_field_opens_an_address_or_search_in_a_fresh_browser_tab(app: &mut
             .page(&first)
             .is_some_and(|p| p.url == address)
     }));
+}
+
+/// A watches a green form on B while a second conversation works in red pages in
+/// the same Chrome. Each page reports the clicks and keys it actually received.
+#[gpui::test]
+#[ignore = "needs KUVO_TEST_CHROME_BUILD, a Chrome for Testing build"]
+fn another_conversations_browser_tools_leave_the_panel_and_its_input_on_our_page(app: &mut TestAppContext) {
+    use kuvo::panel::{Kind, SidePanel};
+
+    let build = PathBuf::from(std::env::var_os("KUVO_TEST_CHROME_BUILD").unwrap());
+    app.executor().allow_parking();
+    let two = TwoComputers::with_browser(&build);
+    for session in ["ses_form", "ses_other"] {
+        two.agents("B", "agents.seed", json!([session, {"directory":two.b.home}]));
+    }
+    let tool = |name: &str, args| two.agents("B", "agents.browser", json!(["ses_other", name, args]));
+    let form = |name: &str, color: &str| serve(format!(r#"<!doctype html><title>{name}</title>
+        <button style="position:fixed;inset:0;border:0;outline:none;background:{color}">{name}</button>
+        <script>onclick=()=>document.title+='!';onkeydown=e=>document.title+=e.key</script>"#)).0;
+    let mine = form("Form", "lime");
+    let other = form("Other", "red");
+    let next = form("Next", "red");
+    app.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let client = two.b_from_a();
+    client.connect().unwrap();
+    let window = app.add_window(move |_, cx| {
+        let mut panel = SidePanel::new(client, false, cx);
+        panel.set_conversation_on(Some("ses_form".into()), None, None, false, cx);
+        panel.set_shown(true, cx);
+        panel.open(Kind::Browser(0), cx);
+        panel
+    });
+    let panel = window.root(app).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), app).into_mut();
+    cx.simulate_resize(size(px(600.), px(480.)));
+    let view = panel.read_with(cx, |panel, _| panel.browser().unwrap());
+    view.update(cx, |view, cx| view.open_address(mine.clone(), cx));
+    let green = |view: &BrowserView| view.page_pixels().is_some_and(|p| p[1] > 200 && p[2] < 50);
+    let wait = Duration::from_secs(30);
+    until(cx, "the green form", wait, |cx| view.read_with(cx, |v, _| {
+        green(v) && v.page().is_some_and(|p| p.url == mine && p.title == "Form")
+    }));
+    let target = view.read_with(cx, |v, _| v.page().unwrap().target_id.clone());
+    // Check every notified picture and address, including changes between tool calls.
+    let selected = target.clone();
+    let _watch = cx.update(|_, cx| cx.observe(&view, move |view, cx| {
+        let v = view.read(cx);
+        assert_eq!(v.page().map(|p| &p.target_id), Some(&selected));
+        assert_eq!(v.address().read(cx).text(), mine.trim_start_matches("http://").trim_end_matches('/'));
+        assert!(green(v), "unexpected frame {:?} with pixel {:?}, active {:?}, title {:?}",
+            v.drawn_frame(), v.page_pixels().map(|p| &p[..4]), v.pages().active, v.page().unwrap().title);
+    }));
+    let opened = |cx: &mut VisualTestContext, url: &str| {
+        until(cx, "the other conversation's tab", wait, |cx| {
+            view.read_with(cx, |v, _| v.pages().pages.iter().any(|p| p.url == url && p.session.as_deref() == Some("ses_other")))
+        });
+    };
+    let input = |cx: &mut VisualTestContext, key: &str, expected: &str| {
+        let point = cx.debug_bounds("browser-page").unwrap().center();
+        cx.simulate_click(point, Modifiers::default());
+        cx.simulate_input(key);
+        until(cx, "the page reporting the key", wait, |cx| {
+            view.read_with(cx, |v, _| v.pages().pages.iter().any(|p| p.title.ends_with(key)))
+        });
+        view.read_with(cx, |v, cx| {
+            let received = v.pages().pages.iter().find(|p| p.title.ends_with(key)).unwrap();
+            assert_eq!(received.title, expected, "address {:?}, green picture = {}, input reached {}",
+                v.address().read(cx).text(), green(v), received.url);
+        });
+    };
+    tool("browser_new_tab", json!({"url":other}));
+    opened(cx, &other);
+    until(cx, "a picture of the selected tab", wait, |cx| view.read_with(cx, |v, _| v.page_pixels().is_some()));
+    input(cx, "a", "Form!a");
+    let number = view.read_with(cx, |v, _| v.pages().pages.iter().position(|p| p.url == other).unwrap() + 1);
+    tool("browser_new_tab", json!({"url":next}));
+    opened(cx, &next);
+    let snapshot = tool("browser_tabs", json!({"action":"switch", "tab":number}));
+    let index: u32 = snapshot.as_str().unwrap().lines().find(|line| line.starts_with('[') && line.contains("Other"))
+        .unwrap().split_once(']').unwrap().0[1..].parse().unwrap();
+    input(cx, "b", "Form!a!b");
+    tool("browser_click", json!({"index":index}));
+    until(cx, "the agent's click", wait, |cx| {
+        view.read_with(cx, |v, _| v.pages().pages.iter().any(|p| p.url == other && p.title == "Other!"))
+    });
+    // A local panel brings the form to the front again. A screenshot now
+    // activates the agent's tab, even though the agent didn't ask to switch.
+    let local = two.on_b().open_browser_view().unwrap();
+    local.ask(&kuvo_box::browser_view::Command::PanelView {
+        target_id: target.clone(), width: 600, height: 400, scale: 1.,
+        session: Some("ses_form".into()), follow: false,
+    }).unwrap();
+    until(cx, "the form active again on B", wait, |cx| {
+        view.read_with(cx, |v, _| v.pages().active.as_ref() == Some(&target))
+    });
+    tool("browser_screenshot", json!({}));
+    until(cx, "the agent's tab active on B", wait, |cx| {
+        view.read_with(cx, |v, _| v.pages().active.as_ref().and_then(|id| v.pages().page(id)).is_some_and(|p| p.url == other))
+    });
+    input(cx, "c", "Form!a!b!c");
+    local.close();
+    // With the other agent still in front, our agent should find the form
+    // shared over the relay. It must not create or switch us to an empty tab.
+    two.agents("B", "agents.browser", json!(["ses_form", "browser_screenshot", {}]));
+    until(cx, "our agent back on the shared form", wait, |cx| {
+        view.read_with(cx, |v, _| v.pages().active.as_ref() == Some(&target))
+    });
+    input(cx, "d", "Form!a!b!c!d");
 }

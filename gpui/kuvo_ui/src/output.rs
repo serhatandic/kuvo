@@ -18,6 +18,7 @@ pub use kuvo_words::output::{LINE_MOST, MOST, capped, plain};
 
 use crate::markdown::Selectable;
 use crate::selection::{Lead, SelectableText, Unit};
+use crate::sideways::ScrollsSideways as _;
 use crate::theme::{
     APCA_FAINT, APCA_MUTED, ActiveTheme, StyledType, TypeSize, ensure_minimum_contrast, radius,
     space,
@@ -244,11 +245,10 @@ impl RenderOnce for OutputWell {
                     .id(self.id.clone())
                     .flex()
                     .w_full()
-                    .overflow_x_scroll().track_scroll(&scroll)
-                    .restrict_scroll_to_axis()
                     .text_mono(TypeSize::Small)
                     .whitespace_nowrap()
-                    .child(div().flex().flex_col().flex_none().gap(space::S0_5).px(space::S3).py(space::S2).children(command).children(earlier).children(body).children(empty).children(more)),
+                    .child(div().flex().flex_col().flex_none().gap(space::S0_5).px(space::S3).py(space::S2).children(command).children(earlier).children(body).children(empty).children(more))
+                    .sideways().track_scroll(&scroll),
             )
             .children(fold_button(self.id, button, self.on_toggle, cx))
     }
@@ -646,9 +646,8 @@ impl RenderOnce for DiffView {
                             .flex()
                             .flex_1()
                             .min_w_0()
-                            .overflow_x_scroll().track_scroll(&scroll)
-                            .restrict_scroll_to_axis()
-                            .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(codes)),
+                            .child(div().flex().flex_col().flex_none().min_w_full().py(space::S1).children(codes))
+                            .sideways().track_scroll(&scroll),
                     ),
             ))
             .children(more)

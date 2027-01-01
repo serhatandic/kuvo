@@ -749,9 +749,8 @@ fn a_failed_call_offers_sign_in_only_for_its_computers_missing_sign_in(cx: &mut 
     assert!(shown(cx, "market-signin-key_stand_in-try-again"));
 }
 
-/// The agent said something after the failed call, so the call is only counted: its computer's
-/// missing sign-in is still offered in the chat, with the count closed. So it is while the agent
-/// may still go on.
+/// The agent said something after the failed calls: its computer's missing sign-in is offered in the
+/// chat, once, under the latest of them. So it is while the agent may still go on.
 #[gpui::test]
 fn a_failed_call_the_agent_carried_on_from_still_offers_its_sign_in(cx: &mut TestAppContext) {
     let (here, workspace, cx) = open_fleet(cx, Layout::Setup);
@@ -763,6 +762,7 @@ fn a_failed_call_the_agent_carried_on_from_still_offers_its_sign_in(cx: &mut Tes
     let failed = json!({"type":"tool", "id":"call", "name":"kuvo_integration_call", "integration":"linear",
         "state":{"status":"error", "error":"Call failed", "input":{}}});
     let said = json!({"type":"text", "text":"I went on without Linear."});
+    peer.add_message("ses_invoices", step("before", "tool-calls", failed.clone()));
     peer.add_message("ses_invoices", step("remote", "tool-calls", failed.clone()));
     peer.add_message("ses_invoices", step("remote-said", "stop", said.clone()));
     peer.add_message("ses_releases", step("running", "tool-calls", failed.clone()));
@@ -775,12 +775,13 @@ fn a_failed_call_the_agent_carried_on_from_still_offers_its_sign_in(cx: &mut Tes
         cx.run_until_parked();
     };
     open(cx, "ses_dark");
-    assert!(!shown(cx, "tool-local:0") && !shown(cx, "integration-sign-in-local:0"), "signed in: nothing to ask");
+    assert!(shown(cx, "tool-local:0") && !shown(cx, "integration-sign-in-local:0"), "signed in: nothing to ask");
     open(cx, "ses_releases");
-    assert!(!shown(cx, "tool-running:0") && shown(cx, "integration-sign-in-running:0"), "under way");
+    assert!(shown(cx, "tool-running:0") && shown(cx, "integration-sign-in-running:0"), "under way");
     open(cx, "ses_invoices");
     let button = "integration-sign-in-remote:0";
-    assert!(!shown(cx, "tool-remote:0") && shown(cx, button), "the button without its step");
+    assert!(shown(cx, "tool-before:0") && !shown(cx, "integration-sign-in-before:0"));
+    assert!(bounds(cx, button).unwrap().top() >= bounds(cx, "tool-remote:0").unwrap().bottom(), "under the latest");
     click(cx, button);
     assert_eq!(focused(&words(&workspace, cx)), ["key_devbox"]);
     here.marketplace_sign_in_done("linear", "key_devbox");
@@ -1053,6 +1054,19 @@ fn a_computer_stuck_waiting_for_the_key_is_not_asked_every_second(cx: &mut TestA
     later(cx, 900);
     assert_eq!(reads(&stand_in), opened + 2, "the next read waits two seconds");
     assert_eq!(row(&words(&workspace, cx), "mini-key").words, "Waiting for the key");
+
+    workspace.update(cx, |workspace, cx| workspace.cover_window(true, cx));
+    // Stay hidden for longer than the sheet’s two-minute retry window.
+    for _ in 0..8 {
+        later(cx, 31_000);
+    }
+    stand_in.marketplace_waiting_for_key("stats-example-com", "mini-key", false);
+    let hidden = reads(&stand_in);
+    assert_eq!(hidden, opened + 2, "a covered window stops checking");
+    workspace.update(cx, |workspace, cx| workspace.cover_window(false, cx));
+    cx.run_until_parked();
+    assert_eq!(reads(&stand_in), hidden + 1);
+    assert_eq!(row(&words(&workspace, cx), "mini-key").words, "Connected");
 }
 
 #[gpui::test]

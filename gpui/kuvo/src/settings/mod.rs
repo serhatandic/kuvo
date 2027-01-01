@@ -2225,7 +2225,7 @@ impl SettingsView {
         let home = self.home.clone();
         let zone = crate::stale::zone();
         let asked = ask.clone();
-        self.run_on(home, "stale-line", move |client| client.stale_line(&key, asked.seen, asked.since, asked.tried, &zone), move |this, read, cx| {
+        self.run_on(home, "stale-line", move |client| client.stale_line(&key, asked.seen, asked.since, asked.tried, &zone), move |this, read, _cx| {
             let line = match read {
                 Ok(line) => line,
                 Err(error) if ask.tried && this.fresh.line().is_some_and(|line| matches!(line.state.as_str(), "wake" | "standby")) => this.fresh.line().cloned().map(|mut line| {

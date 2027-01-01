@@ -186,6 +186,17 @@ impl ArtifactDatabase {
         Ok(read(&mut headers.filter_map(|header| self.whole(header.ok()?).ok())))
     }
 
+    /// The row needed for one output, without decoding its earlier versions.
+    pub(super) fn output(&self, id: &str) -> Result<Summary> {
+        self.0.prepare_cached(
+            "SELECT json, (SELECT json FROM version WHERE version.id = artifact.id ORDER BY n DESC LIMIT 1),
+                (SELECT count(*) FROM version WHERE version.id = artifact.id AND json_extract(json, '$.before') IS NOT 1)
+             FROM artifact WHERE id = ?1"
+        )?.query_row([id], |row| Ok(Summary {
+            header: record(row, 0)?, latest: record(row, 1)?, versions: row.get(2)?,
+        }))
+    }
+
     /// The records in `sessions` (all, without), latest changed first (pinned before),
     /// each with every one of `words` in its path (in ASCII any case).
     pub fn ordered<E: From<rusqlite::Error>>(

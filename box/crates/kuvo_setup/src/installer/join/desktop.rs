@@ -12,6 +12,7 @@ use tokio::sync::{oneshot, watch};
 #[derive(Default)]
 pub(crate) struct Desktop {
     current: Option<watch::Receiver<Value>>,
+    withdraw: Option<oneshot::Sender<()>>,
 }
 
 #[derive(Deserialize)]
@@ -20,6 +21,7 @@ pub(crate) enum Action {
     Status,
     Request { code: String },
     Reset,
+    Withdraw,
 }
 
 pub(crate) fn unmovable() -> Error {
@@ -142,6 +144,16 @@ impl Desktop {
         link: &Link,
         name: &str,
     ) -> Result<Value, Error> {
+        // Only the short-code exchange accepts withdrawal. Once approval
+        // wins this race, let enrollment finish, even across a disconnect.
+        if matches!(action, Action::Withdraw)
+            && self
+                .withdraw
+                .take()
+                .is_some_and(|stop| stop.send(()).is_ok())
+        {
+            self.current = None;
+        }
         if let Some(rx) = &self.current {
             let status = rx.borrow().clone();
             if rx.has_changed().is_ok() {
@@ -178,6 +190,8 @@ impl Desktop {
         let rejoining =
             returning(link) || link.extra.get("departedKey") == Some(&json!(identity.public));
         let (tx, rx) = watch::channel(json!({"state":"requesting"}));
+        let (stop, mut withdrawn) = oneshot::channel();
+        self.withdraw = Some(stop);
         self.current = Some(rx);
         let setup = setup.clone();
         tokio::spawn(async move {
@@ -198,10 +212,17 @@ impl Desktop {
             } else {
                 (scope, identity)
             };
-            let result = tokio::select! {
-                _ = tx.closed() => return,
-                result = short::request(code,&name,identity.key,Some(&tx)) => result,
-            };
+            if tx.is_closed() {
+                return;
+            }
+            let result =
+                short::request(code, &name, identity.key, Some((&tx, &mut withdrawn))).await;
+            if result.is_ok() {
+                withdrawn.close();
+                if withdrawn.try_recv().is_ok() {
+                    return;
+                }
+            }
             let answer = match result {
                 Err(error) => short::failure(&error),
                 Ok(answer) => {

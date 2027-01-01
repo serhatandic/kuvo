@@ -3,6 +3,7 @@ import { generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:cry
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { SetupLeases } from '../src/leases.ts';
 import { createRelay } from '../src/relay.ts';
@@ -21,9 +22,9 @@ async function fixture(t: TestContext) {
   let now = Date.now();
   let relay: ReturnType<typeof createRelay> | undefined;
   let url: string;
-  async function start() {
+  async function start(Leases = SetupLeases) {
     await relay?.close();
-    relay = createRelay({ leases: new SetupLeases(folder, () => now),
+    relay = createRelay({ leases: new Leases(folder, () => now),
       leaseRelayHostIPs: ['127.0.0.1'] });
     const server = relay.server;
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -86,6 +87,36 @@ test('only a current signed renewal can pass a turn from before the relay restar
   assert.equal((await f.request(f.a, 'renew', { ...options, term: 9, termFloor: 2 })).lease.term, 9);
   f.advance(125_000);
   assert.equal((await f.request(f.b, 'claim', { term: 9, termFloor: 16 })).lease.term, 10);
+});
+
+const previous = process.env.KUVO_CONFORMANCE_EARLIER_RELAY;
+test('a grant, its number range and removals survive upgrading the relay and going back', {
+  skip: !previous && 'Set KUVO_CONFORMANCE_EARLIER_RELAY to the earlier relay folder.',
+}, async t => {
+  const earlier = await import(pathToFileURL(join(previous!, 'src/leases.ts')).href);
+  const f = await fixture(t);
+  await f.start(earlier.SetupLeases);
+  await f.bootstrap(700);
+  f.advance(1);
+  const { [f.c.computer]: _, ...roster } = f.roster;
+  const renewal = { roster, removed: [f.c.computer], termFloor: 4 };
+  const before = await f.request(f.a, 'renew', renewal);
+  assert.equal(before.lease.term, 1);
+  assert.equal(before.raised, undefined);
+  await f.start();
+  assert.deepEqual((await f.request(f.b, 'read')).lease, before.lease);
+  f.advance(1);
+  const next = await f.request(f.a, 'renew', renewal);
+  assert.equal(next.raised, true);
+  assert.equal(next.lease.term, 4);
+  await f.start(earlier.SetupLeases);
+  assert.deepEqual((await f.request(f.b, 'read')).lease, next.lease);
+  assert.equal((await f.request(f.c, 'read')).status, 403);
+  f.advance(125_000);
+  const after = await f.request(f.b, 'claim', { term: 4 });
+  assert.equal(after.lease.term, 5);
+  assert.equal(after.lease.holder, f.b.computer);
+  assert.equal(after.lease.high, 700);
 });
 
 test('a signed floor passes the last grant of an enrolled computer even after its last checkpoint', async t => {

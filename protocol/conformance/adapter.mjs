@@ -296,7 +296,19 @@ async function kuvoMcpRequest(server, method, params) {
   }
 }
 
-// Only the child we started is ever signalled. Keep its exit promise even if it exits early.
+// These disposable Helpers run only the local build, including the packs
+// served by the fixture. Like an ordinary debug resident they need to run
+// /bin/ps to identify their parent. sandbox-exec refuses that setuid tool.
+export function launchMacHelper(command, args, env, home) {
+  assert.equal(process.platform, "darwin");
+  assertOwnUserFolder(env);
+  assert.equal(home, path.join(env.HOME, ".kuvo-code"));
+  assert.equal(env.KUVO_HOME, home);
+  const program = serviceSupport(path.join(home, "bin/kuvo-box"));
+  assert.ok(!program.live && ["debug", "guarded"].includes(program.codes));
+  return startChild(command, args, env, home, "ignore");
+}
+
 export function launch(command, args, env, cwd, stdout = "ignore") {
   // A keeper can adopt an old payload by a new path. Isolate the keeper
   // and unrecognised launchers too. Ordinary debug residents need no wrapper.
@@ -305,6 +317,11 @@ export function launch(command, args, env, cwd, stdout = "ignore") {
     args = ["-p", '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))(allow network-outbound (remote ip "localhost:*"))', command, ...args];
     command = "/usr/bin/sandbox-exec";
   }
+  return startChild(command, args, env, cwd, stdout);
+}
+
+// Only the child we started is ever signalled. Keep its exit promise even if it exits early.
+function startChild(command, args, env, cwd, stdout) {
   const child = spawn(command, args, { env: tied(env), cwd, stdio: ["pipe", stdout, "pipe"] });
   let log = "";
   child.stderr.on("data", chunk => { log = (log + chunk).slice(-16000); });

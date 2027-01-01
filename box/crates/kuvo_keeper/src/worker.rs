@@ -7,7 +7,7 @@ use kuvo_os::{
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 
-use crate::Release;
+use crate::{Release, moved};
 
 #[derive(Deserialize, Serialize)]
 struct Record {
@@ -39,6 +39,9 @@ impl Worker {
         let release: Release = release.parse()?;
         match identity.state() {
             ProcessState::Stale => return Ok(None),
+            ProcessState::Unknown if kuvo_store::locks::cannot_own(record, identity.pid) => {
+                return Ok(None);
+            }
             ProcessState::Unknown => {
                 return Err(io::Error::other("Couldn't verify the recorded resident"));
             }
@@ -47,7 +50,10 @@ impl Worker {
         let program = release.executable(home).canonicalize()?;
         let adopted = AdoptedProcess::open_resident(
             &identity,
-            |actual| actual.canonicalize().is_ok_and(|actual| actual == program),
+            |actual| {
+                actual.canonicalize().is_ok_and(|actual| actual == program)
+                    || moved::program(home, &identity, moved::Role::Resident).as_ref() == Some(&program)
+            },
             &job,
         )?;
         Ok(adopted.map(|process| Self {
@@ -92,7 +98,12 @@ impl Worker {
                 release = program
                     .canonicalize()
                     .ok()
-                    .and_then(|program| release_of(&root, &program));
+                    .and_then(|program| release_of(&root, &program))
+                    .or_else(|| {
+                        let identity = ProcessIdentity { pid, start_identity: start.clone() };
+                        let installed = moved::program(&root, &identity, moved::Role::Resident)?;
+                        release_of(&root, &installed)
+                    });
                 release.is_some()
             },
             None,
@@ -469,6 +480,26 @@ fn stop_endpoint(run: &Path) -> io::Result<kuvo_os::ipc::Endpoint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_owner_with_an_unverifiable_number_blocks_only_a_possible_resident() {
+        let home = tempfile::tempdir().unwrap();
+        let record = home.path().join("resident");
+        let release = "versions/0.8.0-beta.57-123456789abc/bin".parse().unwrap();
+        let adopt = |pid| {
+            let identity = ProcessIdentity { pid, start_identity: String::new() };
+            assert_eq!(identity.state(), ProcessState::Unknown);
+            write_record(&record, &release, &identity, "job".into()).unwrap();
+            Worker::adopt(home.path(), &record)
+        };
+        assert!(adopt(std::process::id()).is_err());
+        #[cfg(windows)]
+        assert!(adopt(4).is_ok_and(|worker| worker.is_none()));
+        #[cfg(unix)]
+        if kuvo_os::process::of_another_account(1) {
+            assert!(adopt(1).is_ok_and(|worker| worker.is_none()));
+        }
+    }
 
     #[tokio::test]
     async fn a_helper_replacing_itself_hands_over_the_resident() {

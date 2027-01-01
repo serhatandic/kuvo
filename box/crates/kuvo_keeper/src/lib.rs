@@ -16,6 +16,7 @@ pub mod crontab;
 mod fetch;
 pub mod fleet;
 mod lease;
+mod moved;
 #[cfg(all(test, unix))]
 #[path = "../../../test/program.rs"]
 mod test_program;

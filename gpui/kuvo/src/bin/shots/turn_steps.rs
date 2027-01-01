@@ -1,12 +1,12 @@
-//! A turn's steps, opened right above its line (`steps-<state>`, and `-narrow`): closed, open, a
-//! step opened, at work, very many, one, only thinking, its start on its way, unreadable or on a
-//! computer that's offline, reached by the keyboard, and with a service that's turned off.
+//! A turn's steps, each between the words around it (`steps-<state>`, and `-narrow`): a finished turn
+//! and one at work, a step opened, a file's changes, a command waiting for your permission, very many,
+//! one, only thinking, reached by the keyboard, and with a service that's turned off.
 
 use gpui::{Context, Entity, Focusable as _, Window};
 use kuvo::Workspace;
 use kuvo::conversation::ConversationView;
-use kuvo::entries::{Entry, Fold};
-use kuvo_box::messages::{Away, AwayComputer, Message};
+use kuvo::entries::Fold;
+use kuvo_box::messages::Message;
 use kuvo_box::{Conversation, ConversationUpdate, Where};
 use serde_json::{Value, json};
 
@@ -55,46 +55,83 @@ fn off() -> Vec<Value> {
     ]
 }
 
+fn wrote(id: &str, file: &str, added: u32) -> Value {
+    let mut step = json!({ "type": "tool", "id": id, "name": "write", "state": { "status": "completed", "input": { "filePath": format!("/Users/sam/Projects/website/{file}"), "content": "…" }, "content": [words("ok")] } });
+    let patch = format!("@@ -0,0 +1,{added} @@\n{}", (0..added).map(|n| format!("+line {n}\n")).collect::<String>());
+    step["state"]["metadata"] = json!({ "files": [{ "file": file, "additions": added, "deletions": 0, "patch": patch }] });
+    step
+}
+
+fn thought(now: f64, text: &str) -> Value {
+    json!({ "type": "reasoning", "text": text, "time": { "created": now - 80_000., "completed": now - 79_000. } })
+}
+
+/// Eight paragraphs, with what was done after each.
+fn between(now: f64) -> Vec<Value> {
+    vec![
+        words("I’ll start with how the export picks its recipes, and whether the archived ones are left out on purpose or by accident."),
+        read("b1", "src/export/collect.ts"), ran("b2", "rg -n 'archived' src/export src/recipes"),
+        words("By accident: the list it reads is the one the sidebar shows, and that one hides them. The export needs its own."),
+        thought(now, "The sidebar’s query filters by default. A second query with no filter is simpler than a flag through three layers."),
+        wrote("b3", "src/export/recipes.ts", 48),
+        words("Now the page itself. It gets one switch, off by default, so nobody’s next export suddenly has twice as many recipes in it:"),
+        read("b4", "src/pages/Export.tsx"), changed(ran("b5", "npx prettier --write src/pages/Export.tsx"), &[("src/pages/Export.tsx", 21, 6)]), ran("b6", "npx tsc --noEmit"),
+        words("It compiles. The tests next, first the ones that were there:"),
+        ran("b7", "npm test -- export"),
+        words("All 18 pass, but none of them has an archived recipe in it, so they’d pass either way. I’m adding three that do."),
+        wrote("b8", "src/export/recipes.test.ts", 64), ran("b9", "npm test -- export recipes"),
+        words("One failed, and it’s right: a recipe archived while the export runs was counted and then skipped. The count now comes from what was written."),
+        read("b10", "src/export/write.ts"), changed(ran("b11", "npx prettier --write src/export/write.ts"), &[("src/export/write.ts", 9, 4)]), ran("b12", "npm test -- export recipes"),
+        words("All 21 pass. A last look at a real export, with the switch on and off:"),
+        ran("b13", "npm run export -- --archived --out /tmp/with.zip"), ran("b14", "npm run export -- --out /tmp/without.zip"), ran("b15", "unzip -l /tmp/with.zip | tail -1"),
+        words("The export has your archived recipes now when you switch them on: 212 with them, 164 without. The switch is under Format on the export page."),
+    ]
+}
+
 fn conversation(slug: &str, now: f64) -> Conversation {
     let thinking = json!({ "type": "reasoning", "text": "The page has its own greys. The theme has the same ones by name, so moving them over keeps light as it is and gives dark for free.", "time": { "created": now - 80_000., "completed": now - 79_000. } });
-    let working = slug == "working";
+    let working = matches!(slug, "working" | "between-working" | "asks");
     let mut content = match slug {
+        "between" | "changes" => between(now),
+        "between-working" | "asks" => between(now).into_iter().take(16).collect(),
         "one" => vec![read("s1", "src/settings/Theme.tsx"), words("The settings page follows the theme now. All 42 tests pass.")],
         "thought" => vec![thinking, words("The settings page follows the theme now. All 42 tests pass.")],
         "service-off" => off(),
         "working" => did().into_iter().take(11).collect(),
         "many" => did().into_iter().chain((0..47).map(|n| ran(&format!("m{n}"), ["npm run lint", "npm test -- settings Theme", "git diff --stat", "npx tsc --noEmit"][n % 4]))).chain([words(REPLY)]).collect(),
-        "loading" | "failed" | "away" => did().into_iter().skip(7).chain([words(REPLY)]).collect(),
         _ => did().into_iter().chain([words(REPLY)]).collect(),
     };
-    if working {
+    if slug == "asks" {
+        content.push(json!({ "type": "tool", "id": "s10", "name": "shell", "state": { "status": "running", "input": { "command": "npm install ioredis@5 --save" } } }));
+    } else if slug == "between-working" {
+        content.push(json!({ "type": "tool", "id": "s10", "name": "shell", "state": { "status": "running", "input": { "command": "npm test -- export recipes" } } }));
+    } else if working {
         content.push(json!({ "type": "tool", "id": "s10", "name": "shell", "state": { "status": "running", "input": { "command": "npm run lint" } } }));
     }
-    let cut = matches!(slug, "loading" | "failed" | "away");
     let mut answer = json!({ "type": "assistant", "id": "turn", "time": { "created": now - 90_000. }, "agent": "build", "content": content });
     if !working {
         answer["time"]["completed"] = json!(now - 4_000.);
         answer["finish"] = json!("stop");
     }
     let mut messages = Vec::new();
-    if !cut {
-        messages.push(json!({ "type": "user", "id": "asked", "time": { "created": now - 95_000. }, "text": if slug == "service-off" { "Which issues are assigned to me in Linear?" } else { "Move the settings page onto the dark mode colours." } }));
-    }
+    messages.push(json!({ "type": "user", "id": "asked", "time": { "created": now - 95_000. }, "text": match slug {
+        "service-off" => "Which issues are assigned to me in Linear?",
+        "between" | "between-working" | "changes" | "asks" => "The export leaves out my archived recipes. Can it have them too?",
+        _ => "Move the settings page onto the dark mode colours.",
+    } }));
     messages.push(answer);
     if !working {
         messages.push(json!({ "type": "idle", "id": "over", "time": { "created": now - 4_000. }, "outcome": "succeeded" }));
     }
     let newest_first: Vec<Message> = messages.into_iter().rev().map(|message| serde_json::from_value(message).expect("a message")).collect();
     let mut conversation = Conversation::new(SESSION, Where::Agents);
-    conversation.catch_up(newest_first, cut.then(|| "cursor".into()), &[], Some(working));
+    conversation.catch_up(newest_first, None, &[], Some(working));
     if working {
         conversation.working_title = Some("Working…".into());
+        let (verb, object) = if slug == "working" { ("Checking", "the code") } else { ("Running", "the tests") };
         conversation.apply(&json!({ "type": "session.activity.updated", "data": { "sessionID": SESSION, "assistantMessageID": "turn",
-            "activity": { "phase": "running", "mark": "make", "title": "Checking the code", "elapsed": 72_000, "steps": 8, "order": 1,
-                "line": { "step": "s10", "verb": "Checking", "object": "the code", "running": true, "look": "work" } } } }));
-    }
-    if slug == "away" {
-        conversation.away = Some(Away { computer: AwayComputer { id: "key_pc".into(), name: "Office PC".into() }, last_seen: Some(now - 600_000.), updating: false, back_at: None, standby: false, missing: false });
+            "activity": { "phase": "running", "mark": "make", "title": format!("{verb} {object}"), "elapsed": 72_000, "steps": 8, "order": 1,
+                "line": { "step": "s10", "verb": verb, "object": object, "running": true, "look": "work" } } } }));
     }
     conversation
 }
@@ -107,10 +144,16 @@ fn state(slug: &str) -> &str {
     slug.trim_start_matches("steps-").trim_end_matches("-narrow")
 }
 
-/// The turn, its steps still closed.
+/// The turn, every step still closed.
 pub fn stage(slug: &str, now: f64, workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     if let Some(view) = view(workspace) {
         view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(conversation(state(slug), now)), cx));
+        if state(slug) == "asks" {
+            let mut permission = kuvo::stand_in::redis_permission();
+            permission["session"] = json!(SESSION);
+            let asks = serde_json::from_value(json!({ "asks": [permission] })).expect("a permission");
+            view.update(cx, |view, cx| view.take_asks(asks, cx));
+        }
     }
 }
 
@@ -127,22 +170,10 @@ pub fn write(workspace: &Workspace, window: &mut Window, cx: &mut Context<Worksp
 pub fn press(slug: &str, nth: usize, workspace: &mut Workspace, cx: &mut Context<Workspace>) -> bool {
     let Some(view) = view(workspace) else { return false };
     match (state(slug), nth) {
-        ("closed" | "keyboard" | "keyboard-row", _) => return false,
-        (_, 0) => view.update(cx, |view, cx| {
-            let turn = view.entries().iter().find_map(|entry| match entry {
-                Entry::Count(_) | Entry::Working(_) => entry.line().map(|(turn, _)| turn.to_owned()),
-                _ => None,
-            });
-            view.toggle(Fold::Turn(turn.expect("a turn with steps")), cx);
-        }),
-        ("service-off", 1) => view.update(cx, |view, cx| view.toggle(Fold::Step("turn".into(), 0), cx)),
-        ("step", 1) => view.update(cx, |view, cx| view.toggle(Fold::Step("turn".into(), 8), cx)),
-        ("failed", 1) => view.update(cx, |view, cx| view.take(ConversationUpdate::EarlierFailed(kuvo_box::Error::Unreachable("Office PC didn’t answer.".into())), cx)),
-        // (Its words come once it has lasted.)
-        ("loading", 1) => {
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            cx.notify();
-        }
+        ("service-off", 0) => view.update(cx, |view, cx| view.toggle(Fold::Step("turn".into(), 0), cx)),
+        ("changes", 0) => view.update(cx, |view, cx| view.toggle(Fold::Step("turn".into(), 5), cx)),
+        ("step", 0) => view.update(cx, |view, cx| view.toggle(Fold::Step("turn".into(), 8), cx)),
+        ("thought", 0) => view.update(cx, |view, cx| view.toggle(Fold::Thinking("turn".into(), 0), cx)),
         _ => return false,
     }
     true

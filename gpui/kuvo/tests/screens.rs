@@ -318,10 +318,10 @@ fn the_conversation_scrolls_under_the_floating_composer(cx: &mut TestAppContext)
     assert!(under, "what's read is drawn under the composer, not cut off at its top");
 }
 
-/// An earlier page that ends in the middle of what the agent did: the steps at the top of what was
-/// shown go into the group the page started, and the reader stays where they were reading.
+/// An earlier page that ends in the middle of what the agent did: its rows come over the ones shown,
+/// and the reader stays where they were reading.
 #[gpui::test]
-fn an_earlier_page_that_starts_a_group_keeps_the_readers_place(cx: &mut TestAppContext) {
+fn an_earlier_page_that_ends_among_steps_keeps_the_readers_place(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
     open_session(&workspace, "ses_signup", cx);
     let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
@@ -349,18 +349,20 @@ fn an_earlier_page_that_starts_a_group_keeps_the_readers_place(cx: &mut TestAppC
     view.update(cx, |_, cx| cx.notify());
     cx.run_until_parked();
     assert!(!view.read_with(cx, |view, _| view.list().is_following()));
-    // The page before: its step's tool goes on with the ones shown, as one group.
+    let reading = bounds(cx, "tool-b:1").expect("a step in view");
+    // The page before: its step's tool goes right over the ones shown.
     conversation.take_earlier(messages(json!([step("a", 10.0, json!([{ "type": "text", "text": "Looking." }, read("c1", "/p/a.ts")]))])), None);
     view.update(cx, |view, cx| view.take(ConversationUpdate::Conversation(conversation), cx));
     cx.run_until_parked();
     let (keys, items) = view.read_with(cx, |view, _| (view.entries().iter().map(|entry| entry.key().to_owned()).collect::<Vec<_>>(), view.list().item_count()));
-    assert_eq!(keys, ["a", "a#1", "c", "count-a#1"]);
-    assert_eq!(items, 4);
+    assert_eq!(keys, ["a", "a#1", "b", "b#1", "c"]);
+    assert_eq!(items, 5);
+    assert_eq!(bounds(cx, "tool-b:1"), Some(reading), "where it was");
     assert!(!view.read_with(cx, |view, _| view.list().is_following()), "not thrown to the end");
 }
 
-/// One sign of work, in one place: a command that starts or ends draws no row of its own and moves
-/// nothing.
+/// One sign of work, in one place: a command's row stays as it is when it ends, and the line under it
+/// where it was.
 #[gpui::test]
 fn one_line_says_its_at_work_while_commands_come_and_go(cx: &mut TestAppContext) {
     let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
@@ -381,10 +383,11 @@ fn one_line_says_its_at_work_while_commands_come_and_go(cx: &mut TestAppContext)
 
     show(json!([shell("c1", "completed"), shell("c2", "running")]), cx);
     let line = bounds(cx, "working-row").expect("it says it's at work");
-    assert!(bounds(cx, "tool-s1:1").is_none(), "no row for the command");
+    let row = bounds(cx, "tool-s1:1").expect("the command's row");
+    assert!(row.bottom() <= line.top());
 
     show(json!([shell("c1", "completed"), shell("c2", "completed")]), cx);
-    assert_eq!(bounds(cx, "working-row"), Some(line), "the same line, where it was");
+    assert_eq!((bounds(cx, "working-row"), bounds(cx, "tool-s1:1")), (Some(line), Some(row)), "the same line and row, where they were");
 }
 
 #[gpui::test]
@@ -1951,13 +1954,6 @@ fn a_tool_step_opens_to_what_it_printed_and_long_output_unfolds(cx: &mut TestApp
     let stand_in = StandIn::at(Replies::Never, NOW);
     let (workspace, cx) = open(cx, stand_in);
     open_session(&workspace, "ses_signup", cx);
-
-    // What it did between its words shows nothing until its turn's count opens it, a check that
-    // failed too.
-    assert!(bounds(cx, "tool-msg_s5:4").is_none() && bounds(cx, "tool-msg_s5:3").is_none(), "steps in the chat");
-    let group = bounds(cx, "steps-now").expect("the turn's count");
-    cx.simulate_click(group.center(), Modifiers::default());
-    cx.run_until_parked();
 
     // Closed, a step is one line; a click opens it to the command and what it printed, folded.
     assert!(bounds(cx, "output-msg_s5:4").is_none());

@@ -320,7 +320,7 @@ impl MailedCall {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Pending {
+pub(crate) struct Pending {
     call: Request,
     from: String,
     to: String,

@@ -5,6 +5,14 @@ does not require an account. The accepted main computer normally keeps the sign-
 If it is a rental or has announced that it lacks `account.plans`, the first capable personal
 computer by key takes its place. An online change of owner transfers the session by encrypted
 peer mail and the source keeps it until the destination acknowledges saving it.
+Checkout places have a [separate delivery receipt](stored-formats.md#rental-enrollment-during-account-handover).
+When both computers support it, the same mail can carry the remaining places
+with their original counts and deadlines, the invited public keys and names
+and any removal still due. An older buyer sends them when it updates, even
+after its sign-in moved. If main changes with a delivery unanswered, the
+buyer checks the original recipient's decision before redirecting a purchase.
+A lost receipt or running an earlier version cannot reopen a spent place.
+Only the time remaining on an open checkout's usual session checks follows it.
 Until then the new main may answer a session read through the old main. If the
 old main goes offline before sending the session, the transfer needs it to return.
 
@@ -122,9 +130,23 @@ holder revalidates a session last checked more than a minute ago. The check
 counts only when the account and revision match the saved answer or the new
 list arrives. A failed read leaves the rows visible and the check due.
 
-The installer keeps retrying invitations for starting rentals, including a replacement
-waiting for an old invitation to expire. Ready and sleeping rentals need no individual
-reads. After a plan ends and its export window closes, the holder checks for
+The installer follows starting rentals. While waiting for the setup main to
+issue or close an invitation, the holder releases the account lock. When
+it gets a reply it checks the setup, term, holder, session and purchase again.
+If the main cannot answer, the holder spaces out its attempts for that rental,
+up to five minutes apart. A new main can invite the same key immediately. A failed attempt can
+give its place back only after the main closes its invitations and checks that
+the computer never activated, even after the offer expires. The main records
+an unactivated retirement alongside the signed place tag. A lost delivery
+receipt can delay the purchase while its recipient is away, but the sign-in
+can still move. A retired recipient cannot spend a place a second time.
+The holder waits for activation before confirming the join. For an older guest
+that started without an activation reply, the main can finish activation on
+hearing directly from the enrolled resident. Without proof the disk stays
+with that guest. After a day the account service alerts the admin once for
+each paid sandbox still waiting, even if the buyer never returned.
+
+Ready and sleeping rentals need no individual reads. After a plan ends and its export window closes, the holder checks for
 `revoke`. Provider acceptance changes the session revision even when the list looks
 the same. The holder records that final answer beside the checkout and retries local
 removal of an invited member without asking about that disk again.

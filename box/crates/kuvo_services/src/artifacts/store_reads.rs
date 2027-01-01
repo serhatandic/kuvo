@@ -1,5 +1,9 @@
 //! Reading the store: versions, lists, timelines and what it holds.
 use super::*;
+use crate::artifacts::{
+    OutputOrder, OutputsAsk, OutputsPage, kinds::matches_output_kind,
+    routes::{compare_output_order, order_of, row_of},
+};
 
 impl StoreInner {
     pub(super) fn bytes(&self, id: &str, n: u64) -> Option<Option<Vec<u8>>> {
@@ -146,19 +150,22 @@ impl StoreInner {
 
 impl StoreInner {
     /// One record of each file in the order a page lists them, including records
-    /// of a file reached through more than one path.
-    pub(super) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, mut take: impl FnMut(Summary)) -> Result<(), StoreError> {
+    /// of a file reached through more than one path. Returns whether the
+    /// selection stays valid until the next database change.
+    pub(super) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, mut take: impl FnMut(Summary)) -> Result<bool, StoreError> {
         // Pictures found and not recorded yet take the places they'll have once they are.
         let mut waiting = self.waiting_outputs(sessions, kind)?;
         let by_kind = kind.is_some();
         waiting.sort_by(|a, b| place(a, by_kind).cmp(&place(b, by_kind)));
         let unrecorded: HashSet<String> = waiting.iter().map(|summary| summary.header.id.clone()).collect();
         let mut files = HashSet::new();
+        let mut stable = self.pictures.is_empty();
         let mut list = |summary: Summary| -> Result<(), StoreError> {
             let header = &summary.header;
             // The conversation owns the actual attachment. When retention removes it,
             // an unpinned reference with no saved copy is no longer a listed picture.
             if !summary.latest.kept && summary.latest.via.iter().any(|via| via == "attachment") {
+                stable = false;
                 match fs::symlink_metadata(&header.path) {
                     Ok(meta) if meta.is_file() => {},
                     Ok(_) => return Ok(()),
@@ -176,6 +183,8 @@ impl StoreInner {
             Ok(())
         };
         self.artifacts.ordered(sessions, words, kind, |summary| {
+            #[cfg(test)]
+            OUTPUTS_READ.set(OUTPUTS_READ.get() + 1);
             if unrecorded.contains(&summary.header.id) { return Ok(()); }
             while waiting.last().is_some_and(|next| place(next, by_kind) > place(&summary, by_kind)) {
                 if let Some(next) = waiting.pop() { list(next)?; }
@@ -183,7 +192,7 @@ impl StoreInner {
             list(summary)
         })?;
         while let Some(next) = waiting.pop() { list(next)?; }
-        Ok(())
+        Ok(stable)
     }
 }
 
@@ -192,14 +201,132 @@ fn place(summary: &Summary, by_kind: bool) -> (bool, &str, &str) {
     (!by_kind && summary.header.pinned.is_some(), summary.header.updated.as_str(), summary.header.id.as_str())
 }
 
+/// Just the order and counts of one selection. The store is the only writer.
+pub(super) struct OutputIndex {
+    selection: OutputsAsk,
+    changes: u64,
+    keys: Vec<Rank>,
+    images: usize,
+}
+
+// Keep the computer's name once even when thousands of ranks share it.
+struct Rank {
+    id: String,
+    pinned: i64,
+    updated: f64,
+}
+
+impl Rank {
+    fn order(&self, computer: &str) -> OutputOrder {
+        (self.pinned, self.updated, format!("{computer}:{}", self.id), computer.to_owned())
+    }
+}
+
 impl ArtifactStore {
-    /// Stream summaries in a page's order, from its beginning, so the count
-    /// and every page use the same file identities.
-    pub(crate) fn ordered_outputs(&self, sessions: Option<&[String]>, words: &[String], kind: Option<Kind>, take: impl FnMut(Summary)) -> Result<(), StoreError> {
+    pub(crate) fn outputs_page(&self, ask: &OutputsAsk, words: &[String], limit: usize) -> Result<OutputsPage, StoreError> {
         self.ensure_history()?;
-        if let Some(inner) = self.deferred.inner.get() {
-            inner.lock().unwrap().ordered_outputs(sessions, words, kind, take)?;
+        let Some(inner) = self.deferred.inner.get() else {
+            return Ok(OutputsPage { total: Some(0), image_total: Some(0), ..Default::default() });
+        };
+        let mut store = inner.lock().unwrap();
+        let selection = OutputsAsk { before: None, ..ask.clone() };
+        let changes = store.artifacts.0.total_changes();
+        if let Some(index) = &store.outputs
+            && index.changes == changes && index.selection == selection && store.pictures.is_empty()
+        {
+            let start = ask.before.as_ref().map_or(0, |before| {
+                index.keys.partition_point(|key| !compare_output_order(&key.order(&ask.computer), before).is_gt())
+            });
+            let rest = &index.keys[start..];
+            let mut artifacts = Vec::new();
+            for key in rest.iter().take(limit) {
+                #[cfg(test)]
+                OUTPUTS_READ.set(OUTPUTS_READ.get() + 1);
+                artifacts.push(row_of(store.artifacts.output(&key.id)?));
+            }
+            return Ok(OutputsPage {
+                artifacts, more: rest.len() > limit, total: Some(index.keys.len()), image_total: Some(index.images),
+            });
         }
-        Ok(())
+
+        // Count and deduplicate once across all pages. A file whose presence
+        // depends on disk, or a picture waiting to be recorded, needs a fresh look.
+        store.outputs = None;
+        let mut keys = Vec::new();
+        let mut bytes = 0;
+        let mut ordered = true;
+        let mut previous = None;
+        let mut artifacts = Vec::new();
+        let (mut total, mut images, mut more) = (0, 0, false);
+        const MAX_BYTES: usize = 8 * 1024 * 1024;
+        let stable = store.ordered_outputs(ask.sessions.as_deref(), words, ask.kind, |summary| {
+            let row = row_of(summary);
+            let key = order_of(&row, &ask.computer, ask.kind);
+            total += 1;
+            if matches_output_kind(Kind::Image, row.kind, &row.name) { images += 1; }
+            bytes += std::mem::size_of::<Rank>() + row.id.len();
+            if bytes <= MAX_BYTES {
+                keys.push(Rank { id: row.id.clone(), pinned: key.0, updated: key.1 });
+            }
+            if ask.before.as_ref().is_none_or(|before| compare_output_order(&key, before).is_gt()) {
+                if artifacts.len() == limit { more = true; } else { artifacts.push(row); }
+            }
+            if previous.as_ref().is_some_and(|last| compare_output_order(last, &key).is_gt()) {
+                // An older timestamp may have sorted differently as text.
+                ordered = false;
+            }
+            previous = Some(key);
+        })?;
+        if stable && ordered && total > limit && bytes <= MAX_BYTES {
+            store.outputs = Some(OutputIndex { selection, changes, keys, images });
+        }
+        Ok(OutputsPage { artifacts, more, total: Some(total), image_total: Some(images) })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static OUTPUTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::artifacts::outputs_page;
+
+    #[tokio::test]
+    async fn a_later_outputs_page_reads_only_its_rows_until_a_change() {
+        let home = tempfile::tempdir().unwrap();
+        let store = ArtifactStore::open(home.path().join("artifacts"), StoreOptions::default()).unwrap();
+        for n in 0..11 {
+            let path = home.path().join(format!("report-{n}.txt"));
+            fs::write(&path, "output").unwrap();
+            let mut made = Made::outside("write");
+            made.where_.session = Some("ses_reports".into());
+            store.change(&path.to_string_lossy(), made).await.unwrap();
+        }
+        let mut ask = OutputsAsk { sessions: Some(vec!["ses_reports".into()]), computer: "lab".into(), ..Default::default() };
+        let mut seen = HashSet::new();
+        for count in [5, 5, 1] {
+            OUTPUTS_READ.set(0);
+            let page = outputs_page(&store, &ask, 5).unwrap();
+            assert_eq!(page.total, Some(11));
+            assert_eq!(page.artifacts.len(), count);
+            assert_eq!(page.more, count == 5);
+            if ask.before.is_some() {
+                assert!(OUTPUTS_READ.get() <= count, "read {} outputs for {count} rows", OUTPUTS_READ.get());
+            }
+            for row in &page.artifacts {
+                assert!(seen.insert(row.id.clone()));
+            }
+            ask.before = Some(order_of(page.artifacts.last().unwrap(), "lab", None));
+        }
+        let last = ask.before.take().unwrap().2;
+        let last = last.strip_prefix("lab:").unwrap();
+        store.pin(last, Some((PinBy::You, None))).await.unwrap();
+        let first = outputs_page(&store, &ask, 5).unwrap();
+        assert_eq!(first.artifacts[0].id, last);
+        ask.words = Some("report-10".into());
+        assert_eq!(outputs_page(&store, &ask, 5).unwrap().total, Some(1));
     }
 }

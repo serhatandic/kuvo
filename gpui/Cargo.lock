@@ -3220,8 +3220,10 @@ dependencies = [
  "base64",
  "getrandom 0.3.4",
  "image",
+ "jpeg-decoder",
  "kuvo_box",
  "kuvo_os",
+ "kuvo_pictures",
  "kuvo_protocol",
  "kuvo_wire",
  "kuvo_words",
@@ -3287,6 +3289,16 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "kuvo_pictures"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "image",
+ "kuvo_os",
+ "sha2 0.10.9",
 ]
 
 [[package]]

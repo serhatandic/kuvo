@@ -1,5 +1,5 @@
-//! A bot in plush, as a sticker or as a display: the same body, eyes and symbols as in flat colour,
-//! drawn by `kuvo_materials` into a picture.
+//! A bot in plush, as a sticker, as a display or wound of yarn: the same body, eyes and symbols as in
+//! flat colour, drawn by `kuvo_materials` into a picture.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, OnceLock};
@@ -20,6 +20,7 @@ impl Material {
             Material::Plush => Some(Made::Plush),
             Material::Sticker => Some(Made::Sticker),
             Material::Matrix => Some(Made::Matrix),
+            Material::Yarn => Some(Made::Yarn),
         }
     }
 }
@@ -132,10 +133,11 @@ fn eyes_on(shape: Shape, color: &str, pose: &Pose, side: f32, scale: f32) -> Vec
     on
 }
 
-/// How much a display's edge stands out: a small one is black glass, which a dark list would
-/// swallow.
-fn edge(side: f32, tone: &BotTone) -> f32 {
-    if tone.selected_row.l > 0.5 { 0. } else { ((96. - side) / 48.).clamp(0., 1.) }
+/// How much the edge of a display or of black yarn stands out: a small one is black, which a dark
+/// list would swallow. (A large display has its case to be seen by, yarn only this.)
+fn edge(made: Made, side: f32, tone: &BotTone) -> f32 {
+    let least = if made == Made::Yarn { 0.34 } else { 0. };
+    if tone.selected_row.l > 0.5 { 0. } else { ((96. - side) / 48.).clamp(least, 1.) }
 }
 
 /// A face this large (points) is one looked at by itself, on a bot's page or in New Bot: it has the
@@ -149,7 +151,7 @@ fn reach(made: Made, side: f32) -> f32 {
         // (The floor under a large one.)
         Made::Plush if side >= LARGE => 1.45,
         Made::Plush | Made::Sticker => 1.24,
-        Made::Matrix => 1.14,
+        Made::Matrix | Made::Yarn => 1.14,
     }
 }
 
@@ -175,7 +177,7 @@ impl Drawing {
         let r = radius(side) * scale;
         let half = (r * (reach(made, side) + 2. * pose.room)).ceil() as i32;
         let worn = if material == Material::Matrix { body(shape, color, tone, pose.color) } else { worn(shape, color, tone, pose) };
-        Some(Drawing { made, bodies: bodies(shape, color, pose, made, side, scale), body: rgb(worn), ink: rgb(eye_ink(color, tone)), r, half, edge: edge(side, tone), side })
+        Some(Drawing { made, bodies: bodies(shape, color, pose, made, side, scale), body: rgb(worn), ink: rgb(eye_ink(color, tone)), r, half, edge: edge(made, side, tone), side })
     }
 
     /// What it would look like, as a number: the same for two that differ by less than can be seen,
@@ -299,7 +301,7 @@ pub(super) struct Stood {
 }
 
 /// How long a large face goes on from one drawn body (s): its fur and light are seen to stir. On
-/// a smaller one they aren't.
+/// a smaller one they aren't, and yarn lies still.
 const STIRS: f32 = 1. / 12.;
 
 impl Stood {
@@ -315,7 +317,7 @@ impl Stood {
             && (is.x - was.x).hypot(is.y - was.y) < 0.08
             // A sticker's fold and stars keep clear of its eyes: about a point behind at most.
             && (drawing.made != Made::Sticker || (eyes.0 - self.eyes.0).hypot(eyes.1 - self.eyes.1) < if large { 1.5 / drawing.r } else { 0.035 })
-            && (!large || (0. ..STIRS).contains(&(clock - self.clock)))
+            && (!large || drawing.made == Made::Yarn || (0. ..STIRS).contains(&(clock - self.clock)))
     }
 }
 
@@ -363,7 +365,7 @@ mod tests {
             let c = &theme.colors;
             for (row, behind) in [("a row", c.sidebar), ("a hovered row", c.sidebar.blend(c.hover)), ("a selected row", c.sidebar.blend(c.selected)), ("a page", c.surface)] {
                 let [r, g, b] = rgb(behind);
-                for (material, side, color) in [Material::Plush, Material::Sticker, Material::Matrix].into_iter().flat_map(|m| [24., 40.].into_iter().flat_map(move |side| ["sky", "coral", "indigo", "graphite", "black", "white"].map(|color| (m, side, color)))) {
+                for (material, side, color) in [Material::Plush, Material::Sticker, Material::Matrix, Material::Yarn].into_iter().flat_map(|m| [24., 40.].into_iter().flat_map(move |side| ["sky", "coral", "indigo", "graphite", "black", "white"].map(|color| (m, side, color)))) {
                     let motion = Motion::settled_in(seed_of("bot_ada"), "calm", State::Idle, Manner::at(side));
                     let drawing = Drawing::new(Shape::Squircle, color, material, &motion.pose(side), side, 2., &c.art.bot).unwrap();
                     let picture = drawing.picture(0.);
@@ -402,7 +404,7 @@ mod tests {
     #[test]
     fn a_moving_bot_drawn_from_its_last_body_looks_as_it_would_drawn_anew() {
         let tone = crate::Theme::new(crate::Appearance::Light).colors.art.bot;
-        for material in [Material::Plush, Material::Sticker, Material::Matrix] {
+        for material in [Material::Plush, Material::Sticker, Material::Matrix, Material::Yarn] {
             for (shape, side) in [(Shape::Round, 40.), (Shape::Bloom, 68.), (Shape::Gem, 84.)] {
                 let mut motion = Motion::settled_in(seed_of("bot_ada"), "calm", State::Working, Manner::at(side));
                 let (mut stood, mut bodies, mut frames) = (None::<Stood>, 0, 0);

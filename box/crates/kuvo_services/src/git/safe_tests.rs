@@ -269,7 +269,7 @@ fn the_arguments_are_the_ts_boxs_for_the_same_inputs() {
         words(text)
             .into_iter()
             .flat_map(|word| match word.as_str() {
-                "OWN" => words("-c core.fsmonitor=false -c core.pager=cat -c log.showSignature=false -c safe.bareRepository=explicit -c core.hooksPath=/dev/null -c commit.gpgSign=false -c tag.gpgSign=false -c credential.helper= -c core.askPass="),
+                "OWN" => words("-c core.fsmonitor=false -c core.pager=cat -c log.showSignature=false -c safe.bareRepository=explicit -c core.hooksPath=/dev/null -c commit.gpgSign=false -c tag.gpgSign=false -c credential.helper= -c core.askPass= -c diff.autoRefreshIndex=false"),
                 "LOCAL" => strings(&LOCAL_ONLY),
                 "EVERY" => words("-c core.fsmonitor=false -c core.pager=cat -c log.showSignature=false"),
                 "NAMED" => words("-c filter.evil.clean= -c filter.evil.required=false -c filter.evil.smudge= -c filter.evil.required=false -c hook.planted.enabled=false"),
@@ -1229,4 +1229,18 @@ mod common {
             Err(Refused::ElsewhereCommon)
         );
     }
+}
+
+#[tokio::test]
+async fn reading_a_diff_leaves_the_index_untouched() {
+    let (_temp, root) = scratch();
+    let top = repository(&root, "project", &[("diff.autoRefreshIndex", "true")]);
+    let index = top.join(".git/index");
+    let before = fs::read(&index).unwrap();
+    // Same bytes, different stat information, even on a coarse clock.
+    fs::File::options().write(true).open(top.join("a.txt")).unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(60)).unwrap();
+    let output = run(&top, &["diff"], Intent::Own, &[], LOOK_FOR).await.unwrap();
+    assert!(output.status.success() && output.stdout.is_empty());
+    assert_eq!(fs::read(index).unwrap(), before);
 }

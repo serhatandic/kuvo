@@ -3,14 +3,33 @@
 use crate::locks::{self, FileLock};
 use std::{io, path::Path, time::Duration};
 
-const TURNS: &str = "run/.rental-turns.lock";
-const PREPARING: &str = "run/.rental-preparing.lock";
+pub const KEEPER: &str = ".keeper.lock";
+pub const UPDATER: &str = ".keeper-updater.lock";
+pub const STAGING: &str = ".release-staging.lock";
+pub const SELECTION: &str = ".keeper-selection.lock";
+const TURNS: &str = ".rental-turns.lock";
+const PREPARING: &str = ".rental-preparing.lock";
+
+/// The rental disk replaces open regular files as it finishes loading. A
+/// second flock on an empty directory survives that replacement. Keep the
+/// regular file too, at its original name, for upgrades and rollbacks.
+/// All openers (including direct writes and uninstall) must take both.
+#[cfg(target_os = "linux")]
+pub fn lock_directory(path: &Path) -> Option<std::path::PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    if !matches!(name, KEEPER | UPDATER | STAGING | SELECTION | TURNS | PREPARING) {
+        return None;
+    }
+    let run = path.parent()?;
+    (run.ends_with("run") && kuvo_os::rental::rented(run.parent()?))
+        .then(|| path.with_added_extension("d"))
+}
 
 /// From admission through the end of the turn. On Unix the keeper starts the
 /// switch asynchronously. After it drops its lock, previous still names the
 /// outgoing resident's bin until the shell has stopped it and changed the link.
 pub fn turn(home: &Path) -> io::Result<FileLock> {
-    let guard = locks::try_shared_file_lock(&home.join(TURNS))?;
+    let guard = locks::try_shared_file_lock(&home.join("run").join(TURNS))?;
     if let Some(previous) = crate::files::text_of(&home.join("run/previous"))
         && std::fs::read_link(home.join("bin")).is_ok_and(|bin| bin == Path::new(previous.trim()))
     {
@@ -20,12 +39,12 @@ pub fn turn(home: &Path) -> io::Result<FileLock> {
 }
 
 pub fn switch(home: &Path) -> io::Result<FileLock> {
-    locks::try_file_lock(&home.join(TURNS))
+    locks::try_file_lock(&home.join("run").join(TURNS))
 }
 
 /// Only local staging needs protection. Network requests can stop with the VM.
 pub fn prepare(home: &Path) -> io::Result<FileLock> {
-    locks::try_file_lock(&home.join(PREPARING))
+    locks::try_file_lock(&home.join("run").join(PREPARING))
 }
 
 pub struct Standby {

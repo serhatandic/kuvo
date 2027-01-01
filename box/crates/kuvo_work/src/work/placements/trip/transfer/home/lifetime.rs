@@ -124,16 +124,216 @@ impl Placements {
         }
         if let Some(bytes) = files::read(&at.join("retired"))? {
             let when = utf8(&bytes)?.parse::<u64>().map_err(|_| damaged())?;
-            retire_copy(&self.home, id, row)?;
+            // Once closed, a folder at the old name cannot be ours to retire.
+            if at.join("closed").try_exists()? && row.folder.try_exists()? {
+                return Ok(false);
+            }
+            let Some(retired) = retire_copy(&self.home, id, row)? else {
+                return Ok(false);
+            };
             if !at.join("closed").exists() {
                 let _ = self.tell_source(id, row);
                 return Ok(false);
             }
             if now.saturating_sub(when) >= WEEK {
+                if !self.expire_retired(row, &at, &retired)? {
+                    return Ok(false);
+                }
                 self.forget_pointers(id, row)?;
                 return Ok(true);
             }
         }
         Ok(false)
     }
+
+    // Closing acknowledges retirement, not receipt of the files. Only a
+    // return accepted at home can authorize removing the retired work.
+    fn expire_retired(&self, row: &Record, at: &Path, retired: &Path) -> io::Result<bool> {
+        let parent = retired.parent().ok_or_else(damaged)?;
+        if !row.ready || !parent.try_exists()? || !at.join("visitor").try_exists()? {
+            return Ok(true);
+        }
+        let point = Point::at(at, row.origin.as_ref().ok_or_else(damaged)?)?;
+        if !matches!(point, Point::Returned(_))
+            || !fs::symlink_metadata(self.home.join("trash"))?.is_dir()
+            || !fs::symlink_metadata(parent)?.is_dir()
+        {
+            return Ok(true);
+        }
+        let folders = self.engine.get().ok_or_else(unavailable)?.folders();
+        let Some(old) = folders.close(&row.folder) else {
+            return Ok(false);
+        };
+        let Some(closed) = folders.close(parent) else {
+            return Ok(false);
+        };
+        let accepted = point.snapshot(at, false)?;
+        // Take the folder out of reach of saves to its old path before
+        // scanning. A restart during the scan finds it under the same name.
+        let checking = parent.join(".checking");
+        if retired.try_exists()? {
+            if fs::symlink_metadata(&checking).is_ok() || !same_folder(retired, &row.identity)? {
+                return Ok(true);
+            }
+            files::replace_synced(retired, &checking)?;
+        }
+        if !checking.try_exists()? || !same_folder(&checking, &row.identity)? {
+            return Ok(true);
+        }
+        let verified = fully_returned(&checking, at, &accepted);
+        let busy = old.wanted() || closed.wanted();
+        if !same_folder(&checking, &row.identity)? || fs::symlink_metadata(retired).is_ok() {
+            return Ok(true);
+        }
+        if matches!(verified, Ok(true)) && !busy {
+            files::remove_tree_synced(&checking)?;
+            let _ = files::remove_empty_dir_synced(parent);
+        } else {
+            files::replace_synced(&checking, retired)?;
+            verified?;
+        }
+        Ok(!busy)
+    }
+}
+
+// The transfer inventory deliberately skips ignored, private and generated
+// files. Walk the actual directory as well, including those names, before
+// discarding anything. A mismatch leaves the whole copy in the trash.
+fn fully_returned(folder: &Path, at: &Path, accepted: &Snapshot) -> io::Result<bool> {
+    if !accepted.left.is_empty() {
+        return Ok(false);
+    }
+    let cache = at.join("base");
+    let git_files;
+    let expected = if let Some(trees) = &accepted.git {
+        if !ordinary_metadata(&folder.join(".git"))? {
+            return Ok(false);
+        }
+        let git = Git::scratch(folder, &cache)?;
+        // Stashes, other branches and commits left only in a reflog
+        // need not be part of the three trees sent home.
+        if git
+            .text(&["for-each-ref", "--format=%(refname)"])?
+            .lines()
+            .any(|name| Some(name) != trees.branch.as_deref())
+            || trees.head.is_some()
+                && !git
+                    .run(&["rev-list", "--max-count=1", "--reflog", "--not", "HEAD"])?
+                    .is_empty()
+            || !git::received(
+                folder,
+                &cache,
+                trees,
+                &BTreeSet::new(),
+                None,
+                &Revisions::new(),
+                &mut Revisions::new(),
+            )?
+        {
+            return Ok(false);
+        }
+        git_files = git.tree(&trees.work)?;
+        &git_files
+    } else {
+        &accepted.files
+    };
+    let mut dirs = vec![folder.to_owned()];
+    let mut seen = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            let relative = path.strip_prefix(folder).map_err(|_| damaged())?;
+            let name = relative
+                .to_str()
+                .ok_or_else(damaged)?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            if accepted.git.is_some() && name == ".git" && kind.is_dir() {
+                continue;
+            }
+            if kind.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let Some(file) = expected.get(&name) else {
+                return Ok(false);
+            };
+            // received() also checked the exact target of each tracked link.
+            let link = accepted.git.is_some() && file.mode == "120000" && kind.is_symlink();
+            if !(kind.is_file() || link) || !valid(&name) {
+                return Ok(false);
+            }
+            if accepted.git.is_none()
+                && (!pack::verified(&path, &file.digest)?
+                    || !cfg!(windows) && (file.mode == "100755") != pack::executable(&path))
+            {
+                return Ok(false);
+            }
+            seen += 1;
+        }
+    }
+    Ok(seen == expected.len())
+}
+
+// Git does not include its own directory in a tree. Keep extra work there
+// too, including custom hooks, other checkouts and interrupted operations.
+fn ordinary_metadata(meta: &Path) -> io::Result<bool> {
+    if !fs::symlink_metadata(meta)?.is_dir() {
+        return Ok(false);
+    }
+    let mut dirs = vec![meta.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let name = path
+                .strip_prefix(meta)
+                .map_err(|_| damaged())?
+                .to_str()
+                .ok_or_else(damaged)?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                if !matches!(
+                    name.split('/').next(),
+                    Some("hooks" | "info" | "logs" | "refs" | "objects" | "branches")
+                ) {
+                    return Ok(false);
+                }
+                dirs.push(path);
+                continue;
+            }
+            if !kind.is_file() || name.ends_with(".lock") {
+                return Ok(false);
+            }
+            match name.as_str() {
+                "config" | "description" | "HEAD" | "index" | "packed-refs" | "info/exclude"
+                | "logs/HEAD" => {}
+                s if s.starts_with("hooks/") && s.ends_with(".sample") => {}
+                s if s.starts_with("refs/heads/") || s.starts_with("logs/refs/heads/") => {}
+                s if s.starts_with("objects/") => {
+                    let object = &s["objects/".len()..];
+                    let Some((prefix, file)) = object.split_once('/') else {
+                        return Ok(false);
+                    };
+                    let id = if prefix == "pack" {
+                        let Some((pack, "pack" | "idx" | "rev")) = file.rsplit_once('.') else {
+                            return Ok(false);
+                        };
+                        pack.strip_prefix("pack-").unwrap_or_default().to_owned()
+                    } else if prefix.len() == 2 {
+                        format!("{prefix}{file}")
+                    } else {
+                        return Ok(false);
+                    };
+                    if git::check_oid(&id).is_err() {
+                        return Ok(false);
+                    }
+                }
+                _ => return Ok(false),
+            }
+        }
+    }
+    Ok(true)
 }

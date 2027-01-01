@@ -755,6 +755,17 @@ async fn a_conversations_other_agent_keeps_reaching_its_tools_when_one_is_done()
 async fn http_server(
     answer: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static,
 ) -> u16 {
+    http_server_in_sessions(move |head, body| {
+        let (status, said) = answer(head, body);
+        (status, None, said)
+    })
+    .await
+}
+
+/// One that can name the session its answer belongs to.
+async fn http_server_in_sessions(
+    answer: impl Fn(&str, &Value) -> (u16, Option<String>, Value) + Send + Sync + 'static,
+) -> u16 {
     let app = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = app.local_addr().unwrap().port();
     let answer = Arc::new(answer);
@@ -783,10 +794,11 @@ async fn http_server(
                         }
                     }
                 };
-                let (status, said) = answer(&head, &serde_json::from_str(&body).unwrap_or(Value::Null));
+                let (status, session, said) = answer(&head, &serde_json::from_str(&body).unwrap_or(Value::Null));
+                let session = session.map(|session| format!("mcp-session-id: {session}\r\n")).unwrap_or_default();
                 let said = said.to_string();
                 let reply = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{said}",
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{session}content-length: {}\r\nconnection: close\r\n\r\n{said}",
                     said.len()
                 );
                 let _ = socket.write_all(reply.as_bytes()).await;
@@ -1297,6 +1309,55 @@ async fn a_call_to_an_integration_turned_off_says_so() {
         assert_eq!(one.ask("tools/call", call).await, json!({"isError":true,"content":[{"type":"text","text":words}]}));
     }
     assert!(one.ask("tools/call", generic("other")).await["content"][0]["text"].as_str().unwrap().contains("isn't connected"));
+    relay.shutdown().await;
+}
+
+// A service forgets a session nobody used for a while and says so with a 404: the call wasn't done,
+// so it's made once in a new session. Any other failure may have been done and isn't made again.
+#[tokio::test]
+async fn a_call_in_a_session_the_integration_forgot_is_made_in_a_new_one() {
+    let (current, seen) = (Arc::new(AtomicU32::new(0)), Arc::new(Mutex::new(Vec::new())));
+    let (now, calls) = (current.clone(), seen.clone());
+    let port = http_server_in_sessions(move |head, body| {
+        let given = head.lines().find_map(|line| line.strip_prefix("mcp-session-id: s-")).and_then(|nth| nth.parse::<u32>().ok());
+        let said = |result: Value| json!({"jsonrpc":"2.0","id":body["id"],"result":result});
+        let name = body["params"]["name"].as_str().unwrap_or_default();
+        if body["method"] == "initialize" {
+            assert_eq!(given, None, "a new session isn't asked for in the old one");
+            let session = format!("s-{}", now.fetch_add(1, Ordering::SeqCst) + 1);
+            return (200, Some(session), said(json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}})));
+        }
+        if body["method"] == "tools/call" {
+            calls.lock().unwrap().push((name.to_owned(), given.unwrap()));
+        }
+        if given != Some(now.load(Ordering::SeqCst)) {
+            return (404, None, json!({"error":"Session not found"}));
+        }
+        match (body["method"].as_str(), name) {
+            (Some("tools/list"), _) => (200, None, said(json!({"tools":[{"name":"look","inputSchema":{"type":"object"}}]}))),
+            (_, "absent") => (404, None, json!({"error":"Not here"})),
+            (_, "broken") => (500, None, json!({})),
+            _ => (200, None, said(json!({"content":[{"type":"text","text":"looked"}]}))),
+        }
+    })
+    .await;
+    let host = Arc::new(Connected::default());
+    let relay = integrations_relay(&host, Duration::from_millis(100));
+    host.connect("ses_one", &remote("marketplace-notes", port, "t"));
+    let one = Agent::start(&relay, "ses_one").await;
+    let call = |tool: &str| one.ask("tools/call", json!({"name":"integration_call","arguments":{"integration":"notes","tool":tool,"arguments":{}}}));
+    let forget = || current.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(call("look").await["content"][0]["text"], "looked");
+    forget();
+    assert_eq!(call("look").await["content"][0]["text"], "looked");
+    assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), [("look".into(), 1), ("look".into(), 1), ("look".into(), 3)]);
+    forget();
+    assert!(one.lists_look().await, "its list comes back the same way");
+    for (tool, sessions) in [("absent", &[5, 6][..]), ("broken", &[7])] {
+        seen.lock().unwrap().clear();
+        assert_eq!(call(tool).await["isError"], true, "{tool}");
+        assert_eq!(seen.lock().unwrap().iter().map(|(_, session)| *session).collect::<Vec<_>>(), sessions, "{tool}");
+    }
     relay.shutdown().await;
 }
 

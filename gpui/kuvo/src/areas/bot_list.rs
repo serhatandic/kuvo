@@ -623,7 +623,7 @@ impl AreaView {
             });
         }
         on_top.ids = now_on_top;
-        let (id, from, at) = on_top.moves.as_ref().filter(|(.., at)| now.saturating_duration_since(*at) < LONE_FACE_MOVES)?;
+        let (id, from, _) = on_top.moves.as_ref().filter(|(.., at)| now.saturating_duration_since(*at) < LONE_FACE_MOVES)?;
         Some((on_top.ids.iter().position(|each| each == id)?, *from))
     }
 

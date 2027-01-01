@@ -768,6 +768,7 @@ impl Merge<'_> {
 }
 
 /// Two copies of an item, with nothing else of the queues they're from. (`a` as in `join_in`.)
+#[cfg(test)]
 pub(in crate::queue) fn join(a: &Row, b: &Row) -> Row {
     let links = [a, b].map(|row| Links::of_rows(std::slice::from_ref(row)));
     join_in((a, &links[0]), (b, &links[1]))
