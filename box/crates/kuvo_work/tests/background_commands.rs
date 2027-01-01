@@ -827,3 +827,52 @@ async fn records_told_about_over_a_week_ago_go_with_their_logs() {
     assert_eq!(record(home.path(), "bg_untold")["woken"], true);
     assert!(dir.join("bg_untold.log").exists());
 }
+
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_wrapped_listener_releases_the_starter_and_marks_its_exit() {
+    let home = tempfile::tempdir().unwrap();
+    let agent = Agent::new();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(agent.clone());
+    let background = Background::default();
+    let commands = BackgroundCommands::new(home.path());
+    commands.attach(background.clone());
+    let mut changes = background.changes();
+    let _unrelated = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let command = r#"cd . && python3 -c 'import errno, socket
+with socket.socket() as s:
+    for port in range(20000, 20100):
+        try:
+            s.bind(("127.0.0.1", port))
+            break
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE:
+                raise
+    else:
+        raise RuntimeError("no free preview port")
+    s.listen(1)
+    print(s.getsockname()[1], flush=True)
+    s.settimeout(30)
+    s.accept()'
+exit $?"#;
+    let job = commands.run_tool(&engine, &args(command, "Preview"), "ses_test", "ses_test",
+        &full_access_data(home.path()), false, &CancellationToken::new()).await.unwrap();
+    until(|| std::fs::read_to_string(&job.log).unwrap().trim().parse::<u16>().is_ok(), "preview never opened").await;
+    let port: u16 = std::fs::read_to_string(&job.log).unwrap().trim().parse().unwrap();
+    let observed = tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            changes.changed().await.unwrap();
+            let work = serde_json::to_value(background.left_running("ses_test")).unwrap();
+            if work["commands"][0]["ports"] == json!([port]) {
+                assert!(!background.command_waits(kuvo_agents::background::now()).contains_key("ses_test"));
+                break;
+            }
+        }
+    }).await;
+    let _ = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    until(|| settled(home.path(), &job.id, "done"), "preview never ended").await;
+    observed.expect("the job's own listener never reached the work record");
+    assert_eq!(agent.prompts()[0]["metadata"]["kuvo"]["serviceResult"], true);
+}

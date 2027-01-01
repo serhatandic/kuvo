@@ -311,6 +311,8 @@ impl Watcher {
                 };
                 self.kept().change_told(heard, Some(ENGINE), now()).await;
             }
+            let commands = self.work().background_commands.clone();
+            tokio::spawn(async move { commands.check_listeners(None).await; });
             let look_again = self.catch_up(before);
             loop {
                 tokio::select! {
@@ -815,6 +817,11 @@ impl Watcher {
         let Some(engine) = self.work().list.engine().bot_engine() else {
             return;
         };
+        if event.kind == "session.execution.succeeded" {
+            let commands = self.work().background_commands.clone();
+            let ended = id.to_owned();
+            tokio::spawn(async move { commands.check_listeners(Some(&ended)).await; });
+        }
         // A subagent's ask is its conversation's.
         let mut session = self.session_heard(&engine, id).await;
         for _ in 0..5 {

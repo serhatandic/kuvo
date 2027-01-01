@@ -176,6 +176,11 @@ pub fn words(page: &mut Value, now: f64) -> Option<i64> {
                 .into_iter()
                 .flatten()
             {
+                // A quiet status supplied by the box in place of an age
+                // stays the same on every clock tick.
+                if row.get("since").is_none() && row["sinceShort"].is_string() {
+                    continue;
+                }
                 soonest(time_fields(
                     row,
                     "since",

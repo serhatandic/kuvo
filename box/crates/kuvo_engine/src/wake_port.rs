@@ -304,17 +304,17 @@ impl WakeEngine {
         note: &str,
         summary: Option<&str>,
     ) -> Result<Delivered, Unreachable> {
-        self.deliver_wake(session, occurrence, note, summary, None, false).await
+        self.deliver_wake(session, occurrence, note, summary, None, false, false).await
     }
 
     /// A scheduled result waits briefly for other routine news, unlike Wake Up Now.
     pub async fn deliver_routine(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>) -> Result<Delivered, Unreachable> {
-        self.deliver_wake(session, occurrence, note, summary, Some(routine_at()), false).await
+        self.deliver_wake(session, occurrence, note, summary, Some(routine_at()), false, false).await
     }
 
     /// The command runner knows which other commands from that turn still run.
-    pub async fn deliver_command(&self, session: &str, occurrence: &str, note: &str, summary: &str, at: u64) -> Result<Delivered, Unreachable> {
-        self.deliver_wake(session, occurrence, note, Some(summary), Some(at), false).await
+    pub async fn deliver_command(&self, session: &str, occurrence: &str, note: &str, summary: &str, at: u64, service: bool) -> Result<Delivered, Unreachable> {
+        self.deliver_wake(session, occurrence, note, Some(summary), Some(at), false, service).await
     }
 
     /// A check can prove that the agent already knows this exact result when it ran
@@ -325,16 +325,19 @@ impl WakeEngine {
             Ok(Some(source)) => source.recent(session, 32).await.ok().is_some_and(|rows| known_watch_result(&rows, check, output, after)),
             _ => false,
         };
-        self.deliver_wake(session, occurrence, note, summary, Some(routine_at()), known).await
+        self.deliver_wake(session, occurrence, note, summary, Some(routine_at()), known, false).await
     }
 
-    async fn deliver_wake(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, routine: Option<u64>, deferred: bool) -> Result<Delivered, Unreachable> {
+    async fn deliver_wake(&self, session: &str, occurrence: &str, note: &str, summary: Option<&str>, routine: Option<u64>, deferred: bool, service: bool) -> Result<Delivered, Unreachable> {
         let mut metadata = json!({ "kuvo": { "wake": { "occurrence": occurrence } } });
         if kuvo_store::bot_words::for_itself(note) {
             metadata["kuvo"]["wake"]["for"] = json!("bot");
         }
         if let Some(at) = routine {
             metadata["kuvo"]["routineAt"] = json!(at);
+        }
+        if service {
+            metadata["kuvo"]["serviceResult"] = json!(true);
         }
         if deferred {
             metadata["kuvo"]["routineDeferred"] = json!(true);

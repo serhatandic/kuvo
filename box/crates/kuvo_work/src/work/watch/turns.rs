@@ -505,26 +505,32 @@ pub struct TurnSaid {
 fn turns_in(rows: &[Value], starter: &str) -> Vec<TurnSaid> {
     let mut turns = Vec::new();
     let mut turn: Vec<Value> = Vec::new();
-    let mut end = |turn: &mut Vec<Value>| {
+    let mut end = |turn: &mut Vec<Value>, previous: Option<&Value>| {
         if turn.iter().any(of_turn) {
             let theirs = turn
                 .iter()
                 .any(|row| from_starter(row, starter) || late_answer(row).is_some());
+            let began = began_by(turn).kind;
+            // A separate question between the request and its command's
+            // result belongs to the person. Keep a retry of a failed turn,
+            // a card answer and instructions given during the request.
+            let personal = !theirs && began == BeganBy::You
+                && previous.is_some_and(|idle| idle["outcome"] != "failed" && idle["outcome"] != "interrupted");
             turns.push(TurnSaid {
-                left: !theirs && began_by(turn).kind == BeganBy::Left,
-                said: final_message(turn),
+                left: !theirs && began == BeganBy::Left,
+                said: if personal || only_service_results(turn) { None } else { final_message(turn) },
             });
         }
         turn.clear();
     };
     for row in rows {
         if row["type"] == "idle" {
-            end(&mut turn);
+            end(&mut turn, Some(row));
         } else {
             turn.push(row.clone());
         }
     }
-    end(&mut turn);
+    end(&mut turn, None);
     turns
 }
 
@@ -565,8 +571,8 @@ fn next_request(work: &[Value], newest: usize, first: usize, starter: &str) -> O
 pub struct Request {
     pub id: String,
     pub at: Option<u64>,
-    /// When its newest message was written.
-    pub asked_last: Option<u64>,
+    /// First input of this request, excluding any separate earlier request.
+    pub since: Option<u64>,
     pub order: Option<super::background::WorkOrder>,
     pub ended: bool,
     pub turns: Vec<TurnSaid>,
@@ -609,7 +615,7 @@ impl Request {
             Some(Box::new(Self {
                 id: news[own_newest]["id"].as_str()?.to_owned(),
                 at,
-                asked_last: time_of(Some(&news[own_newest])),
+                since: time_of(Some(asked)),
                 order: order_of(asked),
                 ended: true,
                 turns: turns_in(rows, starter),
@@ -626,7 +632,7 @@ impl Request {
         Some(Self {
             id: news[newest]["id"].as_str()?.to_owned(),
             at,
-            asked_last: time_of(Some(&news[newest])),
+            since: time_of(news.get(next.unwrap_or(first))),
             order: order_of(asked),
             ended: last_end.is_some(),
             turns: turns_in(&news[..from], starter),
@@ -643,7 +649,7 @@ impl Request {
         Self {
             id: open.request.clone(),
             at: open.since,
-            asked_last: open.since,
+            since: open.since,
             order: None,
             ended: true,
             turns: turns_in(news, starter),
@@ -678,7 +684,7 @@ impl Request {
         Some(Self {
             id,
             at: time_of(Some(&news[first])),
-            asked_last: time_of(Some(&news[newest])),
+            since: time_of(Some(&news[first])),
             order: order_of(&news[first]),
             ended: last_end.is_some(),
             turns: turns_in(&news[..=first], starter),
@@ -837,6 +843,13 @@ pub async fn request_of(
     by_itself(engine, session, &work, dealt, told).await
 }
 
+// The owner still hears the exit of a service. Its starter already
+// received the answer, so that exit alone isn't another report.
+fn only_service_results(turn: &[Value]) -> bool {
+    let mut inputs = turn.iter().filter(|row| matches!(row["type"].as_str(), Some("user" | "synthetic"))).peekable();
+    inputs.peek().is_some() && inputs.all(|row| row["metadata"]["kuvo"]["serviceResult"] == true)
+}
+
 /// Whose a turn is, by who wrote in it: the person (false, also with an agent's message in it), or
 /// another agent, the starter among them (true). None where nobody did: it goes on with what the
 /// last of them asked, as an answer to what it asked itself does.
@@ -907,6 +920,9 @@ async fn by_itself(engine: &BotEngine, session: &str, work: &[Value], dealt: usi
         if !turn.iter().any(of_turn) {
             continue;
         }
+        if only_service_results(turn) {
+            continue;
+        }
         let whose = match anothers(turn).or(theirs) {
             Some(whose) => whose,
             None => anothers_before(engine, session, told_of, oldest).await?,
@@ -931,7 +947,7 @@ async fn by_itself(engine: &BotEngine, session: &str, work: &[Value], dealt: usi
         id,
         at: time_of(Some(first)),
         // (Whatever still runs, it goes on with that.)
-        asked_last: Some(0),
+        since: Some(0),
         order: None,
         ended,
         turns,
@@ -1195,6 +1211,7 @@ mod tests {
         let told = SessionTold { request: Some("msg_task".into()), ..Default::default() };
         let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
         assert_eq!((request.id.as_str(), request.at, request.ended), ("msg_steer", Some(10), true));
+        assert_eq!(request.since, Some(10));
         // (Written into its turn: no request before it of its own.)
         assert!(request.earlier.is_none());
         // Told by an older box at 5, after the task was written: the same.
@@ -1281,6 +1298,7 @@ mod tests {
         for told in [open("idl_task", 12), open("idl_gone", 12)] {
             let request = request_of(&engine, "ses_work", "ses_lead", &last, &told).await.unwrap();
             assert_eq!((request.id.as_str(), request.at, request.ended), ("msg_next", Some(10), true));
+            assert_eq!(request.since, Some(20));
             assert!(request.earlier.is_none());
             assert_eq!(request.report().as_deref(), Some("Built.\n\nDocs done."));
             assert_eq!(request.last_end, end("idl_next", 22));

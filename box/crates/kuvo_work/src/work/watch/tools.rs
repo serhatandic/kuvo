@@ -185,6 +185,7 @@ pub(crate) struct Now {
     asking: Option<BTreeSet<String>>,
     limits: BTreeMap<String, String>,
     left: BTreeMap<String, Value>,
+    command_waits: BTreeMap<String, u64>,
     stopped: Map<String, Value>,
     projects: ProjectNames,
 }
@@ -198,6 +199,7 @@ impl Work {
             asking: engine.asking().await,
             limits: engine.limit_stops().await,
             left: engine.all_left_running().await,
+            command_waits: self.background_commands.command_waits(),
             stopped: self.kept().stopped().await,
             projects: self.project_names(),
         }
@@ -272,11 +274,13 @@ impl Work {
         let left = now
             .left
             .get(id)
-            .and_then(super::background::Running::still)
-            .map(|left| left.words())
+            .and_then(super::background::Running::still);
+        let waiting = now.command_waits.contains_key(id)
+            || left.as_ref().is_some_and(|left| left.waits_for_command(0));
+        let left = left.map(|left| left.words())
             .unwrap_or_default();
         // (At work with only what it left running: its turn is over.)
-        let in_turn = now.working.contains(id) && (left.is_empty() || now.turns.contains(id));
+        let in_turn = now.turns.contains(id) || now.working.contains(id) && left.is_empty() && !waiting;
         let state = if asking.is_some() {
             "asking"
         } else if in_turn {
@@ -285,6 +289,8 @@ impl Work {
             "limit"
         } else if at_rest {
             "stopped"
+        } else if waiting && ended == "finished" {
+            "waiting"
         } else {
             ended
         };

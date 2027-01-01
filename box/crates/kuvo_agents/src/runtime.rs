@@ -55,6 +55,12 @@ pub trait Adoption: Send + Sync {
         Box::pin(async { Ok(()) })
     }
 
+    /// Work carried by an adapter's own server, even with no open turn
+    /// or holder. Take it up before callers can observe an empty work list.
+    fn restore_background<'a>(&'a self, _store: &'a SessionStore) -> AdapterCall<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Turns it carries across a resident replacement itself, outside a holder: as the resident
     /// making way hands them over, the ones under way; as the next starts, the ones the last left.
     fn carried_turns(&self) -> AdapterCall<'_, Vec<TurnNote>> {
@@ -247,6 +253,9 @@ impl Runtime {
             }
         }
         for (provider, adapter) in adapters {
+            if let Err(error) = adapter.restore_background(&self.sessions).await {
+                eprintln!("Kuvo could not restore background work for {provider}: {error}");
+            }
             if let Ok(turns) = adapter.carried_turns().await {
                 adopted.extend(turns.into_iter().map(|note| AdoptedTurn { provider: provider.clone(), note }));
             }

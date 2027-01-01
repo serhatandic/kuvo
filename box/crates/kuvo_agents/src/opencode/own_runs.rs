@@ -37,6 +37,7 @@ const REPORTS: usize = 512;
 
 /// A run OpenCode began by itself, for the turn that follows it.
 pub(super) struct OwnRun {
+    service: bool,
     /// The report that began it, as OpenCode's transcript has it.
     pub report: String,
     /// The server's events, from the run's beginning on.
@@ -89,6 +90,9 @@ struct Heard {
     /// Ended commands whose report a turn here heard taken: the run it began, or the one it was
     /// taken in.
     told_shells: VecDeque<String>,
+    /// Same bound as the shell reports. A native continuation may be
+    /// offered before the concurrent shell watcher sees the exit.
+    services: VecDeque<String>,
 }
 
 /// `report` was taken in a run a turn here hears: its command needs nothing more.
@@ -236,6 +240,7 @@ impl Heard {
                     session.run = Run::Other;
                     return None;
                 };
+                let service = self.report_shells.get(&report).is_some_and(|shell| self.services.contains(shell));
                 told(&mut self.report_shells, &mut self.told_shells, &report);
                 heard.push(event.clone());
                 let (sender, events) = broadcast::channel(BUFFER);
@@ -248,7 +253,7 @@ impl Heard {
                     events: sender,
                 });
                 session.run = Run::Own(report.clone());
-                session.waiting.push_back(OwnRun { report, events });
+                session.waiting.push_back(OwnRun { report, events, service });
                 // (Others wait until those before them are taken or turned away.)
                 return (session.waiting.len() == 1).then(|| native.to_owned());
             }
@@ -394,6 +399,14 @@ impl OwnRuns {
         some
     }
 
+    pub fn service(&self, shell: &str) {
+        let mut heard = self.heard();
+        heard.services.push_back(shell.to_owned());
+        if heard.services.len() > REPORTS {
+            heard.services.pop_front();
+        }
+    }
+
     /// Whether a turn here heard OpenCode take the end of the command `shell`, so Kuvo must not
     /// start a second one for it.
     pub fn told(&self, shell: &str) -> bool {
@@ -460,7 +473,9 @@ impl OwnRuns {
         let Some(own_turns) = own_turns else {
             return Offered::Left;
         };
-        if own_turns.offer(&session, &provider).await {
+        let service = self.heard().sessions.get(native).and_then(|session| session.waiting.front())
+            .is_some_and(|run| run.report == report && run.service);
+        if own_turns.offer_result(&session, &provider, service).await {
             Offered::Taken
         } else if own_turns.handing_over() {
             // (The server goes on for the next box, and so does what runs on it.)
@@ -604,6 +619,9 @@ mod tests {
         // OpenCode can say the report was taken before or after the run began.
         for report_first in [false, true] {
             let mut feed = Feed::idle("ses_a");
+            if report_first {
+                feed.0.services.push_back("sh_1".into());
+            }
             feed.report("ses_a", "msg_shell", "shell");
             if report_first {
                 feed.delivered("ses_a", "msg_shell");
@@ -618,6 +636,7 @@ mod tests {
             feed.say("session.execution.succeeded", "ses_a", json!({}));
             let mut run = feed.take("ses_a");
             assert_eq!(run.report, "msg_shell");
+            assert_eq!(run.service, report_first);
             let mut heard = kinds(&mut run);
             heard[..2].sort_by_key(|kind| *kind != Kind::ExecutionStarted);
             assert_eq!(

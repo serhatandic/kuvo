@@ -225,6 +225,7 @@ pub(super) enum Request {
     },
     /// A turn the agent on `provider` began on its own: whether one here takes it.
     OwnTurn {
+        service_result: bool,
         session: String,
         provider: String,
         reply: Reply<bool>,
@@ -339,6 +340,7 @@ enum PassOn {
 
 /// A turn an agent began on its own, taken: it starts once nothing runs.
 pub(super) struct OwnStart {
+    service_result: bool,
     model: crate::session::ModelRef,
 }
 
@@ -760,11 +762,12 @@ impl Service {
                 let _ = reply.send(Ok(self.answered(state, &session, goes).await));
             }
             Request::OwnTurn {
+                service_result,
                 session,
                 provider,
                 reply,
             } => {
-                let taken = self.own_turn(state, &session, provider).await;
+                let taken = self.own_turn(state, &session, provider, service_result).await;
                 let _ = reply.send(Ok(taken));
             }
         }
@@ -881,6 +884,7 @@ impl Service {
         state: &mut State,
         session: &str,
         provider: String,
+        service_result: bool,
     ) -> bool {
         let closing = state.closing;
         let Ok(Some(header)) = self.store.read(session).await else {
@@ -920,7 +924,7 @@ impl Service {
             Doing::Stopping(_) => false,
         };
         if taken {
-            conversation.own = Some(OwnStart { model });
+            conversation.own = Some(OwnStart { model, service_result });
             Box::pin(self.advance(state, session, None)).await;
         }
         taken
@@ -970,13 +974,11 @@ impl Service {
             synthetic: true,
             card_answer: None,
         };
-        let note = crate::inbox::RowDetails {
-            description: None,
-            metadata: Some(serde_json::Map::from_iter([(
-                "source".into(),
-                "agent".into(),
-            )])),
-        };
+        let mut metadata = serde_json::Map::from_iter([("source".into(), "agent".into())]);
+        if own.service_result {
+            metadata.insert("kuvo".into(), serde_json::json!({"serviceResult": true}));
+        }
+        let note = crate::inbox::RowDetails { description: None, metadata: Some(metadata) };
         // (Said delivered once its row is written, as its turn starts.)
         self.spawn_start(
             state,

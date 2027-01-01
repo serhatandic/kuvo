@@ -25,6 +25,12 @@ pub struct Command {
     pub ports: Vec<u16>,
 }
 
+impl Command {
+    fn finite(&self) -> bool {
+        self.ports.is_empty()
+    }
+}
+
 /// A subagent or another task at work for a session, since when.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Helper {
@@ -79,7 +85,14 @@ impl Running {
     /// What `session` left running now, as its coding agent says, that still counts; none for
     /// nothing.
     pub async fn left_by(engine: &kuvo_engine::BotEngine, session: &str) -> Option<Running> {
-        Self::still(&engine.left_running(session).await?)
+        Self::still(&engine.left_running(session).await?)?.for_starter()
+    }
+
+    fn for_starter(mut self) -> Option<Self> {
+        // Services stay visible among processes. They never open a second
+        // report to the starter or hold a build's report after it ends.
+        self.commands.retain(Command::finite);
+        (!self.is_empty()).then_some(self)
     }
 
     /// What of `left` (as its coding agent says it) still counts.
@@ -87,10 +100,14 @@ impl Running {
         Running::deserialize(left).ok()?.counting(super::told::now())
     }
 
+    pub(super) fn waits_for_command(&self, since: u64) -> bool {
+        self.commands.iter().any(|each| each.started >= since && each.finite())
+    }
+
     /// Whether any of what began at `since` or later ends by itself and has the session go on then:
     /// anything but a server left up.
     pub fn goes_on(&self, since: u64) -> bool {
-        self.commands.iter().any(|each| each.ports.is_empty() && each.started >= since)
+        self.waits_for_command(since)
             || self.subagents.iter().chain(&self.tasks).any(|each| each.since >= since)
     }
 

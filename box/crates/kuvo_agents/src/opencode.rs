@@ -563,6 +563,9 @@ impl Agent for OpenCode {
                     result = Err(error);
                 }
             }
+            for thread in threads {
+                thread.leave_shells();
+            }
             server.hand_over().await;
             result
         })
@@ -802,6 +805,32 @@ impl Adoption for OpenCode {
                 self.carried.finished(&turn.session, &under.first);
             } else {
                 self.carried.ended(&turn.session);
+            }
+            Ok(())
+        })
+    }
+
+    fn restore_background<'a>(&'a self, store: &'a crate::session_store::SessionStore) -> AdapterCall<'a, ()> {
+        Box::pin(async move {
+            let root = self.home.root().to_owned();
+            let left = tokio::task::spawn_blocking(move || shells::Left::read(&root)).await??;
+            for shell in left {
+                let session = shell.session.clone();
+                let restore = async {
+                    let Some(context) = store.context(&session, &self.provider).await? else {
+                        shell.remove(self.home.root());
+                        return Ok(());
+                    };
+                    self.open_thread(context).await?;
+                    let thread = self.threads.lock().await.get(&session).cloned();
+                    if let Some(thread) = thread {
+                        thread.take_shell(shell).await?;
+                    }
+                    Ok::<_, io::Error>(())
+                };
+                if let Err(error) = restore.await {
+                    eprintln!("Kuvo could not take up an OpenCode command in {session}: {error}");
+                }
             }
             Ok(())
         })

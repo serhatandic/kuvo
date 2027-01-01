@@ -554,8 +554,20 @@ impl SessionStore {
         change: impl FnOnce(&mut Line, bool) -> (T, bool) + Send + 'static,
     ) -> io::Result<Option<T>> {
         let (session, lines) = (id.to_owned(), self.kept_lines.clone());
+        let background = self.background().clone();
         let edited = self.mutate_existing_with_access(id, false, move |folder, header| {
-            lines.edit(&session, folder, header, about, change)
+            let ((value, waiting), changed) = lines.edit(&session, folder, header, about, move |line, known| {
+                let (value, changed) = change(line, known);
+                // Input::held selects a message across a restart. Only the
+                // queue and an open edit can pause an automatic result.
+                let waiting = !line.queue.paused && line.inputs.iter().chain(&line.starting).any(|input| {
+                    !input.edit_hold && !input.service_result() && !line.queue.held.contains(&input.id)
+                        && (input.is_command_result() || input.background_command())
+                });
+                ((value, waiting), changed)
+            })?;
+            background.command_queued(&session, waiting);
+            Ok((value, changed))
         }).await?;
         Ok(edited.map(|(value, changed)| {
             if changed {

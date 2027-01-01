@@ -1909,6 +1909,7 @@ pub async fn run(
         sign_ins,
         models,
         asks,
+        agent_background,
     ));
     let firing = wakes.start(bots);
     let finishing = setup.handle();
@@ -2350,7 +2351,11 @@ async fn publish_local_sessions(
     mut sign_ins: tokio::sync::watch::Receiver<SignIns>,
     mut models: tokio::sync::watch::Receiver<models_told::Told>,
     mut asks: tokio::sync::watch::Receiver<Option<Arc<kuvo_peers::lists::asked::Week>>>,
+    background: kuvo_agents::background::Background,
 ) {
+    let mut commands = background.changes();
+    let mut refresh_commands = true;
+    let mut expires = None;
     let mut views = peers.reader();
     let mut bot_changes = bots.changes();
     // Whether this computer's own list may have changed; what its bots were last read from; when
@@ -2364,9 +2369,24 @@ async fn publish_local_sessions(
     let mut followed: Option<kuvo_peers::lists::LocalList> = None;
     loop {
         let mut handed = false;
-        if list_changed {
+        if list_changed || refresh_commands {
+            refresh_commands = false;
+            commands.borrow_and_update();
+            let catalog = sessions.catalog();
+            let at = kuvo_store::now_ms_u64();
+            let waits = background.command_waits(at);
+            expires = waits.values().min().map(|until|
+                tokio::time::Instant::now() + std::time::Duration::from_millis(until.saturating_sub(at)));
+            let waiting = waits.into_keys().filter(|id| {
+                catalog.row(id).is_some_and(|row| {
+                    row.turn() != Some(true) && !row.failed() && row.fact("line").is_some()
+                        && row.work().is_none_or(|work| !matches!(work["outcome"].as_str(), Some("failed" | "interrupted")))
+                })
+            }).collect();
+            let changed = list_changed || followed.as_ref().is_some_and(|list| list.command_waits != waiting);
             list_changed = false;
-            if let Some(list) = kuvo_peers::lists::LocalList::follow(followed.as_ref(), &sessions.catalog()) {
+            if changed && let Some(mut list) = kuvo_peers::lists::LocalList::follow(followed.as_ref(), &catalog) {
+                list.command_waits = waiting;
                 followed = Some(list.clone());
                 let (run, listed) = (run.clone(), bots.clone());
                 let known = sign_ins.borrow_and_update().clone();
@@ -2428,6 +2448,11 @@ async fn publish_local_sessions(
         drop(view);
         tokio::select! {
             changed = sessions.changed() => if changed { list_changed = true } else { break },
+            changed = commands.changed() => if changed.is_ok() { refresh_commands = true } else { break },
+            () = async { match expires {
+                Some(at) => timer_fires::sleep_until(Timer::BotsTold, at).await,
+                None => std::future::pending().await,
+            } } => refresh_commands = true,
             changed = bot_changes.changed() => if changed.is_ok() { list_changed = true } else { break },
             changed = wakes.changed(), if wakes_open => {
                 if changed.is_ok() { list_changed = true } else { wakes_open = false }

@@ -56,7 +56,7 @@ const NOTIFIED_STALL_KEEP: Duration = Duration::from_secs(60 * 60);
 /// How far before a command's start (as Kuvo heard of it) its process may have started.
 const STARTED_SLACK_MS: u64 = 5_000;
 /// How far a named process's start may be from when its agent says it started.
-const SAID_START_SLACK_MS: u64 = 2_000;
+pub(super) const SAID_START_SLACK_MS: u64 = 2_000;
 /// How much of the command's output the wake note carries.
 const OUTPUT_TAIL_CHARS: usize = 1_200;
 /// How long the stop tool waits between asking a command's tree to stop and killing it.
@@ -129,14 +129,14 @@ struct Holder {
 }
 
 /// One snapshot of the computer's processes, indexed.
-struct Table {
+pub(super) struct Table {
     rows: Vec<ProcessInfo>,
     by_pid: HashMap<u32, usize>,
     children: HashMap<u32, Vec<u32>>,
 }
 
 impl Table {
-    fn new(rows: Vec<ProcessInfo>) -> Self {
+    pub(super) fn new(rows: Vec<ProcessInfo>) -> Self {
         let by_pid: HashMap<u32, usize> =
             rows.iter().enumerate().map(|(at, row)| (row.pid, at)).collect();
         let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -149,12 +149,12 @@ impl Table {
         Self { rows, by_pid, children }
     }
 
-    fn get(&self, pid: u32) -> Option<&ProcessInfo> {
+    pub(super) fn get(&self, pid: u32) -> Option<&ProcessInfo> {
         self.by_pid.get(&pid).map(|at| &self.rows[*at])
     }
 
     /// `roots` and every live descendant, by identity.
-    fn tree(&self, roots: &[u32]) -> Vec<ProcessIdentity> {
+    pub(super) fn tree(&self, roots: &[u32]) -> Vec<ProcessIdentity> {
         let mut seen = HashSet::new();
         let mut queue = roots.to_vec();
         let mut found = Vec::new();

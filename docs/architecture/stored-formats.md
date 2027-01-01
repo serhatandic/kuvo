@@ -333,6 +333,13 @@ An incomplete final line is ignored. The journal lasts until the turn ends. Olde
 read and write `turns.json` at handover. Its turns are taken into journals on the next start.
 If both versions carried the same native turn, the journal also takes any missing message IDs.
 
+A shell that outlives a turn has a separate local `run/agents/opencode/shell-v1-<id>.json`.
+It identifies the command, native session and original server process and keeps the
+start time and order. The new resident can resume the shell without reopening a
+finished turn. The note goes when the result is handled, the session is stopped,
+or the original server or session is gone. Older residents ignore it. An incompatible
+change needs a new name.
+
 When another writer holds a subagent's database, `agents/sessions/<id>/child-end-v1.json`
 keeps just the unsaved transcript rows through the idle row. The idle ID makes replay safe
 after a second crash. Once the rows are saved the file goes. A damaged file is moved to
@@ -497,6 +504,20 @@ with `child`. A computer watching the move can keep it as optional `progress` in
 existing `elsewhere.json` notice. A changed or unknown selection stops the batch. The source
 removes the file with the move’s staging directory. Only the short `companions` result
 goes in the bot bundle and destination journal.
+
+### A session waiting for a command
+
+A received Activity copy can keep an optional `commands` array alongside `rows`.
+It holds only the sessions waiting on commands in that copy. The next copy replaces
+both. Version 0.8.0 reads the ordinary rows and ignores the array. A command
+notification in the inbox or transcript can carry `metadata.kuvo.serviceResult`
+when a service ended. Its owner still receives the notification. Older readers
+ignore the mark. No notification or transcript is rewritten to add it.
+
+A running command in `run/work/background/` can include its observed TCP
+`ports`. A Kuvo command in `run/background-commands/` can keep `service: true`
+so an interruption or a retried notification keeps that decision. Both fields
+are optional. Older versions read the ordinary command fields as before.
 
 ### The messages' database
 

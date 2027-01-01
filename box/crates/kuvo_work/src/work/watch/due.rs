@@ -56,8 +56,14 @@ fn due(request: &Request, open: Option<&Open>, running: Option<&Running>, began:
     };
     let first = open.is_none_or(|open| open.request != request.id || open.at.is_none());
     let told = first && began.is_none_or(|began| began.kind != BeganBy::You);
-    if told && !running.goes_on(request.asked_last.unwrap_or(0)) {
+    if told && !running.goes_on(request.since.unwrap_or(0)) {
         return Due::Now;
+    }
+    // Don't send a successful finish at the quiet deadline if the request
+    // is still waiting for a command. Keep the old rule for helpers and
+    // requests a previous version already reported.
+    if first && running.waits_for_command(request.since.unwrap_or(0)) {
+        return Due::At(running.until());
     }
     if !told && request.report().is_none() {
         return Due::At(running.until());
@@ -105,7 +111,9 @@ impl Watcher {
             return Due::Now;
         }
         // (It runs still, past how long it counts: a server left up isn't news as it's let go of.)
-        if engine.left_running(session).await.is_some() {
+        if reported && engine.left_running(session).await.is_some()
+            && !going_on
+        {
             return Due::Never;
         }
         let since = *self
@@ -219,11 +227,11 @@ mod tests {
     use crate::work::watch::{told::End, turns::TurnSaid};
 
     #[test]
-    fn a_finish_waits_for_what_it_started_for_half_an_hour_at_most() {
+    fn a_finish_waits_for_its_command_but_never_for_a_service() {
         let request = Request {
             id: "msg_1".into(),
             at: Some(10),
-            asked_last: Some(10),
+            since: Some(10),
             order: None,
             ended: true,
             turns: vec![TurnSaid { left: false, said: Some("The build runs.".into()) }],
@@ -238,8 +246,12 @@ mod tests {
         };
         let build = left(50, &[]);
         assert_eq!(due(&request, None, None, None, 101), Due::Now);
-        assert_eq!(due(&request, None, Some(&build), None, 101), Due::At(100 + QUIET));
-        assert_eq!(due(&request, None, Some(&build), None, 100 + QUIET), Due::Now, "it takes unusually long");
+        for now in [101, 100 + QUIET] {
+            assert_eq!(due(&request, None, Some(&build), None, now), Due::At(build.until()));
+        }
+        let mut server = left(50, &[]);
+        server.commands[0].command = "npm start".into();
+        assert_eq!(due(&request, None, Some(&server), None, 101), Due::At(server.until()));
         assert_eq!(due(&request, None, Some(&left(50, &[5173])), None, 101), Due::Now, "a server never ends by itself");
         assert_eq!(due(&request, None, Some(&left(5, &[])), None, 101), Due::Now, "it ran before this was asked");
     }

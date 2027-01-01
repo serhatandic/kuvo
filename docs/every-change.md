@@ -15,7 +15,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A returning Mac can take over once its former main sandbox has been erased. A sandbox that can still come back gets a chance to hand over its changes.
 - After the relay is restored from a backup, the main computer can lead again even when every computer remembers a later handover.
 - An agent can take back a question or request it no longer needs, including one its subagent asked. The card disappears on your computers and the reason stays in the conversation.
+- A long OpenCode session can finish as soon as Kuvo saves its final answer and confirms it’s idle. Kuvo checks later messages and resumed subagents before calling it finished, and says when OpenCode hasn’t confirmed reading a message.
 - An agent’s first call to a connected service no longer fails when the service has been idle for a while.
+- A separate question you ask while a bot waits for a session stays out of the session’s report.
+- The Sessions card says “waiting for a command” while a session waits for its own background work. The bot that started it gets the answer after the follow-up, even across an update. A preview server can stay up without holding the answer. Tests that open temporary ports still count as work.
 - A sandbox can still update after its disk removes the updater’s old file, and can sleep if both updaters lose contact with the release feed.
 - When a sandbox’s disk moves open files, a single updater stays in charge and agents finish their turns before the switch.
 - If you stage another change while Kuvo puts a worktree away, both staged versions survive a restart. A stopped move also leaves other worktrees available if you go back to 0.8.0.

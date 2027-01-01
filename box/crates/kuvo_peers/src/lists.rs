@@ -293,6 +293,10 @@ impl LocalSession {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalList {
+    /// Only for Activity. A command doesn't turn a sidebar row or a bot's
+    /// own conversation into a running turn.
+    #[serde(skip)]
+    pub command_waits: BTreeSet<String>,
     pub epoch: String,
     pub seq: u64,
     /// (Each row shared, and the rows in runs shared: a list followed again copies only the runs

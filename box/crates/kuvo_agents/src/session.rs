@@ -34,6 +34,7 @@ pub struct SessionContext {
 pub struct OwnTurn {
     pub session: String,
     pub provider: String,
+    pub service_result: bool,
     pub taken: tokio::sync::oneshot::Sender<bool>,
 }
 
@@ -140,6 +141,12 @@ impl OwnTurns {
 
     /// Offers one: whether it's taken (never, with no resident to take it).
     pub async fn offer(&self, session: &str, provider: &str) -> bool {
+        self.offer_result(session, provider, false).await
+    }
+
+    /// A continuation after a service stopped still belongs in the
+    /// conversation. Its starter has already had the answer.
+    pub(crate) async fn offer_result(&self, session: &str, provider: &str, service_result: bool) -> bool {
         let Some(endpoint) = &self.0 else { return false };
         let mut ready = endpoint.subscribe();
         let sender = {
@@ -149,6 +156,7 @@ impl OwnTurns {
         let Some(sender) = sender else { return false };
         let (taken, answer) = tokio::sync::oneshot::channel();
         let offer = OwnTurn {
+            service_result,
             session: session.into(),
             provider: provider.into(),
             taken,
