@@ -160,7 +160,7 @@ pub async fn read(ctx: &Context) -> Value {
             down: here && down.is_object(),
         }
     }).collect();
-    let mut page = stamped(page::page(&computers, &down));
+    let mut page = stamped(page::page_at(&computers, &down, now.max(0) as u64));
     if !ctx.searching {
         ctx.settings.account_rows.remember(&mut page);
     }

@@ -674,6 +674,27 @@ impl Agent for Claude {
         })
     }
 
+    fn sign_in_end<'a>(&'a self, _: &'a AccountStatus, passive: bool) -> BoxFuture<'a, Option<u64>> {
+        let program = self.program.clone();
+        Box::pin(async move {
+            // A slow optional date must not turn the whole account into "unchecked".
+            // Finish once off the page and use the existing account-change feed.
+            let mut read = tokio::task::spawn_blocking(move || program.login_end(passive));
+            if let Ok(answer) = tokio::time::timeout(Duration::from_millis(500), &mut read).await {
+                return answer.ok().flatten();
+            }
+            if !passive && let Some(feed) = self.feed.clone() {
+                let id = self.provider.clone();
+                tokio::spawn(async move {
+                    if let Ok(Some(_)) = read.await {
+                        feed.emit("integration.updated", serde_json::json!({"integrationID": id}));
+                    }
+                });
+            }
+            None
+        })
+    }
+
     fn concrete_model<'a>(&'a self, model: &'a str) -> AdapterCall<'a, Option<String>> {
         Box::pin(async move {
             if model != "default" {

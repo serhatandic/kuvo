@@ -290,9 +290,9 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/trips/*/landing/state.json` | one each | 16 KB | A week after landing or the next landing here |
 | `run/trips/*/landing/{land,undo,put-back}.json` | one each | 256 MB | Saved trees and conflicts through Undo |
 | `run/trips/*/landing/` | by others | — | A week after landing or the next landing here |
-| `run/notices/told.json` | whole | 512 KB | 300 notices, a day |
+| `run/notices/told.json` | whole | 512 KB | 300 notices, a day or up to a week for a sign-in wait |
 | `run/notices/failures.json` | whole | 256 KB | 500 lines |
-| `run/notices/{bell-state,pushed}.json` | one each | 256 KB | A day |
+| `run/notices/{bell-state,pushed}.json` | one each | 256 KB | A day, up to a week for sign-in wait marks |
 | `run/notices/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `run/outbox/order` | one each | 1 KB | One counter for the life of this computer |
 | `run/outbox/order.lock` | one each | 1 KB | Empty or its holder's line; the lock itself stays |

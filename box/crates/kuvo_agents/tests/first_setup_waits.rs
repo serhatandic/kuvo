@@ -47,6 +47,7 @@ impl Agent for Slow {
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
         Box::pin(async { Ok(AccountStatus {
             installed: true, signed_in: false, label: None, identity: None,
+            sign_in_ends_at: None,
             label_describes_method: false, message: None, ended: false, unchecked: false,
         }) })
     }

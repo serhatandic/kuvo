@@ -31,7 +31,7 @@ async function warmCatalog(listener) {
 }
 const seedWarm = home => seedSession(home,warmSession);
 
-test("passive account and model reads do not start Claude", {timeout:60000}, async t => {
+test("account and model reads ask Claude only once for the login end without starting a session", {timeout:60000}, async t => {
   await withClaude(t, {}, async (listener,_home,env) => {
     const pickerAnswer = await request(listener,"GET","kuvo/models/offered",undefined,headers);
     assert.equal(pickerAnswer.status,200,pickerAnswer.text);
@@ -40,7 +40,13 @@ test("passive account and model reads do not start Claude", {timeout:60000}, asy
     assert.equal(accounts.status,200,accounts.text);
     const launched=path.join(env.HOME,"claude-processes.jsonl");
     const processes=fs.existsSync(launched)?fs.readFileSync(launched,"utf8").trim().split("\n").map(JSON.parse):[];
-    assert.deepEqual(processes.filter(process=>process.args[0]!=="--version"),[]);
+    const commands = processes.filter(process => process.args[0] !== "--version");
+    assert.equal(commands.length, 1);
+    assert.deepEqual(commands[0].args, ["auth","status","--json"]);
+    await request(listener,"GET","kuvo/agents/api/integration?fresh=1",undefined,headers);
+    await request(listener,"GET","kuvo/agents/api/integration?passive=1",undefined,headers);
+    const after = fs.readFileSync(launched,"utf8").trim().split("\n").map(JSON.parse);
+    assert.equal(after.filter(line => line.args[0] !== "--version").length, 1);
   });
 });
 
@@ -116,7 +122,7 @@ test("Claude's definitive model and window catalog is kept through a restart", {
     const before=await models(listener);
     assert.ok(before.length&&before.every(model=>!model.provisional));
     const launched=path.join(env.HOME,"claude-processes.jsonl");
-    const reads=()=>fs.readFileSync(launched,"utf8").split("\n").slice(0, -1).map(JSON.parse).filter(process=>process.args[0]!=="--version").length;
+    const reads=()=>fs.readFileSync(launched,"utf8").split("\n").slice(0, -1).map(JSON.parse).filter(process=>process.args[0]!=="--version" && process.args.join(" ")!=="auth status --json").length;
     const count=reads();
     assert.deepEqual(await models(await restart()),before);
     assert.equal(reads(),count);

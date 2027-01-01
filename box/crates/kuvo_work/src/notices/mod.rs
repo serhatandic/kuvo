@@ -84,9 +84,16 @@ fn is_request(entry: &Told) -> bool {
         && entry.notice.data.get("requestSession").or_else(|| entry.notice.data.get("session")).and_then(Value::as_str).is_some_and(|id| !id.is_empty())
 }
 
+fn sign_in_account(entry: &Told) -> Option<&str> {
+    if entry.notice.category != "blocked" { return None; }
+    entry.notice.data.get("signInWait")?.as_str()
+}
+
 fn kept_still(entry: &Told, now: i64) -> bool {
     if is_request(entry) { return true; }
-    let kept = if entry.by.as_deref() == Some("agent") {
+    let kept = if sign_in_account(entry).is_some() {
+        kuvo_protocol::notices::SIGN_IN_WAIT_MS
+    } else if entry.by.as_deref() == Some("agent") {
         SENT_KEPT
     } else {
         NEWS_KEPT
@@ -184,13 +191,14 @@ impl Notices {
     }
 
     /// The same notice ID across a crash between saving the notice and
-    /// marking the queue. No extra field travels with a bell entry.
+    /// marking the queue. A second conversation can join the same account wait.
     pub(crate) fn sign_in_wait(&self, notice: Notice, session: &str, since: u64) -> bool {
         use sha2::{Digest, Sha256};
         let key = Sha256::digest(format!("sign-in/{session}/{since}"));
         let id = format!("ntc_{}", kuvo_wire::keys::encode(&key[..12]));
+        let provider = notice.data.get("signInWait").and_then(Value::as_str).map(str::to_owned);
         self.keep_as(id.clone(), notice, false, now(), |rows| {
-            rows.iter().any(|row| row.id == id).then(String::new)
+            rows.iter().any(|row| row.id == id || provider.is_some() && sign_in_account(row) == provider.as_deref()).then(String::new)
         }).is_some()
     }
 
@@ -257,19 +265,28 @@ impl Notices {
     /// The holder has confirmed that one request is no longer outstanding.
     /// Keep other requests, including ones whose notices arrived much earlier.
     pub(crate) fn retire_request(&self, session: &str, request: &str) {
-        let Ok(_lock) = self.changing() else { return; };
-        let mut kept = self.read();
-        let before = kept.len();
-        kept.retain(|entry| !is_request(entry)
+        self.retain(|entry| !is_request(entry)
             || entry.notice.data.get("request").and_then(Value::as_str) != Some(request)
             || entry.notice.data.get("requestSession").or_else(|| entry.notice.data.get("session")).and_then(Value::as_str) != Some(session));
-        if kept.len() != before
-            && let Ok(bytes) = serde_json::to_vec(&kept)
-            && kuvo_store::files::write_secret(&self.folder.join("told.json"), &bytes).is_ok()
-            && let Some(told) = self.told.get()
-        {
-            told();
+    }
+
+    pub(crate) fn retire_sign_in_waits(&self, waiting: &std::collections::BTreeSet<String>) -> bool {
+        if !self.folder.join("told.json").exists() { return true; }
+        self.retain(|entry| sign_in_account(entry).is_none_or(|id| waiting.contains(id)))
+    }
+
+    fn retain(&self, keep: impl Fn(&Told) -> bool) -> bool {
+        let Ok(_lock) = self.changing() else { return false; };
+        let mut kept = self.read();
+        let before = kept.len();
+        kept.retain(keep);
+        if kept.len() == before { return true; }
+        let Ok(bytes) = serde_json::to_vec(&kept) else { return false; };
+        if kuvo_store::files::write_secret(&self.folder.join("told.json"), &bytes).is_err() {
+            return false;
         }
+        if let Some(told) = self.told.get() { told(); }
+        true
     }
 
     /// News of an event kept, unless a bot says it of its own accord past its limits

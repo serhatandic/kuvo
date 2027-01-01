@@ -160,19 +160,20 @@ impl Shared {
     }
 
     pub fn api_key(&self) -> Option<(String, String)> {
-        if let Some(key) = self.env_api_key() {
-            return Some((key.clone(), fingerprint(&key)));
-        }
-        let saved: AuthFile = serde_json::from_slice(&fs::read(self.auth_file()).ok()?).ok()?;
-        let key = saved.api_key?.trim().to_owned();
-        if key.is_empty()
-            || saved
-                .api_key_expires_at_ms
-                .is_some_and(|exp| exp < now_ms())
-        {
+        let (key, end) = self.key_and_end()?;
+        if end.is_some_and(|at| at <= now_ms()) {
             return None;
         }
         Some((key.clone(), fingerprint(&key)))
+    }
+
+    fn key_and_end(&self) -> Option<(String, Option<u64>)> {
+        if let Some(key) = self.env_api_key() {
+            return Some((key, None));
+        }
+        let saved: AuthFile = serde_json::from_slice(&fs::read(self.auth_file()).ok()?).ok()?;
+        let key = saved.api_key?.trim().to_owned();
+        (!key.is_empty()).then_some((key, saved.api_key_expires_at_ms))
     }
 
     fn read_catalog(&self, credential: &str) -> Option<CachedCatalog> {
@@ -466,7 +467,9 @@ impl Agent for Cursor {
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
         Box::pin(async move {
             let from_env = self.shared.env_api_key().is_some();
-            let Some((_, cred)) = self.shared.api_key() else {
+            let saved = self.shared.key_and_end();
+            let expired = saved.as_ref().and_then(|(_, end)| *end).is_some_and(|at| at <= now_ms());
+            let Some((key, sign_in_ends_at)) = saved.filter(|_| !expired) else {
                 let msg = if self.shared.auth_file().is_file() {
                     "Your Grok Build sign-in expired. Sign in again."
                 } else {
@@ -477,12 +480,14 @@ impl Agent for Cursor {
                     signed_in: false,
                     label: None,
                     identity: None,
+                    sign_in_ends_at: None,
                     label_describes_method: false,
                     message: Some(msg.into()),
-                    ended: false,
+                    ended: expired,
                     unchecked: false,
                 });
             };
+            let cred = fingerprint(&key);
             let email = self.shared.read_catalog(&cred).and_then(|c| c.email);
             let label = email.clone().unwrap_or_else(|| {
                 if from_env {
@@ -497,6 +502,7 @@ impl Agent for Cursor {
                 signed_in: true,
                 label: Some(label),
                 identity: Some(cred),
+                sign_in_ends_at,
                 label_describes_method: email.is_none(),
                 message: None,
                 ended: false,

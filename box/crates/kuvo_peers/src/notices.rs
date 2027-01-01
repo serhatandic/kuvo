@@ -535,12 +535,18 @@ pub(crate) fn bell_words_change(frame: &get_kuvo_setup_notices_events::Status200
     }).min()
 }
 
+fn sign_in_wait(category: &str, data: Option<&BTreeMap<String, String>>) -> bool {
+    category == "blocked" && data.is_some_and(|data| data.contains_key("signInWait"))
+}
+
 fn recent(entry: &Notice, now: Millis) -> bool {
     if pending_update(entry) || request_notice(&entry.notice.category, entry.notice.data.as_ref()) {
         return true;
     }
     let at = entry.at.as_f64().unwrap_or_default();
-    (now as f64) - at < NEWS_FOR as f64
+    let wait = sign_in_wait(&entry.notice.category, entry.notice.data.as_ref());
+    let keep = if wait { kuvo_protocol::notices::SIGN_IN_WAIT_MS } else { NEWS_FOR };
+    (now as f64) - at < keep as f64
         && (entry.notice.category != "usage"
             || entry
                 .notice
@@ -624,8 +630,9 @@ impl View {
             }
             if ids.as_ref().is_none_or(|ids| ids.contains(&entry.id)) {
                 let expires = (!request && entry.notice.category != "update").then(|| {
-                    now.max(entry.at.as_i64().unwrap_or(now))
-                        .saturating_add(24 * 60 * 60_000)
+                    let wait = sign_in_wait(&entry.notice.category, entry.notice.data.as_ref());
+                    let keep = if wait { kuvo_protocol::notices::SIGN_IN_WAIT_MS } else { 24 * 60 * 60_000 };
+                    now.max(entry.at.as_i64().unwrap_or(now)).saturating_add(keep)
                 });
                 marks.mark(
                     entry.id.clone(),
@@ -728,6 +735,24 @@ impl View {
 #[cfg(test)]
 mod bell_tests {
     use super::*;
+
+    #[test]
+    fn sign_in_end_keeps_one_blocked_notice_overnight() {
+        let mut history: Vec<Notice> = (0..4000).map(|i| serde_json::from_value(serde_json::json!({
+            "id": format!("ntc_{i}"), "at": 1, "notice": {
+                "category": "blocked", "data": {"session": format!("ses_{i}")}
+            }
+        })).unwrap()).collect();
+        let before = serde_json::to_vec(&history).unwrap();
+        history[2000].notice.data.as_mut().unwrap().insert("signInWait".into(), "claude-code".into());
+        let after = serde_json::to_vec(&history).unwrap();
+        assert_eq!(after.len() - before.len(), 27);
+        let delta = crate::copy_delta::between(&before, &after).unwrap();
+        assert!(serde_json::to_vec(&delta).unwrap().len() < 256);
+        let morning = 12 * 60 * 60_000;
+        assert_eq!(history.iter().filter(|entry| recent(entry, morning)).count(), 1);
+        assert!(!recent(&history[2000], 1 + kuvo_protocol::notices::SIGN_IN_WAIT_MS));
+    }
 
     #[test]
     fn waiting_request_is_news_until_the_owner_says_it_has_closed() {

@@ -241,6 +241,7 @@ impl Account {
             signed_in: false,
             label: None,
             identity: None,
+            sign_in_ends_at: None,
             label_describes_method: false,
             message: None,
             ended: false,

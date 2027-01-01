@@ -306,6 +306,7 @@ impl Agent for OpenCode {
                 signed_in: installed,
                 label: None,
                 identity: None,
+                sign_in_ends_at: None,
                 label_describes_method: false,
                 message: (!installed).then(|| not_set_up().to_string()),
                 ended: false,

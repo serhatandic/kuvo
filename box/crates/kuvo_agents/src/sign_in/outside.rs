@@ -41,6 +41,7 @@ struct Seen {
     installed: bool,
     signed_in: bool,
     ended: bool,
+    sign_in_ends_at: Option<u64>,
     identity: Option<String>,
     label: Option<String>,
 }
@@ -51,6 +52,7 @@ impl Seen {
             installed: status.installed,
             signed_in: status.signed_in,
             ended: status.ended,
+            sign_in_ends_at: status.sign_in_ends_at,
             identity: status.identity,
             label: status.label,
         })

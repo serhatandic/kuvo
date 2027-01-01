@@ -140,6 +140,7 @@ pub fn facts(kind: AgentKind, own: bool) -> Facts {
 struct Account {
     installed: bool,
     signed_in: bool,
+    sign_in_ends_at: Option<u64>,
     what: bool,
     message: Option<String>,
     ended: bool,
@@ -151,6 +152,7 @@ impl Account {
         Self {
             installed: true,
             signed_in: false,
+            sign_in_ends_at: None,
             what: false,
             message: None,
             ended: false,
@@ -165,6 +167,7 @@ impl From<Result<AccountStatus, CheckFailure>> for Account {
             Ok(status) => Self {
                 installed: status.installed,
                 signed_in: status.signed_in,
+                sign_in_ends_at: status.sign_in_ends_at,
                 what: status.label_describes_method,
                 message: status.message,
                 ended: status.ended,
@@ -174,6 +177,7 @@ impl From<Result<AccountStatus, CheckFailure>> for Account {
             Err(CheckFailure::Failed(message)) => Self {
                 installed: true,
                 signed_in: false,
+                sign_in_ends_at: None,
                 what: false,
                 message: Some(message),
                 ended: false,
@@ -811,6 +815,10 @@ impl AccountRows {
         for entry in roster.all() {
             let kind = entry.account.kind;
             let status = entry.known_status().await;
+            let end = match &status {
+                Some(s) if s.signed_in && !s.ended => entry.agent.sign_in_end(s, true).await,
+                _ => None,
+            };
             let facts = facts(kind, entry.account.id == "default");
             let (name, plan) = names.of(entry, status.as_ref()).await;
             let connections = if kind != AgentKind::OpenCode
@@ -836,6 +844,7 @@ impl AccountRows {
                         Some(entry.agent.program().is_some())
                     } else { status.as_ref().map(|status|status.installed) },
                     "install":facts.install,
+                    "signInEndsAt":end,
                     "signInEnded":status.as_ref().is_some_and(|status|status.ended),
                     "unchecked":status.is_none(),
                     "removed":self.0.agents.removed().has(kind).then_some(true),
@@ -854,8 +863,17 @@ impl AccountRows {
     }
 
     async fn read_account(&self, entry: &Entry, fresh: bool, deferred: bool, names: &Names) -> (Account, String, Option<String>) {
+        async fn checked(entry: &Entry, fresh: bool) -> Result<AccountStatus, CheckFailure> {
+            let mut status = entry.status(fresh).await?;
+            status.sign_in_ends_at = if status.signed_in && !status.unchecked && !status.ended {
+                entry.agent.sign_in_end(&status, false).await
+            } else {
+                None
+            };
+            Ok(status)
+        }
         if !deferred {
-            let status = entry.status(fresh).await;
+            let status = checked(entry, fresh).await;
             let (name, plan) = names.of(entry, status.as_ref().ok()).await;
             return (Account::from(status), name, plan);
         }
@@ -864,7 +882,7 @@ impl AccountRows {
         // both reads one deadline so a slow account cannot stall the catalog.
         // Let an unfinished probe fill the cache for the next tab read.
         let checking = entry.clone();
-        let task = tokio::spawn(async move { checking.status(false).await });
+        let task = tokio::spawn(async move { checked(&checking, false).await });
         let checked = async {
             let status = task.await.ok()?.ok()?;
             if status.unchecked {
@@ -984,6 +1002,9 @@ impl AccountRows {
             "methods": facts.methods,
             "connections": connections,
         });
+        if let Some(end) = account.sign_in_ends_at {
+            row["metadata"]["signInEndsAt"] = end.into();
+        }
         row["metadata"]["programInstall"] = json!(own.then(|| {
             // (One that ended while this was read, as not there yet: what it came to is told right after.)
             self.0.installs.standing(kind, account.installed)

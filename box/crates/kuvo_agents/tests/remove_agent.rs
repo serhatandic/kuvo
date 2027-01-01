@@ -74,6 +74,7 @@ impl Agent for Fake {
                 signed_in: self.stands.signed_in.load(Ordering::SeqCst),
                 label: Some("sam@example.com".into()),
                 identity: None,
+                sign_in_ends_at: None,
                 label_describes_method: false,
                 message: None,
                 ended: false,

@@ -611,7 +611,7 @@ test("three rounds of one waiting wake-up leave one notice and the newest words"
   await box.idles(id);
   assert.equal(box.sent("turn/start").length, 1);
   assert.ok(JSON.stringify(box.sent("turn/start")).includes("Round 3"));
-  assert.equal((await notices()).length, 1);
+  await until(async () => (await notices()).length === 0, "The resolved sign-in still has a notice");
 });
 
 // 105 must refuse rather than substitute an account. From 106 on, the
@@ -1260,4 +1260,125 @@ test("a message waits for its own sign-in again once another account's is given 
   const page = await read(box, "sign-in/start" + query, { methodID: "chatgpt", for: id });
   await read(box, "sign-in/action" + query, { action: "cancel", attempt: page.attemptID });
   await until(async () => (await queue(box, id)).needs?.account.id === provider, () => "Nothing says what it waits for\n" + box.log(), 10000);
+});
+
+test("sign-in dates stay with their computer and disappear on renewal", { timeout: 90000 }, async t => {
+  const { computer, relay } = await bench(t, { agents: true });
+  const a = await computer("Studio"), b = await computer("Lab");
+  const end = Date.now() + 7 * 86400000;
+  const dates = box => path.join(box.env.CLAUDE_CONFIG_DIR, "fixture-login-end");
+  for (const [i, box] of [a, b].entries()) {
+    seedPeerSetup(box.home, relay.url, i + 1, 2);
+    const root = box.agents.root;
+    box.env.CLAUDE_CONFIG_DIR = path.join(root, ".claude");
+    standInClaude({ root });
+    write(dates(box), new Date(end + i * 86400000).toISOString());
+  }
+  [a.listener, b.listener] = await Promise.all([a.start().ready(), b.start().ready()]);
+  const catalog = async box => (await read(box, "accounts/catalog?agents=1&versions=known")).agents;
+  const date = rows => rows.find(r => r.id === "claude-code")?.metadata.signInEndsAt;
+  const targets = async box => (await read(box, "settings/every-account")).groups.flatMap(g => g.rows)
+    .flatMap(r => r.value?.on ?? []).filter(x => x.account === "claude-code");
+  const rows = await until(async () => {
+    const rows = await catalog(a);
+    return date(rows) === end && rows;
+  }, "The sign-in end did not reach the catalog", 20000);
+  assert.equal(rows.find(r => r.id === "antigravity").metadata.signInEndsAt, undefined);
+  for (const box of [a, b]) {
+    await until(async () => {
+      const on = await targets(box);
+      return on.length === 2 && on.find(x => !!x.here === (box === a))?.signInEnd?.latest === end &&
+        on.find(x => !!x.here === (box === b))?.signInEnd?.latest === end + 86400000;
+    }, "The computers' separate sign-in windows did not arrive", 30000);
+  }
+  // Same account, replaced credentials. An older CLI no longer reports a date.
+  fs.unlinkSync(dates(a));
+  fs.unlinkSync(path.join(a.env.CLAUDE_CONFIG_DIR, ".credentials.json"));
+  seedClaudeAuth(a.agents.root, a.env.CLAUDE_CONFIG_DIR);
+  await read(a, "agents/api/integration?fresh=1");
+  for (const box of [a, b]) {
+    await until(async () => {
+      const on = await targets(box);
+      return on.length === 2 && !on.find(x => !!x.here === (box === a))?.signInEnd &&
+        on.find(x => !!x.here === (box === b))?.signInEnd?.latest === end + 86400000;
+    }, "A previous sign-in's date remained after renewal", 30000);
+  }
+});
+
+test("one blocked account gives one bell entry across a wake and a watch", { timeout: 60000 }, async t => {
+  const box = await scriptedCodex({ signedIn: null });
+  t.after(() => box.close());
+  const ids = ["ses_due", "ses_check"];
+  for (const id of ids) {
+    box.seed(id);
+    const folder = path.join(box.home, "wakes", id);
+    write(path.join(folder, "session"), id);
+    write(path.join(folder, "directory"), box.home);
+    if (id === ids[0]) write(path.join(folder, "wakes", "1700000000-Start1"), "Scheduled");
+    else {
+      const next = Math.floor(Date.now() / 1000) + 3600;
+      const alert = { id: "aftercheck", sum: "2/kept", message: "Watch alert", next };
+      for (const [part, value] of [["every","5m"], ["check","echo unchanged"], ["note","Watch"], ["next",String(next)],
+        ["pending-v1.json",JSON.stringify(alert)]]) write(path.join(folder, "watches/Watch1", part), value);
+    }
+  }
+  await box.start();
+  const notices = async () => (await read(box, "notices")).notices.filter(row => ids.includes(row.notice.data?.session));
+  for (const id of ids) assert.equal((await listing(box, id, 1)).needs.account.id, provider);
+  await until(async () => (await notices()).length > 0, "Missing bell entry");
+  await box.stop();
+  // Move the saved notice back to last night while the computer is off.
+  const file = path.join(box.home, "run/notices/told.json");
+  const history = readJSON(file);
+  for (const row of history) row.at -= 12 * 3600000;
+  write(file, JSON.stringify(history));
+  await box.start();
+  const stream = await openLine(box.listener, "", "kuvo/setup/notices/events", headers, 20000);
+  t.after(() => stream.close());
+  const frames = stream.frames();
+  const bell = async () => (await frames.next()).value.notices.filter(row => ids.includes(row.notice.data?.session));
+  assert.equal((await bell()).length, 1, "The pending notice did not survive overnight");
+  for (const id of ids) assert.equal((await listing(box, id, 1)).needs.account.id, provider);
+  assert.equal((await notices()).length, 1);
+  assert.equal(box.sent("turn/start").length, 0);
+  signIn(box);
+  for (const id of ids) await box.idles(id);
+  while ((await bell()).length) { /* wait for the removal event */ }
+  assert.equal(box.sent("turn/start").length, 2);
+});
+
+test("an expired login reported only in Claude's final error holds the turn", { timeout: 60000 }, async t => {
+  const box = await scriptedClaude();
+  t.after(() => box.close());
+  const id = "ses_endedLogin";
+  box.seed(id);
+  box.script("Begin", [result(["$UUID"], "error_during_execution", { result: "Login reached its time limit · Run /login" })]);
+  await box.start();
+  await send(box, id, "Begin");
+  const rows = await box.idles(id);
+  assert.equal(rows.find(r => r.type === "idle").error?.type, "signin");
+  await until(async () => (await queue(box, id)).needs?.why === "ended", "No sign-in hold");
+  await until(async () => (await read(box, "notices")).notices.some(row =>
+    row.notice.data?.session === id && row.notice.category === "blocked"), "No blocked notice");
+});
+
+test("a saved Grok Build key has its own sign-in end until replacement", { timeout: 60000 }, async t => {
+  const box = await scriptedCodex({ signedIn: null });
+  t.after(() => box.close());
+  const { writeStandInCursorSdk, resolveCursorBun } = await import("./cursor.mjs");
+  box.env.KUVO_CURSOR_BUN = resolveCursorBun(box.root);
+  writeStandInCursorSdk(box.home, box.root);
+  const file = path.join(box.home, "agents/cursor/auth.json");
+  const replace = apiKeyExpiresAtMs => write(file, JSON.stringify({ version: 1, apiKey: "fixture", apiKeyExpiresAtMs }));
+  const end = Date.now() + 7 * 86400000;
+  replace(end);
+  await box.start();
+  const account = async () => (await read(box, "agents/api/integration?fresh=1")).data.find(r => r.id === "cursor").metadata;
+  assert.equal((await account()).signInEndsAt, end);
+  replace(Date.now() - 1);
+  assert.equal((await account()).signInEnded, true);
+  replace(undefined);
+  const renewed = await account();
+  assert.equal(renewed.signInEndsAt, undefined);
+  assert.equal(renewed.signInEnded, false);
 });

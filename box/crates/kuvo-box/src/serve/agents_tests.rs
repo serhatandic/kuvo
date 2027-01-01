@@ -81,6 +81,7 @@ impl Agent for Fixture {
                 signed_in: true,
                 label: Some("Fixture".into()),
                 identity: None,
+                sign_in_ends_at: None,
                 label_describes_method: false,
                 message: None,
                 ended: false,

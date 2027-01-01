@@ -44,6 +44,27 @@ program, sign-ins and accounts' folders are left as they are.
    provider, and [OpenCode](opencode-agent.md#5-shared-with-the-terminals-opencode) for
    credentials shared with its terminal.
 
+## When a sign-in can end
+
+Only the agent that owns a sign-in can give its end. Accounts carries the last expected
+instant in `metadata.signInEndsAt` (Unix milliseconds), separately for each computer.
+The field is absent when unknown. A date alone never puts a conversation on hold.
+
+| Agent | Evidence the account reader has |
+|---|---|
+| Claude Code | Since 2.1.318 the [status command](https://code.claude.com/docs/en/cli-reference) can give `loginExpiresAt` for the active claude.ai login. This is the **later** end of the [window](https://code.claude.com/docs/en/authentication#check-when-a-stored-login-ends). Allow three days before it. Ordinary use does not extend it. |
+| Grok Build | The saved SDK key's `apiKeyExpiresAtMs` is when Kuvo stops accepting that key. No end for a key from the environment or one saved without a date. |
+| Codex | No login deadline in the account reading. Access and identity token lifetimes and the last refresh say nothing about when a person must sign in. |
+| Antigravity | The local sign-in marker and ACP refusals give no future date. |
+| OpenCode providers | No fixed login end in the connection state. Provider OAuth access can renew behind the same connection ID. |
+
+Claude's ordinary check reads local sign-in metadata. Only login confirmation already ran
+`auth status --json`. Accounts also asks it once for a current plan login when the resident
+first reads the rows or the credentials or program change. The adapter keeps the date in
+memory, including an unknown answer. Help and message admission never start that command.
+For a notice, use the confirmed account rows at startup and on changes and re-evaluate the saved
+instant on wake or clock changes and at the next warning boundary. No agent polling is needed.
+
 ## Install and Antigravity
 
 Each agent runs from **its own normal install**. Where it isn't installed, **Install** runs the

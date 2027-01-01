@@ -99,6 +99,7 @@ impl Agent for Fixture {
                 signed_in,
                 label: signed_in.then(|| "Fixture".into()),
                 identity: signed_in.then(|| self.provider.clone()),
+                sign_in_ends_at: None,
                 label_describes_method: false,
                 message: None,
                 ended: false,

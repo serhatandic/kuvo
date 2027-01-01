@@ -537,7 +537,7 @@ impl Actor {
     ) -> io::Result<Arc<dyn ActiveTurn>> {
         let Some((api_key, credential)) = self.shared.api_key() else {
             let err = TurnError {
-                kind: "auth".into(),
+                kind: "signin".into(),
                 message: "Sign in to Grok Build in Settings › Accounts.".into(),
                 status: Some(401),
                 limit: None,

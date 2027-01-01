@@ -45,6 +45,13 @@ pub(super) struct Program {
     updates: Arc<AtomicU64>,
     identity: Arc<tokio::sync::Mutex<Option<IdentityCache>>>,
     keychain: Arc<kuvo_os::keychain::CredentialDate>,
+    login_end: Arc<Mutex<Option<LoginEnd>>>,
+}
+
+struct LoginEnd {
+    written: SystemTime,
+    program: crate::program_updates::FileStamp,
+    ends_at: Option<u64>,
 }
 
 struct IdentityCache {
@@ -67,6 +74,9 @@ struct Status {
     api_provider: Option<String>,
     #[serde(skip)]
     local_oauth: bool,
+    // A malformed optional date must never fail login confirmation.
+    #[serde(default, skip_serializing)]
+    login_expires_at: serde_json::Value,
 }
 
 // COMPAT(2027-03-11): Read the old Claude Console sign-in record. Goes when supported upgrades, restores and rollbacks no longer need the old records.
@@ -107,6 +117,7 @@ impl Program {
             updates: Arc::default(),
             identity: Arc::default(),
             keychain: Arc::default(),
+            login_end: Arc::default(),
         }
     }
 
@@ -506,6 +517,7 @@ impl Program {
         let oauth = account.is_object() && self.credentials_written() != SystemTime::UNIX_EPOCH;
         Ok(Status {
             logged_in: key || cloud.is_some() || oauth,
+            login_expires_at: Default::default(),
             local_oauth: oauth && !key && cloud.is_none(),
             auth_method: if key || cloud.is_some() || account["organizationType"] == "api" {
                 "console_api_key".into()
@@ -531,6 +543,7 @@ impl Program {
             signed_in: false,
             label: None,
             identity: None,
+            sign_in_ends_at: None,
             label_describes_method: false,
             message: None,
             ended: false,
@@ -588,6 +601,35 @@ impl Program {
         Ok((answer, status.logged_in && legacy))
     }
 
+    /// Only Accounts asks for this detail. Admission and model discovery stay local.
+    /// Even "no date" is cached for this credential and executable (older CLIs).
+    pub(super) fn login_end(&self, passive: bool) -> Option<u64> {
+        let written = self.credentials_written();
+        if written == SystemTime::UNIX_EPOCH || self.uses_key.load(Ordering::Relaxed) != PLAN {
+            return None;
+        }
+        let env = self.environment(false);
+        let executable = self.executable(&env)?;
+        let program = crate::program_updates::file_stamp(executable.path())?;
+        let mut cache = if passive {
+            self.login_end.try_lock().ok()?
+        } else {
+            self.login_end.lock().unwrap_or_else(|p| p.into_inner())
+        };
+        if let Some(last) = &*cache
+            && last.written == written && last.program == program
+        {
+            return last.ends_at;
+        }
+        if passive { return None; }
+        let status = native_status(executable, env, self.home.root()).ok()?;
+        self.keychain.invalidate();
+        if self.credentials_written() != written { return None; }
+        let ends_at = status.end();
+        *cache = Some(LoginEnd { written, program, ends_at });
+        ends_at
+    }
+
     pub async fn login(
         &self,
         request: Request,
@@ -633,8 +675,13 @@ impl Program {
                 confirm: Box::new(move || {
                     let env = confirm.environment(false);
                     confirm.executable(&env).is_some_and(|executable| {
-                        native_status(executable, env, confirm.home.root())
-                            .is_ok_and(|status| status.logged_in)
+                        let program = crate::program_updates::file_stamp(executable.path());
+                        let Ok(status) = native_status(executable, env, confirm.home.root()) else { return false };
+                        confirm.keychain.invalidate();
+                        let written = confirm.credentials_written();
+                        *confirm.login_end.lock().unwrap_or_else(|p| p.into_inner()) =
+                            program.map(|program| LoginEnd { written, program, ends_at: status.end() });
+                        status.logged_in
                     })
                 }),
                 completed: Box::new(move || {
@@ -665,6 +712,14 @@ impl Program {
             Ok(())
         })
         .await?
+    }
+}
+
+impl Status {
+    fn end(&self) -> Option<u64> {
+        if !self.logged_in || self.auth_method != "claude.ai" { return None; }
+        let end = self.login_expires_at.as_str()?.parse::<jiff::Timestamp>().ok()?;
+        u64::try_from(end.as_millisecond()).ok().filter(|ms| *ms > 0)
     }
 }
 
@@ -757,6 +812,21 @@ mod plan_tests {
             }
             fs::write(&file, r#"{"env":{"OTHER":"1"}}"#).unwrap();
             assert!(!program.own_output_limit(&project));
+        }
+    }
+
+    #[test]
+    fn sign_in_end_is_only_the_active_plans_login_deadline() {
+        for (method, logged_in, end, expected) in [
+            ("claude.ai", true, "2030-01-01T00:00:00.123Z", Some(1_893_456_000_123)),
+            ("claude.ai", false, "2030-01-01T00:00:00Z", None),
+            ("api_key", true, "2030-01-01T00:00:00Z", None),
+            ("claude.ai", true, "unknown", None),
+        ] {
+            let status: super::Status = serde_json::from_value(serde_json::json!({
+                "authMethod":method, "loggedIn":logged_in, "expiresAt":1234, "loginExpiresAt":end
+            })).unwrap();
+            assert_eq!(status.end(), expected);
         }
     }
 

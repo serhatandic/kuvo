@@ -1205,6 +1205,19 @@ copies request. If that answer is lost, a matching fingerprint after the usual r
 interval can ask again. The receiver saves the time even for identical names. Later matching
 fingerprints need no request, including after restart.
 
+### A sign-in with a known end
+
+The optional `signInEndsAt` field adds 29 JSON bytes for a 13-digit timestamp on an
+existing account row. No separate mail or countdown is sent. With 2,000 accounts and
+4,000 history entries, adding or clearing a date costs under 256 bytes in the serialized
+copy delta before mail framing (`sign_in_end_costs_one_date_in_an_account_delta`).
+An unchanged reading publishes nothing.
+
+The existing blocked notice adds `data.signInWait` once per waiting account on its
+computer. It costs 27 JSON bytes for the default Claude Code provider. The same change
+in 4,000 history entries stays under 256 bytes as a copy delta
+(`sign_in_end_keeps_one_blocked_notice_overnight`).
+
 ### Moving to a computer without a sign-in
 
 A move between two computers with `sign-in.waits` adds 19 bytes to the existing

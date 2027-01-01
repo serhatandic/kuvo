@@ -48,6 +48,7 @@ impl Agent for SignedIn {
                 signed_in: true,
                 label: Some("sam@example.com".into()),
                 identity: Some(format!("mark of {}", self.0)),
+                sign_in_ends_at: None,
                 label_describes_method: false,
                 message: None,
                 ended: false,

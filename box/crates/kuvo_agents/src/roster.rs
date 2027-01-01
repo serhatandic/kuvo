@@ -163,6 +163,11 @@ pub trait Agent: Adoption {
     }
 
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>>;
+    /// Optional extra detail for Accounts. A prompt never waits for a program's status command.
+    fn sign_in_end<'a>(&'a self, status: &'a AccountStatus, _passive: bool) -> BoxFuture<'a, Option<u64>> {
+        Box::pin(async { status.sign_in_ends_at })
+    }
+
     fn models(&self, refresh: bool) -> AdapterCall<'_, Models>;
 
     /// Its models as far as they're known without starting it: as it last listed them, or as one

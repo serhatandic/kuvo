@@ -93,7 +93,9 @@ if (args[0] === "auth") {
     fs.rmSync(record, { force: true });
   } else {
     const loggedIn = ${signedIn} || fs.existsSync(signIn);
-    console.log(JSON.stringify({ loggedIn, authMethod: loggedIn ? ${JSON.stringify(authMethod)} : "none" }));
+    const end = paths.join(credentialHome, "fixture-login-end");
+    const loginExpiresAt = fs.existsSync(end) ? fs.readFileSync(end, "utf8") : undefined;
+    console.log(JSON.stringify({ loggedIn, loginExpiresAt, authMethod: loggedIn ? ${JSON.stringify(authMethod)} : "none" }));
     process.exit(loggedIn ? 0 : 1);
   }
   return;

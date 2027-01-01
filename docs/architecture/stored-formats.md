@@ -533,6 +533,12 @@ Where the database is damaged, all that can still be read of it goes on in a new
 
 While an update is on trial, what a Kuvo before this database reads (`inbox` in `agent.json`) is written after each change, before it's answered. What isn't written there yet is marked `behind`, and tried again. That Kuvo's own changes are taken in once, as the next update is tried (`run/previous` tells one trial from another): Kuvo started again within the same trial goes by the database, and so does one that was up before the next was tried. Where that Kuvo went on from a file that was behind, what left the line here stays out, and what only this line has waits as not confirmed, unless the conversation has it.
 
+Account rows in the existing local and peer lists may include `metadata.signInEndsAt`
+(Unix milliseconds). A blocked notice in `run/notices/told.json` and its peer copy may
+carry `data.signInWait`, the local provider ID. Both are optional. A 0.8.0 reader uses
+the same account and notice without those details and applies its usual ten-minute
+news lifetime. The queue keeps the existing per-conversation receipt.
+
 ## Starting a resident
 
 The ownership fence in `run/resident-epoch` reaches disk before discovery. A malformed `run/link.pid` or `run/serve.json` names no resident. An I/O error still reaches the caller. Both records are flushed because a rollback can run a beta.103 or beta.104 reader before a new resident replaces them. Those readers require valid JSON even after a power cut. Discovery must still identify a live resident and pass its authenticated check. Atomic replacement suffices for the build identifier, SSH readiness marker and current stall display. The phone activity marker survives a reboot because older clients use its date.

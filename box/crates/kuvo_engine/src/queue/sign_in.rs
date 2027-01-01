@@ -445,6 +445,7 @@ pub(crate) async fn check(
         Some(id) => limit::bot_name(engine, &id).await,
         None => None,
     };
+    let prior = prior.filter(|stop| stop.need.account.id == need.account.id);
     let stop = Stop {
         need,
         told: prior.is_some_and(|stop| stop.told),
@@ -509,6 +510,8 @@ impl Queue {
 }
 
 pub struct SignInNotice {
+    pub provider: String,
+    others: Vec<(String, u64)>,
     pub session: String,
     pub since: u64,
     pub name: String,
@@ -569,11 +572,16 @@ impl Engine {
 
     /// Only unattended arrivals have bell news. A person's own messages use
     /// the conversation bar, even when several arrive together.
-    pub async fn sign_in_notices(&self) -> Vec<SignInNotice> {
-        let Ok(index) = self.queues.index().await else {
-            return vec![];
-        };
-        let mut pending = Vec::new();
+    pub async fn sign_in_notices(&self) -> io::Result<(std::collections::BTreeSet<String>, Vec<SignInNotice>)> {
+        let index = self.queues.index().await?;
+        let waiting = index.values().filter_map(|q| q.sign_in())
+            .map(|s| s.need.account.id.clone()).collect();
+        // One receipt per local account while any of its unattended queues still
+        // waits. Include saved receipts even before a restart finishes rechecking.
+        let told: std::collections::BTreeSet<_> = index.values()
+            .filter_map(|q| q.sign_in().filter(|s| s.told))
+            .map(|s| s.need.account.id.clone()).collect();
+        let mut pending = std::collections::BTreeMap::<String, SignInNotice>::new();
         for (session, queue) in index {
             let Some(stop) = queue
                 .sign_in()
@@ -593,6 +601,15 @@ impl Engine {
             {
                 continue;
             }
+            let provider = &stop.need.account.id;
+            if told.contains(provider) {
+                self.mark_sign_in_told(&session, stop.since, provider).await;
+                continue;
+            }
+            if let Some(first) = pending.get_mut(provider) {
+                first.others.push((session, stop.since));
+                continue;
+            }
             let name = match &stop.bot {
                 Some(name) => name.clone(),
                 None => self
@@ -606,22 +623,32 @@ impl Engine {
             let detail = wake
                 .map(|wake| format!("{wake} waits for it."))
                 .unwrap_or_else(|| format!("Sign in to {} to go on.", stop.need.account.name));
-            pending.push(SignInNotice {
+            pending.insert(provider.clone(), SignInNotice {
+                provider: provider.clone(),
+                others: Vec::new(),
                 session,
                 since: stop.since,
                 name,
                 detail,
             });
         }
-        pending
+        Ok((waiting, pending.into_values().collect()))
     }
 
-    pub async fn sign_in_notice_kept(&self, session: &str, since: u64) {
+    pub async fn sign_in_notice_kept(&self, notice: SignInNotice) {
+        self.mark_sign_in_told(&notice.session, notice.since, &notice.provider).await;
+        for (session, since) in notice.others {
+            self.mark_sign_in_told(&session, since, &notice.provider).await;
+        }
+    }
+
+    async fn mark_sign_in_told(&self, session: &str, since: u64, provider: &str) {
+        let provider = provider.to_owned();
         let _ = self
             .queues
             .put(session, move |queue| {
                 if let Wait::SignIn(stop) = &mut queue.hold.wait
-                    && stop.since == since
+                    && stop.since == since && stop.need.account.id == provider
                 {
                     stop.told = true;
                 }
