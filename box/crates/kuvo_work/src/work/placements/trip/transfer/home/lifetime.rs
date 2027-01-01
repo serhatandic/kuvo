@@ -31,15 +31,13 @@ impl Placements {
             }
             // A push on the visitor can settle the last outstanding commit
             // without another pack. Don't point to the retired directory.
-            if let Some(back) = files::read_text(&marker(&self.home, &row))?
-                && let Ok(at) = root(&self.home, &back)
-                && at.join("commits-left").is_file()
-                && let Ok(card) = record(&at)
-                && card.home && !card.source && card.peer == peer && card.origin == row.origin
-            {
-                commits::clear(&at, id)?;
-                self.told.send_modify(|n| *n = n.wrapping_add(1));
+            for (back, _) in self.only_trips().filter(|(_, card)| {
+                card.home && card.peer == peer && card.origin == row.origin
+            }) {
+                let at = root(&self.home, &back)?;
+                notice::clear(&at, id)?;
             }
+            self.told.send_modify(|n| *n = n.wrapping_add(1));
         }
         Ok(json!(true))
     }
@@ -135,6 +133,8 @@ impl Placements {
             {
                 return Ok(false);
             }
+            // Older homes put the only staged version in the Undo journal.
+            keep_staged(&self.home, id, &at)?;
             self.forget_pointers(id, row)?;
             if current {
                 files::remove_file_synced(&marker)?;
@@ -327,6 +327,12 @@ fn ordinary_metadata(meta: &Path) -> io::Result<bool> {
                 s if s.starts_with("hooks/") && s.ends_with(".sample") => {}
                 s if ["refs/heads/", "refs/tags/", "refs/remotes/"].iter()
                     .any(|prefix| s.strip_prefix("logs/").unwrap_or(s).starts_with(prefix)) => {}
+                "objects/info/commit-graph" => {
+                    if Git::at(meta.parent().ok_or_else(damaged)?)
+                        .run(&["commit-graph", "verify"]).is_err() {
+                        return Ok(false);
+                    }
+                }
                 s if s.starts_with("objects/") => {
                     let object = &s["objects/".len()..];
                     let Some((prefix, file)) = object.split_once('/') else {

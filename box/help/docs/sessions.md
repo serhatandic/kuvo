@@ -85,6 +85,8 @@ To bring it home, pick your own computer in **Runs on**. Kuvo brings the files b
 
 With Kuvo 0.8.1 on both computers, run `git branch --list 'kuvo/visit/*'` in your project to find commits from other branches, detached commits, tags, stashes and commits that couldn't go on your branch. Each name ends in the first 12 characters of the commit ID. You can inspect one with `git show` and its branch name, or use `git stash apply` with a saved stash branch. Your existing branches, tags and stash list stay as they were when Kuvo saves these extra commits. If any commits stay behind, the session shows which folder to open on the other computer.
 
+If you staged a file and edited it again while away, Kuvo may be unable to put the staged version back in Git without disturbing your changes at home. In that case the session shows where Kuvo saved it under `~/.kuvo-code/box/kept-files/` on your home computer. It stays there after the week for Undo ends.
+
 Both computers need Git and Kuvo 0.8.0 or newer. Projects with submodules or Git LFS can’t go yet: Kuvo says so before anything leaves.
 
 ## Move a chat or bot to another computer

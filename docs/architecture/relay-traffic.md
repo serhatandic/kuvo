@@ -300,7 +300,9 @@ Chunks use the existing 46,000 byte project link. The folder has no
 subscription. Only the selected computer gets a disk question and transfer.
 Opening the chooser makes no project link requests.
 
-An unchanged Git visit adds zero bytes. With 2,500 files, 1,001 commits
+Advertising `projects.tripCommits` adds 23 bytes to the feature list. Only a
+peer that confirmed support gets the extra fields or a request. An
+unchanged Git visit adds zero bytes. With 2,500 files, 1,001 commits
 and one extra branch changing one file, the final offer grew by 31 bytes.
 The `tripCommits` request was 304 JSON bytes and confirmation 80. The thin
 pack was 248 bytes. Including the project link envelopes, the chunk
@@ -309,10 +311,12 @@ relay framing.
 `only_the_side_commit_travels_and_replays_until_confirmed` holds this under
 1,400 bytes. Only the original computer gets the offer. A commit already
 sent with the checkout needs no additional pack (476 bytes including
-envelopes). One location carried through a third computer adds 47 bytes
+envelopes). A receipt just for staged changes adds 394 bytes including
+envelopes and no pack. One location carried through a third computer adds 47 bytes
 for a computer named Lab. A late acceptance after Try Again adds 43 JSON
 bytes including its reply. Recovery runs on connection and the same proof
-can be answered from the home refs without another chunk.
+can be answered from the home refs without another chunk. After refusal the
+visitor skips the same offer on reconnect during a growing pause.
 
 The December 24, 2026 measurements point to processor time as the limit, since
 24,000 idle connections in pairs would nearly fill the relay's one core.

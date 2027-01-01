@@ -272,24 +272,7 @@ impl ProjectTrips for Placements {
         })
     }
     fn accepted(&self, peer: &str, id: &str) -> io::Result<()> {
-        let at = root(&self.home, id)?;
-        let row = record(&at)?;
-        let dest = row.folder.parent().ok_or_else(damaged)?;
-        if !row.source || !row.home || !row.ready || row.peer != peer
-            || dest.parent() != at.parent() || row.folder != dest.join("work")
-        {
-            return Err(damaged());
-        }
-        // A later session in this copy may have returned while this
-        // switch was waiting for its reply. Never rewind that return.
-        let _lock = try_file_lock(&dest.join(".transfer"))?;
-        let pinned: home::Point = read(&at.join("visitor"))?;
-        let current: home::Point = read(&dest.join("visitor"))?;
-        if current.id() == pinned.id() {
-            home::remember(&at, &home::returned(dest, id))?;
-            write(&dest.join("visitor"), &home::Point::Returned(id.to_owned()))?;
-        }
-        Ok(())
+        self.accept_return(peer, id, try_file_lock)
     }
     fn quiet(&self, session: &str) {
         self.quiet_landing(session);
@@ -354,6 +337,32 @@ impl ProjectTrips for Placements {
 }
 
 impl Placements {
+    fn accept_return(
+        &self,
+        peer: &str,
+        id: &str,
+        lock: fn(&Path) -> io::Result<kuvo_store::locks::FileLock>,
+    ) -> io::Result<()> {
+        let at = root(&self.home, id)?;
+        let row = record(&at)?;
+        let dest = row.folder.parent().ok_or_else(damaged)?;
+        if !row.source || !row.home || !row.ready || row.peer != peer
+            || dest.parent() != at.parent() || row.folder != dest.join("work")
+        {
+            return Err(damaged());
+        }
+        // A later session in this copy may have returned while this
+        // switch was waiting for its reply. Never rewind that return.
+        let _lock = lock(&dest.join(".transfer"))?;
+        let pinned: home::Point = read(&at.join("visitor"))?;
+        let current: home::Point = read(&dest.join("visitor"))?;
+        if current.id() == pinned.id() {
+            home::remember(&at, &home::returned(dest, id))?;
+            write(&dest.join("visitor"), &home::Point::Returned(id.to_owned()))?;
+        }
+        Ok(())
+    }
+
     pub(in crate::work::placements) async fn trip_answer(
         &self,
         from: ComputerKey,
@@ -363,7 +372,8 @@ impl Placements {
     }
     async fn answer_pass(&self, from: ComputerKey, ask: &Value) -> io::Result<Value> {
         if let Some(id) = ask["tripAccepted"].as_str() {
-            return self.late_acceptance(&encode(&from), id);
+            let (places, id) = (self.clone(), id.to_owned());
+            return blocking(move || places.late_acceptance(&encode(&from), &id)).await;
         }
         if let Some(value) = ask.get("tripCommits") {
             return self.receive_commits(from, value).await;
@@ -548,7 +558,7 @@ impl Placements {
                 write(&at.join(format!("revisions-{}.json", offer.pass)), &revisions)?;
             }
             if offer.last {
-                home::commits::notice(&at, &row, ask)?;
+                home::notice::record_offer(&at, &row, ask)?;
             }
             write(&receipt, built)?;
         }

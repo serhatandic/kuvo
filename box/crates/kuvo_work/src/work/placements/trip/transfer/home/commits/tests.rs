@@ -3,6 +3,46 @@ use super::*;
 use crate::work::placements::trip::tests::{git, long_history, repo};
 
 #[test]
+fn refused_offers_back_off_across_restarts_but_new_work_can_go_now() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let at = temp.path();
+    let retry = |time| attempt(at, "same".into(), time);
+    let first = retry(100)?.unwrap();
+    // Crash before a reply: no delay.
+    assert!(retry(101)?.is_some());
+    write(&at.join("commits-retry"), &first)?;
+    assert!(retry(159)?.is_none());
+    let second = retry(160)?.unwrap();
+    assert_eq!(second.after, 280);
+    write(&at.join("commits-retry"), &second)?;
+    assert!(retry(279)?.is_none());
+    assert_eq!(attempt(at, "new".into(), 161)?.unwrap().delay, 60);
+    Ok(())
+}
+
+#[test]
+fn onward_history_starts_at_home_even_if_the_last_checkout_goes_back() -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let at = temp.path();
+    let folder = repo(at);
+    let original = capture(&folder, &at.join("cache"), &Disk::default())?;
+    write(&at.join("original.json"), &original)?;
+    git(
+        &folder,
+        &["commit", "--allow-empty", "-qm", "On the middle computer"],
+    );
+    let middle = git(&folder, &["rev-parse", "HEAD"]);
+    let arrival = capture(&folder, &at.join("cache"), &Disk::default())?;
+    write(&at.join("base.json"), &arrival)?;
+    git(&folder, &["checkout", "-qb", "older", "HEAD^"]);
+    write(&returned(at, "mov_back"), &original)?;
+    let tips = inventory(&folder, &comparison(at, arrival.git.as_ref().unwrap())?)?;
+    assert_eq!(tips, Tips::from([(middle, Kind::Branch)]));
+    assert!(pending(&folder, true)?);
+    Ok(())
+}
+
+#[test]
 fn only_the_side_commit_travels_and_replays_until_confirmed() -> io::Result<()> {
     let temp = tempfile::tempdir()?;
     let home = temp.path();
@@ -39,7 +79,7 @@ fn only_the_side_commit_travels_and_replays_until_confirmed() -> io::Result<()> 
     };
     write(&at.with_extension("json"), &row)?;
     let mut unchanged = json!({});
-    describe(&mut unchanged, &work, true)?;
+    notice::describe(&mut unchanged, &work, true)?;
     assert_eq!(unchanged, json!({}));
     git(&work, &["checkout", "-qb", "other"]);
     fs::write(work.join("page"), "side")?;
@@ -66,12 +106,12 @@ fn only_the_side_commit_travels_and_replays_until_confirmed() -> io::Result<()> 
     let proof = digest(&request.visit, &back, &tips)?;
     let size = |value: Value| serde_json::to_vec(&value).unwrap().len();
     let mut ask = json!({});
-    describe(&mut ask, &work, true)?;
+    notice::describe(&mut ask, &work, true)?;
     assert_eq!(ask, json!({"visit":request.visit}));
     let marker = size(ask.clone()) - 1;
     let next = root(home, "mov_next")?;
     files::create_private_dirs(&next)?;
-    notice(
+    notice::record_offer(
         &next,
         &Record {
             from: "Lab".into(),
@@ -79,7 +119,9 @@ fn only_the_side_commit_travels_and_replays_until_confirmed() -> io::Result<()> 
         },
         &ask,
     )?;
-    let earlier = size(json!({"earlierVisits":Left::read(&next)?.earlier})) - 1;
+    let earlier = size(
+        json!({"earlierVisits":files::read_json::<Value>(&next.join("commits-left"))?.unwrap()["earlier"]}),
+    ) - 1;
     let late = size(json!({"tripAccepted":back})) + size(json!(true));
     assert!(earlier < 70 && late < 56);
     eprintln!("Onward marker {earlier}, delayed acceptance including reply {late}");
@@ -112,6 +154,12 @@ fn only_the_side_commit_travels_and_replays_until_confirmed() -> io::Result<()> 
     );
     let total = marker + sent + response + chunk + bytes;
     assert_eq!(selected + marker + response, 476);
+    request.tips.clear();
+    let staged = size(
+        json!({"at":1_800_000_000_000u64,"projectLink":{"id":message,"ask":{"tripCommits":request}}}),
+    ) + response;
+    assert_eq!(staged, 394);
+    assert_eq!(size(json!(crate::work::placements::TRIP_COMMITS)) + 1, 23);
     eprintln!("With project link envelopes and base64: {total} bytes");
     assert!(total < 1400);
     // Stop after packing, during delivery, after private import, after

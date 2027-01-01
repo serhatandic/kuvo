@@ -60,6 +60,7 @@ pub(super) fn advertised(
     features.push(kuvo_peers::owner_read::FEATURE);
     features.push(kuvo_peers::at_computer::FEATURE);
     features.push(kuvo_peers::project_link::FEATURE);
+    features.push(kuvo_work::work::placements::TRIP_COMMITS);
     features.push(kuvo_work::work::placements::STARTABLE);
     features.extend_from_slice(&["browser.data", "browser.data.never"]);
     features.extend_from_slice(kuvo_services::files::FEATURES);

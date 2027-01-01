@@ -1,7 +1,8 @@
 // Both residents read the same move journals and outcomes through the client routes.
 import { saveRunning } from "./running-work.mjs";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -6465,7 +6466,7 @@ function atTrip(place,id) {
   return readJSON(path.join(agentFolder(place), id, "session.json")).location.directory;
 }
 
-async function gitVisit(t, ignored = true, homeBox, awayBox, interrupt = false) {
+async function gitVisit(t, ignored = true, homeBox, awayBox, interrupt = false, second = false) {
   const { computer, relay } = await conformanceBench(t, { agents: true, presenceEvents: true });
   const here = await computer("trip-home", homeBox), there = await computer("trip-away", awayBox);
   const { main, member } = seedPeerSetup(here.home, relay.url);
@@ -6483,6 +6484,7 @@ async function gitVisit(t, ignored = true, homeBox, awayBox, interrupt = false) 
   git(directory, "add", ".");
   git(directory, "commit", "-qm", "before");
   here.agents.seed(id, { directory });
+  if (second) here.agents.seed("ses_nextVisit", { directory });
   if (interrupt) here.env.KUVO_TEST_HOLD_TRIP = interrupt === "activation" ? interrupt : "landed:" + id;
   const from = here.start(), to = there.start();
   const [source, target] = await Promise.all([from.ready(), to.ready()]);
@@ -6493,8 +6495,112 @@ async function gitVisit(t, ignored = true, homeBox, awayBox, interrupt = false) 
     write(path.join(copy, "build/generated/main.js"), "compiled");
     write(path.join(copy, "private notes/draft.txt"), "only here");
   }
-  return { id, main, member, here, there, source, target, trip, copy, directory, git, to, from };
+  return { id, main, member, here, there, source, target, trip, copy, directory, git, to, from, relay };
 }
+
+test("a visit preserves the staged version past both expiry dates", {timeout:120000}, async t => {
+  const {id, main, here, there, target, source, trip, copy, directory, git, from, to} =
+    await gitVisit(t, false);
+  write(path.join(copy, "build/tracked"), "staged away");
+  git(copy, "add", "build/tracked");
+  write(path.join(copy, "build/tracked"), "later away");
+  write(path.join(directory, "mine"), "staged here");
+  git(directory, "add", "mine");
+  await tripLeg(there, target, id, main, true);
+  const card = await openTrip(source, id, "landing");
+  assert.equal(card.state, "landed");
+  assert.equal(git(directory, "show", ":mine"), "staged here");
+  assert.equal(fs.readFileSync(path.join(directory, "build/tracked"), "utf8"), "later away");
+  const at = path.join(here.home, "run/trips", card.id);
+  const saved = path.join(here.home, "box/kept-files", card.id, "staged");
+  const draft = path.join("build", "tracked");
+  assert.equal(fs.readFileSync(path.join(saved, draft), "utf8"), "staged away");
+  assert.ok(card.words.includes(saved), card.words);
+  const retired = await ageRetiredTrip(there, to, trip);
+  await from.stop();
+  const old = Math.floor(Date.now() / 1000) - 8 * 86400;
+  for (const file of [at + ".json", path.join(at, "landing/state.json")]) {
+    const row = readJSON(file);
+    write(file, JSON.stringify({...row, [file.endsWith("state.json") ? "at" : "created"]:old}));
+  }
+  await here.start().ready();
+  await until(() => !fs.existsSync(at), "The landing did not expire");
+  assert.ok(!fs.existsSync(retired), "The retired checkout did not expire");
+  assert.equal(fs.readFileSync(path.join(saved, draft), "utf8"), "staged away");
+});
+
+test("a visit keeps its notice after another session returns to the same project", {timeout:120000}, async t => {
+  const {id, main, member, here, there, source, target, trip, copy, directory, git, to} =
+    await gitVisit(t, false, undefined, undefined, false, true);
+  git(directory, "branch", "kuvo/visit");
+  git(copy, "branch", "side", git(copy, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Only there"));
+  await tripLeg(there, target, id, main, true);
+  const first = await openTrip(source, id, "landing");
+  assert.ok(first.words.includes(trip + "/work"));
+  const next = "ses_nextVisit";
+  await tripLeg(here, source, next, member);
+  await tripLeg(there, target, next, main, true);
+  const second = await openTrip(source, next, "landing");
+  assert.equal(second.state, "landed");
+  const previous = await request(source, "GET", "kuvo/sessions/" + id + "/open?takes=1");
+  assert.ok(previous.json.landing?.words.includes(trip + "/work"), "The first session lost its notice");
+  assert.deepEqual(previous.json.landing.actions, []);
+  await to.stop();
+  git(copy, "update-ref", "refs/remotes/test/side", git(copy, "rev-parse", "side"));
+  await there.start().ready();
+  await until(() => !fs.existsSync(copy), "The older visit never retired", 30000);
+  await until(async () => !(await request(source, "GET", "kuvo/sessions/" + id + "/open?takes=1")).json.landing,
+    "The old address stayed after retirement");
+  assert.equal((await openTrip(source, next, "landing")).actions[0].id, "undo");
+});
+
+const visitWire = {timeout:120000, skip:!wireFixture && "Provide the stored release peer mail fixture"};
+test("a visit with a missing commit reply lets another move finish", visitWire, async t => {
+  const {id, main, member, here, there, source, target, trip, copy, git, relay, to} =
+    await gitVisit(t, false, undefined, undefined, false, true);
+  const replies = mailBetween(relay, await testMail(t), here, there);
+  let held = false;
+  const release = relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), packet => {
+    if (!replies.read(packet)?.projectLink?.answer?.confirmed) return false;
+    held = true;
+    return true;
+  });
+  t.after(release);
+  git(copy, "branch", "side", git(copy, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Only there"));
+  await readyToMove(target, id, main);
+  const start = await request(target, "POST", "kuvo/moves", {kind:"chat", id, to:main.key, project:true, receipt:true});
+  assert.equal(start.status, 202, start.text);
+  await until(() => held, "No commit reply to hold", 30000);
+  await moveRetired(there, start.json.move.id, () => "The driver waited for the commit reply", 5000);
+  await tripLeg(here, source, "ses_nextVisit", member);
+  assert.ok(fs.existsSync(copy));
+  // Lose that reply entirely. Restart must verify the existing home ref.
+  await to.stop();
+  release();
+  await there.start().ready();
+  await until(() => !fs.existsSync(copy), "The missing receipt was never recovered", 30000);
+  assert.ok(fs.existsSync(path.join(there.home, "run/trips", trip, "commits.json")));
+});
+
+test("a visit with a collision does not send the same offer on reconnect", visitWire, async t => {
+  const {id, main, member, here, there, source, target, copy, directory, git, relay, to, trip} =
+    await gitVisit(t, false, undefined, undefined, false, true);
+  const sent = mailBetween(relay, await testMail(t), there, here);
+  const offers = () => sent.sent().filter(m => m.projectLink?.ask?.tripCommits).length;
+  const side = git(copy, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Only there");
+  git(copy, "branch", "side", side);
+  git(directory, "branch", "kuvo/visit");
+  await tripLeg(there, target, id, main, true);
+  await until(() => offers() === 1, "The first offer is missing");
+  await until(() => fs.existsSync(path.join(there.home, "run/trips", trip, "commits-retry")), "Missing refusal");
+  await to.stop();
+  await until(async () => (await request(source, "GET", "kuvo/computers")).json.computers
+    .some(row => row.key === member.key && row.reach === "away"), "Home never saw the visit disconnect");
+  await there.start().ready();
+  await tripLeg(here, source, "ses_nextVisit", member);
+  assert.equal(offers(), 1);
+  assert.ok((await openTrip(source, id, "landing")).words.includes(trip + "/work"));
+});
 
 test("a visit interrupted after landing replays the return before retiring", { timeout: 120000 }, async t => {
   const { id, main, here, there, target, trip, copy, directory, git, to, from } =
@@ -6518,6 +6624,7 @@ test("a visit interrupted after landing replays the return before retiring", { t
   const updated = there.start(), restarted = here.start();
   await Promise.all([updated.ready(), restarted.ready()]);
   await moveRetired(there, move, () => updated.log() + restarted.log(), 40000);
+  await until(() => !fs.existsSync(copy), "The restarted visit did not retire", 30000);
   assert.equal(git(directory, "for-each-ref", "--format=%(objectname)", "refs/heads/kuvo/visit"), commit);
   assert.ok(!fs.existsSync(await ageRetiredTrip(there, updated, trip)));
 });
@@ -6550,12 +6657,36 @@ test("a visit interrupted before landing sends the commits after Try Again", { t
 });
 
 const released080 = namedBeta("KUVO_CONFORMANCE_080_BOX_BIN");
+test("a visit with 0.8.0 at home waits for proof of the staged version alone",
+  { timeout: 120000, skip: released080.skip }, async t => {
+    const {id, main, here, there, target, source, trip, copy, directory, git, from, to} =
+      await gitVisit(t, false, await released080.load());
+    write(path.join(copy, "build/tracked"), "first draft");
+    git(copy, "add", "build/tracked");
+    write(path.join(copy, "build/tracked"), "working draft");
+    write(path.join(directory, "mine"), "staged here");
+    git(directory, "add", "mine");
+    await tripLeg(there, target, id, main, true);
+    const card = await openTrip(source, id, "landing");
+    const name = path.join("staged", "build", "tracked");
+    assert.equal(fs.readFileSync(path.join(here.home, "run/trips", card.id, "landing", name), "utf8"), "first draft");
+    assert.equal(git(copy, "show", ":build/tracked"), "first draft");
+    await from.stop();
+    await until(async () => (await request(target, "GET", "kuvo/computers")).json.computers
+      .some(row => row.key === main.key && row.reach === "away"), "Visitor never saw home disconnect");
+    await here.start(boxBinary()).ready();
+    await until(() => !fs.existsSync(copy), "An upgraded home never confirmed the staged file", 30000);
+    assert.ok(!fs.existsSync(await ageRetiredTrip(there, to, trip)));
+    assert.equal(fs.readFileSync(path.join(here.home, "box/kept-files", card.id, name), "utf8"), "first draft");
+  });
+
 for (const old of ["home", "visitor"]) {
   test("a visit with 0.8.0 at " + old + " keeps the branch until both update",
     { timeout: 150000, skip: released080.skip }, async t => {
       const prior = await released080.load();
-      const { id, main, there, here, target, trip, copy, directory, git, to, from } =
+      const { id, main, there, here, target, trip, copy, directory, git, to, from, relay } =
         await gitVisit(t, false, old === "home" ? prior : undefined, old === "visitor" ? prior : undefined);
+      const sent = wireFixture && mailBetween(relay, await testMail(t), there, here);
       git(directory, "commit", "--allow-empty", "-qm", "Meanwhile");
       const own = git(directory, "rev-parse", "HEAD");
       git(copy, "commit", "--allow-empty", "-qm", "Also on main");
@@ -6565,6 +6696,10 @@ for (const old of ["home", "visitor"]) {
       const commit = git(copy, "rev-parse", "HEAD");
       git(copy, "checkout", "-q", "main");
       await tripLeg(there, target, id, main, true);
+      if (sent) assert.equal(sent.sent().filter(m => {
+        const ask = m.projectLink?.ask;
+        return ask?.tripCommits || ask?.visit || ask?.earlierVisits;
+      }).length, 0);
       assert.equal(git(copy, "rev-parse", "side"), commit);
       assert.equal(git(directory, "rev-parse", "HEAD"), own);
       const saved = () => git(directory, "for-each-ref", "--format=%(objectname)", "refs/heads/kuvo/visit");
@@ -6578,8 +6713,23 @@ for (const old of ["home", "visitor"]) {
         await here.start(boxBinary()).ready();
       } else {
         await to.stop();
+        const visit = path.join(there.home, "run/trips", trip);
+        let holder;
+        if (process.platform !== "win32" && fs.existsSync("/usr/bin/python3")) {
+          holder = spawn("/usr/bin/python3", ["-I", "-c",
+            "import fcntl,sys; f=open(sys.argv[1],'a'); fcntl.flock(f,fcntl.LOCK_EX); print('held',flush=True); sys.stdin.read()",
+            path.join(visit, ".transfer")], {env:there.env, cwd:there.env.HOME});
+          t.after(() => holder.stdin.end());
+          await once(holder.stdout, "data");
+        }
         updated = there.start(boxBinary());
         await updated.ready();
+        if (holder) {
+          await until(() => fs.existsSync(path.join(visit, "commits.json")), "The busy checkout lost its retry", 30000);
+          assert.ok(fs.existsSync(copy));
+          holder.stdin.end();
+          await once(holder, "exit");
+        }
       }
       await until(() => !fs.existsSync(copy), "Previously kept visit didn't retire", 30000);
       assert.deepEqual(saved().split("\n").sort(), [commit, divergent].sort());
@@ -6598,6 +6748,7 @@ test("a visit protects the exact commit when both computers commit on main", { t
   await tripLeg(there, target, id, main, true);
   assert.equal((await openTrip(source, id, "landing")).state, "landed");
   assert.equal(git(directory, "rev-parse", "HEAD"), here);
+  await until(() => !fs.existsSync(copy), "The divergent commit was never confirmed", 30000);
   assert.equal(git(directory, "for-each-ref", "--format=%(objectname)", "refs/heads/kuvo/visit"), away);
   assert.equal(fs.readFileSync(path.join(directory, "build/tracked"), "utf8"), "away");
   assert.ok(!fs.existsSync(await ageRetiredTrip(there, to, trip)));
@@ -6631,6 +6782,7 @@ test("a visit brings home every commit without changing home refs", { timeout: 1
     commits.push(git(copy, "rev-parse", "refs/stash"));
   }
   await tripLeg(there, target, id, main, true);
+  await until(() => !fs.existsSync(copy), "The extra histories were never confirmed", 30000);
   const landing = await openTrip(source, id, "landing");
   assert.equal(landing.state, "landed");
   assert.deepEqual(own(), before);
@@ -6678,6 +6830,7 @@ test("a branch left on a visit survives coming home and visiting again", { timeo
   assert.equal((await openTrip(source, id, "landing")).state, "landed");
   assert.equal(atTrip(here, id), directory);
   assert.equal(git(directory, "branch", "--list", "side"), "");
+  await until(() => !fs.existsSync(copy), "The confirmed branch never retired", 30000);
   assert.equal(git(directory, "show", saved + ":build/tracked"), "only on side");
   assert.ok(!fs.existsSync(copy));
   await to.stop();
@@ -6723,6 +6876,7 @@ test("a Git trip brings home untracked files even in build and dist", { timeout:
   assert.ok(!fs.existsSync(path.join(directory, "private notes")));
   assert.ok(!fs.existsSync(path.join(directory, "build/generated")));
   assert.ok(!fs.existsSync(path.join(directory, "node_modules")));
+  await until(() => !fs.existsSync(copy), "The checkout was never retired", 30000);
   const trash = path.join(there.home, "trash");
   const kept = fs.readdirSync(trash).find(n => n.endsWith("-trip-" + trip));
   assert.equal(fs.readFileSync(path.join(trash, kept, "work/private notes/draft.txt"), "utf8"), "only here");
@@ -6747,8 +6901,9 @@ test("a Git trip names new ignored work in the delete warning and leaves generat
 
 for (const extra of [null, "private notes/draft.txt", ".git/hooks/pre-commit"]) {
   test(`a returned Git trip expires after a week unless it has local work (extra=${extra})`, { timeout: 90000 }, async t => {
-    const { id, main, there, source, target, copy, directory, trip, to } = await gitVisit(t, false);
+    const { id, main, there, source, target, copy, directory, trip, to, git } = await gitVisit(t, false);
     if (extra) write(path.join(copy, extra), "only here");
+    if (!extra) git(copy, "commit-graph", "write", "--reachable");
     write(path.join(copy, "build/tracked"), "returned");
     await tripLeg(there, target, id, main, true);
     assert.equal((await openTrip(source, id, "landing")).state, "landed");
@@ -6802,7 +6957,7 @@ test("a Git trip refuses an oversized new file in build and keeps the session th
   assert.equal(fs.statSync(file).size, 2 ** 32 + 1);
 });
 
-for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "combine retry", "combine restart", "combine saved interruption", "combine undo after restart", "combine stop", "combine empty", "combine some", "combine link", "combine picture", "delete", "onward Git"]) {
+for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "combine retry", "combine restart", "combine saved interruption", "combine undo after restart", "combine stop", "combine empty", "combine some", "combine link", "combine picture", "delete", "onward Git", "onward Git older branch"]) {
   test("a project comes home with Undo and Put Back in a " + mode, {timeout:165000}, async t=>{
     const {computer,relay}=await agentBench(t);
     const here=await computer("trip-home"),there=await computer("trip-away");
@@ -6822,7 +6977,7 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
     };
     const picture=mode==="combine picture", some=mode==="combine some", stop=mode==="combine stop";
     const two=picture || some || stop || mode==="conflict";
-    const tracked=mode==="worktree" || mode==="onward Git" || picture;
+    const tracked=mode==="worktree" || mode.startsWith("onward Git") || picture;
     const text="one\ntwo\nthree\nfour\nfive\n";
     if(tracked){
       const repo=path.join(here.env.HOME,"repository");
@@ -6892,6 +7047,16 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
       assert.deepEqual(await openTrip(other,id,"home"),home);
       copy=atTrip(third,id);
       assert.equal(fs.readFileSync(path.join(copy,"page"),"utf8"),text.replace("one","ONE"));
+      if (mode === "onward Git older branch") {
+        const middle = git(copy, "rev-parse", "HEAD");
+        git(copy, "checkout", "-qb", "older", "HEAD^");
+        await tripLeg(third, other, id, origin, true);
+        await until(() => !fs.existsSync(copy), "The earlier branch was not confirmed", 30000);
+        assert.equal(git(directory, "rev-parse", "kuvo/visit/branch-" + middle.slice(0,12)), middle);
+        assert.equal(git(directory, "log", "-1", "--format=%s"), "initial");
+        assert.ok((await openTrip(source, id, "landing")).words.includes(trip + "/work"));
+        return;
+      }
     }
     assert.equal(fs.readFileSync(path.join(directory,"page"),"utf8"),text);
     const own=text.replace("five","FIVE");
@@ -7064,6 +7229,7 @@ for (const mode of ["plain", "worktree", "main offline", "onward", "conflict", "
       assert.ok(landing.from);
       assert.deepEqual(landing.stays,{files:["alias"],count:1});
       assert.equal(fs.existsSync(path.join(directory,"alias")),false);
+      await until(()=>!fs.existsSync(copy),"The plain copy wasn't retired");
       const trash=path.join(there.home,"trash");
       const kept=fs.readdirSync(trash).find(n=>n.endsWith("-trip-"+trip));
       assert.equal(fs.readlinkSync(path.join(trash,kept,"work/alias")),"page");

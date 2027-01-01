@@ -147,10 +147,10 @@ impl Placements {
                 last,
             };
             let mut ask = json!({"tripPack":offer});
-            if last && self.trip_at(&t.folder).is_some() {
+            if last && self.trip_at(&t.folder).is_some() && home::commits::capable(link, &t.peer) {
                 let (folder, returning) = (t.folder.clone(), t.home);
                 ask = blocking(move || {
-                    home::commits::describe(&mut ask, &folder, returning)?;
+                    home::notice::describe(&mut ask, &folder, returning)?;
                     Ok(ask)
                 }).await?;
             }

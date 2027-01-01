@@ -3,6 +3,7 @@
 mod combine;
 pub(super) mod commits;
 pub(super) mod lifetime;
+pub(super) mod notice;
 mod recovery;
 use super::*;
 use crate::work::placements::trip::landing::{self, Action, Landing, Phase, Resolution, State};
@@ -463,8 +464,9 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
                         return Err(error);
                     }
                 }
+                keep_staged(home, id, &at)?;
                 if action != "arrive" && !returned(&base, id).is_file() {
-                    commits::late(&at, true)?;
+                    notice::late(&at, true)?;
                 }
                 remember(&at, &returned(&base, id))?;
                 if !report.conflicts.is_empty() {
@@ -486,6 +488,27 @@ fn land(home: &Path, id: &str, action: &str, from: &str) -> io::Result<Value> {
     }
     shown(home, id)
 }
+fn staged(home: &Path, id: &str) -> PathBuf {
+    home.join("box/kept-files").join(id).join("staged")
+}
+
+// Files the home index couldn't take belong to the person. Move the
+// directory out of the disposable Undo journal before acknowledging it.
+fn keep_staged(home: &Path, id: &str, at: &Path) -> io::Result<()> {
+    let source = at.join("landing/staged");
+    if source.try_exists()? {
+        let dest = staged(home, id);
+        if dest.try_exists()? || !fs::symlink_metadata(&source)?.is_dir() {
+            return Err(damaged());
+        }
+        files::create_private_dirs(dest.parent().ok_or_else(damaged)?)?;
+        files::replace_synced(&source, &dest)?;
+    }
+    Ok(())
+}
+
+const HOME_TITLE: &str = if cfg!(target_os = "macos") { "Back on This Mac." } else { "Back on This PC." };
+
 fn shown(home: &Path, id: &str) -> io::Result<Value> {
     let (at, _, kept, landing) = job(home, id)?;
     let state = outcome(&at)?;
@@ -542,12 +565,7 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
                 [_] => words.push_str(" One file stayed as it was here."),
                 files => words.push_str(&format!(" {} files stayed as they were here.", files.len())),
             }
-            (
-                if cfg!(target_os = "macos") { "Back on This Mac." } else { "Back on This PC." }.to_string(),
-                words,
-                "undo",
-                "Undo",
-            )
+            (HOME_TITLE.to_string(), words, "undo", "Undo")
         }
         _ => return Err(damaged()),
     };
@@ -584,12 +602,12 @@ fn shown(home: &Path, id: &str) -> io::Result<Value> {
         let more = if other > 0 { format!(" and {other} more") } else { String::new() };
         obj["words"] = format!(
             "{words} Kuvo saved the staged version of {first}{more} in {}.",
-            at.join("landing/staged").display()
+            if at.join("landing/staged").is_dir() { at.join("landing/staged") } else { staged(home, id) }.display()
         )
         .into();
     }
     let remaining = if matches!(state.state, "landed" | "undone" | "separate") {
-        commits::line(&at)?
+        notice::line(&at)?
     } else {
         None
     };
@@ -714,7 +732,12 @@ impl Placements {
                 && let Ok((_, _, original, _)) = job(&self.home, &id)
                 && files::read_text(&marker(&self.home, &original)).ok().flatten().as_ref() != Some(&id)
             {
-                return None;
+                // Only Undo belongs to the newest landing. An earlier
+                // session still needs the address of its own copy.
+                let words = notice::line(&at).ok()??;
+                project["landing"] = json!({"id":id,"state":"landed","title":HOME_TITLE,"words":words,
+                    "quiet":at.join("quiet").exists(),"actions":[],"left":[],"beside":[],"combined":[]});
+                return Some(project);
             }
             project["landing"] = match shown(&self.home, &id) {
                 Ok(v) => v,
@@ -773,13 +796,6 @@ impl Placements {
         }
         Ok(reply)
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Finish {
-    Deleted,
-    Moved,
-    Reconnected,
 }
 
 impl Placements {
@@ -864,16 +880,42 @@ impl Placements {
             .only_trips()
             .filter(|(_, r)| !r.home && folders.contains(&r.folder))
             .collect();
-        let reason = if folder.is_some() { Finish::Deleted } else { Finish::Moved };
         for (id, old) in candidates {
-            self.finish_visit(id, old, reason).await?;
+            if folder.is_some() {
+                self.finish_visit(&id, &old, Finish::Deleted).await?;
+            } else {
+                self.schedule_return(id, old, Finish::Moved);
+            }
         }
         Ok(())
     }
 
-    async fn finish_visit(&self, id: String, old: Record, reason: Finish) -> io::Result<()> {
-        let at = root(&self.home, &id)?;
-        let guard = try_file_lock(&at.join(".transfer"))?;
+    // The switch and comparison are durable. Keep the single move driver
+    // free even when Git is slow or the other computer stops replying.
+    fn schedule_return(&self, id: String, old: Record, mut reason: Finish) {
+        let Ok(mut active) = self.returning.lock() else { return };
+        if let Some(pending) = active.get_mut(&id) {
+            if *pending != Some(Finish::Moved) { *pending = Some(reason); }
+            return;
+        }
+        active.insert(id.clone(), None);
+        let places = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let _ = places.finish_visit(&id, &old, reason).await;
+                // Take the pending event or unregister under the same lock.
+                let Ok(mut active) = places.returning.lock() else { break };
+                let Some(next) = active.get_mut(&id).and_then(Option::take) else {
+                    active.remove(&id);
+                    break;
+                };
+                reason = next;
+            }
+        });
+    }
+
+    async fn finish_visit(&self, id: &str, old: &Record, reason: Finish) -> io::Result<()> {
+        let at = root(&self.home, id)?;
         if !at.join("admitted").is_file()
             || self
                 .home
@@ -885,21 +927,25 @@ impl Placements {
         {
             return Ok(());
         }
-        if reason == Finish::Moved && !at.join("closed").try_exists()? {
-            let _ = self.return_commits(&at, &old).await;
-        }
-        if self.visit_in_use(&old).await? {
+        if reason == Finish::Reconnected && self.visit_in_use(old).await? {
             return Ok(());
         }
-        if reason == Finish::Reconnected {
-            let _ = self.return_commits(&at, &old).await;
-            if self.visit_in_use(&old).await? {
-                return Ok(());
-            }
+        if reason != Finish::Deleted && !at.join("closed").try_exists()? {
+            let _ = self.return_commits(&at, old).await;
+        }
+        // Don't hold the transfer lock across a peer request. Wait for any
+        // current writer before reading the final inventory and receipt.
+        let path = at.join(".transfer");
+        let guard = blocking(move || kuvo_store::locks::file_lock(&path)).await?;
+        if self.visit_in_use(old).await? {
+            return Ok(());
         }
         let places = self.clone();
+        let id = id.to_owned();
         blocking(move || {
             let _guard = guard;
+            let old = record(&at)?;
+            if at.join("closed").try_exists()? || !old.folder.is_dir() { return Ok(()); }
             retire_copy(&places.home, &id, &old)?;
             let _ = places.tell_source(&id, &old);
             Ok(())
@@ -939,8 +985,9 @@ impl Placements {
         let mut changes = link.reader().watch();
         let mut connected = BTreeSet::new();
         loop {
-            let next = changes.view().roster.members.iter()
-                .filter(|m| link.reachable(&m.key))
+            let view = changes.view();
+            let next = view.roster.members.iter()
+                .filter(|m| link.reachable(&m.key) && commits::capable(link, &encode(&m.key)))
                 .map(|m| encode(&m.key)).collect::<BTreeSet<_>>();
             if !next.is_subset(&connected) {
                 let joined: BTreeSet<_> = next.difference(&connected).cloned().collect();
@@ -959,7 +1006,7 @@ impl Placements {
                         if at.join("admitted").is_file() && !at.join("closed").exists()
                             && old.folder.is_dir() && matches!(Point::at(&at, origin), Ok(Point::Returned(_)))
                         {
-                            let _ = places.finish_visit(id, old, Finish::Reconnected).await;
+                            places.schedule_return(id, old, Finish::Reconnected);
                         }
                     }
                 });

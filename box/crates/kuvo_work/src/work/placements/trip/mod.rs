@@ -16,6 +16,13 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Finish {
+    Deleted,
+    Moved,
+    Reconnected,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
     pub digest: String,

@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 - When a session comes home, you can find its other commits on `kuvo/visit/` branches. If any stay behind, the session shows where to find them.
+- If you staged a file on the other computer and changed it again, Kuvo keeps the staged version past the Undo week even when you already staged something at home.
 - When you ask a bot to do something in the browser, its last page stays open for an hour. While the bot waits for your answer, all its pages stay open.
 - An agent’s first call to a connected service no longer fails when the service has been idle for a while.
 - A sandbox can still update after its disk removes the updater’s old file, and can sleep if both updaters lose contact with the release feed.

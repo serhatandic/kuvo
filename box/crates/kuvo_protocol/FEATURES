@@ -251,6 +251,7 @@ projects.remove.remote
 projects.startable
 projects.starts
 projects.starts.saved
+projects.tripCommits
 providers.models
 pty.socket
 queue
