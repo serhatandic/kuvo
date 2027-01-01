@@ -86,6 +86,12 @@ function migrate(sqlite: DatabaseSync): void {
   const files = readdirSync(MIGRATIONS_DIR).filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort();
   const applied = Number((sqlite.prepare("PRAGMA user_version").get() as { user_version: number }).user_version);
   if (applied > files.length) throw new Error(`the database is at migration ${applied}, newer than this build (${files.length})`);
+  // user_version counts files, without names. An unreleased order put
+  // payments first. Both orders have all four changes at version 40.
+  if (applied >= 37 && applied < 40 &&
+      !sqlite.prepare(`SELECT 1 FROM pragma_table_info('waitlist') WHERE name='plan' AND "notnull"=0`).get()) {
+    throw new Error(`database version ${applied} uses the unreleased migration order. Restore a schema 36 backup or recreate the test database.`);
+  }
   for (const [index, file] of files.entries()) {
     if (index < applied) continue;
     sqlite.exec("BEGIN IMMEDIATE");

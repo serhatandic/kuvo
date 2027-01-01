@@ -7,7 +7,7 @@ import { DAY, HOUR, MINUTE } from "./clock.ts";
 import type { Deps } from "./deps.ts";
 import { roomOnWaitlistMail } from "./mail.ts";
 import { post } from "./outbox.ts";
-import { PLANS, SMALLEST_PLAN_UNITS, type PlanId } from "./plans.ts";
+import { PLAN_IDS, PLANS, SMALLEST_PLAN_UNITS, type PlanId } from "./plans.ts";
 import { planFits, salesState } from "./sales.ts";
 
 /**
@@ -32,7 +32,7 @@ const LOOK_AHEAD = 200;
  * so nobody can change, move or have mailed again someone else's entry. It mails nothing, so it
  * answers the same either way, as fast: the entry hears of room the next time some opens.
  */
-export function joinWaitlist(deps: Deps, email: string, plan: PlanId, proven: boolean): void {
+export function joinWaitlist(deps: Deps, email: string, plan: PlanId | null, proven: boolean): void {
   const now = deps.clock.now();
   if (!proven) {
     deps.db.run("INSERT INTO waitlist (email, plan, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email) DO NOTHING", email, plan, now);
@@ -55,15 +55,19 @@ export function leaveWaitlist(deps: Deps, email: string): void {
   deps.db.run("DELETE FROM waitlist WHERE email = ?1", email);
 }
 
+// Any size fits as soon as the smallest one does. Count that much room for
+// the whole head start, without choosing a plan for the buyer.
+const offerUnits = (plan: PlanId | null) => plan === null ? SMALLEST_PLAN_UNITS : PLANS[plan].units;
+
 /** The units people were mailed about within their head start and haven't used yet. */
 function offeredUnits(deps: Deps): number {
   const now = deps.clock.now();
-  return deps.db.all<{ plan: PlanId }>(
+  return deps.db.all<{ plan: PlanId | null }>(
     `SELECT plan FROM waitlist w WHERE notified_at > ?1 AND NOT EXISTS (
        SELECT 1 FROM holds h JOIN accounts a ON a.id = h.account_id
        WHERE a.email = w.email AND h.created_at >= w.notified_at AND (h.state = 'sold' OR (h.state = 'open' AND h.expires_at > ?2)))`,
     now - HEAD_START, now,
-  ).reduce((sum, { plan }) => sum + PLANS[plan].units, 0);
+  ).reduce((sum, { plan }) => sum + offerUnits(plan), 0);
 }
 
 /**
@@ -80,13 +84,20 @@ export function notifyWaitlist(deps: Deps): void {
     if (free < SMALLEST_PLAN_UNITS) return;
 
     const now = deps.clock.now();
-    const entries = deps.db.all<{ position: number; email: string; plan: PlanId }>(
-      "SELECT position, email, plan FROM waitlist WHERE notified_at IS NULL AND (retry_at IS NULL OR retry_at <= ?2) ORDER BY position LIMIT ?1",
-      LOOK_AHEAD, now,
+    // Apply the batch limit after skipping sizes that cannot fit even the
+    // first offer. Otherwise the same oversized requests can block every round.
+    const fits = PLAN_IDS.filter(id => PLANS[id].units <= free);
+    const slots = fits.map((_, i) => `?${i + 3}`).join(", ");
+    const entries = deps.db.all<{ position: number; email: string; plan: PlanId | null }>(
+      `SELECT position, email, plan FROM waitlist
+       WHERE notified_at IS NULL AND (retry_at IS NULL OR retry_at <= ?2)
+         AND (plan IS NULL OR plan IN (${slots}))
+       ORDER BY position LIMIT ?1`,
+      LOOK_AHEAD, now, ...fits,
     );
     for (const { position, email, plan } of entries) {
       if (free < SMALLEST_PLAN_UNITS) break;
-      const { units } = PLANS[plan];
+      const units = offerUnits(plan);
       if (units > free) continue;
       deps.db.run("UPDATE waitlist SET notified_at = ?1 WHERE position = ?2", now, position);
       post(deps, `kuvo-room-${position}-${now}`, roomOnWaitlistMail(email, plan), { waitlist: position, within: OFFER_SENT_WITHIN });
@@ -97,8 +108,10 @@ export function notifyWaitlist(deps: Deps): void {
 
 /** Whether what a mail not sent yet tells of is still so. */
 export function offerStands(deps: Deps, position: number): boolean {
-  const entry = deps.db.get<{ plan: PlanId }>("SELECT plan FROM waitlist WHERE position = ?1 AND notified_at IS NOT NULL", position);
-  return !!entry && salesOpen(deps, "rentals", null) && planFits(salesState(deps), entry.plan);
+  const entry = deps.db.get<{ plan: PlanId | null }>("SELECT plan FROM waitlist WHERE position = ?1 AND notified_at IS NOT NULL", position);
+  if (!entry || !salesOpen(deps, "rentals", null)) return false;
+  const state = salesState(deps);
+  return entry.plan === null ? PLAN_IDS.some(id => planFits(state, id)) : planFits(state, entry.plan);
 }
 
 /** Their mail never went out: they're back in their place, and hear of the next room (later, if it `failed`). */

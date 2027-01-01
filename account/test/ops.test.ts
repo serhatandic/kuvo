@@ -548,6 +548,54 @@ describe("migration order", () => {
     } finally { rmSync(scratch, {recursive:true, force:true}); }
   });
 
+  it("upgrades schema 36 in place and accepts an any-size signup beside existing offers and release lists", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = built(scratch, files().slice(0, 36));
+      const old = new DatabaseSync(path);
+      old.exec(`INSERT INTO waitlist(position,email,plan,created_at,notified_at,failures,retry_at)
+          VALUES (7,'one@example.com','max',1,2,0,NULL), (9,'two@example.com','pro',3,NULL,2,20);
+        INSERT INTO outbox(key,mail,waitlist,created_at,until_at,next_at) VALUES ('offer','{}',7,2,10,2);
+        INSERT INTO release_lists(email,list,created_at) VALUES ('one@example.com','launch',1), ('two@example.com','linux',2)`);
+      const entries = "SELECT position,email,plan,created_at,notified_at,failures,retry_at FROM waitlist ORDER BY position";
+      const offers = "SELECT * FROM outbox ORDER BY id";
+      const releases = "SELECT * FROM release_lists ORDER BY email";
+      const before = [entries, offers, releases].map(sql => old.prepare(sql).all());
+      old.close();
+
+      const db = new Db(path);
+      try {
+        assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
+        assert.deepEqual([entries, offers, releases].map(sql => db.all(sql)), before);
+        const service = await createService({ ...restoredDeps(), db });
+        const reply = await service.handle(new Request("http://account.local/v1/waitlist", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email: "any@example.com", sandboxes: true }),
+        }), "127.0.0.1");
+        assert.equal(reply.status, 202);
+        assert.deepEqual(await reply.json(), { joined: true });
+        assert.ok(db.get("SELECT 1 FROM waitlist WHERE email='any@example.com' AND position=10 AND plan IS NULL"));
+        assert.throws(() => db.run("UPDATE waitlist SET plan='other'"), /CHECK/);
+        assert.deepEqual(db.all(offers), before[1]);
+        db.run("DELETE FROM waitlist WHERE position=7");
+        assert.equal(db.get("SELECT 1 FROM outbox WHERE key='offer'"), undefined);
+        assert.deepEqual(db.all(releases), before[2]);
+        assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+      } finally { db.close(); }
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  });
+
+  it("refuses a local version 37 that still requires a plan", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-order-"));
+    try {
+      const path = built(scratch, files().slice(0, 36));
+      const old = new DatabaseSync(path);
+      old.exec("PRAGMA user_version = 37");
+      old.close();
+      assert.throws(() => new Db(path), /unreleased migration order/);
+    } finally { rmSync(scratch, { recursive: true, force: true }); }
+  });
+
   it("every migration has its own number, since its position is what user_version counts", () => {
     const numbers = files().map((f) => f.slice(0, 4));
     assert.deepEqual(numbers.filter((n, i) => numbers.indexOf(n) !== i), [], "no number used twice");

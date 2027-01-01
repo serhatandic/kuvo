@@ -155,14 +155,14 @@ export function signInCodeMail(to: string, code: string): Mail {
   }, { kind: "sign-in", heading: "Your sign-in code", code, body, footer });
 }
 
-export function roomOnWaitlistMail(to: string, plan: PlanId): Mail {
-  const name = PLANS[plan].name;
+export function roomOnWaitlistMail(to: string, plan: PlanId | null): Mail {
+  const sandbox = plan === null ? "Kuvo sandbox" : `Kuvo ${PLANS[plan].name} sandbox`;
   const body = "Open Kuvo, then Computers › Add › Rent a sandbox. Room goes to whoever pays first.";
   return cardMail({
     to,
-    subject: `There's room for a Kuvo ${name} sandbox`,
-    text: `A Kuvo ${name} sandbox is available now.\n\n${body}\n`,
-  }, { kind: "waitlist", body, footer: `You joined the waitlist for a Kuvo ${name} sandbox.` });
+    subject: `There's room for a ${sandbox}`,
+    text: `A ${sandbox} is available now.\n\n${body}\n`,
+  }, { kind: "waitlist", body, footer: `You joined the waitlist for a ${sandbox}.` });
 }
 
 /** Where a list's mail sends people: the website's download page for that release. */

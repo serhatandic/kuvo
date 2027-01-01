@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { MailRefused } from "../src/mail.ts";
-import { admin, buy, call, clock, creem, endPeriod, db, deps, deliver, hold, humanCheck, mail, MINUTE, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
+import { admin, buy, call, clock, creem, endPeriod, db, deps, deliver, hold, humanCheck, mail, MINUTE, minuteJob, overview, post, setCapacity, signIn, useService } from "./http.ts";
 
 useService();
 
@@ -12,6 +12,86 @@ const join = (email: string, plan: string, ip = "198.51.100.7") => call("POST", 
 const roomMails = () => mail.sent.filter((m) => m.subject.startsWith("There's room")).map((m) => m.to);
 
 describe("the waitlist", () => {
+  it("the pricing page joins for any size, with a human check and no answer token", async () => {
+    humanCheck.accepted = new Set(["passed"]);
+    const body = { email: " Any@Example.com ", sandboxes: true, turnstileToken: "passed" };
+    const send = (fields: object) => call("POST", "/v1/waitlist", { body: { ...body, ...fields } });
+    for (const fields of [{ plan: "pro" }, { list: "launch" }, { sandboxes: false }, { sandboxes: "true" }]) {
+      assert.equal((await send(fields)).status, 400);
+    }
+    assert.equal((await send({ turnstileToken: "wrong" })).json.error, "human_check_failed");
+    assert.equal((await overview()).waitlist.waiting, 0);
+    const first = await send({});
+    assert.equal(first.status, 202);
+    assert.deepEqual(first.json, { joined: true });
+    assert.deepEqual((await send({ email: "any@example.com" })).json, first.json);
+    assert.deepEqual({ ...db().get<object>("SELECT email, plan FROM waitlist") }, { email: "any@example.com", plan: null });
+    assert.equal((await overview()).waitlist.waiting, 1);
+    assert.deepEqual(mail.sent, []);
+  });
+
+  it("only a signed-in choice can fill in a size and it keeps the place in line", async () => {
+    await setCapacity(0);
+    const email = "first@example.com";
+    const token = await signIn(email);
+    const any = () => call("POST", "/v1/waitlist", { body: { email, sandboxes: true } });
+    assert.equal((await any()).status, 202);
+    await join("second@example.com", "pro");
+    await join(email, "max");
+    const plans = () => db().all<{ plan: string | null }>("SELECT plan FROM waitlist ORDER BY position").map(r => r.plan);
+    assert.deepEqual(plans(), [null, "pro"]);
+    assert.equal((await call("POST", "/v1/waitlist", { token, body: { sandboxes: true } })).status, 400);
+    assert.equal((await call("POST", "/v1/waitlist", { token, body: { plan: "pro" } })).status, 202);
+    await any();
+    assert.deepEqual(plans(), ["pro", "pro"]);
+    await setCapacity(1);
+    assert.deepEqual(roomMails(), []);
+    await setCapacity(2);
+    assert.deepEqual(roomMails(), [email]);
+    assert.match(mail.to(email).at(-1)!.subject, /Medium/);
+  });
+
+  it("any size gets a general offer when one spot opens, with the usual head start and delivery check", async () => {
+    await setCapacity(0);
+    const email = "any@example.com";
+    await join("large@example.com", "max");
+    await call("POST", "/v1/waitlist", { body: { email, sandboxes: true } });
+    await join("next@example.com", "starter");
+    post.held = true;
+    await setCapacity(1);
+    assert.equal((await overview()).waitlist.notified, 1);
+    await setCapacity(0);
+    post.held = false;
+    await minuteJob();
+    assert.deepEqual(roomMails(), []);
+    clock.advance(MINUTE);
+    await setCapacity(1);
+    await minuteJob();
+    assert.deepEqual(roomMails(), [email]);
+    const offer = mail.to(email)[0]!;
+    assert.equal(offer.subject, "There's room for a Kuvo sandbox");
+    assert.match(offer.text, /A Kuvo sandbox is available now/);
+    assert.match(offer.html!, /for a Kuvo sandbox/);
+    assert.doesNotMatch(offer.text + offer.html, /Small|Medium|Large|undefined|null/);
+    clock.advance(60 * MINUTE);
+    await minuteJob();
+    assert.deepEqual(roomMails(), [email, "next@example.com"]);
+  });
+
+  it("a full batch waiting for larger sizes cannot hide the next person who fits", async () => {
+    await setCapacity(0);
+    db().transaction(() => {
+      for (let i = 0; i < 200; i++) {
+        db().run("INSERT INTO waitlist(email,plan,created_at) VALUES (?1,'max',1)", `large${i}@example.com`);
+      }
+    });
+    const email = "any@example.com";
+    await call("POST", "/v1/waitlist", { body: { email, sandboxes: true } });
+    await setCapacity(1);
+    assert.deepEqual(roomMails(), [email]);
+    assert.equal((await overview()).waitlist.waiting, 200);
+  });
+
   it("waitlist order and notifying the next who fit", async () => {
     assert.equal((await join("ann@example.com", "pro")).status, 202);
     await join("bob@example.com", "max");

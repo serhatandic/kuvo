@@ -310,13 +310,13 @@ export async function createService(deps: Deps): Promise<Service> {
     );
   });
 
-  // Joins the sandbox waitlist (`plan`) or a release list (`list`: launch, windows, linux), never
-  // both. Joining needs an email: the session's own, or one typed on the website, which passes the
-  // human check. Single opt-in: it counts at once and nothing is mailed for it.
+  // One list per join. The pricing page accepts any sandbox size. Signed-in
+  // joins still need a specific plan or release list.
   route("POST", "/v1/waitlist", async (c) => {
     const input = await c.body();
     if (input.list !== undefined && input.plan !== undefined) invalid();
     const who = c.header("authorization") ? c.signedIn() : null;
+    if (input.sandboxes !== undefined && (input.sandboxes !== true || who || input.plan !== undefined || input.list !== undefined)) invalid();
     if (who) {
       if (input.list !== undefined) joinReleaseList(deps, who.email, releaseList(input.list));
       else joinWaitlist(deps, who.email, plan(input.plan), true);
@@ -326,12 +326,12 @@ export async function createService(deps: Deps): Promise<Service> {
     spend(deps, "waitlist_join_ip", ip);
     const address = email(input.email);
     const list = input.list !== undefined ? releaseList(input.list) : null;
-    const planId = list ? null : plan(input.plan);
+    const planId = list || input.sandboxes === true ? null : plan(input.plan);
     if (!(await deps.humanCheck.verify(optionalText(input.turnstileToken, 4096), ip, websiteHosts))) throw new ApiError("human_check_failed");
     // The same answer whether or not the address was on the list already: a release list's join
     // gets an answer token either way (release-lists.ts › Answers).
     if (!list) {
-      joinWaitlist(deps, address, planId!, false);
+      joinWaitlist(deps, address, planId, false);
       return json({ joined: true }, 202);
     }
     const added = joinReleaseList(deps, address, list);

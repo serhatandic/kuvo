@@ -161,7 +161,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `POST /signin/verify` | anyone | `{challengeId, code, label?, setupId?, holder?}` returns a session token, making the account if new. A setup supplies both setupId and holder. An active setup cannot be replaced here. |
 | `POST /signin/holder` | anyone | `{setupId}` returns only the holder hint or null. The hint is base64url SHA-256 of the setup ID followed by the raw computer key. |
 | `POST /signin/recover` | email code | `{challengeId, code, label?, setupId, holder, token}` replaces the active setup session for the verified account atomically. The computer first saves the new random 256-bit token. No account is created. |
-| `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. A website join to a release list also answers with an `answerToken` (for any address, new or not). Signed in: `{plan}` or `{list}`. The website's pages call it and the next route (CORS for `WEBSITE_ORIGINS`) |
+| `POST /waitlist` | anyone | `{sandboxes: true, email, turnstileToken}` from the pricing page for any size, `{plan, email, turnstileToken}` for a specific size, or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. A website join to a release list also answers with an `answerToken` (for any address, new or not). Signed in: `{plan}` or `{list}`. The website's pages call it and the next route (CORS for `WEBSITE_ORIGINS`) |
 | `POST /waitlist/answers` | a join's `answerToken` | `{answerToken, system?, sandboxes?}`: the two optional questions the website asks after a launch-list join, `system` one of `mac`, `windows`, `linux` (or `null` to take it back) and `sandboxes` true or false. Only the token of a join that added the address saves, for a day; any other gets the same `{saved: true}` |
 | `GET /unsubscribe?token=` | the link in the release email | Takes that address off the release lists and redirects to `WEBSITE_URL/unsubscribed/` |
 | `POST /unsubscribe?token=` | the mail app | The same, as RFC 8058's one-click unsubscribe (`List-Unsubscribe-Post`) |
@@ -345,6 +345,16 @@ Installed boxes read these answers and drop fields they don't know, so add field
   within the minute. When there's room, entries are mailed in order, counting each one's plan
   against the free units for an hour (`HEAD_START`), so a spot that short reservations take and give
   back again and again is mailed about once, and to the next in line an hour later; a signed-in join while there's room is mailed at once.
+  The pricing page joins for any size. Its offer names no size and counts the
+  smallest plan’s units during the head start. A signed-in choice before an
+  offer fills in the size without losing the place in line.
+  Migration 0037 makes `waitlist.plan` nullable. Back up schema 36 immediately
+  before the upgrade. The previous service refuses version 37. To roll back
+  before taking writes, stop the service, restore the complete pre-upgrade
+  `DATA_DIR/account.sqlite` from that [backup](#backups), remove the stale
+  `account.sqlite-wal` and `account.sqlite-shm` files and restart the previous
+  build. After new writes, fix forward to avoid losing them. Never lower
+  `user_version` by hand.
 - **Mail** (`src/outbox.ts`, `outbox`): a mail nobody waits for on screen is written down with what it
   tells of, in one transaction, and sent on a timer of its own (every 5 seconds, 10 at a time), so a
   slow sender holds up neither payments nor sandboxes. A lost answer for a sign-in retries the same
