@@ -107,7 +107,7 @@ printf 'corrupt download' > "$2"
 class ReleaseBuild(unittest.TestCase):
     def setUp(self):
         node = shutil.which("node")
-        self.assertIsNotNone(node, "node is needed to check the signed bridge")
+        self.assertIsNotNone(node, "node is needed for the release scripts")
         self.node_dir = str(Path(node).parent)
 
         scratch = tempfile.TemporaryDirectory(prefix="kuvo-release-run.")
@@ -146,44 +146,6 @@ class ReleaseBuild(unittest.TestCase):
         self.commit = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=self.repo, env=git_env, text=True
         ).strip()
-
-        # Signed TypeScript bridge fixture checked by the real check_bridge() function.
-        self.bridge = self.scratch / "bridge"
-        self.bridge.mkdir()
-        subprocess.run(
-            [
-                node,
-                "--input-type=module",
-                "-e",
-                """
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-const dir = process.argv[1];
-const packName = "box-0.8.0-beta.1.tar.gz";
-const packData = Buffer.from("fake-bridge-pack");
-fs.writeFileSync(path.join(dir, packName), packData);
-const sha256 = crypto.createHash("sha256").update(packData).digest("hex");
-const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
-const pubDer = publicKey.export({ type: "spki", format: "der" });
-const key = pubDer.subarray(pubDer.length - 32).toString("base64url");
-const manifest = Buffer.from(JSON.stringify({
-  kuvo: "box/1",
-  version: "0.8.0-beta.1",
-  spreads: true,
-  pack: { url: `https://example.invalid/${packName}`, sha256, size: packData.length },
-}));
-const sig = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\\n"), manifest]), privateKey);
-fs.writeFileSync(path.join(dir, "boxes.json"), JSON.stringify({
-  key,
-  manifest: manifest.toString("base64"),
-  signature: sig.toString("base64"),
-}));
-""",
-                str(self.bridge),
-            ],
-            check=True,
-        )
 
         # Fake cross-compilers inside BUILD_HOME/tools and fake sysroot with rust-lld.
         tools = self.build_home / "tools"
@@ -337,7 +299,7 @@ PY
         if extra_env:
             env.update(extra_env)
         return subprocess.run(
-            ["sh", str(self.repo / "scripts/rust-release.sh"), version, str(self.bridge)],
+            ["sh", str(self.repo / "scripts/rust-release.sh"), version],
             capture_output=True,
             text=True,
             env=env,
@@ -383,7 +345,7 @@ PY
                 with lane("second") as second:
                     heard(second, "Waiting")
                     with subprocess.Popen(
-                        ["sh", str(self.repo / "scripts/rust-release.sh"), "0.9.0-beta.1", str(self.bridge)],
+                        ["sh", str(self.repo / "scripts/rust-release.sh"), "0.9.0-beta.1"],
                         env=dict(env, TEST_ORDER=str(order)), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                     ) as release:
                         heard(release, "Waiting")
@@ -490,6 +452,7 @@ PY
         self.assertNotEqual(r1.returncode, 0)
         r2 = self.run_release("0.9.0-beta.1", log2)
         self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertEqual({p.name for p in (self.out / "0.9.0-beta.1").iterdir()}, {"programs", "built-from"})
 
         env1 = json.loads(log1.read_text())["env"]
         env2 = json.loads(log2.read_text())["env"]
@@ -642,14 +605,14 @@ PY
             "PATH": f"{self.bin}:{self.node_dir}:/usr/bin:/bin",
         }
         pa = subprocess.Popen(
-            ["sh", str(self.repo / "scripts/rust-release.sh"), "0.9.0-beta.2", str(self.bridge)],
+            ["sh", str(self.repo / "scripts/rust-release.sh"), "0.9.0-beta.2"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             env={**env_base, "TEST_CARGO_LOG": str(log_a)},
         )
         pb = subprocess.Popen(
-            ["sh", str(self.repo / "scripts/rust-release.sh"), "0.9.0-beta.3", str(self.bridge)],
+            ["sh", str(self.repo / "scripts/rust-release.sh"), "0.9.0-beta.3"],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,

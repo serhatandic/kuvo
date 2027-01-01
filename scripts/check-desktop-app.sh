@@ -164,6 +164,7 @@ for (const target of required) if (!manifest.packs?.[target]) fail(`its release 
 if (manifest.pack.sha256 !== manifest.packs["aarch64-apple-darwin"].sha256) fail("its primary pack isn't the Apple silicon target pack.");
 if (manifest.spreads && !manifest.bridge) fail("a shareable release has no signed bridge.");
 const local = manifest.packs["aarch64-apple-darwin"];
+if (manifest.kuvo === "box/2" && (manifest.pack.url !== local.url || manifest.pack.size !== local.size)) fail("its primary pack must name the Apple silicon target directly.");
 if (path.posix.basename(new URL(local.url).pathname) !== `box-${version}-aarch64-apple-darwin.tar.gz`) fail("unexpected Apple silicon pack name.");
 beside("the Apple silicon pack", local);
 // Notarization also opens archives inside the app. Legacy repair media belong on the feed.

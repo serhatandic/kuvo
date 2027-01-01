@@ -2,14 +2,12 @@
 # The Rust box's six programs for a release, built on this Mac from one commit, checked, and staged
 # where scripts/private-feed.sh build takes them. Nothing is published.
 #
-#   scripts/rust-release.sh <version> <bridge>
+#   scripts/rust-release.sh <version>
 #       builds kuvo-box for aarch64-apple-darwin, x86_64-apple-darwin, x86_64-unknown-linux-musl,
 #       aarch64-unknown-linux-musl, x86_64-pc-windows-gnullvm and aarch64-pc-windows-gnullvm (each
 #       with kuvo-starter.exe and libunwind.dll) from this checkout's HEAD, which has no changes, in one Cargo run
 #       in the box's lane; checks every program is the target's and carries HEAD's commit (scripts/stamp-programs.py writes it in);
-#       self-tests the ones this Mac runs; and stages them, with the TypeScript bridge (<bridge>: a
-#       folder with its signed boxes.json and the pack it names, checked), in
-#       $OUT/<version>/{programs,bridge}, beside built-from (the commit and each file's sha256).
+#       self-tests the ones this Mac runs and stages them in $OUT/<version>/programs, beside built-from (the commit and each file's sha256).
 #       On any mismatch nothing is staged. A version staged already is never replaced.
 #   scripts/rust-release.sh prebuild
 #       only the building, ahead of a release, in this checkout: nothing is staged, and no version or
@@ -22,7 +20,7 @@
 #       verifies all six boxes and their keepers are stamped with that commit (and that version),
 #       before anything is signed or a private feed packages them, and that the boxes take
 #       Marketplace lists with the key pinned here (scripts/marketplace-pin.sh), not the test key.
-#   scripts/rust-release.sh dry-run <bridge>
+#   scripts/rust-release.sh dry-run
 #       the proof: a release staged in a temporary folder, its check, and the check refusing a
 #       program from another commit and one for another system. All of it goes when it ends.
 #
@@ -127,33 +125,6 @@ check() {
     [ "$bad" = 0 ] || return 1
     check_stamp "$programs" "$commit" "$release_version" || return 1
     say "All six programs are for their systems and were built from $short."
-}
-
-# COMPAT(2027-03-11): Stage the signed transition pack until the last supported returning release can read native packs.
-# The TypeScript bridge: a signed release that isn't a Rust one, and the pack it names, beside it.
-check_bridge() {
-    node --input-type=module - "$1" "$2" <<'EOF'
-import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
-import { newerVersion } from "./scripts/release-version.mjs";
-const folder = process.argv[2];
-const signed = JSON.parse(fs.readFileSync(path.join(folder, "boxes.json")));
-const bytes = Buffer.from(signed.manifest, "base64");
-const publicKey = crypto.createPublicKey({ type: "spki", format: "der",
-  key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(signed.key, "base64url")]) });
-if (!crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), publicKey, Buffer.from(signed.signature, "base64")))
-  throw new Error("Invalid bridge signature");
-const manifest = JSON.parse(bytes);
-const name = path.posix.basename(new URL(manifest.pack.url).pathname);
-if (manifest.kuvo !== "box/1" || manifest.launch === "rust" || manifest.spreads !== true ||
-    !newerVersion(process.argv[3], manifest.version) || name !== `box-${manifest.version}.tar.gz`)
-  throw new Error("The bridge must be a shareable TypeScript release.");
-const data = fs.readFileSync(path.join(folder, name));
-if (crypto.createHash("sha256").update(data).digest("hex") !== manifest.pack.sha256 || data.length !== manifest.pack.size)
-  throw new Error("The bridge pack doesn't match its signed manifest.");
-console.log(manifest.version, name);
-EOF
 }
 
 # Download beside the destination, not into the running box's temporary folder. Publish only
@@ -369,19 +340,18 @@ prebuild() {
 }
 
 release() {
-    version=$1 bridge=$2
+    version=$1
     printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' || die "not a release's version: $version"
     ./scripts/marketplace-pin.sh >/dev/null || die "nothing was built."
-    [ -d "$bridge" ] || die "no bridge folder at $bridge."
-    bridge=$(cd "$bridge" && pwd -P)
+
     clean_checkout || die "this checkout has changes not committed: a release is built from one commit."
     # (release.sh going on with a release it started names the commit that's from: only its own scripts changed since.)
     head=$(git rev-parse HEAD)
     commit=${RELEASE_COMMIT:-$head}
     dest="$OUT/$version"
     [ ! -e "$dest" ] || die "$dest is there already: a staged release is never replaced."
-    bridge_says=$(check_bridge "$bridge" "$version")
-    say "Building the Rust release $version from $commit, with the ${bridge_says% *} bridge."
+
+    say "Building the Rust release $version from $commit."
     [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || die "the six programs are built on a Mac with Apple silicon."
 
     mkdir -p "$BUILD_HOME"
@@ -414,11 +384,10 @@ release() {
     mkdir -p "$OUT"
     mkdir "$dest.partial"
     cp -Rp "$programs" "$dest.partial/programs"
-    mkdir "$dest.partial/bridge"
-    cp -p "$bridge/boxes.json" "$bridge/${bridge_says#* }" "$dest.partial/bridge/"
+
     {
         printf 'commit %s\n' "$commit"
-        (cd "$dest.partial" && find programs bridge -type f | LC_ALL=C sort | xargs shasum -a 256)
+        (cd "$dest.partial" && find programs -type f | LC_ALL=C sort | xargs shasum -a 256)
     } >"$dest.partial/built-from"
     check "$dest.partial/programs" "$commit" "$version" >/dev/null || die "the staged copy doesn't check: nothing staged."
     mv "$dest.partial" "$dest"
@@ -426,19 +395,18 @@ release() {
 }
 
 dry_run() {
-    bridge=$1
     mkdir -p "$BUILD_HOME"
     test_dir=$(mktemp -d "$BUILD_HOME/.release-test.XXXXXXXX")
     trap 'rm -rf "$test_dir"' EXIT
     trap 'exit 130' INT TERM HUP
     version=9.0.0-beta.1
-    (OUT="$test_dir/out"; release "$version" "$bridge")
+    (OUT="$test_dir/out"; release "$version")
     staged="$test_dir/out/$version"
     commit=$(git rev-parse HEAD)
     "$SELF" check "$staged/programs" "$commit"
     grep -qx "commit $commit" "$staged/built-from" || die "built-from doesn't name the commit."
     (cd "$staged" && sed 1d built-from | shasum -a 256 -c --quiet) || die "built-from doesn't match what's staged."
-    if (OUT="$test_dir/out"; release "$version" "$bridge") 2>"$test_dir/refused"; then die "a staged release was replaced."; fi
+    if (OUT="$test_dir/out"; release "$version") 2>"$test_dir/refused"; then die "a staged release was replaced."; fi
     grep -q "never replaced" "$test_dir/refused" || { cat "$test_dir/refused" >&2; die "a staged release wasn't refused as such."; }
 
     # A program from another commit: its commit's digits changed, as another build's would be.
@@ -462,7 +430,7 @@ case "${1:-}" in
     prebuild) [ $# -eq 1 ] || die "prebuild takes no arguments."; prebuild ;;
     check) [ $# -eq 3 ] || [ $# -eq 4 ] || die "check takes a programs folder, a commit and maybe a version."; check "$2" "$3" "${4:-}" ;;
     check-stamp) [ $# -eq 3 ] || [ $# -eq 4 ] || die "check-stamp takes a programs folder, a commit and maybe a version."; check_stamp "$2" "$3" "${4:-}" ;;
-    dry-run) [ $# -eq 2 ] || die "dry-run takes the bridge's folder."; dry_run "$2" ;;
+    dry-run) [ $# -eq 1 ] || die "dry-run takes no argument."; dry_run ;;
     "" | -*) awk 'NR > 1 && /^set -eu/ { exit } NR > 1' "$0" >&2; exit 2 ;;
-    *) [ $# -eq 2 ] || die "give the version and the bridge's folder."; release "$1" "$2" ;;
+    *) [ $# -eq 1 ] || die "give the version."; release "$1" ;;
 esac

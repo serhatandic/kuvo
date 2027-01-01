@@ -33,9 +33,9 @@ class Ship(unittest.TestCase):
         self.home = home = Path(tmp.name)
         self.repo = repo = home/"source"
         self.env = dict(HOME=str(home), BUILD_HOME=str(home), PATH=f"{home}/bin:{os.environ['PATH']}",
-                        KUVO_WIN_HOST="kuvo@test.invalid", GH=str(home/"gh"), BRIDGE=str(home/"bridge"))
+                        KUVO_WIN_HOST="kuvo@test.invalid", GH=str(home/"gh"))
         shutil.copytree(ROOT/"scripts", repo/"scripts")
-        (self.repo/"CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\n## 0.8.0\n\nNothing you’d notice.\n")
+        (self.repo/"CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\n## 0.8.1\n\nNothing you’d notice.\n\n## 0.8.0\n\nNothing you’d notice.\n")
         (repo/"box").mkdir()
         shutil.copy(ROOT/"box/rust-toolchain.toml", repo/"box")
         # A made-up Marketplace key: the real one's pinned only once its owner has made it.
@@ -53,7 +53,7 @@ class Ship(unittest.TestCase):
     def test_a_marketplace_key_nobody_is_known_to_have_stops_every_step_of_a_release(self):
         def stops(why):
             for step in ("build", "sign", "publish", "ship"):
-                result = self.call("scripts/release.sh", step, VERSION)
+                result = self.call("scripts/release.sh", step, "0.8.1-beta.1")
                 self.assertNotEqual(result.returncode, 0, step)
                 self.assertIn(why, result.stdout, step)
             self.assertFalse((self.home/"releases").exists(), "nothing was begun")
@@ -64,7 +64,7 @@ class Ship(unittest.TestCase):
         marketplace_fixture.pin(self.repo, marketplace_fixture.PLACEHOLDER)
         stops("still the test key")
         marketplace_fixture.pin_marketplace_key(self.repo, self.home)
-        self.assertNotIn("Marketplace", self.call("scripts/release.sh", "publish", VERSION).stdout)
+        self.assertNotIn("Marketplace", self.call("scripts/release.sh", "publish", "0.8.1-beta.1").stdout)
 
     def test_appcast_failure(self):
         for key in ["", "bad"]:
@@ -137,17 +137,16 @@ exec "$TEST_SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.
 
     def test_preflight(self):
         self.setup_tools("http://127.0.0.1:9999")
-        ship = ["scripts/release.sh", "ship", VERSION]
+        ship = ["scripts/release.sh", "ship", "0.8.1-beta.1"]
         for missing, message in [("identity", "Developer ID"), ("private", "private key"),
                                  ("requirement", "Keychain items of the Macs"), ("notary", "notarization"), ("release", "release key"),
                                  ("sparkle", "Sparkle"), ("auth", "gh auth"), ("rights", "Contents"),
-                                 ("scopes", "Contents"), ("latest-access", "Latest"),
-                                 ("immutable", "Latest"), ("pc", "build PC")]:
+                                 ("scopes", "Contents"), ("pc", "build PC")]:
             result = self.call(*ship, FAIL=missing)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(message, result.stdout, result.stdout)
             self.assertIn("Stopped at preflight", result.stdout)
-            self.assertFalse((self.home/"releases"/VERSION/"meta.json").exists())
+            self.assertFalse((self.home/"releases"/ship[-1]/"meta.json").exists())
         self.assertIn("--keychain-profile kuvo-notary", (self.home/"notary").read_text())
         key = self.home/"test.p8"
         config = dict(KUVO_NOTARY_KEY=str(key), KUVO_NOTARY_KEY_ID="KEYID", KUVO_NOTARY_ISSUER="TEAM")
@@ -189,21 +188,6 @@ exec "$TEST_SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.
         (repo/"mac/helper").mkdir(parents=True)
         for name in ["KuvoHelper.entitlements", "Info.plist"]:
             shutil.copy(ROOT/"mac/helper"/name, repo/"mac/helper")
-        (home/"bridge").mkdir()
-        pack = home/"bridge/box-0.8.0-beta.1.tar.gz"
-        self.ok("tar", "-czf", pack, "-C", "box/resources/shared", "engine-pin.json")
-        pack.chmod(0o644)
-        self.ok("node", "-e", r"""
-const fs = require("fs"), crypto = require("crypto"), base = process.env.BRIDGE;
-const key = crypto.createPrivateKey(fs.readFileSync(base+"/../keys/release.pem"));
-const pack = fs.readFileSync(base+"/box-0.8.0-beta.1.tar.gz");
-const bytes = Buffer.from(JSON.stringify({version:"0.8.0-beta.1",kuvo:"box/1",spreads:true,
-    engine:require("./box/resources/shared/engine-pin.json").version,
-    pack:{size:pack.length, sha256:crypto.createHash("sha256").update(pack).digest("hex")}}));
-fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("base64"),
-    key:crypto.createPublicKey(key).export({format:"jwk"}).x,
-    signature:crypto.sign(null,Buffer.concat([Buffer.from("kuvo-box v1\n"),bytes]),key).toString("base64")}));
-""")
         # Interrupt each step in the scratch checkout, after the previous step's real work.
         driver = repo/"scripts/release.sh"
         driver.write_text(driver.read_text().replace('    PHASE=$1', '''    PHASE=$1
@@ -219,9 +203,7 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
         commit = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam"]
         self.ok(*commit, "Build input")
         built = self.ok("git", "rev-parse", "HEAD").strip()
-        (self.home/"bridge").mkdir()
-        (self.home/"bridge/boxes.json").write_text("{}")
-        resume = ["bash", "-c", f'source scripts/release.sh status {VERSION}; start; echo "$COMMIT"']
+        resume = ["bash", "-c", 'source scripts/release.sh status 0.8.1; start; echo "$COMMIT"']
         self.assertEqual(self.ok(*resume).splitlines()[-1], built)
         with (self.repo/"scripts/desktop-pc/check-wsl.sh").open("a") as check:
             check.write("\n# Revised installation check\n")

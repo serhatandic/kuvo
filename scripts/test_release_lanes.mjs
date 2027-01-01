@@ -36,7 +36,14 @@ test("each release is before 0.8.0, 0.8.0 itself, or after it, and is staged und
   assert.deepEqual(staged("0.8.1"), { appcast: "appcast-current.xml", boxes: "boxes-release.json" });
   assert.deepEqual(stagedCopies("0.8.0"), [["KuvoCode.dmg", "Kuvo.dmg"], ["appcast-current.xml", "appcast.xml"], ["boxes-release.json", "boxes.json"]]);
   // (What the build checks it staged: after 0.8.0, never the frozen names, which are 0.8.0's.)
-  const after = expected("0.8.1");
+  const after = expected("0.8.1", "0.8.0-beta.49");
+  assert.equal(after.length, 22);
+  assert.equal(plan("0.8.1", after.filter(name => name !== "files.txt")).own.length, 25);
+  assert.ok(!after.includes("box-0.8.1.tar.gz") && !after.includes("box-0.8.0-beta.49.tar.gz"));
+  assert.ok(after.includes("box-0.8.1-aarch64-apple-darwin.tar.gz"));
+  for (const obsolete of ["box-0.8.1.tar.gz", "box-0.8.0-beta.49.tar.gz"]) {
+    assert.throws(() => plan("0.8.1", [obsolete]), /obsolete/);
+  }
   assert.ok(after.includes("appcast-current.xml") && after.includes("boxes-release.json"));
   assert.ok(!after.includes("appcast.xml") && !after.includes("boxes.json"));
   assert.ok(expected("0.8.0").includes("boxes-release.json") && expected("0.8.0").includes("appcast.xml"));
@@ -50,12 +57,12 @@ test("0.7.2, beta.49 and beta.103 find the disk images offered by their Mac feed
   // Let the real appcast writer use a stand-in for Sparkle’s Mac signing tool.
   const scripts = path.join(root, "scripts");
   fs.mkdirSync(scripts);
-  for (const file of ["appcast.sh", "build-version.sh", "sparkle.sh"]) {
+  for (const file of ["appcast.sh", "build-version.sh"]) {
     fs.copyFileSync(path.join(repo, "scripts", file), path.join(scripts, file));
   }
-  const pinned = fs.readFileSync(path.join(scripts, "sparkle.sh"), "utf8").match(/^VERSION=(.+)$/m)[1];
-  const sparkle = path.join(root, "build/sparkle", pinned);
-  fs.mkdirSync(path.join(sparkle, "Sparkle.framework"), { recursive: true });
+  const sparkle = path.join(root, "sparkle");
+  fs.mkdirSync(sparkle);
+  fs.writeFileSync(path.join(scripts, "sparkle.sh"), '#!/bin/sh\necho "$HOME/sparkle"\n', { mode: 0o755 });
   fs.mkdirSync(path.join(sparkle, "bin"));
   fs.writeFileSync(path.join(sparkle, "bin/sign_update"), `#!/bin/sh
 echo 'sparkle:edSignature="fixture" length="17"'
@@ -234,6 +241,9 @@ test("publishing reads the tag's list as gh gives it, and refuses a tag short of
     .map((name, i) => change(`${name} ${fs.statSync(path.join(out, name)).size} ${sha(fs.readFileSync(path.join(out, name)))} ${100 + i} uploaded`)).join("\n");
   const whole = (input, pins = gateway) => lanes(["whole", path.join(root, "plan.json"), "channel", out], { input, gateway: pins });
   assert.equal(whole(listing()).status, 0, whole(listing()).stderr);
+  const stale = lanes(["whole", path.join(root, "plan.json"), "own", out],
+    { input: `box-0.8.0-beta.49.tar.gz 1 ${sha("x")} 112 uploaded\n`, gateway });
+  assert.match(stale.stderr, /obsolete/);
   const short = whole(listing("install.sh"));
   assert.equal(short.status, 1);
   assert.match(short.stderr, /No install\.sh\./);
@@ -319,6 +329,16 @@ test("what's new must be there and short before a release is built", () => {
   assert.match(faults("0.9.1", "## 0.9.0\n\nOld.\n")[0], /0\.9\.1/);
 });
 
+test("production commands stop at the frozen version before reaching release inputs", t => {
+  const home = folder(t);
+  for (const step of ["ship", "build", "sign", "publish"]) {
+    const result = spawnSync("scripts/release.sh", [step, "0.8.0"], { cwd: repo, encoding: "utf8", env: { HOME: home, PATH: process.env.PATH } });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /0\.8\.0 is frozen/);
+  }
+  assert.deepEqual(fs.readdirSync(home), []);
+});
+
 test("a retry refuses an unsigned copy of the scheduled manifest", t => {
   const root = folder(t), version = "0.8.0-beta.100", keys = path.join(root, "test");
   const stage = path.join(root, "test-releases", version);
@@ -332,7 +352,8 @@ test("a retry refuses an unsigned copy of the scheduled manifest", t => {
   fs.writeFileSync(path.join(keys, "release.pem"), privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
   fs.writeFileSync(path.join(stage, "meta.json"), JSON.stringify({ test: true, testKeys: { release: key } }));
   const list = names(plan(version, []).channel).filter(name => name !== "boxes.json");
-  for (const name of list) fs.writeFileSync(path.join(stage, "release", name), name);
+  for (const name of list) fs.writeFileSync(path.join(stage, "release", name), name,
+    { mode: name === "install.sh" || name.endsWith(".exe") ? 0o755 : 0o644 });
   fs.writeFileSync(path.join(stage, "release/files.txt"), list.map(name => `${sha(name)}  ${name.length}  ${name}\n`).join(""));
   const released = "2026-12-19T00:00:00Z";
   const bytes = Buffer.from(JSON.stringify({ kuvo: "box/1", version, released, switchAt: released }));

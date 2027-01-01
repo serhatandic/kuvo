@@ -150,7 +150,7 @@ echo "{target}/release/kuvo: {repo}/gpui/main.rs" > "{target}/release/kuvo.d"
             commit = "0123456789abcdef" * 2 + "01234567"
             stage = home / "rust-release/9.0.0-beta.1"
             programs = stage / "programs"
-            (stage / "bridge").mkdir(parents=True)
+            stage.mkdir(parents=True)
             (stage / "built-from").write_text(f"commit {commit}\n")
             for target in TARGETS:
                 path = programs / f"rust-program-{target}"

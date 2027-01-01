@@ -12,6 +12,8 @@
 //       the same, from its links, as a computer sees it: the channel's boxes.json, install.sh,
 //       install.ps1 and appcast.xml, each pack, app and download they name, and every file files.txt lists. Signed with
 //       Kuvo's own keys, or the keys a test release folder's meta.json names.
+//   node scripts/release-check.mjs gateway
+//       verify the old Mac address, the pinned 0.8.0 feeds, the repair record and their downloads.
 //   node scripts/release-check.mjs publishable <release folder>
 //       only a real release: Kuvo's own release key and the Mac feed's, GitHub's addresses, no test.
 // Which names a release's feeds have, and where each goes, is scripts/release-lanes.mjs's: after 0.8.0,
@@ -19,6 +21,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
 import { GATEWAY, MAC_DMG, OLD_MAC_DMG, STONE, gatewayPins, isPinned, isStable, lane, plan, readListing, requires, staged as stagedNames, stagedCopies } from "./release-lanes.mjs";
 
@@ -55,13 +58,13 @@ export function realKeys() {
   if (!release || !sparkle) throw new Error("Kuvo's own keys couldn't be read from the checkout.");
   return { release, sparkle };
 }
-/** The files a release publishes on its own tag, by name (with the TypeScript bridge's pack, of `bridge`'s version). */
+/** Staged files. Only releases through 0.8.0 carried a duplicate primary and the TypeScript archive. */
 export function expected(version, bridge) {
   const names = stagedNames(version);
   return [MAC_DMG, names.appcast, ...Object.keys(SETUPS), ...Object.keys(ARCHIVES), "install.sh", "install.ps1", names.boxes, "files.txt",
     ...stagedCopies(version).map(([copy]) => copy),
-    `box-${version}.tar.gz`, ...TARGETS.map(target => `box-${version}-${target}.tar.gz`), ...APP_TARGETS.map(target => `app-${version}-${target}.tar.gz`), macApp(version),
-    ...(bridge ? [`box-${bridge}.tar.gz`] : [])];
+    ...TARGETS.map(target => `box-${version}-${target}.tar.gz`), ...APP_TARGETS.map(target => `app-${version}-${target}.tar.gz`), macApp(version),
+    ...(lane(version) === "after" ? [] : [`box-${version}.tar.gz`, ...(bridge ? [`box-${bridge}.tar.gz`] : [])])];
 }
 
 /** Whether an address is one only some computers reach: this one, a local network's, a tailnet's. */
@@ -247,14 +250,24 @@ function checkManifest(manifest, version, address, keys, where) {
     fault(`${where}: signed as ${manifest.kuvo}${manifest.requires ? ` requiring ${manifest.requires}` : ""}, which isn't ${version}'s format.`);
   }
   if (manifest.spreads !== true) fault(`${where}: not marked as a release computers take (spreads).`);
-  if (manifest.pack?.url !== at(`box-${version}.tar.gz`)) fault(`${where}: its pack is at ${manifest.pack?.url}.`);
+  const after = lane(version) === "after";
+  if (after) {
+    if (!isDeepStrictEqual(manifest.pack, manifest.packs?.[MAC_APP])) fault(`${where}: the primary pack must be the Apple silicon target itself.`);
+  } else if (manifest.pack?.url !== at(`box-${version}.tar.gz`)) fault(`${where}: its pack is at ${manifest.pack?.url}.`);
   for (const target of TARGETS) {
     if (manifest.packs?.[target]?.url !== at(`box-${version}-${target}.tar.gz`)) fault(`${where}: ${target}'s pack is at ${manifest.packs?.[target]?.url}.`);
   }
-  // COMPAT(2027-03-11): Require the signed transition pack until no supported update uses it.
+  if (manifest.apps) {
+    for (const target of [...APP_TARGETS, MAC_APP]) {
+      const name = target === MAC_APP ? macApp(version) : `app-${version}-${target}.tar.gz`;
+      if (manifest.apps[target]?.url !== at(name)) fault(`${where}: ${target}'s app is at ${manifest.apps[target]?.url}.`);
+    }
+  }
+  // A main still tells TypeScript peers about the signed bridge on 0.8.0's tag.
   if (!manifest.bridge) return fault(`${where}: names no TypeScript bridge.`);
   const bridge = bridgeOf(manifest, keys, where);
-  if (bridge && bridge.pack?.url !== at(`box-${bridge.version}.tar.gz`)) fault(`${where}: its bridge's pack is at ${bridge.pack?.url}, not on its own tag.`);
+  const tag = after ? STONE : version;
+  if (bridge && bridge.pack?.url !== `${address}/download/v${tag}/box-${bridge.version}.tar.gz`) fault(`${where}: its bridge must stay on v${tag}.`);
 }
 
 /** Each pack the manifest names is the file staged under its name. */
@@ -267,9 +280,11 @@ function checkPacks(manifest, files, version, where, bridge) {
     const unpacked = apps === "mac" ? zipped(file) : apps && [...untar(gunzipSync(file)).values()].reduce((sum, part) => sum + part.length, 0);
     if (apps && entry?.unpacked !== unpacked) fault(`${where}: ${name}'s unpacked size is wrong.`);
   };
-  one(manifest.pack, `box-${version}.tar.gz`);
+  if (lane(version) !== "after") {
+    one(manifest.pack, `box-${version}.tar.gz`);
+    if (bridge) one(bridge.pack, `box-${bridge.version}.tar.gz`);
+  }
   for (const target of TARGETS) one(manifest.packs?.[target], `box-${version}-${target}.tar.gz`);
-  if (bridge) one(bridge.pack, `box-${bridge.version}.tar.gz`);
   for (const target of APP_TARGETS) one(manifest.apps?.[target], `app-${version}-${target}.tar.gz`, true);
   one(manifest.apps?.[MAC_APP], macApp(version), "mac");
 }
@@ -293,6 +308,12 @@ function staged(folder) {
   const files = new Map(names.filter(name => want.includes(name)).map(name => [name, fs.readFileSync(path.join(dir, name))]));
   checkManifest(manifest, version, address, [key], own.boxes);
   checkPacks(manifest, files, version, own.boxes, bridge);
+  if (lane(version) === "after") {
+    const data = fs.readFileSync(path.join(folder, "gateway/boxes.json"));
+    if (!isPinned(data, "boxes.json", gatewayPins()) || signed(data, [key], "0.8.0 boxes.json")?.bridge !== manifest?.bridge) {
+      fault(`${own.boxes}: the bridge must come unchanged from 0.8.0's pinned boxes.json.`);
+    }
+  }
   // Both Mac download names must serve the same bytes, as must the two copies of each 0.8.0 feed.
   for (const [copy, of] of stagedCopies(version)) if (files.has(copy) && !sameBytes(files.get(copy), files.get(of))) fault(`${copy} isn't ${of}.`);
   const carriedText = fs.readFileSync(path.join(folder, "signed/carried/boxes.json"));
@@ -306,10 +327,6 @@ function staged(folder) {
       if (JSON.stringify(manifest[field]) !== JSON.stringify(carried[field])) fault(`${own.boxes} and the carried one differ in ${field}.`);
     }
     if (carried.apps) fault("The carried boxes.json names apps: the installers carry the one from before.");
-    for (const target of APP_TARGETS) {
-      if (manifest.apps?.[target]?.url !== `${address}/download/v${version}/app-${version}-${target}.tar.gz`) fault(`${own.boxes}: ${target}'s app is at ${manifest.apps?.[target]?.url}.`);
-    }
-    if (manifest.apps?.[MAC_APP]?.url !== `${address}/download/v${version}/${macApp(version)}`) fault(`${own.boxes}: the Mac's app is at ${manifest.apps?.[MAC_APP]?.url}.`);
   }
 
   // Every box program, built from the commit, for its version.
@@ -391,7 +408,7 @@ function list(folder) {
   const lines = [...files].filter(([name]) => name !== "boxes.json").sort(([a], [b]) => a < b ? -1 : 1)
     .map(([name, data]) => `${sha256(data)}  ${String(data.length).padStart(10)}  ${name}`);
   fs.writeFileSync(path.join(dir, "files.txt"), lines.join("\n") + "\n");
-  said.push(`Listed in files.txt: ${lines.length} files and their SHA-256 (boxes.json is signed again when it's published).`);
+  said.push(`Listed in files.txt: ${lines.length} files and their SHA-256.`);
 }
 
 async function fetched(url) {
@@ -420,18 +437,21 @@ async function served(address, version, folder) {
   const text = await fetched(own("files.txt"));
   const listed = new Map();
   for (const line of text?.toString().split("\n").filter(Boolean) ?? []) {
-    const [sum, size, name] = line.trim().split(/\s+/);
+    const [sum, size, name, extra] = line.trim().split(/\s+/);
+    if (!name || extra || listed.has(name)) fault(`Invalid or repeated line in files.txt: ${line}`);
     listed.set(name, { sum, size: Number(size) });
   }
   // The channel: what computers, install.sh and the Mac read.
   const feed = await fetched(channel(live.boxes));
   const manifest = feed && signed(feed, keys, channel(live.boxes));
   const bridge = bridgeOf(manifest, keys, channel(live.boxes));
-  for (const name of expected(version, bridge?.version).filter(name => !["files.txt", "boxes.json"].includes(name))) {
+  const want = expected(version, bridge?.version).filter(name => !["files.txt", "boxes.json"].includes(name));
+  for (const name of want) {
     if (text && !listed.has(name)) fault(`files.txt doesn't list ${name}.`);
   }
   const files = new Map();
   for (const [name, { sum, size }] of listed) {
+    if (!want.includes(name)) { fault(`Unexpected file in files.txt: ${name}`); continue; }
     const data = await fetched(own(name));
     if (!data) continue;
     if (sha256(data) !== sum || data.length !== size) fault(`${own(name)} isn't what files.txt says.`);
@@ -442,11 +462,7 @@ async function served(address, version, folder) {
   if (feed) publicOnly(feed, meta?.test ? address : GITHUB, channel(live.boxes));
   if (manifest) {
     if (!(Date.parse(manifest.switchAt) >= Date.parse(manifest.released))) fault(`${channel(live.boxes)} needs a valid switch time at or after its release.`);
-    for (const [target, entry] of [["(primary)", manifest.pack], ...Object.entries(manifest.packs ?? {}), ...Object.entries(manifest.apps ?? {}), ...(bridge ? [["(bridge)", bridge.pack]] : [])]) {
-      const data = await fetched(entry.url);
-      if (data && (sha256(data) !== entry.sha256 || data.length !== entry.size)) fault(`${entry.url} (${target}) isn't what the manifest signs.`);
-    }
-    for (const target of [...APP_TARGETS, MAC_APP]) if (!manifest.apps?.[target]) fault(`${channel(live.boxes)} names no app for ${target}.`);
+    checkPacks(manifest, files, version, channel(live.boxes), bridge);
   }
   // Before 0.8.0 the version tag keeps the scheduled manifest for repair.
   if (lanes.lane === "before") {
@@ -454,23 +470,31 @@ async function served(address, version, folder) {
     if (record && !sameBytes(record, feed)) fault(`${own("boxes.json")} differs from the channel's signed release.`);
   } else {
     const record = files.get("boxes-release.json") ?? await fetched(own("boxes-release.json"));
-    if (record) checkManifest(signed(record, keys, own("boxes-release.json")), version, address, keys, own("boxes-release.json"));
+    if (record) {
+      const original = signed(record, keys, own("boxes-release.json"));
+      checkManifest(original, version, address, keys, own("boxes-release.json"));
+      if (!sameRelease(manifest, original)) fault("The live release differs from boxes-release.json.");
+    }
   }
   const appcast = await fetched(channel(live.appcast));
   // Shipped 0.7.x and beta.1 Macs use the old repository name even with betas on.
-  if (address === GITHUB && lanes.lane !== "after") {
+  if (address === GITHUB && lanes.lane === "before") {
     const legacy = "https://github.com/serhatandic/kuvo-code/releases/latest/download/appcast.xml";
     const xml = await fetched(legacy);
-    if (xml && lanes.lane === "before") {
+    if (xml) {
       const items = xml.toString().match(/<item>[\s\S]*?<\/item>/g) ?? [];
       const stable = feedItem(items[1] ?? "");
       if (items.length !== 2 || !appcast?.toString().includes(items[0]) ||
           stable.build !== "0.7.2" || stable.channel !== undefined || !stable.signature) {
         fault(`${legacy} must offer the current beta and the signed 0.7.2 release.`);
       }
-    } else if (xml && appcast && !sameBytes(xml, appcast)) fault(`${legacy} isn't ${STONE}'s feed.`);
+    }
   }
   // What every computer before 0.8.0 reads, where it reads it: 0.8.0's own, pinned, and nothing newer.
+  if (lanes.lane === "after" || (lanes.lane === "stone" && address === GITHUB)) {
+    const stone = await checkGateway(address, keys, sparkle);
+    if (stone?.bridge !== manifest?.bridge) fault("The live bridge differs from 0.8.0’s signed one.");
+  }
   await frozen(channel, lanes, live, version, keys);
   if (lanes.stable) {
     // A stable release is Latest: what 0.7 Macs and every older box read there, and the live feeds.
@@ -497,6 +521,38 @@ async function served(address, version, folder) {
   said.push(`${address}: ${version} on its own tag (${files.size} files) and on the beta tag${lanes.stable ? " and as the latest release" : ""}, each file as signed and listed${lanes.lane === "before" ? "" : `, the feeds of the versions before ${STONE} ${STONE}'s`}.`);
 }
 
+/** Everything an older computer actually downloads must still be available on the original tag.
+ * Never follow URLs out of an unpinned document. Check the large files one at a time. */
+async function checkGateway(address, keys, sparkle) {
+  const pins = gatewayPins();
+  const at = name => `${address}/download/v${STONE}/${name}`;
+  const pinned = async (url, name) => {
+    const data = await fetched(url);
+    if (data && isPinned(data, name, pins)) return data;
+    fault(`${url} isn't the pinned ${name} from ${STONE}.`);
+  };
+  if (address === GITHUB) await pinned("https://github.com/serhatandic/kuvo-code/releases/latest/download/appcast.xml", "appcast.xml");
+  const xml = await pinned(at("appcast.xml"), "appcast.xml");
+  if (xml) checkFeed(xml.toString(), STONE, await fetched(at(MAC_DMG)), address, sparkle, at("appcast.xml"));
+  const data = await pinned(at("boxes.json"), "boxes.json");
+  const stone = data && signed(data, keys, at("boxes.json"));
+  if (!stone) return;
+  checkManifest(stone, STONE, address, keys, at("boxes.json"));
+  const record = await fetched(at("boxes-release.json"));
+  // The repair record was signed at build time. The pinned feed was signed again at publication.
+  if (address === GITHUB && record && sha256(record) !== "011beba438da3b4db9cbffd3302811b426853d50600e84a3d80a3507381c8537") {
+    fault("0.8.0's signed repair record changed.");
+  }
+  if (!record || !sameRelease(stone, signed(record, keys, at("boxes-release.json")))) fault("0.8.0's repair record differs from its feed.");
+  const bridge = bridgeOf(stone, keys, at("boxes.json"));
+  for (const entry of [stone.pack, bridge?.pack, ...Object.values(stone.packs), ...Object.values(stone.apps)]) {
+    if (!entry) continue;
+    const bytes = await fetched(entry.url);
+    if (bytes && (sha256(bytes) !== entry.sha256 || bytes.length !== entry.size)) fault(`${entry.url} isn't what ${STONE} signed.`);
+  }
+  return stone;
+}
+
 /** The feeds every version before 0.8.0 reads, at `at(name)`: from 0.8.0 on, 0.8.0's (its own, on 0.8.0). */
 async function frozen(at, lanes, live, version, keys) {
   if (lanes.lane === "before") return;
@@ -521,6 +577,10 @@ function scheduled(candidate, staged, folder) {
   const keys = [meta.test ? meta.testKeys.release : realKeys().release];
   const live = signed(fs.readFileSync(candidate), keys, candidate);
   const original = signed(fs.readFileSync(staged), keys, staged);
+  return sameRelease(live, original);
+}
+
+function sameRelease(live, original) {
   if (!live || !original || !(Date.parse(live.switchAt) >= Date.parse(live.released))) return false;
   const body = ({ released, switchAt, ...release }) => JSON.stringify(release);
   return body(live) === body(original);
@@ -545,14 +605,10 @@ async function publishable(folder) {
   const meta = JSON.parse(fs.readFileSync(path.join(folder, "meta.json"), "utf8"));
   if (meta.test || meta.testKeys) fault("This is a test release: it's never published.");
   if (meta.address !== GITHUB) fault(`Its files are at ${meta.address}, not ${GITHUB}.`);
-  if (!/^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(meta.version) || (isStable(meta.version) && lane(meta.version) === "before")) {
-    fault(`${meta.version} isn't a version that's published: a beta, ${STONE} or a release after it.`);
+  if (!/^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(meta.version) || lane(meta.version) !== "after") {
+    fault(`Only releases after ${STONE} can be published.`);
   }
-  // (After 0.8.0, its feeds go on every release, pinned; without the pins nothing after it is published.)
-  if (!faults.length && lane(meta.version) === "after") {
-    try { if (!gatewayPins()) fault(`${STONE}'s appcast.xml and boxes.json aren't pinned in scripts/release-gateway.json: nothing after ${STONE} is published before.`); }
-    catch (error) { fault(error.message); }
-  }
+  if (!faults.length) await checkGateway(GITHUB, [realKeys().release], realKeys().sparkle);
   if (!faults.length) await stopsThere(GITHUB, meta.version, [realKeys().release]);
   if (faults.length) return;
   listed(folder);
@@ -578,12 +634,13 @@ try {
   if (what === "scheduled" && rest.length === 3) {
     try { process.exit(scheduled(...rest) ? 0 : 1); } catch { process.exit(1); }
   }
-  if (what === "staged" && rest.length === 1) staged(path.resolve(rest[0]));
+  if (what === "gateway" && !rest.length) await checkGateway(GITHUB, [realKeys().release], realKeys().sparkle);
+  else if (what === "staged" && rest.length === 1) staged(path.resolve(rest[0]));
   else if (what === "list" && rest.length === 1) list(path.resolve(rest[0]));
   else if (what === "served" && (rest.length === 2 || rest.length === 3)) await served(rest[0], rest[1], rest[2] && path.resolve(rest[2]));
   else if (what === "publishable" && rest.length === 1) await publishable(path.resolve(rest[0]));
   else if (what === "listed" && rest.length === 1) listed(path.resolve(rest[0]));
-  else { console.error("Usage: node scripts/release-check.mjs staged|list|publishable <release folder> | scheduled <candidate> <staged> <release folder> | served <address> <version> [<release folder>]"); process.exit(2); }
+  else { console.error("Usage: node scripts/release-check.mjs gateway | staged|list|publishable <release folder> | scheduled <candidate> <staged> <release folder> | served <address> <version> [<release folder>]"); process.exit(2); }
 } catch (error) {
   fault(error.stack ?? String(error));
 }

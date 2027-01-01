@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- The GitHub downloads now list each computer’s update archive once. Older versions still get their files from 0.8.0.
 - For anonymous usage counts, Kuvo now estimates your country only from the computer that started your setup. Adding a server or sandbox no longer adds its location.
 - When you ask a bot to do something in the browser, its last page stays open for an hour. While the bot waits for your answer, all its pages stay open.
 - A long OpenCode session can finish as soon as Kuvo saves its final answer and confirms it’s idle. Kuvo says separately when OpenCode hasn’t confirmed reading a message.

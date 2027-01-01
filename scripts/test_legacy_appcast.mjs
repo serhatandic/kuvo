@@ -40,7 +40,7 @@ test("0.7.2 and beta.1 read Latest through the last beta and the stable release"
     for (const { name } of plan(version, []).channel) {
       if (name === "boxes-current.json") continue;
       const data = name.startsWith("appcast") ? xml : name.startsWith("boxes") ? record : version;
-      fs.writeFileSync(path.join(dir, name), data);
+      fs.writeFileSync(path.join(dir, name), data, { mode: name === "install.sh" || name.endsWith(".exe") ? 0o755 : 0o644 });
     }
     fs.writeFileSync(path.join(dir, staged(version).boxes), record);
     const list = fs.readdirSync(dir).filter(name => name !== "boxes.json").map(name => {

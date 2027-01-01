@@ -19,13 +19,13 @@
 #   scripts/release.sh publish <version> [--stable] [--target <public commit>] [--dry-run]
 #       --target takes a full public SHA with the build commit’s exact tree.
 #       in your own Terminal (gh signed in, the release key): the GitHub release v<version> (a prerelease for
-#       a beta; for 0.8.0 and a stable release after it, the latest release), its files checked by GitHub's own
+#       a beta, the latest release for a stable version), its files checked by GitHub's own
 #       record of them, and only once it's whole published; then on the `beta` tag the installers, the feeds and
-#       install.ps1 and install.sh. Until 0.8.0 it also refreshes v0.7.2's shared Sparkle feed on Latest.
+#       install.ps1 and install.sh. Only a rehearsal can recreate the transition to 0.8.0.
 #       Whether people get every file yet is asked last, when nothing is left to change.
 #       Which feeds, under which names, is scripts/release-lanes.mjs's: after 0.8.0,
-#       appcast.xml and boxes.json are 0.8.0's for good (pinned in scripts/release-gateway.json), put on each
-#       release again, and its own are appcast-current.xml and boxes-current.json (signed as published now).
+#       appcast.xml and boxes.json are 0.8.0's for good (pinned in scripts/release-gateway.json), copied to each
+#       stable release, and its own are appcast-current.xml and boxes-current.json (signed as published now).
 #       --dry-run says what it would do, and does nothing. Run again after a failure, it goes on where it was.
 #       (--test <folder> --trial <folder>: a test release, published to a stand-in for GitHub on this computer,
 #       whose folder holds the gh it's run with.)
@@ -47,8 +47,6 @@
 #                                                          would serve it after publish
 #
 #   BUILD_HOME     absolute path to developer files (default ~/.kuvo-code-build)
-# COMPAT(2027-03-11): Use the stored signed transition pack until no supported returning release needs it.
-#   BRIDGE         the stored signed TypeScript bridge (default: the newest in BUILD_HOME/rust-release/*/bridge)
 #   KUVO_WIN_HOST, KUVO_WIN_KEY   the PC the Windows and Linux apps are built on (scripts/build-desktop-pc.sh)
 #   SIGN_IDENTITY  the Developer ID's SHA-1 (default: the one "Developer ID Application" in the Keychain)
 set -euo pipefail
@@ -104,6 +102,7 @@ release_of() {
         # (A test release's 0.8.0 is pinned in its own folder, once it's laid out or published.)
         export RELEASE_GATEWAY="$TEST/release-gateway.json"
     else
+        unset RELEASE_GATEWAY
         R="$BUILD_HOME/releases/$VERSION"
         ADDRESS=$GITHUB
     fi
@@ -198,13 +197,11 @@ start() {
             die "$R was started from $(json "$R/meta.json" commit), and this checkout ($COMMIT) changed more than the release scripts since: go on from that commit, or delete the folder to start again."
         COMMIT=$(json "$R/meta.json" commit)
     else
-        local bridge=${BRIDGE:-$(ls -d "$BUILD_HOME"/rust-release/*/bridge 2>/dev/null | sort -V | tail -n 1)}
-        [[ -n "$bridge" && -f "$bridge/boxes.json" ]] || die "no stored signed bridge: give BRIDGE (a folder with its boxes.json and pack)."
-        node - "$R/meta.json" "$VERSION" "$COMMIT" "$ADDRESS" "$(cd "$bridge" && pwd -P)" "${TEST:+$TEST/keys.json}" <<'EOF'
+        node - "$R/meta.json" "$VERSION" "$COMMIT" "$ADDRESS" "${TEST:+$TEST/keys.json}" <<'EOF'
 const fs = require("node:fs");
-const [file, version, commit, address, bridge, keys] = process.argv.slice(2);
+const [file, version, commit, address, keys] = process.argv.slice(2);
 const test = Boolean(keys);
-fs.writeFileSync(file, JSON.stringify({ version, commit, address, bridge, test, appId: test ? "run.kuvo.code.releasetest" : "run.kuvo.code",
+fs.writeFileSync(file, JSON.stringify({ version, commit, address, test, appId: test ? "run.kuvo.code.releasetest" : "run.kuvo.code",
   ...(test ? { testKeys: JSON.parse(fs.readFileSync(keys, "utf8")) } : {}) }, null, 2) + "\n");
 EOF
     fi
@@ -213,17 +210,17 @@ EOF
 }
 
 # What a release takes ready-made from this Mac, looked at before the long compiles and not after them:
-# Sparkle (scripts/sparkle.sh gets it again if it isn't as it was unpacked) and the stored bridge.
+# Sparkle (scripts/sparkle.sh gets it again if it isn't as it was unpacked).
 check_kept() {
     local sparkle
     sparkle=$(./scripts/sparkle.sh) || die "Sparkle isn't ready for the Mac app (above)."
-    python3 scripts/release-modes.py "$sparkle/Sparkle.framework" "$(json "$R/meta.json" bridge)"/box-*.tar.gz
+    python3 scripts/release-modes.py "$sparkle/Sparkle.framework"
 }
 
 # The six box programs, from scripts/rust-release.sh: checked there to be each system's and from the commit.
 build_rust() {
     rm -rf "$R/rust"
-    RELEASE_COMMIT="$COMMIT" OUT="$R/rust" ./scripts/rust-release.sh "$VERSION" "$(json "$R/meta.json" bridge)"
+    RELEASE_COMMIT="$COMMIT" OUT="$R/rust" ./scripts/rust-release.sh "$VERSION"
     ./scripts/rust-release.sh check "$R/rust/$VERSION/programs" "$COMMIT" "$VERSION"
 }
 programs() { echo "$R/rust/$VERSION/programs/rust-program-$1"; }
@@ -295,7 +292,7 @@ build_mac() {
         feed=(RELEASE=1)
     fi
     env -u KUVO_BOX_SIGNING_KEY -u PRIVATE_FEED -u SIGN_IDENTITY "${feed[@]}" APP_ID="$APP_ID" VERSION="$VERSION" GITHUB_SHA="$COMMIT" \
-        APP_PROGRAM="$R/mac-program/kuvo" MADE_PACKS="$R/packs" RUST_PROGRAMS="$R/rust/$VERSION/programs" OUT="$R/mac/build" BOX_URL="$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" \
+        APP_PROGRAM="$R/mac-program/kuvo" MADE_PACKS="$R/packs" RUST_PROGRAMS="$R/rust/$VERSION/programs" OUT="$R/mac/build" BOX_URL="$ADDRESS/download/v$VERSION/box-$VERSION-aarch64-apple-darwin.tar.gz" \
         KUVO_HEAVY_LIMIT="${KUVO_HEAVY_LIMIT:-3h}" ./scripts/build-desktop-app.sh
     same_checkout 'the Mac app'
     mkdir "$R/mac/helper"
@@ -399,9 +396,11 @@ assemble() {
     # (The scripts people install with name the very files beside them.)
     ./scripts/linux-installer.py "$dir" --from "$ADDRESS/download/v$VERSION" --mac "$dir/app-$VERSION-aarch64-apple-darwin.zip" ${TEST:+--unsigned-mac}
     ./scripts/windows-installer.py "$dir" --from "$ADDRESS/download/v$VERSION"
-    copy "$R/signed/carried/box-$VERSION.tar.gz" "$dir/box-$VERSION.tar.gz"
     for name in $TARGETS; do copy "$R/signed/carried/box-$VERSION-$name.tar.gz" "$dir/box-$VERSION-$name.tar.gz"; done
-    copy "$R/signed/bridge-pack.tar.gz" "$dir/$(bridge_pack_name)"
+    if [[ -n "$TEST" && "$LANE" != after ]]; then
+        copy "$R/signed/carried/box-$VERSION.tar.gz" "$dir/box-$VERSION.tar.gz"
+        copy "$R/signed/box-work/box-0.8.0-beta.49.tar.gz" "$dir/box-0.8.0-beta.49.tar.gz"
+    fi
     copy "$R/signed/boxes.json" "$dir/$(lanes staged "$VERSION" boxes)"
     local of
     while read -r name of; do copy "$dir/$of" "$dir/$name"; done < <(lanes copies "$VERSION")
@@ -545,10 +544,8 @@ codesign_program() {
 
 sign_box() {
     local id=$1 target dir work="$R/signed/box-work"
-    local bridge
-    bridge=$(json "$R/meta.json" bridge)
     python3 scripts/release-modes.py "$R/mac/build/Kuvo.app" "$R/mac/helper/bin/Kuvo Helper.app" \
-        "$R"/packs/*/box-*.tar.gz "$bridge"/box-*.tar.gz
+        "$R"/packs/*/box-*.tar.gz
     rm -rf "$work" "$R/signed/carried"
     mkdir -p "$work" "$R/signed/carried"
     # (Stamped before they're signed: a signed one can't be changed.)
@@ -579,47 +576,32 @@ sign_box() {
         spctl --assess --type execute "$helper" || die "Gatekeeper doesn't take Kuvo Helper."
         say "  stapled Kuvo Helper"
     fi
-    # Their packs, the primary one (Apple silicon's), and every other target's beside them.
+    # Repack the two targets whose programs have just been signed.
     for target in aarch64-apple-darwin x86_64-apple-darwin; do
         rm -rf "$R/packs/$target"
         ./scripts/box-release.sh --rust-pack "$target" "$work/$target/kuvo-box" "$VERSION" "$R/packs/$target" "$helper" >/dev/null
     done
-    for target in $TARGETS; do copy "$R/packs/$target/box-$VERSION-$target.tar.gz" "$R/signed/carried/box-$VERSION-$target.tar.gz"; done
-    copy "$R/signed/carried/box-$VERSION-aarch64-apple-darwin.tar.gz" "$R/signed/carried/box-$VERSION.tar.gz"
-    # The stored bridge, which older computers that run TypeScript take first: its manifest, checked to be
-    # Kuvo's, signed again with the release's key and its pack's address on this release's own tag, where
-    # the pack goes too, byte for byte as stored. (Its stored address is the private feed's.)
-    mkdir "$work/bridge"
-    KUVO_BOX_SIGNING_KEY="$(release_key)" node - "$bridge/boxes.json" "$(sed -n 's/.*RELEASE_UPDATE_KEY: &str = "\(.*\)";/\1/p' box/crates/kuvo_keeper/src/manifest.rs)" \
-        "$ADDRESS/download/v$VERSION" > "$work/bridge/boxes.json" <<'EOF'
-const crypto = require("node:crypto"), fs = require("node:fs");
-const [file, pinned, address] = process.argv.slice(2);
-const stored = JSON.parse(fs.readFileSync(file, "utf8"));
-const spki = raw => crypto.createPublicKey({ type: "spki", format: "der", key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(raw, "base64")]) });
-const before = Buffer.from(stored.manifest, "base64");
-if (!Buffer.from(stored.key, "base64").equals(Buffer.from(pinned, "base64")) || !crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), before]), spki(pinned), Buffer.from(stored.signature, "base64"))) {
-  console.error("The stored bridge isn't signed with Kuvo's release key."); process.exit(1);
-}
-const manifest = JSON.parse(before);
-manifest.pack = { ...manifest.pack, url: `${address}/box-${manifest.version}.tar.gz` };
-const bytes = Buffer.from(JSON.stringify(manifest));
-const key = crypto.createPrivateKey(process.env.KUVO_BOX_SIGNING_KEY);
-process.stdout.write(JSON.stringify({ manifest: bytes.toString("base64"), signature: crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), key).toString("base64"),
-  key: crypto.createPublicKey(key).export({ type: "spki", format: "der" }).subarray(-32).toString("base64url") }) + "\n");
-EOF
-    cp -p "$bridge"/box-*.tar.gz "$work/bridge/"
-    bridge="$work/bridge"
-    KUVO_BOX_SIGNING_KEY="$(release_key)" KUVO_BOX_SPREADS=1 node scripts/sign-box.mjs "$VERSION" "$R/signed/carried/box-$VERSION.tar.gz" \
-        "$ADDRESS/download/v$VERSION/box-$VERSION.tar.gz" --rust-packs --bridge "$bridge/boxes.json" > "$work/boxes.json"
-    mv "$work/boxes.json" "$R/signed/carried/boxes.json"
-    # Legacy readers fetch this pack from the version tag using the signed bridge record.
-    cp -p "$bridge"/box-*.tar.gz "$R/signed/bridge-pack.tar.gz"
-    say "  signed the release every installer carries: boxes.json, naming the six packs and the bridge"
+    sign_packs
 }
 
-# The name of the bridge's pack, as the signed release names it.
-bridge_pack_name() {
-    node -e 'const m = JSON.parse(Buffer.from(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).manifest, "base64")); process.stdout.write(new URL(JSON.parse(Buffer.from(JSON.parse(m.bridge).manifest, "base64")).pack.url).pathname.split("/").pop())' "$R/signed/carried/boxes.json"
+sign_packs() {
+    local target work="$R/signed/box-work"
+    for target in $TARGETS; do copy "$R/packs/$target/box-$VERSION-$target.tar.gz" "$R/signed/carried/box-$VERSION-$target.tar.gz"; done
+    local primary="box-$VERSION-aarch64-apple-darwin.tar.gz" source=(--gateway "$R/gateway/boxes.json")
+    if [[ "$LANE" == after ]]; then
+        FROM="$ADDRESS" gateway boxes.json
+    else
+        # Rehearsals of the original transition only. Never use a released file as a fixture.
+        [[ -n "$TEST" ]] || die "0.8.0 is frozen."
+        KUVO_BOX_SIGNING_KEY="$(release_key)" sh scripts/release-test/bridge.sh "$work" "$ADDRESS/download/v$VERSION"
+        copy "$R/signed/carried/$primary" "$R/signed/carried/box-$VERSION.tar.gz"
+        primary="box-$VERSION.tar.gz"
+        source=(--bridge "$work/bridge.json")
+    fi
+    KUVO_BOX_SIGNING_KEY="$(release_key)" KUVO_BOX_SPREADS=1 node scripts/sign-box.mjs "$VERSION" "$R/signed/carried/$primary" \
+        "$ADDRESS/download/v$VERSION/$primary" --rust-packs "${source[@]}" > "$work/boxes.json"
+    mv "$work/boxes.json" "$R/signed/carried/boxes.json"
+    say "  signed boxes.json for the six target packs"
 }
 
 sign_apps() {
@@ -673,7 +655,7 @@ sign_apps() {
     fi
     python3 scripts/merge-appcast.py "$work/item.xml" > "$R/signed/mac/appcast.xml"
     say "  signed the Mac's feed item for Kuvo.dmg"
-    # The release computers read: the carried one, naming the four apps.
+    # The release computers read names all five apps.
     KUVO_BOX_SIGNING_KEY="$(release_key)" node scripts/sign-box.mjs --apps "$R/signed/carried/boxes.json" "$ADDRESS/download/v$VERSION" \
         "$R/pc/app-$VERSION-x86_64-pc-windows-gnullvm.tar.gz" "$R/pc/app-$VERSION-aarch64-pc-windows-gnullvm.tar.gz" \
         "$R/pc/app-$VERSION-x86_64-unknown-linux-musl.tar.gz" "$R/pc/app-$VERSION-aarch64-unknown-linux-musl.tar.gz" "$mac_pack" > "$work/boxes.json"
@@ -1201,6 +1183,10 @@ publish() {
     [[ "$own_state" == published ]] || plan+=("check $tag holds every file it should, by GitHub's own record, then publish it as $what")
     read_release beta
     local beta_state=$RELEASE_STATE
+    if [[ "$LANE" == after ]]; then
+        [[ "$beta_state" == published && -n "$(asset boxes.json)" && -n "$(asset appcast.xml)" ]] ||
+            die "The beta channel must still serve 0.8.0's pinned feeds. Nothing was done."
+    fi
     [[ "$beta_state" != published || "$RELEASE_PRERELEASE" == true ]] || die "The beta tag's release isn't a pre-release on GitHub, and the beta channel has to be one. Nothing was done."
     # (Never a version older than the one the beta channel has: its computers wouldn't take it, and
     # install.sh and install.ps1 would put the older one on new computers.)
@@ -1214,12 +1200,15 @@ publish() {
         done
     fi
     if ((stable)) && [[ "$LANE" == after ]]; then
-        said_on+=("$latest boxes-current.json" "$latest appcast-current.xml")
+        said_on+=("$latest boxes-current.json" "$latest appcast-current.xml" "$latest boxes.json" "$latest appcast.xml")
     fi
     for where in ${said_on[@]+"${said_on[@]}"}; do
         said=${where#* }
         fetch "${where% *}" "$said" "$R/tmp/now-$said" ||
             die "$said on ${where% *} can't be read, so it isn't known which version it has: run the command again. Nothing was done."
+        if [[ "$LANE" == after && ( "$said" == boxes.json || "$said" == appcast.xml ) ]]; then
+            lanes pinned "$R/tmp/now-$said" "$said" || die "$where has changed since 0.8.0. Nothing was done."
+        fi
         node --input-type=module - "$R/tmp/now-$said" "$VERSION" <<'EOF' || die "$said on ${where% *} has a newer release than $VERSION. Nothing was done."
 import fs from "node:fs";
 import { newerVersion } from "./scripts/release-version.mjs";
@@ -1236,7 +1225,7 @@ EOF
     while read -r name kind source; do
         case "$kind" in
             scheduled) plan+=("put $name on beta: $source signed as published now (each computer switches when ready)") ;;
-            gateway) plan+=("put 0.8.0's own $name on beta, as pinned (uploaded beside it, checked, then renamed in place of the one there)") ;;
+            gateway) plan+=("keep 0.8.0's pinned $name on beta") ;;
             *) plan+=("put $name on beta (uploaded beside it, checked, then renamed in place of the one there)") ;;
         esac
     done < <(lanes entries "$PLAN" channel)
@@ -1304,17 +1293,19 @@ EOF
     as_planned
     if [[ "$LANE" == stone ]]; then
         lanes pins "$R/out/own/appcast.xml" "$R/out/own/boxes.json" > "$R/release-gateway.json"
-        if [[ -n "$TEST" ]]; then cp "$R/release-gateway.json" "$TEST/release-gateway.json"
-        else say "0.8.0's feeds, as every release after it carries them: cp '$R/release-gateway.json' scripts/release-gateway.json, then commit it."; fi
+        cp "$R/release-gateway.json" "$TEST/release-gateway.json"
     fi
 
-    # 2. The beta tag's files, each in one rename: the installers, the frozen feeds, the live ones, install.ps1 and install.sh last.
+    # Keep beta's frozen feeds in place. Replace the installers, live feeds, then install scripts.
     if [[ "$beta_state" == missing ]]; then
         "$GH" release create beta --repo "$REPO" --prerelease --latest=false --target "$target" --title "Kuvo beta" \
             --notes "The beta channel: its newest release's files. Each version's own are on its tag." >/dev/null ||
             die "the beta tag's release couldn't be made. Run the command again."
     fi
-    while read -r name _ _; do replace_asset beta "$name" "$R/out/channel/$name"; done < <(lanes entries "$PLAN" channel)
+    while read -r name kind _; do
+        [[ "$kind" != gateway ]] || continue
+        replace_asset beta "$name" "$R/out/channel/$name"
+    done < <(lanes entries "$PLAN" channel)
     read_release beta
     summed beta "$RELEASE_ASSETS" | lanes whole "$PLAN" channel "$R/out/channel" || die "the beta tag isn't whole (above): run the command again."
     mkdir -p "$R/done"
@@ -1400,7 +1391,10 @@ SHIPPING=0
 # No release with the Marketplace list's test key, from its first step to its last. (The box doesn't
 # build with it either: box/crates/kuvo_keeper/src/marketplace_key.rs.)
 case "${1:-}" in
-    ship|build|sign|publish) ./scripts/marketplace-pin.sh >/dev/null || die "nothing was done." ;;
+    ship|build|sign|publish)
+        [[ "${3:-}" == --test || "$(lanes lane "${2:-}")" == after ]] || die "0.8.0 is frozen. Give a later version."
+        ./scripts/marketplace-pin.sh >/dev/null || die "nothing was done."
+        ;;
 esac
 phase() {
     PHASE=$1

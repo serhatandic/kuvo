@@ -92,6 +92,16 @@ export function stagedCopies(version) {
   return copies;
 }
 
+// Refuse stale staging directories and resumed drafts. Never delete an asset to make them pass.
+function checkArchives(version, names) {
+  if (lane(version) !== "after") return;
+  for (const name of names) {
+    if (name === `box-${version}.tar.gz` || name === "box-0.8.0-beta.49.tar.gz") {
+      throw new Error(`${name} is obsolete on v${version}. Keep the old archives on v${STONE}.`);
+    }
+  }
+}
+
 /**
  * Where each file of a release goes once it's published, and where from:
  *   {staged: name}      the file staged in release/
@@ -103,6 +113,7 @@ export function stagedCopies(version) {
  */
 export function plan(version, listedNames) {
   const kind = lane(version);
+  checkArchives(version, listedNames);
   const names = staged(version);
   const own = [...listedNames.map(name => ({ name, from: { staged: name } })), { name: "files.txt", from: { staged: "files.txt" } }];
   const scheduled = { scheduled: names.boxes };
@@ -210,11 +221,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
     } else if (what === "pinned" && rest.length === 2) {
       process.exit(isPinned(fs.readFileSync(rest[0]), rest[1], gatewayPins()) ? 0 : 1);
     } else if (what === "whole" && rest.length === 3 && ["own", "channel"].includes(rest[1])) {
-      const files = JSON.parse(fs.readFileSync(rest[0], "utf8"))[rest[1]];
+      const planned = JSON.parse(fs.readFileSync(rest[0], "utf8"));
+      const files = planned[rest[1]];
       // (gh's list: "<name> <size> <sha256> <id> <state>" a line. A SHA-256 GitHub doesn't give is filled in
       // by downloading the file (scripts/release.sh): "-" here is a fault, never a match.)
       const there = new Map(fs.readFileSync(0, "utf8").split("\n").filter(Boolean).map(line => line.split(" "))
         .map(([name, size, sum, , state]) => [name, { size: Number(size), sha256: sum, state }]));
+      if (rest[1] === "own") checkArchives(planned.version, there.keys());
       const have = {}, want = {};
       for (const { name } of files) {
         const file = path.join(rest[2], name);

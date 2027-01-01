@@ -15,7 +15,7 @@
 #                                      reading the private feed, signed with your Developer
 #                                      ID, its box release with the box key,
 #                                      then its disk image signed with the feed's key and put in
-#                                      the feed. VERSION like 0.8.0-beta.4; by default the next
+#                                      the feed. VERSION like 0.8.1-beta.4; by default the next
 #                                      beta after the feed's newest. A heavy build.
 #   scripts/private-feed.sh status     what's in the feed, and whether it's served
 #   scripts/private-feed.sh prune      what `build` does last: only the newest builds stay, and every
@@ -39,13 +39,8 @@
 #                   (scripts/helper-requirement.sh)
 #   PORT            the local server's port (default 8790; the dry run's 8791); the tailnet's is 8443
 #   BUILD_HOME      absolute path to developer files (default ~/.kuvo-code-build, as in rust-release.sh)
-#   RUST_PROGRAMS, TYPESCRIPT_BRIDGE   for `build`: the Rust release carried in the app, as
-#                   scripts/build-desktop-app.sh takes them; every pack it signs goes in the feed.
-#                   Unset, they're the folders built for the version, where both are there:
-#                   ~/.kuvo-code-build/rust-release/<VERSION>/programs (rust-program-<target>/…, as
-#                   scripts/rust-release.sh stages them) and …/bridge (the TypeScript bridge's signed
-#                   boxes.json and its pack). From 0.8 a build carrying no Rust release is refused:
-#                   it would put every computer that takes it back on the TypeScript box.
+#   RUST_PROGRAMS   The six programs that scripts/rust-release.sh stages. Defaults to
+#                   ~/.kuvo-code-build/rust-release/<VERSION>/programs.
 #
 # Where it keeps things: ~/Library/Application Support/KuvoPrivateFeed (feed/ is what's served:
 # appcast.xml, boxes.json, the last three disk images and the box packs they name; builds/, each kept
@@ -302,12 +297,12 @@ process.stdout.write(version);
     else
         case "$current" in
             *-beta.*) VERSION="${current%-beta.*}-beta.$((${current##*-beta.} + 1))" ;;
-            *) die "name the version: scripts/private-feed.sh build 0.8.0-beta.3 (the feed has ${current:-nothing yet})." ;;
+            *) die "name the version: scripts/private-feed.sh build 0.8.1-beta.3 (the feed has ${current:-nothing yet})." ;;
         esac
     fi
     # (Betas only: a box that took a private 0.8.0 would never take the real 0.8.0 as newer.)
     printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$' ||
-        die "a private build's version is a beta, like 0.8.0-beta.3, never $VERSION: the release keeps its own versions."
+        die "a private build's version is a beta, like 0.8.1-beta.3, never $VERSION: the release keeps its own versions."
     if [ -n "$current" ] && ! newer "$VERSION" "$current"; then
         die "$VERSION isn't newer than the feed's $current."
     fi
@@ -317,21 +312,9 @@ process.stdout.write(version);
     lane=$("$NODE" scripts/release-lanes.mjs lane "$VERSION") || die "$VERSION isn't a release's version."
     live_url=""
     if [ "$lane" != before ]; then live_url="$base/appcast-current.xml"; fi
-    # The Rust release the app carries: as given, or the folders built for this version.
-    if [ -z "${RUST_PROGRAMS:-}" ]; then
-        prepared="$RUST_RELEASES/$VERSION"
-        if [ -d "$prepared/programs" ] && [ -d "$prepared/bridge" ]; then
-            RUST_PROGRAMS="$prepared/programs"
-            TYPESCRIPT_BRIDGE="${TYPESCRIPT_BRIDGE:-$prepared/bridge}"
-            say "The Rust release: the programs in $RUST_PROGRAMS, the TypeScript bridge in $TYPESCRIPT_BRIDGE."
-        elif [ -d "$prepared/programs" ] || [ -d "$prepared/bridge" ]; then
-            die "$prepared has only one of programs/ and bridge/: a Rust release takes both. Nothing was built."
-        fi
-    fi
-    # COMPAT(2027-03-11): Require the signed transition pack until all supported returning releases can read native packs.
-    if [ -z "${RUST_PROGRAMS:-}" ] || [ -z "${TYPESCRIPT_BRIDGE:-}" ]; then
-        die "$VERSION needs staged Rust programs and a stored signed bridge. Put both in $RUST_RELEASES/$VERSION/{programs,bridge} or give RUST_PROGRAMS and TYPESCRIPT_BRIDGE. Nothing was built."
-    fi
+    [ "$lane" = after ] || [ -n "$TEST" ] || die "0.8.0 is frozen. Give a beta of a later version."
+    RUST_PROGRAMS="${RUST_PROGRAMS:-$RUST_RELEASES/$VERSION/programs}"
+    [ -d "$RUST_PROGRAMS" ] || die "$VERSION needs staged Rust programs in $RUST_PROGRAMS."
 
     # The box sends the crash event, not the desktop. Check the stamps of the prebuilt boxes
     # before signing or publishing. A staged release may have been built from an earlier commit.
@@ -353,14 +336,23 @@ process.stdout.write(version);
     export TMPDIR="$work/tmp"
     PUBLIC=$(public_key)
     say "Building Kuvo $VERSION ($APP_ID) reading $url."
-    # The box releases' key, as every signed build reads it (never on a command line): without
-    # it the box on your Mac wouldn't take the release the app carries, nor would the release take
-    # the bridge, which is signed with it. (The dry run's, from its own keychain.)
+    GATEWAY_BOXES=""
+    if [ "$lane" = after ]; then
+        if [ -n "$TEST" ]; then
+            GATEWAY_BOXES="$FEED_DIR/boxes.json"
+            export RELEASE_GATEWAY="$work/pins.json"
+            "$NODE" scripts/release-lanes.mjs pins "$FEED_DIR/appcast.xml" "$GATEWAY_BOXES" > "$RELEASE_GATEWAY"
+        else
+            unset RELEASE_GATEWAY
+            GATEWAY_BOXES="$work/frozen.json"
+            curl -fsSL -o "$GATEWAY_BOXES" https://github.com/serhatandic/kuvo/releases/download/v0.8.0/boxes.json
+        fi
+    fi
     unset BOX_KEY
     BOX_KEY="$(box_key)" || BOX_KEY=""
     case "$BOX_KEY" in *"PRIVATE KEY"*) ;; *) die "the box releases' key (\"$BOX_KEY_SERVICE\") isn't in the keychain, or couldn't be read." ;; esac
     GITHUB_SHA="$app_commit" KUVO_BOX_SIGNING_KEY="$BOX_KEY" PRIVATE_FEED=1 KUVO_BOX_SPREADS=1 SIGN_IDENTITY="$IDENTITY" APP_ID="$APP_ID" VERSION="$VERSION" OUT="$work/build" FEED_URL="$url" CURRENT_FEED_URL="$live_url" \
-        UPDATE_PUBLIC_KEY="$PUBLIC" BOX_URL="$base/box-$VERSION.tar.gz" RUST_PROGRAMS="${RUST_PROGRAMS:-}" TYPESCRIPT_BRIDGE="${TYPESCRIPT_BRIDGE:-}" \
+        UPDATE_PUBLIC_KEY="$PUBLIC" BOX_URL="$base/box-$VERSION-aarch64-apple-darwin.tar.gz" RUST_PROGRAMS="$RUST_PROGRAMS" GATEWAY_BOXES="$GATEWAY_BOXES" \
         ./scripts/build-desktop-app.sh
     BOX_KEY=""
     APP="$work/build/Kuvo.app"
@@ -404,7 +396,7 @@ process.stdout.write(version);
             die "the $target pack's Kuvo Helper would lock Macs out of their own keys. Nothing was published."
     done
 
-    # Publish every target, the primary pack and the bridge before the manifests that name them.
+    # Publish every target before the manifests that name them.
     for pack in "$work/$DMG" "$work/build/feed-packs"/box-*.tar.gz "$work/$mac_pack"; do
         name=$(basename "$pack")
         cp "$pack" "$FEED_DIR/$name.partial"
@@ -512,28 +504,13 @@ dry_run() {
     [ ! -e "$test_dir/root/feed/boxes.json" ] || die "a refused build put a release in the feed."
     cat "$test_dir/refused"
     # The folders a build of the six programs leaves, for each version: stand-in programs (the dry
-    # run never starts a box; the Mac's is an Apple silicon program, as the app's check asks), and
-    # the TypeScript bridge, a release signed with the box releases' key and shared.
+    # run never starts a box, and the Mac app checks for an Apple silicon program).
     mkdir "$test_dir/stand-in"
     # (The stamp as scripts/stamp-programs.py writes it: the commit, and a version padded to 36.)
     stamp="kuvo-release-stamp-v1:::$(git rev-parse --short=12 HEAD)$(printf '%-36s' "$NEW" | tr ' ' -) $(./scripts/marketplace-pin.sh)"
     printf 'static volatile char stamp[] = "%s"; int main(void) { return stamp[0] == 0; }\n' "$stamp" >"$test_dir/stand-in/main.c"
     cc -arch arm64 -o "$test_dir/stand-in/kuvo-box" "$test_dir/stand-in/main.c"
-    BRIDGE=0.8.0-beta.900
-    # This test does not execute a legacy program. Make a signed stand-in
-    # bridge manifest and archive using only the test signing key.
-    mkdir "$test_dir/stand-in/bridge"
-    tar -czf "$test_dir/stand-in/bridge/box-$BRIDGE.tar.gz" -C box/resources/shared engine-pin.json
-    "$NODE" --input-type=module - "$BRIDGE" "$PORT" "$test_dir/stand-in/bridge" box/resources/shared/engine-pin.json <<'EOF'
-import fs from "node:fs";
-import path from "node:path";
-const [version, port, folder, pinFile] = process.argv.slice(2);
-const pin = JSON.parse(fs.readFileSync(pinFile));
-fs.writeFileSync(path.join(folder, "box.json"), JSON.stringify({ version, engine: pin.version, linux: pin.linux, darwin: pin.darwin }));
-EOF
-    KUVO_BOX_SIGNING_KEY="$(KEYCHAIN="$test_dir/test.keychain-db" box_key)" KUVO_BOX_SPREADS=1 "$NODE" scripts/sign-box.mjs \
-        "$BRIDGE" "$test_dir/stand-in/bridge/box-$BRIDGE.tar.gz" "http://127.0.0.1:$PORT/box-$BRIDGE.tar.gz" \
-        "$test_dir/stand-in/bridge/box.json" >"$test_dir/stand-in/bridge/boxes.json"
+    KUVO_BOX_SIGNING_KEY="$(KEYCHAIN="$test_dir/test.keychain-db" box_key)" sh scripts/release-test/bridge.sh "$test_dir/stand-in" "http://127.0.0.1:$PORT/download/v0.8.0"
     for version in "$OLD" "$NEW" "$AFTER"; do
         prepared="$test_dir/rust-release/$version"
         for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnullvm aarch64-pc-windows-gnullvm; do
@@ -543,8 +520,6 @@ EOF
                 *) for name in kuvo-box kuvo-keeper; do cp "$test_dir/stand-in/kuvo-box" "$prepared/programs/rust-program-$target/$name"; done ;;
             esac
         done
-        mkdir "$prepared/bridge"
-        install -m 644 "$test_dir/stand-in/bridge/boxes.json" "$test_dir/stand-in/bridge/box-$BRIDGE.tar.gz" "$prepared/bridge/"
     done
     run build "$OLD"
     # (Its server, still up: it took the port, and nothing else answers there.)
@@ -553,13 +528,13 @@ EOF
     check_box_release() {
         base="http://127.0.0.1:$PORT"
         curl -fsS -o "$test_dir/boxes.json" "$base/${2:-boxes.json}"
-        curl -fsS -o "$test_dir/pack.tgz" "$base/box-$1.tar.gz"
-        "$NODE" --input-type=module - "$test_dir/boxes.json" "$test_dir/pack.tgz" "$1" "$base" "$BRIDGE" <<'EOF'
+        curl -fsS -o "$test_dir/pack.tgz" "$base/box-$1-aarch64-apple-darwin.tar.gz"
+        "$NODE" --input-type=module - "$test_dir/boxes.json" "$test_dir/pack.tgz" "$1" "$base" <<'EOF'
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 
-const [manifestFile, packFile, version, base, bridgeVersion] = process.argv.slice(2);
+const [manifestFile, packFile, version, base] = process.argv.slice(2);
 const envelope = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
 const bytes = Buffer.from(envelope.manifest, "base64");
 const manifest = JSON.parse(bytes.toString("utf8"));
@@ -570,20 +545,20 @@ assert.ok(crypto.verify(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes
 assert.equal(manifest.version, version);
 assert.equal(manifest.spreads, true);
 assert.equal(Date.parse(manifest.switchAt) - Date.parse(manifest.released), 0);
-assert.equal(manifest.pack.url, `${base}/box-${version}.tar.gz`);
+assert.equal(manifest.pack.url, `${base}/box-${version}-aarch64-apple-darwin.tar.gz`);
 assert.equal(manifest.pack.sha256, crypto.createHash("sha256").update(fs.readFileSync(packFile)).digest("hex"));
-// The Rust release built from the version's folders: every target's pack and the bridge's, served
-// beside boxes.json as named.
+assert.deepEqual(manifest.pack, manifest.packs["aarch64-apple-darwin"]);
 assert.equal(manifest.launch, "rust");
 assert.deepEqual(Object.keys(manifest.packs).sort(), ["aarch64-apple-darwin", "aarch64-pc-windows-gnullvm", "aarch64-unknown-linux-musl",
   "x86_64-apple-darwin", "x86_64-pc-windows-gnullvm", "x86_64-unknown-linux-musl"]);
 const bridge = JSON.parse(Buffer.from(JSON.parse(manifest.bridge).manifest, "base64"));
-assert.equal(bridge.version, bridgeVersion);
-for (const pack of [...Object.values(manifest.packs), bridge.pack]) {
+assert.equal(bridge.version, "0.8.0-beta.49");
+assert.equal(bridge.pack.url, base + "/download/v0.8.0/box-0.8.0-beta.49.tar.gz");
+for (const pack of Object.values(manifest.packs)) {
   const served = Buffer.from(await (await fetch(pack.url)).arrayBuffer());
   assert.equal(crypto.createHash("sha256").update(served).digest("hex"), pack.sha256, pack.url);
 }
-console.log(`The feed's ${version}: a Rust release, ${Object.keys(manifest.packs).length} target packs and the ${bridge.version} bridge, all served.`);
+console.log(`The feed's ${version}: a Rust release, ${Object.keys(manifest.packs).length} target packs, all served.`);
 EOF
     }
     check_box_release "$OLD"
@@ -609,8 +584,8 @@ EOF
     grep -q "<sparkle:shortVersionString>$NEW<" "$feed/appcast.xml" || die "the feed doesn't offer $NEW."
     [ "$(grep -c '<item>' "$feed/appcast.xml")" = 1 ] || die "the feed holds more than its newest build."
     ! grep -q '<sparkle:channel>' "$feed/appcast.xml" || die "the feed's item is in a channel some copies don't read."
-    [ ! -e "$feed/Kuvo-$OLD.dmg" ] && [ ! -e "$feed/box-$OLD.tar.gz" ] || die "the feed's folder kept more than its newest builds."
-    [ -f "$feed/Kuvo-$NEW.dmg" ] && [ -f "$feed/box-$NEW.tar.gz" ] || die "the feed's folder has no $NEW."
+    [ ! -e "$feed/Kuvo-$OLD.dmg" ] && [ ! -e "$feed/box-$OLD-aarch64-apple-darwin.tar.gz" ] || die "the feed's folder kept more than its newest builds."
+    [ -f "$feed/Kuvo-$NEW.dmg" ] && [ -f "$feed/box-$NEW-aarch64-apple-darwin.tar.gz" ] || die "the feed's folder has no $NEW."
     check_box_release "$NEW"
     # A publish interrupted between the two manifests must not rebuild the exposed box version.
     cp "$feed/appcast.xml" "$test_dir/new-appcast.xml"
@@ -670,7 +645,7 @@ EOF
     cmp -s "$feed/appcast.xml" "$test_dir/frozen-appcast.xml" && cmp -s "$feed/boxes.json" "$test_dir/frozen-boxes.json" ||
         die "a build after 0.8.0 changed the feed every earlier copy reads."
     grep -q "<sparkle:shortVersionString>$AFTER<" "$feed/appcast-current.xml" || die "the live feed doesn't offer $AFTER."
-    [ -f "$feed/Kuvo-$NEW.dmg" ] && [ -f "$feed/box-$NEW.tar.gz" ] || die "the build appcast.xml still offers ($NEW) went from the feed's folder."
+    [ -f "$feed/Kuvo-$NEW.dmg" ] && [ -f "$feed/box-$NEW-aarch64-apple-darwin.tar.gz" ] || die "the build appcast.xml still offers ($NEW) went from the feed's folder."
     check_box_release "$NEW"
     check_box_release "$AFTER" boxes-current.json
     "$NODE" -e 'const m = JSON.parse(Buffer.from(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).manifest, "base64")); process.exit(m.kuvo === "box/2" && m.requires === "0.8.0" ? 0 : 1)' "$test_dir/boxes.json" ||
