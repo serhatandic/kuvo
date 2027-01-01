@@ -794,16 +794,7 @@ fn a_bots_session_on_b_failing_at_its_limit_again_never_makes_the_bot_done_on_a_
     assert_eq!(failures, 1, "{:#?}", told.notices);
 }
 
-/// B's bot's turn ends, leaving a command running in the background: it isn't at work, on B or in
-/// the app on A (row, face, dot, count), and its conversation's row doesn't say so either; the
-/// command is still among its Processes. When the command ends and its agent goes on, it's at work
-/// again, and idle once that turn ends.
-#[test]
-fn a_bot_on_b_with_only_a_command_left_running_is_not_at_work_on_a_and_is_again_when_the_command_wakes_it() {
-    use kuvo_box::areas::BotState as State;
-    let two = TwoComputers::with_claude_on_b();
-    let (id, session) = ("bot_sampler1", "ses_botsampler1");
-    a_bot_on_b(&two, id, session);
+fn sampler(two: &TwoComputers) {
     let said = |id: &str, part: serde_json::Value| json!({ "type": "assistant", "parent_tool_use_id": null, "session_id": "$SESSION",
         "message": { "id": id, "role": "assistant", "model": "opus", "content": [part] } });
     let system = |subtype: &str, more: serde_json::Value| {
@@ -826,6 +817,60 @@ fn a_bot_on_b_with_only_a_command_left_running_is_not_at_work_on_a_and_is_again_
         said("m_ended", json!({ "type": "text", "text": "The sampler finished; reading it." })), { "until": "b-read" },
         said("m_read", json!({ "type": "text", "text": "Read it." })), ended,
     ]]));
+}
+
+#[test]
+fn a_session_on_b_waits_for_its_command_on_both_computers_until_it_answers() {
+    let two = TwoComputers::with_claude_on_b();
+    let (id, bot, lead, work) = ("bot_sampler1", "ses_samplerbot", "ses_leadsample", "ses_makesample");
+    a_bot_on_b(&two, id, bot);
+    two.agents("A", "agents.seed", json!([lead, { "directory": two.a.home }]));
+    two.agents("B", "agents.seed", json!([work, { "directory": two.b.home, "title": "Sample",
+        "metadata": { "kuvo": { "startedBy": bot, "by": { "bot": id, "name": "Sampler" }, "line": [lead, bot] } }
+    }]));
+    sampler(&two);
+    let (a, b) = (two.app(), two.on_b());
+    let card = |client: &BoxClient, root: &str| {
+        client.get::<serde_json::Value>(&format!("kuvo/work/background/{root}")).expect("session activity")
+    };
+    start_turn(&b, work, "start the sampler");
+    for (client, root) in [(&b, bot), (&a, lead)] {
+        until("the session to wait for its own command", Duration::from_secs(45), || {
+            let page = card(client, root);
+            let activity = &page["activity"];
+            (activity["sessions"][0]["session"] == work
+                && activity["sessions"][0]["sinceShort"] == "waiting for a command"
+                && activity["line"]["words"][0]["text"] == "1 waiting for a command"
+                && activity["asking"] == 0 && activity["lastFinished"].is_null()
+                && page["finished"][0].is_null()).then_some(())
+        });
+    }
+    two.agents("B", "agents.go", json!(["b-sampled"]));
+    until("a continuation without an early finish", Duration::from_secs(30), || {
+        let page = card(&b, bot);
+        assert!(page["finished"][0].is_null(), "{page}");
+        let row = &page["activity"]["sessions"][0];
+        (row["session"] == work && row["state"] == "working" && row["sinceShort"] != "waiting for a command").then_some(())
+    });
+    two.agents("B", "agents.go", json!(["b-read"]));
+    until("the answer to finish the session", Duration::from_secs(30), || {
+        let page = card(&b, bot);
+        (page["finished"][0]["session"] == work && page["finished"][0]["state"] == "finished"
+            && card(&a, lead)["activity"]["sessions"][0].is_null()).then_some(())
+    });
+}
+
+/// B's bot's turn ends, leaving a command running in the background: it isn't at work, on B or in
+/// the app on A (row, face, dot, count), and its conversation's row doesn't say so either; the
+/// command is still among its Processes. When the command ends and its agent goes on, it's at work
+/// again, and idle once that turn ends.
+#[test]
+fn a_bot_on_b_with_only_a_command_left_running_is_not_at_work_on_a_and_is_again_when_the_command_wakes_it() {
+    use kuvo_box::areas::BotState as State;
+    let two = TwoComputers::with_claude_on_b();
+    let (id, session) = ("bot_sampler1", "ses_botsampler1");
+    a_bot_on_b(&two, id, session);
+    sampler(&two);
     let mut watched = watched_on_a(&two, id, session);
     let on_b = two.on_b();
     let at_work_on_a = |watched: &mut Watched| {

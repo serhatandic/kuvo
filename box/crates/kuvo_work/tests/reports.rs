@@ -1190,3 +1190,44 @@ async fn a_session_whose_wake_ups_cant_be_read_is_told_of_after_a_while() {
     fixture.hears(1).await;
     assert!(fixture.told()[0].contains("word-one"), "{:?}", fixture.told());
 }
+
+#[tokio::test]
+async fn a_service_neither_holds_a_report_nor_tells_the_starter_of_its_exit() {
+    let fixture = fresh(Agent::new(Vec::new(), None)).await;
+    let agent = &fixture.agent;
+    agent.begin(from_lead("Start the preview"), "Preview ready");
+    let mut server = command();
+    server["commands"][0]["command"] = json!("npm run dev");
+    agent.leave(Some(server));
+    agent.end(None);
+    fixture.finished_turn(1).await;
+    assert!(!fixture.told()[0].contains("Still running"));
+    agent.leave(None);
+    agent.begin(json!({ "type": "user", "metadata": { "kuvo": { "serviceResult": true } },
+        "text": "[Wake-up] Background command ended." }), "Preview ended");
+    agent.end(None);
+    fixture.finished_turn(1).await;
+}
+
+#[tokio::test]
+async fn a_build_beside_a_service_waits_through_delivery_and_the_follow_up() {
+    let fixture = fresh(Agent::new(Vec::new(), None)).await;
+    let agent = &fixture.agent;
+    agent.begin(from_lead("Build it"), "Started");
+    let mut server = command();
+    server["commands"][0]["ports"] = json!([5173]);
+    let mut both = server.clone();
+    both["commands"].as_array_mut().unwrap().push(json!({ "id": "render", "started": now_ms_u64(), "command": "render" }));
+    agent.leave(Some(both));
+    agent.end(None);
+    fixture.holds().await;
+    agent.completion.store(true, Ordering::SeqCst);
+    agent.leave(Some(server));
+    later(SETTLED).await;
+    assert!(fixture.told().is_empty());
+    agent.begin(user("[Wake-up] Background command ended."), "Rendered");
+    agent.completion.store(false, Ordering::SeqCst);
+    agent.end(None);
+    fixture.finished_turn(1).await;
+    assert!(fixture.told()[0].contains("Rendered"));
+}

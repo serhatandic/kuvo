@@ -24,6 +24,8 @@ pub struct SectionLine {
 /// A line, and when its words change without anything new (Unix ms).
 pub type Said = (SectionLine, Option<i64>);
 
+pub const WAITING_FOR_COMMAND: &str = "waiting for a command";
+
 /// The sessions under a conversation, besides its subagents.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Sessions {
@@ -77,9 +79,14 @@ fn mark(asking: usize, failed: usize, working: usize) -> Option<String> {
 /// "1 waiting on you, 2 at work", "1 failed, 1 at work", "4 at work"; with none of those, when the
 /// last one ended. One whose computer can't be reached is "away", never counted as ended.
 pub fn sessions(of: Sessions, now: f64) -> Said {
+    sessions_with_commands(of, 0, now)
+}
+
+pub fn sessions_with_commands(of: Sessions, commands: usize, now: f64) -> Said {
     let mut words = joined([
         waiting(of.asking),
         some(of.failed, "failed").map(|piece| CountPiece { failed: true, ..piece }),
+        some(commands, WAITING_FOR_COMMAND),
         some(of.working, "at work"),
         some(of.away, "away"),
     ]);
@@ -94,8 +101,8 @@ pub fn sessions(of: Sessions, now: f64) -> Said {
             quiet("none at work")
         }];
     }
-    let count = of.working + of.asking + of.away + of.ended;
-    (SectionLine { words, count, mark: mark(of.asking, of.failed, of.working) }, changes_at)
+    let count = of.working + commands + of.asking + of.away + of.ended;
+    (SectionLine { words, count, mark: mark(of.asking, of.failed, of.working + commands) }, changes_at)
 }
 
 /// "1 waiting on you, 2 at work", or "all done".

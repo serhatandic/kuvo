@@ -329,12 +329,16 @@ impl Input {
                 .is_some_and(|kuvo| kuvo["routineAt"].is_u64())
     }
 
+    pub(crate) fn service_result(&self) -> bool {
+        self.kuvo().is_some_and(|kuvo| kuvo["serviceResult"] == true)
+    }
+
     pub(crate) fn is_background_result(&self) -> bool {
-        self.is_routine() && self.metadata.as_ref()
-            .and_then(|metadata| metadata.get("kuvo"))
-            .and_then(|kuvo| kuvo.pointer("/wake/occurrence"))
-            .and_then(Value::as_str)
-            .is_some_and(|id| id.starts_with(kuvo_store::message_origin::BACKGROUND_COMMAND))
+        self.is_routine() && self.background_command()
+    }
+
+    pub(crate) fn background_command(&self) -> bool {
+        self.occurrence().is_some_and(|id| id.starts_with(kuvo_store::message_origin::BACKGROUND_COMMAND))
     }
 
     /// Keep the earliest deadline and acknowledge retries of every constituent,
@@ -361,6 +365,9 @@ impl Input {
         }
         // An older resident may have deferred the original result.
         if let Some(fields) = kuvo.as_object_mut() {
+            if !result.service_result() {
+                fields.remove("serviceResult");
+            }
             fields.remove("routineDeferred");
             fields.remove("routineDeferredUntil");
         }

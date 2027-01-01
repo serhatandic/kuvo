@@ -290,14 +290,16 @@ use kuvo_protocol::activity::commands_line;
 fn worded(activity: Activity, finished: &mut Finished, now: f64) -> (Value, Option<i64>) {
     let own = |rows: &[ActivitySession]| rows.iter().filter(|row| row.subagent != Some(true)).count();
     let asking = activity.sessions.iter().filter(|row| row.subagent != Some(true) && row.state == State::Asking).count();
-    let working = own(&activity.sessions) - asking;
-    let words = display_words::at_work(working, asking);
+    let waiting: HashSet<&str> = activity.sessions.iter().filter(|row| row.state == State::Command)
+        .map(|row| row.session.as_str()).collect();
+    let working = own(&activity.sessions) - asking - waiting.len();
+    let words = display_words::sessions_at_work(working, asking, waiting.len());
     let mut due: Option<i64> = None;
     let mut soonest = |at: Option<i64>| due = due.into_iter().chain(at).min();
     for row in &mut finished.rows {
         soonest(time_fields(row, "ended", TimestampUnit::Milliseconds, now, Direction::Past));
     }
-    let (line, line_due) = section_lines::sessions(section_lines::Sessions {
+    let (line, line_due) = section_lines::sessions_with_commands(section_lines::Sessions {
         working,
         asking,
         away: own(&activity.last_seen_sessions),
@@ -305,14 +307,14 @@ fn worded(activity: Activity, finished: &mut Finished, now: f64) -> (Value, Opti
         ended: finished.all,
         last_ended: finished.last,
         unheard: !activity.pending_computers.is_empty(),
-    }, now);
+    }, waiting.len(), now);
     soonest(line_due);
     let (away_words, away_due) = away_words(&activity, now);
     soonest(away_due);
     let mut facts = json!(activity);
     if now == 0. {
         // The box decides which time belongs in the heading. The reader only words it.
-        if working + asking + own(&activity.last_seen_sessions) + finished.failed == 0
+        if working + asking + waiting.len() + own(&activity.last_seen_sessions) + finished.failed == 0
             && activity.pending_computers.is_empty() && let Some(last) = finished.last {
             facts["lastFinished"] = json!(last);
         }
@@ -329,7 +331,12 @@ fn worded(activity: Activity, finished: &mut Finished, now: f64) -> (Value, Opti
             rows.sort_by(|a, b| since(b).total_cmp(&since(a)));
         }
         for row in activity.get_mut(rows).and_then(Value::as_array_mut).into_iter().flatten() {
-            soonest(time_fields(row, "since", TimestampUnit::Milliseconds, now, Direction::Past));
+            if row["session"].as_str().is_some_and(|id| waiting.contains(id)) {
+                row.as_object_mut().expect("session row").remove("since");
+                row["sinceShort"] = json!(section_lines::WAITING_FOR_COMMAND);
+            } else {
+                soonest(time_fields(row, "since", TimestampUnit::Milliseconds, now, Direction::Past));
+            }
         }
     }
     // (More of them than its feed lists, maybe.)
@@ -696,6 +703,12 @@ mod tests {
         assert_eq!(words(vec![])["words"], json!([]));
         assert_eq!(words(vec![row(State::Working, Some(true)), row(State::Asking, Some(true))])["words"], json!([]), "only subagents");
         assert_eq!(words(vec![row(State::Working, None), row(State::Working, None)])["words"], json!([{ "text": "2 at work" }]));
+        let mut waiting = json!({ "commands": [], "subagents": [], "activity": words(vec![row(State::Command, None)]) });
+        kuvo_protocol::activity::words(&mut waiting, 1e12);
+        assert_eq!(waiting["activity"]["line"]["words"][0]["text"], "1 waiting for a command");
+        assert_eq!(waiting["activity"]["sessions"][0]["sinceShort"], "waiting for a command");
+        assert_eq!(waiting["activity"]["sessions"][0]["state"], "working");
+        typed::<one::Status200>(waiting).map_err(|_| "off the route's shape").unwrap();
         let mixed = words(vec![row(State::Working, None), row(State::Asking, None), row(State::Working, Some(true))]);
         assert_eq!(mixed["words"], json!([{ "text": "1 waiting on you", "short": "1 waiting", "attention": true }, { "text": " · 1 at work" }]));
         assert_eq!((&mixed["working"], &mixed["asking"], mixed["sessions"].as_array().map(Vec::len)), (&json!(2), &json!(1), Some(3)), "its counts and rows stay");

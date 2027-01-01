@@ -837,6 +837,13 @@ pub async fn request_of(
     by_itself(engine, session, &work, dealt, told).await
 }
 
+// The owner still hears the exit of a service. Its starter already
+// received the answer, so that exit alone isn't another report.
+fn only_service_results(turn: &[Value]) -> bool {
+    let mut inputs = turn.iter().filter(|row| matches!(row["type"].as_str(), Some("user" | "synthetic"))).peekable();
+    inputs.peek().is_some() && inputs.all(|row| row["metadata"]["kuvo"]["serviceResult"] == true)
+}
+
 /// Whose a turn is, by who wrote in it: the person (false, also with an agent's message in it), or
 /// another agent, the starter among them (true). None where nobody did: it goes on with what the
 /// last of them asked, as an answer to what it asked itself does.
@@ -905,6 +912,9 @@ async fn by_itself(engine: &BotEngine, session: &str, work: &[Value], dealt: usi
         from = end.unwrap_or(0);
         let its_end = end.and_then(|at| end_of(&news[at]));
         if !turn.iter().any(of_turn) {
+            continue;
+        }
+        if only_service_results(turn) {
             continue;
         }
         let whose = match anothers(turn).or(theirs) {

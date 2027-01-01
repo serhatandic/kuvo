@@ -28,6 +28,9 @@ const MAX_PARTS: usize = 256;
 pub enum State {
     Working,
     Asking,
+    /// Only the existing activity row travels. Older peers skip unknown
+    /// states in read_fact, just as they omitted this row at turn end.
+    Command,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -63,6 +66,9 @@ pub(crate) struct Saved {
     pub at: Millis,
     pub heard: Millis,
     rows: Vec<Fact>,
+    // Keep the ordinary rows readable on a return to 0.8.0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    commands: Vec<Fact>,
 }
 
 #[derive(Deserialize)]
@@ -120,15 +126,16 @@ pub(crate) fn take(
     if assembly.parts.iter().any(Option::is_none) {
         return Ok(());
     }
-    let rows = receiving
+    let (commands, rows) = receiving
         .remove(&key)
         .expect("completed activity")
         .parts
         .into_iter()
         .flatten()
         .flatten()
-        .collect();
+        .partition(|fact| fact.state == State::Command);
     let copy = Saved {
+        commands,
         at: part.at,
         heard: now,
         rows,
@@ -206,11 +213,14 @@ pub(crate) fn local(local: &Local) -> Vec<Fact> {
             let asking = facts.own_ask.is_some()
                 || (facts.asked.is_some() && facts.child_ask.is_none())
                 || (row.ask_for_bot && !working);
+            let command = !working && matches!(facts.kind, Kind::Chat | Kind::Project)
+                && facts.line.as_ref().is_some_and(|line| !line.is_empty())
+                && list.command_waits.contains(session);
             if facts.away == Some(true)
                 || facts.archived == Some(true)
                 || facts.kind == Kind::Hidden
                 || facts.review_part.is_some()
-                || !(asking || working)
+                || !(asking || working || command)
                 // A question its starter will hear of must enter Activity with the
                 // exact news id. Other asks still appear immediately.
                 || (asking && row.waiting_for_ask_news)
@@ -263,6 +273,8 @@ pub(crate) fn local(local: &Local) -> Vec<Fact> {
                 }),
                 state: if asking {
                     State::Asking
+                } else if command {
+                    State::Command
                 } else {
                     State::Working
                 },
@@ -299,6 +311,7 @@ pub struct Activity {
 pub struct ActivitySession {
     pub session: String,
     pub title: String,
+    #[serde(serialize_with = "client_state")]
     pub state: State,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
@@ -315,6 +328,15 @@ pub struct ActivitySession {
     /// Since when it's been at work (Unix ms), as its computer says (none from an older one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub since: Option<Millis>,
+}
+
+// Clients already draw active rows with the box's quiet words. Reserve
+// Asking (and its attention colour) for an actual question to the person.
+fn client_state<S: serde::Serializer>(state: &State, serializer: S) -> Result<S::Ok, S::Error> {
+    match state {
+        State::Command => State::Working.serialize(serializer),
+        other => other.serialize(serializer),
+    }
 }
 
 /// What a view's `activity` was read from (`View::activity_read`): the copies themselves, held
@@ -373,7 +395,7 @@ impl View {
         peers.sort_by_key(|(_, away, copy)| (*away, std::cmp::Reverse(copy.heard)));
         for (key, away, copy) in peers {
             let computer = encode(&key);
-            for fact in &copy.rows {
+            for fact in copy.rows.iter().chain(&copy.commands) {
                 let owns = self.moved(&fact.session, now).map_or_else(
                     || !rows.contains_key(fact.session.as_str()),
                     |owner| owner == computer,
@@ -433,7 +455,7 @@ impl View {
     pub fn next_activity_change(&self, now: Millis) -> Option<Millis> {
         self.roster.members.iter().filter_map(|peer| {
             let copy = self.activities.get(&peer.key)?;
-            if copy.rows.is_empty() { return None; }
+            if copy.rows.is_empty() && copy.commands.is_empty() { return None; }
             let key = encode(&peer.key);
             let release = self.announced.get(&key).and_then(Announcement::release);
             self.reach.activity_away_at(&key, copy.heard, release, now)
@@ -501,7 +523,7 @@ impl View {
                 result.last_seen_sessions.push(row);
             } else {
                 match row.state {
-                    State::Working => result.working += 1,
+                    State::Working | State::Command => result.working += 1,
                     State::Asking => result.asking += 1,
                 }
                 result.sessions.push(row);
@@ -521,6 +543,49 @@ impl View {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_command_wait_uses_the_existing_activity_row_and_no_history() {
+        let row = |active| {
+            let saved = json!({ "facts": { "kind": "chat", "directory": "/w", "created": 1, "updated": 2,
+                "title": "Render", "line": ["ses_root"], "running": true, "atWork": active } });
+            Arc::new(serde_json::from_value::<crate::lists::LocalSession>(saved).unwrap())
+        };
+        let mut list = crate::lists::LocalList::default();
+        let idle = row(false);
+        for n in 0..4_000 {
+            list.sessions.insert(format!("ses_idle{n}"), idle.clone());
+        }
+        list.sessions.insert("ses_render".into(), row(true));
+        let send = |list| {
+            let rows = local(&Local { list: Some(list), ..Local::default() });
+            let mut parts = split(&rows, 1_800_000_000_000);
+            let part = parts.next().unwrap();
+            assert!(parts.next().is_none());
+            part
+        };
+        let working = send(list.clone());
+        list.sessions.insert("ses_render".into(), idle);
+        assert_eq!(send(list.clone())["rows"], json!([]), "no signal from an older agent");
+        list.command_waits.insert("ses_render".into());
+        let waiting = send(list);
+        assert_eq!(waiting["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(waiting["rows"][0]["state"], "command");
+        assert_eq!(waiting.to_string().len(), working.to_string().len());
+        assert_eq!(waiting.to_string().len(), 128);
+        assert!(read_fact(waiting["rows"][0].clone()).is_some());
+        // An old peer filters the unfamiliar row, and its saved rows stay readable.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        enum OldState { Working, Asking }
+        assert!(serde_json::from_value::<OldState>(waiting["rows"][0]["state"].clone()).is_err());
+        let saved = Saved { at: 1, heard: 2,
+            rows: vec![read_fact(working["rows"][0].clone()).unwrap()],
+            commands: vec![read_fact(waiting["rows"][0].clone()).unwrap()] };
+        let kept = serde_json::to_value(&saved).unwrap();
+        assert!(serde_json::from_value::<OldState>(kept["rows"][0]["state"].clone()).is_ok());
+        assert_eq!(serde_json::from_value::<Saved>(kept).unwrap().commands.len(), 1);
+    }
 
     /// A session at work here says what its model is from, from the list as it's kept, so its
     /// Activity row draws its mark as it first shows (#5380: a face, then a second read, then the

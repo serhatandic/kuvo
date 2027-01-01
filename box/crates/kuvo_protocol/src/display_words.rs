@@ -284,6 +284,10 @@ impl CountPiece {
 /// How many wait on you and work, what waits on you first: "1 waiting on you · 3 at work". Nothing
 /// where none do.
 pub fn at_work(working: usize, asking: usize) -> Vec<CountPiece> {
+    sessions_at_work(working, asking, 0)
+}
+
+pub fn sessions_at_work(working: usize, asking: usize, commands: usize) -> Vec<CountPiece> {
     let waiting = (asking > 0).then(|| CountPiece {
         text: format!("{asking} waiting on you"),
         short: Some(format!("{asking} waiting")),
@@ -291,8 +295,10 @@ pub fn at_work(working: usize, asking: usize) -> Vec<CountPiece> {
         failed: false,
     });
     let between = if asking > 0 { " · " } else { "" };
+    let command = (commands > 0).then(|| CountPiece::quiet(format!("{between}{commands} {}", crate::section_lines::WAITING_FOR_COMMAND)));
+    let between = if asking + commands > 0 { " · " } else { "" };
     let working = (working > 0).then(|| CountPiece::quiet(format!("{between}{working} at work")));
-    waiting.into_iter().chain(working).collect()
+    waiting.into_iter().chain(command).chain(working).collect()
 }
 
 /// A conversation's subagents in one row, under a heading that says [`at_work`]: how many are done,

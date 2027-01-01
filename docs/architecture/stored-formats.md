@@ -494,6 +494,15 @@ existing `elsewhere.json` notice. A changed or unknown selection stops the batch
 removes the file with the move’s staging directory. Only the short `companions` result
 goes in the bot bundle and destination journal.
 
+### A session waiting for a command
+
+A received Activity copy can keep an optional `commands` array alongside `rows`.
+It holds only the sessions waiting on commands in that copy. The next copy replaces
+both. Version 0.8.0 reads the ordinary rows and ignores the array. A command
+notification in the inbox or transcript can carry `metadata.kuvo.serviceResult`
+when a service ended. Its owner still receives the notification. Older readers
+ignore the mark. No notification or transcript is rewritten to add it.
+
 ### The messages' database
 
 The session's `agent.json` can keep `missedPrompts`, the IDs of messages still owed in full. The optional `promptReceipts` entries group native attempts by turn. Each names the agent, the native thread and message ID when known, the carried message IDs and a phase (`prepared`, `handed` or `proven`). They survive replacement of a native Undo checkpoint. Undo drops entries with their turns and restores only the carried messages that remain. The optional `thread` and `ifAbsent` fields in `starts` identify the native conversation and what to do if the agent has no receipt. If the original start already left the queue, each outstanding request sent with a continuation waits under its own ID. Its `starts.carrier` names the original turn. Only a receipt for that continuation's native message can settle the group. Retry is the default. A stopped request can go with the next prompt (`carry`), and an uncertain write waits for the person (`wait`). Older versions ignore the additions, so a conversation that moves to another computer takes `starts` along only where a retry is allowed. A steer's optional `steerReceipt.missed` says its agent never read it, saved before its transcript row.

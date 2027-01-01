@@ -45,6 +45,11 @@ struct Task {
 }
 
 impl Task {
+    fn service(&self, known: &Known) -> bool {
+        self.kind == "local_bash" && self.tool_use.as_ref().and_then(|id| known.commands.get(id))
+            .is_some_and(|command| crate::background::service(command))
+    }
+
     fn awaiting_notification(&self) -> bool {
         self.backgrounded && !self.notified && !self.stopping
     }
@@ -866,14 +871,26 @@ impl Tasks {
         tasks
     }
 
+    pub(super) fn service(&self, id: &str) -> bool {
+        let known = self.known();
+        known.tasks.get(id).is_some_and(|task| task.service(&known))
+    }
+
     fn tell_tasks(&self) {
         let helpers = self.helpers();
         let known = self.known();
+        let results = || known.completing.keys().chain(known.routed.keys());
         self.background.set_tasks_with_completions(
             &self.session,
             helpers,
             known.completing.values().map(|result| result.helper.clone()).collect(),
             known.routed.values().map(|result| result.helper.clone()).collect(),
+            results().filter_map(|id| {
+                let task = known.tasks.get(id)?;
+                (task.kind == "local_bash" && !task.service(&known))
+                    .then(|| task.since.saturating_add(crate::background::AT_WORK_LIMIT))
+            }).max(),
+            results().any(|id| known.tasks.get(id).is_none_or(|task| !task.service(&known))),
         );
     }
 
@@ -1367,5 +1384,9 @@ mod tests {
         let known = tasks.known();
         assert!(known.tasks.get("gone_task").is_some_and(|task| task.notified));
         assert!(known.completing.contains_key("gone_task"));
+        drop(known);
+        assert!(background.command_waits(now()).contains_key("ses_a"));
+        tasks.finish_completion("gone_task");
+        assert!(background.command_waits(now()).is_empty());
     }
 }

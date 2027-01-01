@@ -51,6 +51,7 @@ struct Agent {
     /// Those that ask to run something.
     asking: Mutex<BTreeSet<String>>,
     /// How often anything was read of one conversation.
+    left: Mutex<BTreeMap<String, Value>>,
     reads: AtomicUsize,
 }
 
@@ -77,6 +78,7 @@ impl Agent {
             switched: Mutex::default(),
             waits: Mutex::new(SwitchWaits::Step),
             asking: Mutex::default(),
+            left: Mutex::default(),
             reads: AtomicUsize::new(0),
         })
     }
@@ -103,7 +105,7 @@ impl AgentSessionSource for Agent {
     }
 
     fn all_left_running(&self) -> AgentCall<'_, BTreeMap<String, Value>> {
-        Box::pin(async { Ok(BTreeMap::new()) })
+        Box::pin(async { Ok(self.left.lock().unwrap().clone()) })
     }
 
     fn inventory(&self) -> AgentSessionRead<'_> {
@@ -521,4 +523,21 @@ async fn a_list_of_sessions_reads_no_more_for_old_ones() {
     assert!(said.contains(&format!("{} older sessions are not listed", old - 2)), "{said}");
     // (Those listed are read, and what else runs here reads one now and then.)
     assert!(reads < 40, "{reads} reads of single conversations");
+}
+
+#[tokio::test]
+async fn a_finished_turn_with_its_render_running_is_still_waiting() {
+    let agent = Agent::new(&[(LEAD, None), (LEFT, Some(LEAD))]);
+    let now = now_ms_u64();
+    agent.sessions.lock().unwrap().get_mut(LEFT).unwrap().insert("time".into(), json!({ "created": 1, "updated": now, "idle": now }));
+    let left = |command: &str| json!({ "commands": [{ "id": "cmd", "started": now - 180_000, "command": command }] });
+    agent.left.lock().unwrap().insert(LEFT.into(), left("render movie"));
+    let fixture = fixture(agent.clone(), json!({})).await;
+    assert_eq!(fixture.states().await[LEFT], "waiting");
+    let (_, said) = fixture.tool("list_sessions", json!({})).await;
+    assert!(said.contains("waiting for a command") && !said.contains("finished"), "{said}");
+    agent.left.lock().unwrap().insert(LEFT.into(), left("npm run dev"));
+    assert_eq!(fixture.states().await[LEFT], "finished");
+    agent.left.lock().unwrap().clear();
+    assert_eq!(fixture.states().await[LEFT], "finished");
 }

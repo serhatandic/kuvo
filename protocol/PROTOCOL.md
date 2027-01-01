@@ -1930,6 +1930,15 @@ feed: a bot's conversation also gets its bot's sessions at work and those that e
 (`finished`). A client draws these as sent; only for a box that doesn't send them does it keep
 its older reading.
 
+A session started by another session can be waiting for a command. The active
+row keeps the client state `working`. Its quiet `sinceShort` and its section line
+say “waiting for a command” until the command and any automatic follow-up end.
+It counts neither as a question nor in `finished`. This doesn't change the
+sidebar's `atWork`. A known listening port or a direct service invocation
+such as `npm run dev` leaves the service in Processes and lets the starter get
+the answer straight away. For an opaque command, the existing six-hour work
+limit bounds the wait. With no command signal the turn's outcome stands.
+
 Each section of Activity comes as one line (`{words, count, mark}`): `activity.line` for its
 sessions and `commandsLine` in that feed, `line` in `kuvo/work/subagents/<session>` and in
 `kuvo/wakes`. `words` are drawn one right after the other, `count` is everything the line opens,

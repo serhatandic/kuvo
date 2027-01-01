@@ -62,7 +62,7 @@ fn active_of(row: &Value) -> Option<i64> {
 fn weigh(row: &Value, now: i64) -> (bool, bool) {
     let state = row["state"].as_str().unwrap_or_default();
     let left = row["leftRunning"].as_array().is_some_and(|left| !left.is_empty());
-    let live = left || matches!(state, "working" | "asking" | "limit");
+    let live = left || matches!(state, "working" | "asking" | "waiting" | "limit");
     let recent = active_of(row).is_some_and(|at| at >= now - DAY_MS);
     (live || recent || state == "failed", live || recent)
 }
@@ -122,7 +122,9 @@ impl Work {
                 }
             }
             "limit" => format!("stopped at a usage limit: {}", text("limit")),
-            "waiting" | "finished" if !left.is_empty() => {
+            "waiting" if !left.is_empty() => format!("waiting for a command ({})", left.join(", ")),
+            "waiting" => "waiting for a command".to_owned(),
+            "finished" if !left.is_empty() => {
                 format!("finished (still running: {})", left.join(", "))
             }
             "working" if !left.is_empty() => {

@@ -25,6 +25,35 @@ pub use kuvo_store::background::AT_WORK_LIMIT;
 /// The most a command result waits for other commands from the same turn.
 pub const COMMAND_WAIT_MS: u64 = 3 * 60 * 1000;
 
+/// A service is left up deliberately. Only recognise a direct invocation. An
+/// arbitrary shell script, message or output isn't evidence that a job never ends.
+/// The existing work limit bounds the wait when the command is opaque.
+pub fn service(command: &str) -> bool {
+    let command = command.trim();
+    if command.contains([';', '|', '&', '\n', '$', '`']) {
+        return false;
+    }
+    let mut words = command.split_whitespace().skip_while(|word| {
+        word.split_once('=').is_some_and(|(key, _)| !key.is_empty()
+            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+    });
+    let Some(program) = words.next() else { return false };
+    let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let first = words.next();
+    match program {
+        "npm" | "pnpm" | "yarn" | "bun" => {
+            let script = if matches!(first, Some("run" | "run-script")) { words.next() } else { first };
+            matches!(script, Some("dev" | "serve" | "preview" | "watch" | "start"))
+        }
+        "python" | "python3" | "py" => first == Some("-m") && words.next() == Some("http.server"),
+        "vite" => !matches!(first, Some("build" | "optimize")),
+        "next" => matches!(first, Some("dev" | "start")),
+        "cargo" => first == Some("watch"),
+        "tail" => matches!(first, Some("-f" | "-F" | "--follow")),
+        _ => false,
+    }
+}
+
 /// How long an ended command's output can still be read.
 const KEPT_AFTER: Duration = Duration::from_secs(10 * 60);
 
@@ -153,6 +182,10 @@ struct Kept {
 #[derive(Default)]
 struct State {
     commands: HashMap<String, Kept>,
+    /// Between observing the exit and admitting its result. Several may finish together.
+    delivering: HashMap<String, (String, u64)>,
+    /// Automatic command results still in the conversation's inbox.
+    queued: HashMap<String, u64>,
     /// Each session's tasks, by the agent thread that keeps them.
     tasks: HashMap<String, SessionTasks>,
     children: HashMap<String, ChildWork>,
@@ -167,6 +200,21 @@ struct SessionTasks {
     live: Vec<Helper>,
     pending: Vec<Helper>,
     routed: Vec<Helper>,
+    command_until: Option<u64>,
+    waits: bool,
+}
+
+/// An exit on its way to the inbox. Dropping it after admission hands the
+/// wait over to the queue. Cancellation also releases it.
+pub struct CommandDelivery {
+    background: Background,
+    id: String,
+}
+
+impl Drop for CommandDelivery {
+    fn drop(&mut self) {
+        self.background.change(|state| state.delivering.remove(&self.id));
+    }
 }
 
 struct ChildWork {
@@ -324,6 +372,67 @@ impl Background {
                 },
             )
         });
+    }
+
+    pub fn delivering(&self, id: &str) -> Option<CommandDelivery> {
+        let job = self.command(id)?;
+        if job.foreground || service(&job.command) {
+            return None;
+        }
+        Some(self.delivering_result(id, &job.session))
+    }
+
+    /// A result waiting for admission, including after a resident restart.
+    pub fn delivering_result(&self, id: &str, session: &str) -> CommandDelivery {
+        self.change(|state| state.delivering.insert(id.to_owned(), (session.to_owned(), now().saturating_add(AT_WORK_LIMIT))));
+        CommandDelivery { background: self.clone(), id: id.to_owned() }
+    }
+
+    pub(crate) fn command_queued(&self, session: &str, waiting: bool) {
+        if self.read(|state| state.queued.contains_key(session)) == waiting {
+            return;
+        }
+        self.change(|state| {
+            let at = now();
+            state.queued.retain(|_, until| *until > at);
+            if waiting {
+                state.queued.insert(session.to_owned(), at.saturating_add(AT_WORK_LIMIT));
+            } else {
+                state.queued.remove(session);
+            }
+        });
+    }
+
+    /// A session can be waiting without running a turn or even a process.
+    /// The deadline is for a single expiry timer, never a check on the process.
+    pub fn command_waits(&self, at: u64) -> BTreeMap<String, u64> {
+        self.read(|state| {
+            let mut waits = BTreeMap::<String, u64>::new();
+            let mut hold = |session: &str, until: u64| {
+                if until > at {
+                    let end = waits.entry(session.to_owned()).or_default();
+                    *end = (*end).max(until);
+                }
+            };
+            for kept in state.commands.values() {
+                let job = &kept.job;
+                if job.running && !job.foreground && !service(&job.command) {
+                    hold(&job.session, job.started.saturating_add(AT_WORK_LIMIT));
+                }
+            }
+            for (session, until) in state.delivering.values() {
+                hold(session, *until);
+            }
+            for (session, until) in &state.queued {
+                hold(session, *until);
+            }
+            for (session, tasks) in &state.tasks {
+                if let Some(until) = tasks.command_until {
+                    hold(session, until);
+                }
+            }
+            waits
+        })
     }
 
     /// It ended (or its agent did): the bar lets it go.
@@ -588,13 +697,19 @@ impl Background {
         self.read(|state| state.tasks.get(session).is_some_and(|tasks| !tasks.routed.is_empty()))
     }
 
-    /// Whether a task that ended is still to reach the conversation, in a turn of its agent's own.
+    /// Whether a starter still needs to wait for the result of something
+    /// that ended. Service notifications still go to their owner.
     pub fn completion_waits(&self, session: &str) -> bool {
-        self.completion_pending(session) || self.completion_routed(session)
+        self.read(|state| {
+            let at = now();
+            state.tasks.get(session).is_some_and(|tasks| tasks.waits)
+                || state.queued.get(session).is_some_and(|until| *until > at)
+                || state.delivering.values().any(|(id, until)| id == session && *until > at)
+        })
     }
 
     pub fn set_tasks(&self, session: &str, tasks: Vec<Helper>) {
-        self.set_tasks_with_completions(session, tasks, Vec::new(), Vec::new());
+        self.set_tasks_with_completions(session, tasks, Vec::new(), Vec::new(), None, false);
     }
 
     pub(crate) fn set_tasks_with_completions(
@@ -603,8 +718,10 @@ impl Background {
         live: Vec<Helper>,
         pending: Vec<Helper>,
         routed: Vec<Helper>,
+        command_until: Option<u64>,
+        waits: bool,
     ) {
-        self.keep_tasks(session, SessionTasks { live, pending, routed });
+        self.keep_tasks(session, SessionTasks { live, pending, routed, command_until, waits });
     }
 
     fn keep_tasks(&self, session: &str, tasks: SessionTasks) {
@@ -827,6 +944,33 @@ mod tests {
 
         save(&folder, Some(&second), &work(&[("ses_b", "npm run dev")])).unwrap();
         assert_eq!(names(), ["bridge.ses_b.json", "other.ses_old.json"]);
+    }
+
+    #[test]
+    fn a_command_hands_its_wait_to_the_inbox_without_counting_a_service_or_foreground_step() {
+        let jobs = Background::default();
+        let add = |command, foreground| jobs.add("ses_a", "/work", command, Arc::new(Printing("", 0)), 10, WorkOrder::next(), foreground);
+        for service in ["npm run dev", "PORT=8080 pnpm dev", "python3 -m http.server 8000", "cargo watch"] {
+            add(service, false);
+        }
+        add("test", true);
+        assert!(jobs.command_waits(12).is_empty());
+        for finite in ["npm run build", "vite build", "echo npm run dev", "npm run dev && exit"] {
+            assert!(!service(finite));
+        }
+        let build = add("npm run build", false);
+        let test = add("npm test", false);
+        assert!(jobs.command_waits(10 + AT_WORK_LIMIT).is_empty());
+        jobs.end(&build, None);
+        assert_eq!(jobs.command_waits(12)["ses_a"], 10 + AT_WORK_LIMIT);
+        let delivery = jobs.delivering(&test).unwrap();
+        jobs.end(&test, Some(0));
+        assert!(jobs.command_waits(12).contains_key("ses_a"));
+        jobs.command_queued("ses_a", true);
+        drop(delivery);
+        assert!(jobs.command_waits(now()).contains_key("ses_a"));
+        jobs.command_queued("ses_a", false);
+        assert!(jobs.command_waits(now()).is_empty());
     }
 
     #[tokio::test]

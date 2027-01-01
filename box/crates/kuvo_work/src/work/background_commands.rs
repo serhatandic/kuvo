@@ -93,10 +93,27 @@ struct Record {
     woken: bool,
 }
 
+impl Record {
+    fn service(&self) -> bool {
+        kuvo_agents::background::service(&self.command)
+            || self.duration_ms.is_some_and(|ms| ms >= kuvo_agents::background::AT_WORK_LIMIT)
+    }
+}
+
+struct Waking {
+    session: String,
+    sent: bool,
+    since: Instant,
+    // Held through a failed admission and its retries. After admission
+    // the inbox owns this wait, including after a restart.
+    _delivery: Option<kuvo_agents::background::CommandDelivery>,
+}
+
 struct Running {
     finished: watch::Receiver<State>,
     turn: Option<String>,
     sibling_ended: bool,
+    service: bool,
     // Concurrent exits in this conversation reach its inbox in order.
     delivery: Arc<tokio::sync::Mutex<()>>,
     session: String,
@@ -111,7 +128,7 @@ struct Inner {
     running: Mutex<HashMap<String, Running>>,
     // The commands that ended and whose wake-up may not have begun a turn yet, by id: the
     // conversation of each, whether the message is there, and since when.
-    waking: Mutex<HashMap<String, (String, bool, Instant)>>,
+    waking: Mutex<HashMap<String, Waking>>,
 }
 
 /// The conversation's background commands, shared by the tool, the background-work list and the
@@ -327,6 +344,7 @@ impl BackgroundCommands {
                     finished: done_rx,
                     turn,
                     sibling_ended: false,
+                    service: kuvo_agents::background::service(command),
                     delivery: delivery.clone(),
                     session: session.to_owned(),
                     cancel: cancel_child.clone(),
@@ -554,27 +572,39 @@ impl BackgroundCommands {
         }
     }
 
+    pub(super) fn command_waits(&self) -> std::collections::BTreeMap<String, u64> {
+        self.inner.background.get().map(|jobs| jobs.command_waits(now())).unwrap_or_default()
+    }
+
     fn is_running(&self, id: &str) -> bool {
         self.inner.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(id)
     }
 
-    fn all_waking(&self) -> std::sync::MutexGuard<'_, HashMap<String, (String, bool, Instant)>> {
+    fn all_waking(&self) -> std::sync::MutexGuard<'_, HashMap<String, Waking>> {
         self.inner.waking.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn waking(&self, record: &Record, sent: bool) {
+        if record.service() {
+            return;
+        }
         let mut waking = self.all_waking();
         // (Only a session someone started is ever asked about: the others' go here.)
-        waking.retain(|_, (_, _, since)| since.elapsed().as_millis() < u128::from(WAKE_WAITS_MS));
-        waking.insert(record.id.clone(), (record.session.clone(), sent, Instant::now()));
+        waking.retain(|_, job| job.since.elapsed().as_millis() < u128::from(WAKE_WAITS_MS));
+        let delivery = if sent { None } else {
+            self.inner.background.get().map(|jobs| jobs.delivering_result(&record.id, &record.session))
+        };
+        waking.insert(record.id.clone(), Waking {
+            session: record.session.clone(), sent, since: Instant::now(), _delivery: delivery,
+        });
     }
 
     /// Whether the end of a command of `session`'s is still to wake it: the message is on its way,
     /// or waits for its turn. Not while the conversation's queue is held, as it then may never come.
     pub async fn wake_comes(&self, engine: &Engine, session: &str) -> bool {
         let of: Vec<(String, bool)> = self.all_waking().iter()
-            .filter(|(_, (of, ..))| of == session)
-            .map(|(id, (_, sent, _))| (id.clone(), *sent))
+            .filter(|(_, job)| job.session == session)
+            .map(|(id, job)| (id.clone(), job.sent))
             .collect();
         let Some(wake) = engine.agents_wake_engine().filter(|_| !of.is_empty()) else {
             return !of.is_empty();
@@ -628,7 +658,7 @@ impl BackgroundCommands {
         let mut another = false;
         let mut sibling = false;
         for other in running.values_mut() {
-            if other.session != record.session || *other.finished.borrow() != State::Running {
+            if other.service || other.session != record.session || *other.finished.borrow() != State::Running {
                 continue;
             }
             another = true;
@@ -659,7 +689,7 @@ impl BackgroundCommands {
             _ => (finished_message(record), "Background command ended"),
         };
         match wake
-            .deliver_command(&record.session, &occurrence(&record.id), &message, summary, self.wake_at(record))
+            .deliver_command(&record.session, &occurrence(&record.id), &message, summary, self.wake_at(record), record.service())
             .await
         {
             Ok(_) => true,
@@ -895,6 +925,7 @@ mod group_chat_tests {
         let (done, finished) = watch::channel(State::Running);
         commands.inner.running.lock().unwrap().insert(event.into(), Running {
             session: command.session.clone(), finished, turn: None, sibling_ended: false,
+            service: false,
             delivery: Default::default(), cancel: CancellationToken::new(),
             suppress: Arc::new(AtomicBool::new(false)),
         });

@@ -144,6 +144,9 @@ impl Shells {
             return false;
         }
         state.remember(shell);
+        if crate::background::service(command) {
+            self.own.service(shell);
+        }
         let source = Arc::new(OpenCodeCommand {
             caller: caller.clone(),
             directory: self.directory.clone(),
@@ -360,6 +363,7 @@ impl Shells {
         } else {
             command
         };
+        let _delivery = self.background.delivering(&background);
         self.background.end(&background, exit);
         // (Not settled yet: the conversation stays open for what comes of it.)
         if self.let_go(caller, native, shell).await {
@@ -369,7 +373,7 @@ impl Shells {
             };
             if !self.is_over(shell) {
                 let (note, text) = command_message(&command, status.as_deref(), exit, &output);
-                self.admit(shell, note, text).await;
+                self.admit(shell, note, text, crate::background::service(&command)).await;
             }
         }
         self.settle(shell);
@@ -445,7 +449,7 @@ impl Shells {
         self.background.end(&background, None);
     }
 
-    async fn admit(&self, shell: &str, note: String, text: String) {
+    async fn admit(&self, shell: &str, note: String, text: String, service: bool) {
         let Some(store) = self.completion.clone() else {
             return;
         };
@@ -455,11 +459,11 @@ impl Shells {
         let mut input = Input::new(id, text, Vec::new(), Delivery::Steer);
         input.metadata = Some(Map::from_iter([(
             "kuvo".into(),
-            json!({"commandResult": true}),
+            if service { json!({"commandResult": true, "serviceResult": true}) } else { json!({"commandResult": true}) },
         )]));
         input.synthetic = Some(Synthetic {
             description: Some(note),
-            metadata: None,
+            metadata: service.then(|| Map::from_iter([("kuvo".into(), json!({"serviceResult": true}))])),
         });
         for attempt in 0..3 {
             match store.admit_completion(&self.session, input.clone()).await {
@@ -997,6 +1001,7 @@ mod tests {
         assert_eq!(first, ["Run the tests."]);
         // Its turn ended while its command still ran: Kuvo reports it as left running.
         shells.turn_ended(false);
+        assert!(store.background().command_waits(crate::background::now()).contains_key(&id));
         let running = store.background().work(false);
         assert_eq!(
             running.get(&id).map(|work| work.commands.iter().map(|row| row.command.as_str()).collect::<Vec<_>>()),
@@ -1019,6 +1024,7 @@ mod tests {
         .expect("no new turn started for the ended command");
         assert!(second);
         idle(&mut events, &id).await;
+        assert!(!store.background().command_waits(crate::background::now()).contains_key(&id));
         let prompts = prompts.lock().unwrap().clone();
         assert_eq!(prompts.len(), 2, "{prompts:?}");
         assert!(prompts[1].contains("Your command `npm test` finished (exit 0)"), "{}", prompts[1]);

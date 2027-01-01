@@ -1207,7 +1207,7 @@ impl Actor {
                 // A native turn was already observed but not taken before the
                 // previous resident detached. Replay it as a native turn, not a prompt.
                 if self.pending_completions.is_empty() {
-                    self.offer_own(from.saturating_add(1));
+                    self.offer_own(from.saturating_add(1), false);
                 } else {
                     self.offer_pending_now(Some(from));
                 }
@@ -2040,7 +2040,7 @@ impl Actor {
         {
             self.offer_pending_now(None);
         } else if begins_own_turn(message) {
-            self.offer_own(sequence);
+            self.offer_own(sequence, false);
         } else {
             return;
         }
@@ -2050,7 +2050,7 @@ impl Actor {
     }
 
     /// (Its reply shows as any other does: nothing is said before it.)
-    fn offer_own(&mut self, sequence: u64) {
+    fn offer_own(&mut self, sequence: u64, service: bool) {
         self.owns += 1;
         let number = self.owns;
         self.own = Some(Own {
@@ -2068,7 +2068,7 @@ impl Actor {
             self.provider.clone(),
         );
         self.offered.spawn(async move {
-            let taken = own_turns.offer(&session, &provider).await;
+            let taken = own_turns.offer_result(&session, &provider, service).await;
             (number, taken)
         });
     }
@@ -2297,7 +2297,7 @@ impl Actor {
             {
                 continue;
             }
-            let input = completion_input(&completion, &holder);
+            let input = completion_input(&completion, &holder, &self.tasks);
             let id = input.id.clone();
             if let Err(error) = store.admit_completion(&self.session, input).await {
                 // Keep the holder's exact completion, not merely another attempt at a prompt.
@@ -2403,7 +2403,8 @@ impl Actor {
                     self.tasks.resume_from(id, sequence);
                 }
             }
-            self.offer_own(sequence);
+            let service = pending.iter().all(|item| item.message["task_id"].as_str().is_some_and(|id| self.tasks.service(id)));
+            self.offer_own(sequence, service);
             if let Some(own) = &mut self.own {
                 own.notifications
                     .extend(pending.into_iter().map(|pending| pending.message));
@@ -2527,7 +2528,7 @@ impl Actor {
         }
         for completion in results {
             let holder = &self.pipe.as_ref().ok_or(io::ErrorKind::NotConnected)?.holder_id;
-            store.admit_completion(&self.session, completion_input(&completion, holder)).await?;
+            store.admit_completion(&self.session, completion_input(&completion, holder, &self.tasks)).await?;
         }
         self.tasks.finish_completions();
         self.pending_completions.clear();
@@ -4801,7 +4802,7 @@ fn remember_notification(tasks: &mut Vec<Value>, message: &Value) {
     }
 }
 
-fn completion_input(completion: &tasks::Completion, holder: &str) -> crate::inbox::Input {
+fn completion_input(completion: &tasks::Completion, holder: &str, tasks: &tasks::Tasks) -> crate::inbox::Input {
     let due = match tasks::completion_outcome(&completion.message) {
         CompletionOutcome::Success => kuvo_store::message_origin::routine_at(),
         _ => kuvo_store::now_ms_u64(),
@@ -4820,6 +4821,9 @@ fn completion_input(completion: &tasks::Completion, holder: &str) -> crate::inbo
             "note": { "from": "Kuvo", "line": completion.text },
         }),
     )]));
+    if tasks.service(completion.task_id()) && let Some(metadata) = &mut input.metadata {
+        metadata.get_mut("kuvo").expect("completion metadata")["serviceResult"] = json!(true);
+    }
     input
 }
 

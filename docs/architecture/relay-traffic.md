@@ -1482,3 +1482,12 @@ writer. An agent's edit adds one more byte for the minus sign. The other
 three names are shorter. Each field travels only when it changes. No added message or idle traffic. The regression
 `keeping_a_persons_decision_costs_one_field_when_history_moves_on` compares
 both encodings with 3,001 items and 3,000 notes on the edited item.
+
+### Waiting for a command
+
+The existing Activity row can say `command` when the turn ends. A peer on
+0.8.0 skips just that row as it reads the part. No job ID, command, output,
+timer update or separate notification crosses the relay. The existing digest
+suppresses repeats. In `a_command_wait_uses_the_existing_activity_row_and_no_history`
+one active session among 4,000 idle sessions takes one 128-byte JSON part for
+either `working` or `command`. No conversation history enters the part.
