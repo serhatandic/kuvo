@@ -34,13 +34,16 @@ models and sign-ins are read.
   that ID and checking the inbox when delivery is still uncertain. It follows the native cursor back to the prompt.
   If the server died too, the queue checks the native receipts as for any interrupted handoff.
   If only the end is available, it keeps the saved beginning and marks the missing output.
-  A note alone never authorizes a new POST. Startup, reconnects, gaps and possible
-  ends all ask the same listener to read the transcript. A request has eight seconds.
+  A note alone never authorizes a new POST. On an uninterrupted feed, once every input
+  reached the turn, the listener can confirm a saved final answer from the matching
+  step's stop, execution success and an idle session. Startup, reconnects, gaps,
+  children and uncertain ends need the transcript. A request has eight seconds.
   Saving the rows and finishing a child have no such deadline. Each text block keeps
   its byte count for this turn so an overlapping read adds only the missing words.
   The listener checks activity and the parent of the latest answer before finishing.
   An incomplete read is retried at increasing intervals up to 15 seconds. Three minutes
-  without a result or evidence of work ends the wait with an unknown outcome. Activity
+  without a result or evidence of work ends the wait with an unknown outcome. A
+  complete read showing an admitted input still unconfirmed says that instead. Activity
   in the parent or any of its children resets that clock.
 - **Its settings, however long** (`opencode/told.rs`). OpenCode takes settings that stand over a
   person's own (`OPENCODE_CONFIG` too) and a project's in one environment variable,
