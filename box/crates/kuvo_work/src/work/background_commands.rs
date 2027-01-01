@@ -992,44 +992,48 @@ impl BackgroundCommands {
 }
 
 #[cfg(test)]
-#[tokio::test(start_paused = true)]
-async fn a_chatty_command_spaces_out_listener_checks() {
-    use kuvo_agents::background::CommandProcess;
-    use tokio::{sync::mpsc, time::Instant};
+mod listener_tests {
+    use super::*;
 
-    struct Build(mpsc::UnboundedSender<Instant>);
-    impl CommandSource for Build {
-        fn output(&self) -> BoxFuture<'_, Printed> { unreachable!() }
-        fn stop(&self) -> BoxFuture<'_, ()> { unreachable!() }
-        fn process(&self) -> BoxFuture<'_, CommandProcess> {
-            self.0.send(Instant::now()).unwrap();
-            Box::pin(async { CommandProcess::default() })
-        }
-    }
+    #[tokio::test(start_paused = true)]
+    async fn a_chatty_command_spaces_out_listener_checks() {
+        use kuvo_agents::background::CommandProcess;
+        use tokio::{sync::mpsc, time::Instant};
 
-    let home = tempfile::tempdir().unwrap();
-    let commands = BackgroundCommands::new(home.path());
-    std::fs::create_dir_all(&commands.inner.dir).unwrap();
-    let background = Background::default();
-    let (checked, mut looks) = mpsc::unbounded_channel();
-    let id = background.add("ses_test", "", "build", Arc::new(Build(checked)), now(), WorkOrder::next(), false);
-    commands.attach(background);
-    let path = commands.inner.dir.join(format!("{id}.log"));
-    let (done, finished) = watch::channel(State::Running);
-    let mut last = Instant::now();
-    let follower = tokio::spawn(async move { commands.follow_log(id, finished).await });
-    // The initial rescan covers the first output. Each new line then triggers
-    // one more check. Only the delay in follow_log advances the paused clock.
-    for (line, seconds) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
-        if line > 0 {
-            std::fs::write(&path, line.to_string()).unwrap();
+        struct Build(mpsc::UnboundedSender<Instant>);
+        impl CommandSource for Build {
+            fn output(&self) -> BoxFuture<'_, Printed> { unreachable!() }
+            fn stop(&self) -> BoxFuture<'_, ()> { unreachable!() }
+            fn process(&self) -> BoxFuture<'_, CommandProcess> {
+                self.0.send(Instant::now()).unwrap();
+                Box::pin(async { CommandProcess::default() })
+            }
         }
-        let at = looks.recv().await.unwrap();
-        assert_eq!(at.duration_since(last).as_secs(), seconds);
-        last = at;
+
+        let home = tempfile::tempdir().unwrap();
+        let commands = BackgroundCommands::new(home.path());
+        std::fs::create_dir_all(&commands.inner.dir).unwrap();
+        let background = Background::default();
+        let (checked, mut looks) = mpsc::unbounded_channel();
+        let id = background.add("ses_test", "", "build", Arc::new(Build(checked)), now(), WorkOrder::next(), false);
+        commands.attach(background);
+        let path = commands.inner.dir.join(format!("{id}.log"));
+        let (done, finished) = watch::channel(State::Running);
+        let mut last = Instant::now();
+        let follower = tokio::spawn(async move { commands.follow_log(id, finished).await });
+        // The initial rescan covers the first output. Each new line then triggers
+        // one more check. Only the delay in follow_log advances the paused clock.
+        for (line, seconds) in [1, 2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
+            if line > 0 {
+                std::fs::write(&path, line.to_string()).unwrap();
+            }
+            let at = looks.recv().await.unwrap();
+            assert_eq!(at.duration_since(last).as_secs(), seconds);
+            last = at;
+        }
+        done.send_replace(State::Done);
+        follower.await.unwrap();
     }
-    done.send_replace(State::Done);
-    follower.await.unwrap();
 }
 
 #[cfg(test)]
