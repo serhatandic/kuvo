@@ -45,9 +45,8 @@ struct Task {
 }
 
 impl Task {
-    fn service(&self, known: &Known) -> bool {
-        self.kind == "local_bash" && self.tool_use.as_ref().and_then(|id| known.commands.get(id))
-            .is_some_and(|command| crate::background::service(command))
+    fn service(&self, background: &Background) -> bool {
+        self.shell.as_deref().is_some_and(|id| background.service(id))
     }
 
     fn awaiting_notification(&self) -> bool {
@@ -873,7 +872,7 @@ impl Tasks {
 
     pub(super) fn service(&self, id: &str) -> bool {
         let known = self.known();
-        known.tasks.get(id).is_some_and(|task| task.service(&known))
+        known.tasks.get(id).is_some_and(|task| task.service(&self.background))
     }
 
     fn tell_tasks(&self) {
@@ -887,10 +886,10 @@ impl Tasks {
             known.routed.values().map(|result| result.helper.clone()).collect(),
             results().filter_map(|id| {
                 let task = known.tasks.get(id)?;
-                (task.kind == "local_bash" && !task.service(&known))
+                (task.kind == "local_bash" && !task.service(&self.background))
                     .then(|| task.since.saturating_add(crate::background::AT_WORK_LIMIT))
             }).max(),
-            results().any(|id| known.tasks.get(id).is_none_or(|task| !task.service(&known))),
+            results().any(|id| known.tasks.get(id).is_none_or(|task| !task.service(&self.background))),
         );
     }
 

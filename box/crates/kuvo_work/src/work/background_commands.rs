@@ -91,11 +91,13 @@ struct Record {
     duration_ms: Option<u64>,
     #[serde(default)]
     woken: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    service: bool,
 }
 
 impl Record {
     fn service(&self) -> bool {
-        kuvo_agents::background::service(&self.command)
+        self.service
             || self.duration_ms.is_some_and(|ms| ms >= kuvo_agents::background::AT_WORK_LIMIT)
     }
 }
@@ -113,6 +115,7 @@ struct Running {
     finished: watch::Receiver<State>,
     turn: Option<String>,
     sibling_ended: bool,
+    process: Option<ProcessIdentity>,
     service: bool,
     // Concurrent exits in this conversation reach its inbox in order.
     delivery: Arc<tokio::sync::Mutex<()>>,
@@ -292,6 +295,7 @@ impl BackgroundCommands {
             exit: None,
             duration_ms: None,
             woken: false,
+            service: false,
         };
         write_record(&record_path, &record)
             .map_err(|error| format!("Kuvo couldn’t keep the background command’s record: {error}"))?;
@@ -316,7 +320,7 @@ impl BackgroundCommands {
         };
         let identity = child.identity().clone();
         record.pid = Some(identity.pid);
-        record.start_identity = Some(identity.start_identity);
+        record.start_identity = Some(identity.start_identity.clone());
         if let Err(error) = write_record(&record_path, &record) {
             drop(child);
             return Err(format!("Kuvo couldn’t keep the background command’s record: {error}"));
@@ -341,10 +345,11 @@ impl BackgroundCommands {
             running.insert(
                 id.clone(),
                 Running {
-                    finished: done_rx,
+                    finished: done_rx.clone(),
                     turn,
                     sibling_ended: false,
-                    service: kuvo_agents::background::service(command),
+                    process: Some(identity),
+                    service: false,
                     delivery: delivery.clone(),
                     session: session.to_owned(),
                     cancel: cancel_child.clone(),
@@ -369,6 +374,9 @@ impl BackgroundCommands {
                 },
                 source,
             );
+            let commands = self.clone();
+            let job = id.clone();
+            tokio::spawn(async move { commands.follow_log(job, done_rx).await });
         }
         let commands = self.clone();
         let engine = engine.clone();
@@ -395,6 +403,80 @@ impl BackgroundCommands {
         Ok(Started { id, log })
     }
 
+    // A server may only open its socket after the launching turn ended.
+    // Check on changes to its own log, never on an interval. Gather bursts
+    // of output into one observation, and stop after the first listener.
+    async fn follow_log(&self, id: String, mut done: watch::Receiver<State>) {
+        use kuvo_os::watch::{Backend, Notice, WatchHub};
+        let Ok(mut log) = WatchHub::default().subscribe(&self.inner.dir, Default::default()).await else { return };
+        let name = PathBuf::from(format!("{id}.log"));
+        while log.backend() == Backend::Native {
+            tokio::select! {
+                _ = done.changed() => return,
+                notice = log.recv() => match notice {
+                    Some(Notice::Changed { paths }) if !paths.contains(&name) => continue,
+                    Some(Notice::Rescan | Notice::Changed { .. }) => {}
+                    _ => return,
+                }
+            }
+            tokio::select! {
+                _ = done.changed() => return,
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            // Consume notices for output already covered by this snapshot.
+            while let Some(notice) = log.try_recv() {
+                if matches!(notice, Notice::Failed(_)) || *done.borrow() != State::Running { return; }
+            }
+            let Some(background) = self.inner.background.get() else { return };
+            let Some(job) = background.command(&id).filter(|job| job.running) else { return };
+            if log.backend() != Backend::Native || background.service(&id) { return; }
+            self.check_listener(background, job).await;
+            if background.service(&id) { return; }
+        }
+    }
+
+    /// At turn end (including commands that print nothing) and on adoption.
+    pub(super) async fn check_listeners(&self, session: Option<&str>) {
+        let Some(background) = self.inner.background.get() else { return };
+        for job in background.commands() {
+            if job.running && !job.foreground && session.is_none_or(|id| job.session == id)
+                && !background.service(&job.id)
+            {
+                self.check_listener(background, job).await;
+            }
+        }
+    }
+
+    async fn check_listener(&self, background: &Background, job: kuvo_agents::background::Command) {
+        use super::watch::services::{Root, ports};
+        let owned = self.inner.running.lock().unwrap_or_else(|e| e.into_inner())
+            .get(&job.id).and_then(|running| running.process.clone());
+        let root = if let Some(identity) = owned {
+            Root::Owned(identity)
+        } else {
+            let Some(native) = background.process(&job.id).await else { return };
+            let (Some(pid), Some(started)) = (native.pid, native.started) else { return };
+            Root::Named { pid, started }
+        };
+        let listening = ports(root).await;
+        if listening.is_empty() { return; }
+        // Serialize the durable service mark with exit. A late observation
+        // must never put a finished command back into the running state.
+        let mut running = self.inner.running.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(own) = running.get_mut(&job.id) {
+            if own.process.is_none() || own.service { return; }
+            own.service = true;
+            let path = self.inner.dir.join(format!("{}.json", job.id));
+            if let Ok(Some(mut record)) = kuvo_store::files::read_state::<Record>(&path) {
+                record.service = true;
+                if let Err(error) = write_record(&path, &record) {
+                    eprintln!("Kuvo could not keep the background command’s service state: {error}");
+                }
+            }
+        }
+        background.listening(&job, listening);
+    }
+
     async fn finish(
         &self,
         engine: Engine,
@@ -405,6 +487,10 @@ impl BackgroundCommands {
         done: watch::Sender<State>,
     ) {
         record.duration_ms = Some(now().saturating_sub(record.started));
+        if let Some(running) = self.inner.running.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&record.id) {
+            running.process = None;
+            record.service = running.service;
+        }
         // (Before it's no longer listed as running: its conversation is never at rest in between.)
         if !suppress.load(Ordering::SeqCst) {
             self.waking(&record, false);
@@ -919,12 +1005,12 @@ mod group_chat_tests {
             id: event.into(), session: "ses_builder".into(), command: "private".into(),
             note: "private".into(), folder: "private".into(), log: "private".into(),
             state: State::Running, started: 10, pid: None, start_identity: None,
-            exit: None, duration_ms: None, woken: false,
+            exit: None, duration_ms: None, woken: false, service: false,
         };
         write_record(&path, &command).unwrap();
         let (done, finished) = watch::channel(State::Running);
         commands.inner.running.lock().unwrap().insert(event.into(), Running {
-            session: command.session.clone(), finished, turn: None, sibling_ended: false,
+            session: command.session.clone(), finished, turn: None, sibling_ended: false, process: None,
             service: false,
             delivery: Default::default(), cancel: CancellationToken::new(),
             suppress: Arc::new(AtomicBool::new(false)),

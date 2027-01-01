@@ -121,6 +121,31 @@ impl Conversation {
         self.0.at().commands.keeps_working()
     }
 
+    pub fn leave_shells(&self) {
+        self.0.at().commands.hand_over();
+    }
+
+    pub async fn take_shell(&self, left: super::shells::Left) -> io::Result<()> {
+        let at = self.0.at();
+        let server = &at.place.server;
+        if self.0.kept().await.as_deref() != Some(&left.native) || !server.adopted().await? {
+            left.remove(server.root());
+            return Ok(());
+        }
+        let Some(used) = server.use_running().await else {
+            left.remove(server.root());
+            return Ok(());
+        };
+        if used.record.identity() != left.server {
+            left.remove(server.root());
+            return Ok(());
+        }
+        let mut kept = self.0.kept_open.lock().await;
+        if kept.is_none() { *kept = Some(used.keep_thread().await); }
+        at.commands.resume(&used.caller(), left);
+        Ok(())
+    }
+
     pub fn new(
         server: Server,
         context: crate::session::SessionContext,

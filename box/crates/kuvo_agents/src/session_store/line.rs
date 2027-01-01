@@ -558,8 +558,10 @@ impl SessionStore {
         let edited = self.mutate_existing_with_access(id, false, move |folder, header| {
             let ((value, waiting), changed) = lines.edit(&session, folder, header, about, move |line, known| {
                 let (value, changed) = change(line, known);
+                // Input::held selects a message across a restart. Only the
+                // queue and an open edit can pause an automatic result.
                 let waiting = !line.queue.paused && line.inputs.iter().chain(&line.starting).any(|input| {
-                    !input.held && !input.edit_hold && !input.service_result() && !line.queue.held.contains(&input.id)
+                    !input.edit_hold && !input.service_result() && !line.queue.held.contains(&input.id)
                         && (input.is_command_result() || input.background_command())
                 });
                 ((value, waiting), changed)

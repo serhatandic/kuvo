@@ -446,6 +446,10 @@ pub struct Caller {
 }
 
 impl Caller {
+    pub(super) fn identity(&self) -> ProcessIdentity {
+        self.record.identity()
+    }
+
     /// Tells of each change of your settings.
     pub fn settings(&self) -> kuvo_store::settings_store::Changes {
         kuvo_store::settings_store::changes(&self.inner.root, &[kuvo_store::settings_store::SETTINGS])
@@ -1888,7 +1892,7 @@ async fn shell_process_on(record: &Record, directory: &Path, shell: &str) -> Opt
 }
 
 /// A running shell's process and start, from its server's account of it.
-fn shell_process_of(info: &Value) -> Option<(u32, Option<u64>)> {
+pub(super) fn shell_process_of(info: &Value) -> Option<(u32, Option<u64>)> {
     if info["status"].as_str() != Some("running") {
         return None;
     }

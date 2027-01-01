@@ -4,13 +4,15 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
 use futures_util::future::BoxFuture;
+use kuvo_os::process::ProcessIdentity;
 use reqwest::Method;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
@@ -40,21 +42,70 @@ const TAIL_CHARS: usize = 2_000;
 /// The most output lines carried into the new turn.
 const TAIL_LINES: usize = 12;
 
-/// A command an OpenCode conversation started and may still be running after its turn.
-#[derive(Default)]
-struct Tracked {
-    background: String,
+/// A turn can be retired while its shell still belongs to the very same
+/// server. Keep that shell separately, without keeping a prompt to replay.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Left {
+    pub server: ProcessIdentity,
+    pub session: String,
+    pub native: String,
+    shell: String,
+    id: String,
+    started: u64,
+    order: WorkOrder,
     command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ports: Vec<u16>,
+}
+
+fn note(root: &Path, id: &str) -> PathBuf {
+    root.join("run/agents/opencode").join(format!("shell-v1-{id}.json"))
+}
+
+impl Left {
+    pub fn read(root: &Path) -> std::io::Result<Vec<Self>> {
+        let folder = root.join("run/agents/opencode");
+        if !folder.is_dir() { return Ok(Vec::new()); }
+        let mut left = Vec::new();
+        for entry in std::fs::read_dir(folder)? {
+            let path = entry?.path();
+            let Some(id) = path.file_name().and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix("shell-v1-"))
+                .and_then(|name| name.strip_suffix(".json")) else { continue };
+            match kuvo_store::files::read_state::<Self>(&path) {
+                Ok(Some(saved)) if saved.id == id && crate::session_store::valid_id(&saved.session) => left.push(saved),
+                Ok(_) => {}
+                Err(error) => eprintln!("Kuvo could not read an OpenCode command: {error}"),
+            }
+        }
+        Ok(left)
+    }
+
+    fn keep(&self, root: &Path) -> std::io::Result<()> {
+        kuvo_store::files::write_atomic_confirmed(&note(root, &self.id), &serde_json::to_vec(self)?)
+    }
+
+    pub fn remove(&self, root: &Path) {
+        if let Err(error) = std::fs::remove_file(note(root, &self.id))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            eprintln!("Kuvo could not retire an OpenCode command: {error}");
+        }
+    }
+}
+
+/// A command an OpenCode conversation started and may still be running after its turn.
+struct Tracked {
+    left: Left,
     /// The turn that started it ended while it was still running.
     outlived: bool,
     /// You stopped the conversation.
     stopped: bool,
-    /// Nothing more is to come of it: its end was told, or a turn for it began.
-    done: bool,
 }
 
 #[derive(Default)]
 struct State {
+    leaving: bool,
     commands: HashMap<String, Tracked>,
     seen: HashMap<String, ()>,
     order: VecDeque<String>,
@@ -120,7 +171,7 @@ impl Shells {
 
     /// Whether any command it started is still running.
     pub fn keeps_working(&self) -> bool {
-        self.state().commands.values().any(|command| !command.done)
+        !self.state().commands.is_empty()
     }
 
     /// The steps of `session` (this conversation or a subagent of it) whose command OpenCode
@@ -138,40 +189,44 @@ impl Shells {
         shell: &str,
         command: &str,
     ) -> bool {
-        let started = now();
+        self.track(caller, Left {
+            id: Background::new_id(), session: self.session.clone(), native: native.to_owned(),
+            shell: shell.to_owned(), started: now(), order: WorkOrder::next(),
+            command: command.to_owned(), server: caller.identity(), ports: Vec::new(),
+        }, false)
+    }
+
+    pub fn resume(self: &Arc<Self>, caller: &Caller, left: Left) -> bool {
+        if left.session != self.session || left.server != caller.identity() { return false; }
+        self.track(caller, left, true)
+    }
+
+    fn track(self: &Arc<Self>, caller: &Caller, left: Left, outlived: bool) -> bool {
+        let shell = left.shell.as_str();
         let mut state = self.state();
-        if state.seen.contains_key(shell) || state.commands.contains_key(shell) {
+        if state.leaving || state.seen.contains_key(shell) || state.commands.contains_key(shell) {
             return false;
         }
         state.remember(shell);
-        if crate::background::service(command) {
-            self.own.service(shell);
-        }
         let source = Arc::new(OpenCodeCommand {
             caller: caller.clone(),
             directory: self.directory.clone(),
             shell: shell.to_owned(),
+            own: self.own.clone(),
         });
-        let background = self.background.add(
-            &self.session,
-            &self.directory.to_string_lossy(),
-            command,
-            source,
-            started,
-            WorkOrder::next(),
-            false,
-        );
-        state.commands.insert(
-            shell.to_owned(),
-            Tracked {
-                background,
-                command: command.to_owned(),
-                ..Default::default()
-            },
-        );
-        drop(state);
+        self.background.restore(crate::background::Command {
+            id: left.id.clone(), running: true, command: left.command.clone(), title: None,
+            cwd: self.directory.to_string_lossy().into_owned(), exit: None, session: self.session.clone(),
+            started: left.started, order: left.order.clone(), foreground: false,
+        }, source);
+        if !left.ports.is_empty() && let Some(job) = self.background.command(&left.id) {
+            self.background.listening(&job, left.ports.clone());
+        }
         let events = self.server.events();
-        tokio::spawn(self.clone().watch(caller.clone(), native.to_owned(), shell.to_owned(), events));
+        let watch = self.clone().watch(caller.clone(), left.native.clone(), left.shell.clone(), events);
+        state.commands.insert(shell.to_owned(), Tracked { left, outlived, stopped: false });
+        drop(state);
+        tokio::spawn(watch);
         true
     }
 
@@ -179,16 +234,34 @@ impl Shells {
     /// conversation never wakes any of them.
     pub fn turn_ended(&self, stopped: bool) {
         let mut state = self.state();
+        if state.leaving { return; }
         for command in state.commands.values_mut() {
-            if command.done {
-                continue;
-            }
+            if command.stopped { continue; }
             if stopped {
                 command.stopped = true;
-            } else {
+                if command.outlived { command.left.remove(self.server.root()); }
+            } else if !command.outlived {
                 command.outlived = true;
+                if let Err(error) = command.left.keep(self.server.root()) {
+                    eprintln!("Kuvo could not keep OpenCode's background command: {error}");
+                }
             }
         }
+    }
+
+    pub fn hand_over(&self) {
+        let mut state = self.state();
+        state.leaving = true;
+        // A service can exit during the switch, before the new resident
+        // can see its socket. Preserve the observation in that case too.
+        for job in state.commands.values_mut() {
+            if job.stopped || !job.outlived || !job.left.ports.is_empty() { continue; }
+            job.left.ports = self.background.ports(&job.left.id);
+            if !job.left.ports.is_empty() && let Err(error) = job.left.keep(self.server.root()) {
+                eprintln!("Kuvo could not keep OpenCode's service state: {error}");
+            }
+        }
+        self.stopped.cancel();
     }
 
     /// This conversation was closed or removed: none of its commands starts a turn.
@@ -223,14 +296,15 @@ impl Shells {
             if info.status.as_deref() != Some("running") {
                 continue;
             }
+            let command = if command.is_empty() { info.command } else { command };
             if !self.started(caller, native, &shell, &command) {
                 continue;
             }
             let mut state = self.state();
-            if let Some(tracked) = state.commands.get_mut(&shell) {
-                tracked.command = if command.is_empty() { info.command } else { command };
-                if !in_current_turn {
-                    tracked.outlived = true;
+            if !in_current_turn && let Some(tracked) = state.commands.get_mut(&shell) {
+                tracked.outlived = true;
+                if let Err(error) = tracked.left.keep(self.server.root()) {
+                    eprintln!("Kuvo could not keep OpenCode's background command: {error}");
                 }
             }
         }
@@ -336,12 +410,12 @@ impl Shells {
         }
         let (background, command, outlived, stopped) = {
             let state = self.state();
-            let Some(tracked) = state.commands.get(shell).filter(|tracked| !tracked.done) else {
+            let Some(tracked) = state.commands.get(shell) else {
                 return;
             };
             (
-                tracked.background.clone(),
-                tracked.command.clone(),
+                tracked.left.id.clone(),
+                tracked.left.command.clone(),
                 tracked.outlived,
                 tracked.stopped,
             )
@@ -363,6 +437,7 @@ impl Shells {
         } else {
             command
         };
+        let service = self.background.service(&background);
         let _delivery = self.background.delivering(&background);
         self.background.end(&background, exit);
         // (Not settled yet: the conversation stays open for what comes of it.)
@@ -373,15 +448,18 @@ impl Shells {
             };
             if !self.is_over(shell) {
                 let (note, text) = command_message(&command, status.as_deref(), exit, &output);
-                self.admit(shell, note, text, crate::background::service(&command)).await;
+                self.admit(shell, note, text, service).await;
             }
         }
         self.settle(shell);
     }
 
     fn settle(&self, shell: &str) {
-        if let Some(tracked) = self.state().commands.get_mut(shell) {
-            tracked.done = true;
+        let mut state = self.state();
+        if let Some(tracked) = state.commands.remove(shell)
+            && tracked.outlived && !state.leaving
+        {
+            tracked.left.remove(self.server.root());
         }
     }
 
@@ -435,18 +513,11 @@ impl Shells {
     }
 
     fn end_without_result(&self, shell: &str) {
-        let background = {
-            let mut state = self.state();
-            let Some(tracked) = state.commands.get_mut(shell) else {
-                return;
-            };
-            if tracked.done {
-                return;
-            }
-            tracked.done = true;
-            tracked.background.clone()
-        };
-        self.background.end(&background, None);
+        let id = self.state().commands.get(shell).map(|job| job.left.id.clone());
+        if let Some(id) = id {
+            self.settle(shell);
+            self.background.end(&id, None);
+        }
     }
 
     async fn admit(&self, shell: &str, note: String, text: String, service: bool) {
@@ -483,12 +554,30 @@ impl Shells {
 }
 
 struct OpenCodeCommand {
+    own: Arc<OwnRuns>,
     caller: Caller,
     directory: PathBuf,
     shell: String,
 }
 
 impl CommandSource for OpenCodeCommand {
+    fn listening(&self) {
+        self.own.service(&self.shell);
+    }
+
+    fn process(&self) -> BoxFuture<'_, crate::background::CommandProcess> {
+        Box::pin(async move {
+            let mut process = crate::background::CommandProcess::default();
+            if let Some((pid, started)) = shell_info(&self.caller, &self.directory, &self.shell)
+                .await.and_then(|info| info.process)
+            {
+                process.pid = Some(pid);
+                process.started = started;
+            }
+            process
+        })
+    }
+
     fn output(&self) -> BoxFuture<'_, Printed> {
         Box::pin(async move {
             let (output, total) = shell_output(&self.caller, &self.directory, &self.shell)
@@ -515,6 +604,7 @@ impl CommandSource for OpenCodeCommand {
 }
 
 struct ShellInfo {
+    process: Option<(u32, Option<u64>)>,
     status: Option<String>,
     exit: Option<i32>,
     command: String,
@@ -566,6 +656,7 @@ async fn shell_info(caller: &Caller, directory: &std::path::Path, shell: &str) -
     let data = &answer["data"];
     let status = data["status"].as_str().map(str::to_owned);
     Some(ShellInfo {
+        process: server::shell_process_of(data),
         status,
         exit: exit_of(data),
         command: data["command"].as_str().unwrap_or("").to_owned(),
@@ -808,6 +899,7 @@ mod tests {
     }
 
     struct ShellServer {
+        port: u16,
         status: Arc<Mutex<(String, Option<i64>)>>,
         output: Arc<Mutex<String>>,
         /// Whether it runs the session, where it can say.
@@ -881,7 +973,7 @@ mod tests {
                 });
             }
         });
-        (port, ShellServer { status, output, active })
+        (port, ShellServer { port, status, output, active })
     }
 
     async fn setup() -> (
@@ -983,6 +1075,85 @@ mod tests {
                 _ => {}
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_listener_observed_before_replacement_stays_a_service_until_exit() {
+        let (_scratch, root, store, _runs, _prompts, shells, shell, id) = setup().await;
+        shells.turn_ended(false);
+        let job = store.background().running(&id, false).pop().unwrap();
+        store.background().listening(&job, vec![5173]);
+        shells.hand_over();
+        let next = Background::default();
+        let server = shells.server.clone();
+        let used = server::Use::test_http(server.clone(), shell.port);
+        let resumed = Shells::new(server, &id, root.clone(), next.clone(), None, shells.own.clone());
+        let saved = Left::read(&root).unwrap().pop().unwrap();
+        assert!(resumed.resume(&used.caller(), saved));
+        assert_eq!(next.left_running(&id).unwrap().commands[0].ports, [5173]);
+        assert!(!next.command_waits(now()).contains_key(&id));
+        resumed.close();
+        assert!(Left::read(&root).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_idle_shell_outlives_replacement_without_a_turn_to_replay() {
+        use super::super::{OpenCode, OpenCodeProgram, Places, carried::Carried, thread::Place};
+        let (_scratch, root, store, _runs, _prompts, shells, shell, id) = setup().await;
+        let home = Home::new(root.clone()).unwrap();
+        let folder = root.join("run/agents/opencode");
+        std::fs::create_dir_all(&folder).unwrap();
+        // Stand-in server process with its own group. The fixture above
+        // serves the shell routes while this process owns the identity.
+        let executable = PathBuf::from("/bin/cat").canonicalize().unwrap();
+        let mut child = tokio::process::Command::new(&executable)
+            .env_clear().stdin(std::process::Stdio::piped()).process_group(0)
+            .kill_on_drop(true).spawn().unwrap();
+        let identity = ProcessIdentity::read(child.id().unwrap()).unwrap().unwrap();
+        std::fs::write(folder.join("server.json"), json!({
+            "pid":identity.pid, "startIdentity":identity.start_identity,
+            "port":shell.port, "version":"1", "password":"test-only"
+        }).to_string()).unwrap();
+        shells.state().commands.get_mut("sh_1").unwrap().left.server = identity;
+        store.save_imported_state(&id, AgentKind::OpenCode.provider(),
+            json!({"opencodeSession":id}).as_object().unwrap().clone()).await.unwrap();
+        shells.turn_ended(false);
+        let job = store.background().running(&id, false).pop().unwrap();
+        let note = folder.join(format!("shell-v1-{}.json", job.id));
+        assert!(note.is_file(), "nothing to take up after the parent turn was retired");
+        shells.hand_over();
+
+        let runtime = Runtime::for_home(&home);
+        let next = runtime.sessions();
+        let server = Server::legacy_private(&root, OpenCodeProgram { executable, env: Default::default() });
+        let own = OwnRuns::follow(server.clone(), next.clone());
+        let agent = Arc::new(OpenCode {
+            home: home.clone(), provider: AgentKind::OpenCode.provider().into(),
+            server: Some(server.clone()), feed: None, threads: Default::default(),
+            carried: Arc::new(Carried::load(&folder)),
+            places: Some(Places { shared: Place { server, own }, held: None }),
+        });
+        assert!(agent.carried_turns().await.unwrap().is_empty());
+        let adapters = HashMap::from([(crate::accounts::Provider::parse(AgentKind::OpenCode.provider()).unwrap(),
+            agent.clone() as Arc<dyn Adoption>)]);
+        assert!(runtime.recover(&adapters).await.unwrap().is_empty());
+        assert_eq!(next.background().running(&id, false), [job]);
+        assert!(next.background().command_waits(now()).contains_key(&id));
+
+        let prompts = Arc::new(Mutex::new(Vec::new()));
+        let factories = HashMap::from([(AgentKind::Codex, Arc::new(ReplyFactory(prompts.clone())) as Arc<dyn Factory>)]);
+        let (agents, _) = ResidentAgents::start(runtime.clone(), factories).await.unwrap();
+        let runs = SessionRuns::start(agents, next.clone(), root.clone(), ConfigLocation::Machine);
+        let mut events = runs.events();
+        shell.set("exited", Some(0), "checked");
+        idle(&mut events, &id).await;
+        assert_eq!(prompts.lock().unwrap().len(), 1);
+        assert!(!next.background().command_waits(now()).contains_key(&id));
+        assert!(!note.exists());
+        agent.prepare_replacement().await.unwrap();
+        drop(child.stdin.take());
+        child.wait().await.unwrap();
     }
 
     #[tokio::test]

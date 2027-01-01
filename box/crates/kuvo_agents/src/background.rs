@@ -25,35 +25,6 @@ pub use kuvo_store::background::AT_WORK_LIMIT;
 /// The most a command result waits for other commands from the same turn.
 pub const COMMAND_WAIT_MS: u64 = 3 * 60 * 1000;
 
-/// A service is left up deliberately. Only recognise a direct invocation. An
-/// arbitrary shell script, message or output isn't evidence that a job never ends.
-/// The existing work limit bounds the wait when the command is opaque.
-pub fn service(command: &str) -> bool {
-    let command = command.trim();
-    if command.contains([';', '|', '&', '\n', '$', '`']) {
-        return false;
-    }
-    let mut words = command.split_whitespace().skip_while(|word| {
-        word.split_once('=').is_some_and(|(key, _)| !key.is_empty()
-            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-    });
-    let Some(program) = words.next() else { return false };
-    let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let first = words.next();
-    match program {
-        "npm" | "pnpm" | "yarn" | "bun" => {
-            let script = if matches!(first, Some("run" | "run-script")) { words.next() } else { first };
-            matches!(script, Some("dev" | "serve" | "preview" | "watch" | "start"))
-        }
-        "python" | "python3" | "py" => first == Some("-m") && words.next() == Some("http.server"),
-        "vite" => !matches!(first, Some("build" | "optimize")),
-        "next" => matches!(first, Some("dev" | "start")),
-        "cargo" => first == Some("watch"),
-        "tail" => matches!(first, Some("-f" | "-F" | "--follow")),
-        _ => false,
-    }
-}
-
 /// How long an ended command's output can still be read.
 const KEPT_AFTER: Duration = Duration::from_secs(10 * 60);
 
@@ -113,6 +84,8 @@ pub trait CommandSource: Send + Sync {
     fn pushes_output(&self) -> bool {
         false
     }
+    /// A listener was confirmed in this command's own process tree.
+    fn listening(&self) {}
     /// What its agent's own record says of the command's process (nothing, for most).
     fn process(&self) -> BoxFuture<'_, CommandProcess> {
         Box::pin(async { CommandProcess::default() })
@@ -146,6 +119,8 @@ pub struct Helper {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Running {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<u16>,
     pub command: String,
     /// What its agent said it's for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -175,6 +150,7 @@ impl Work {
 
 struct Kept {
     job: Command,
+    ports: Vec<u16>,
     source: Arc<dyn CommandSource>,
     ended: Option<Instant>,
 }
@@ -367,6 +343,7 @@ impl Background {
                 job.id.clone(),
                 Kept {
                     job,
+                    ports: Vec::new(),
                     source,
                     ended: None,
                 },
@@ -374,9 +351,30 @@ impl Background {
         });
     }
 
+    /// The first confirmed listener settles the classification for this
+    /// invocation, including after its socket closes on the way to exit.
+    pub fn listening(&self, job: &Command, ports: Vec<u16>) {
+        if ports.is_empty() { return; }
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(kept) = state.commands.get_mut(&job.id) else { return };
+        if !kept.job.running || kept.job.order != job.order || !kept.ports.is_empty() { return; }
+        kept.source.listening();
+        kept.ports = ports;
+        drop(state);
+        self.changed.send_modify(|count| *count += 1);
+    }
+
+    pub(crate) fn ports(&self, id: &str) -> Vec<u16> {
+        self.read(|state| state.commands.get(id).map(|kept| kept.ports.clone()).unwrap_or_default())
+    }
+
+    pub fn service(&self, id: &str) -> bool {
+        self.read(|state| state.commands.get(id).is_some_and(|kept| !kept.ports.is_empty()))
+    }
+
     pub fn delivering(&self, id: &str) -> Option<CommandDelivery> {
         let job = self.command(id)?;
-        if job.foreground || service(&job.command) {
+        if job.foreground || self.service(id) {
             return None;
         }
         Some(self.delivering_result(id, &job.session))
@@ -416,7 +414,7 @@ impl Background {
             };
             for kept in state.commands.values() {
                 let job = &kept.job;
-                if job.running && !job.foreground && !service(&job.command) {
+                if job.running && !job.foreground && kept.ports.is_empty() {
                     hold(&job.session, job.started.saturating_add(AT_WORK_LIMIT));
                 }
             }
@@ -767,21 +765,22 @@ impl Background {
         helpers: impl Fn(&SessionTasks) -> Vec<Helper>,
     ) -> BTreeMap<String, Work> {
         let mut all: BTreeMap<String, Work> = BTreeMap::new();
-        for job in self.commands() {
-            if job.running && (foreground || !job.foreground) {
-                all.entry(job.session.clone())
-                    .or_default()
-                    .commands
-                    .push(Running {
-                        id: job.id,
-                        command: job.command,
-                        title: job.title,
-                        started: job.started,
-                        order: Some(job.order),
-                    });
-            }
-        }
         self.read(|state| {
+            let mut jobs: Vec<_> = state.commands.values()
+                .filter(|kept| kept.job.running && (foreground || !kept.job.foreground))
+                .collect();
+            jobs.sort_by_key(|kept| kept.job.started);
+            for kept in jobs {
+                let job = &kept.job;
+                all.entry(job.session.clone()).or_default().commands.push(Running {
+                    id: job.id.clone(),
+                    command: job.command.clone(),
+                    title: job.title.clone(),
+                    ports: kept.ports.clone(),
+                    started: job.started,
+                    order: Some(job.order.clone()),
+                });
+            }
             for child in state.children.values().filter(|child| child.background) {
                 all.entry(child.parent.clone())
                     .or_default()
@@ -950,15 +949,18 @@ mod tests {
     fn a_command_hands_its_wait_to_the_inbox_without_counting_a_service_or_foreground_step() {
         let jobs = Background::default();
         let add = |command, foreground| jobs.add("ses_a", "/work", command, Arc::new(Printing("", 0)), 10, WorkOrder::next(), foreground);
-        for service in ["npm run dev", "PORT=8080 pnpm dev", "python3 -m http.server 8000", "cargo watch"] {
-            add(service, false);
+        for command in ["cd web && npm run dev", "npm --prefix web run dev", "make dev"] {
+            let id = add(command, false);
+            let job = jobs.command(&id).unwrap();
+            assert!(jobs.command_waits(12).contains_key("ses_a"));
+            jobs.listening(&job, vec![5173]);
+            assert_eq!(jobs.left_running("ses_a").unwrap().commands.iter()
+                .find(|row| row.id == id).unwrap().ports, [5173]);
+            assert!(jobs.delivering(&id).is_none());
         }
         add("test", true);
         assert!(jobs.command_waits(12).is_empty());
-        for finite in ["npm run build", "vite build", "echo npm run dev", "npm run dev && exit"] {
-            assert!(!service(finite));
-        }
-        let build = add("npm run build", false);
+        let build = add("npm start", false);
         let test = add("npm test", false);
         assert!(jobs.command_waits(10 + AT_WORK_LIMIT).is_empty());
         jobs.end(&build, None);

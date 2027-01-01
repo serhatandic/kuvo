@@ -9,7 +9,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When you ask a bot to do something in the browser, its last page stays open for an hour. While the bot waits for your answer, all its pages stay open.
 - A long OpenCode session can finish as soon as Kuvo saves its final answer and confirms it’s idle. Kuvo checks later messages and resumed subagents before calling it finished, and says when OpenCode hasn’t confirmed reading a message.
 - An agent’s first call to a connected service no longer fails when the service has been idle for a while.
-- The Sessions card says “waiting for a command” while a session waits for its own background work. The bot that started it gets the answer after the follow-up.
+- A separate question you ask while a bot waits for a session stays out of the session’s report.
+- The Sessions card says “waiting for a command” while a session waits for its own background work. The bot that started it gets the answer after the follow-up, even across an update. A server listening for connections can stay up without holding the answer.
 - A sandbox can still update after its disk removes the updater’s old file, and can sleep if both updaters lose contact with the release feed.
 - When a sandbox’s disk moves open files, a single updater stays in charge and agents finish their turns before the switch.
 - If you stage another change while Kuvo puts a worktree away, both staged versions survive a restart. A stopped move also leaves other worktrees available if you go back to 0.8.0.

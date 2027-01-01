@@ -27,7 +27,7 @@ pub struct Command {
 
 impl Command {
     fn finite(&self) -> bool {
-        self.ports.is_empty() && !kuvo_agents::background::service(&self.command)
+        self.ports.is_empty()
     }
 }
 

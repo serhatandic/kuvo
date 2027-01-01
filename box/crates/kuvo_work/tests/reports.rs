@@ -515,10 +515,11 @@ async fn told_of(begin: &str, row: Value, end: End) -> Result<(), String> {
         return Err(format!("expected {expected:?}: {told:#?}"));
     }
     let said = ["word-one", "word-two", "word-three"].map(|word| told.join("\n").matches(word).count());
+    let shared = usize::from(!yours);
     let wanted = match end {
-        End::Done | End::Interim => [1, 1, 0],
-        End::Failed | End::Limit => [1, 1, 1],
-        End::Stopped => [1, 1, 0],
+        End::Done | End::Interim => [1, shared, 0],
+        End::Failed | End::Limit => [1, shared, 1],
+        End::Stopped => [1, shared, 0],
     };
     if said != wanted {
         return Err(format!("said {said:?}, not {wanted:?}: {told:#?}"));
@@ -808,7 +809,9 @@ async fn nothing_said_since_is_left_out_however_long_ago() {
     for step in 0..500u64 {
         rows.insert(5 + step as usize, json!({ "id": format!("msg_step{step}"), "type": "assistant", "content": [], "time": { "created": at } }));
     }
-    let fixture = started_with(Agent::new(rows, Some(command())), its).await;
+    let mut running = command();
+    running["commands"][0]["started"] = json!(at);
+    let fixture = started_with(Agent::new(rows, Some(running)), its).await;
     fixture.agent.begin(from_lead("And the docs?"), "word-three");
     fixture.agent.end(None);
     fixture.hears(1).await;
@@ -1197,7 +1200,8 @@ async fn a_service_neither_holds_a_report_nor_tells_the_starter_of_its_exit() {
     let agent = &fixture.agent;
     agent.begin(from_lead("Start the preview"), "Preview ready");
     let mut server = command();
-    server["commands"][0]["command"] = json!("npm run dev");
+    server["commands"][0]["command"] = json!("cd web && npm run dev");
+    server["commands"][0]["ports"] = json!([5173]);
     agent.leave(Some(server));
     agent.end(None);
     fixture.finished_turn(1).await;
@@ -1230,4 +1234,61 @@ async fn a_build_beside_a_service_waits_through_delivery_and_the_follow_up() {
     agent.end(None);
     fixture.finished_turn(1).await;
     assert!(fixture.told()[0].contains("Rendered"));
+}
+
+#[tokio::test]
+async fn a_finite_start_script_reports_the_exit_even_with_a_service_name() {
+    let fixture = fresh(Agent::new(Vec::new(), None)).await;
+    let agent = &fixture.agent;
+    agent.begin(from_lead("Run the validation"), "Started");
+    let mut job = command();
+    job["commands"][0]["command"] = json!("npm start");
+    agent.leave(Some(job));
+    agent.end(None);
+    fixture.holds().await;
+    agent.begin(user("[Wake-up] Background command ended."), "Checks passed");
+    agent.leave(None);
+    agent.end(None);
+    fixture.finished_turn(1).await;
+    assert!(fixture.told()[0].contains("Checks passed"));
+}
+
+#[tokio::test]
+async fn a_steer_after_launch_still_waits_for_the_job_once() {
+    let fixture = fresh(Agent::new(Vec::new(), None)).await;
+    let agent = &fixture.agent;
+    agent.begin(from_lead("Build"), "Started");
+    let mut job = command();
+    let at = now_ms_u64();
+    agent.rows.lock().unwrap()[0]["time"]["created"] = json!(at - 2);
+    job["commands"][0]["started"] = json!(at - 1);
+    agent.leave(Some(job));
+    agent.write(from_lead("Include the checks"));
+    agent.end(None);
+    fixture.holds().await;
+    assert!(fixture.told().is_empty());
+    agent.begin(user("[Wake-up] Background command ended."), "All green");
+    agent.leave(None);
+    agent.end(None);
+    fixture.finished_turn(1).await;
+    assert!(fixture.told()[0].contains("All green"));
+}
+
+#[tokio::test]
+async fn a_personal_turn_while_a_build_runs_stays_out_of_its_report() {
+    let fixture = fresh(Agent::new(Vec::new(), None)).await;
+    let agent = &fixture.agent;
+    agent.begin(from_lead("Build"), "Started");
+    agent.leave(Some(command()));
+    agent.end(None);
+    fixture.holds().await;
+    agent.begin(user("What is my next appointment?"), "Lunch");
+    agent.end(None);
+    fixture.holds().await;
+    agent.begin(user("[Wake-up] Background command ended."), "All green");
+    agent.leave(None);
+    agent.end(None);
+    fixture.finished_turn(1).await;
+    let report = &fixture.told()[0];
+    assert!(report.contains("Started") && report.contains("All green") && !report.contains("Lunch"), "{report}");
 }

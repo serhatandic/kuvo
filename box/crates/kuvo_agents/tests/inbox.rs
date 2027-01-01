@@ -3695,6 +3695,8 @@ async fn background_commands_share_one_pending_wake_and_keep_each_receipt() {
     let results = [1, 2, 3].map(|index| background_result(index, at + index as u64 * 100));
     for result in results.iter().chain(results.iter()) {
         case.runs.prompt(session.clone(), result.clone(), None).await.unwrap();
+        assert!(case.store.background().command_waits(at).contains_key(&session),
+            "the idle session waits even while its first result is kept for restart");
     }
     let waiting = case.inbox(&session).await;
     assert_eq!(waiting.len(), 1);
@@ -3704,6 +3706,7 @@ async fn background_commands_share_one_pending_wake_and_keep_each_receipt() {
     tokio::time::advance(Duration::from_secs(46)).await;
     tokio::time::resume();
     case.settled(&session, 1).await;
+    assert!(!case.store.background().command_waits(at).contains_key(&session));
     let prompts = case.runs();
     assert_eq!(prompts.len(), 1);
     assert_eq!(prompts[0].matches("[Wake-up]").count(), 1);

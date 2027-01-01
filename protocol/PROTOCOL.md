@@ -1934,10 +1934,11 @@ A session started by another session can be waiting for a command. The active
 row keeps the client state `working`. Its quiet `sinceShort` and its section line
 say “waiting for a command” until the command and any automatic follow-up end.
 It counts neither as a question nor in `finished`. This doesn't change the
-sidebar's `atWork`. A known listening port or a direct service invocation
-such as `npm run dev` leaves the service in Processes and lets the starter get
-the answer straight away. For an opaque command, the existing six-hour work
-limit bounds the wait. With no command signal the turn's outcome stands.
+sidebar's `atWork`. When Kuvo observes a TCP listener in the command’s own
+process tree, it leaves the service in Processes and releases the starter.
+Only the owner hears about that service ending. Without listener evidence,
+Kuvo waits for a reported command up to the existing six-hour limit. With no
+command signal the turn's outcome stands.
 
 Each section of Activity comes as one line (`{words, count, mark}`): `activity.line` for its
 sessions and `commandsLine` in that feed, `line` in `kuvo/work/subagents/<session>` and in

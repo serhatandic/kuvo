@@ -536,7 +536,11 @@ async fn a_finished_turn_with_its_render_running_is_still_waiting() {
     assert_eq!(fixture.states().await[LEFT], "waiting");
     let (_, said) = fixture.tool("list_sessions", json!({})).await;
     assert!(said.contains("waiting for a command") && !said.contains("finished"), "{said}");
-    agent.left.lock().unwrap().insert(LEFT.into(), left("npm run dev"));
+    let mut preview = left("npm run dev");
+    agent.left.lock().unwrap().insert(LEFT.into(), preview.clone());
+    assert_eq!(fixture.states().await[LEFT], "waiting");
+    preview["commands"][0]["ports"] = json!([5173]);
+    agent.left.lock().unwrap().insert(LEFT.into(), preview);
     assert_eq!(fixture.states().await[LEFT], "finished");
     agent.left.lock().unwrap().clear();
     assert_eq!(fixture.states().await[LEFT], "finished");
