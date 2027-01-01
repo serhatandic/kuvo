@@ -2029,6 +2029,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     assert.deepEqual(starts(id), ["go"]);
   });
 
+  const stillOpen = "\n\n[Still open: question. my_asks lists or withdraws them.]";
   test("two asked in one turn: both cards are up, and each answer goes in", { timeout: 60000 }, async () => {
     const { id } = await box.begin([...asking("e4"), second("e4"), { sleeps: true }, { sleeps: true }, ...answered("e4")]);
     // (Answered as it sleeps on them: one answered before it sleeps is told again as it does.)
@@ -2039,7 +2040,10 @@ describe("What Codex asks, turned down, typed over and told again", () => {
       assert.equal((await box.codex.replyForm(id, form.id, { [form.fields[0].key]: value })).status, 200);
     }
     await until(() => steered(id).length >= 2, () => JSON.stringify(steered(id)));
-    assert.deepEqual(steered(id).slice(0, 2).sort(), ["Which language should the README use?\nTurkish", "Which tone?\nPlain"]);
+    // The first answer also says that the other question is still open.
+    const answers = steered(id).slice(0, 2);
+    assert.ok(answers[0].endsWith(stillOpen), answers[0]);
+    assert.deepEqual([answers[0].slice(0, -stillOpen.length), answers[1]].sort(), ["Which language should the README use?\nTurkish", "Which tone?\nPlain"]);
     await ends(id);
   });
 
@@ -2050,7 +2054,7 @@ describe("What Codex asks, turned down, typed over and told again", () => {
     await typed(id, "carry on");
     await ends(id);
     assert.deepEqual((await box.codex.forms(id)).map(form => form.id), forms.map(form => form.id));
-    assert.deepEqual(steered(id), ["carry on"]);
+    assert.deepEqual(steered(id), ["carry on" + stillOpen]);
     const tone = forms.find(form => form.fields[0].description === "Which tone?");
     assert.equal((await box.codex.replyForm(id, tone.id, { q0: "Warm" })).status, 200);
     await until(() => starts(id).some(text => text.includes("Which tone?") && text.includes("Warm")), "Missing answer");
