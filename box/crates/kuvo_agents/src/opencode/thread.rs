@@ -1319,7 +1319,20 @@ struct Readback {
 
 enum Progress {
     Working,
+    Undelivered,
     Finished(Outcome),
+}
+
+/// Evidence from an uninterrupted subscription, after the latest input was
+/// taken. Advance only after the sink accepted the corresponding event.
+#[derive(Default)]
+enum LiveAnswer {
+    #[default]
+    None,
+    Writing(String),
+    Saved(String),
+    Complete,
+    Succeeded,
 }
 
 struct Listener {
@@ -1348,6 +1361,7 @@ struct Listener {
     background_reports: HashSet<String>,
     stopping: bool,
     owed: Option<Readback>,
+    answer: LiveAnswer,
     // Child session and call IDs from the holder, including those outside the available pages.
     saved_children: Vec<super::carried::ChildNote>,
     first: String,
@@ -1386,6 +1400,7 @@ impl Listener {
             background_reports: HashSet::new(),
             stopping: false,
             owed: None,
+            answer: LiveAnswer::None,
             saved_children: Vec::new(),
             first: String::new(),
             compact: false,
@@ -1398,6 +1413,7 @@ impl Listener {
     }
 
     fn hint(&mut self) {
+        self.answer = LiveAnswer::None;
         let now = Instant::now();
         self.owed.get_or_insert_with(|| Readback {
             until: now + RECOVERY_LIMIT, due: now, delay: Duration::from_secs(1),
@@ -1662,6 +1678,7 @@ impl Listener {
             && let Some(id) = data["inboxID"].as_str()
         {
             if self.delivered.insert(id.to_owned()) {
+                self.answer = LiveAnswer::None;
                 if self.sent.iter().any(|sent| sent == id) && id != self.first && !self.background_reports.contains(id) {
                     self.sink.event(envelope(super::events::read(id))).await?;
                 }
@@ -1672,7 +1689,11 @@ impl Listener {
             if self.stopping {
                 return Ok(self.stop_outcome().await);
             }
+            let complete = event.kind == Kind::Succeeded && matches!(self.answer, LiveAnswer::Complete);
             self.hint();
+            if complete {
+                self.answer = LiveAnswer::Succeeded;
+            }
             return Ok(None);
         }
         if matches!(
@@ -1735,7 +1756,26 @@ impl Listener {
             self.link_event(event);
         }
         for event in told {
+            let next = match &event {
+                TurnEvent::StepStarted { .. } if self.owed.is_none() => {
+                    Some(data["assistantMessageID"].as_str().filter(|id| !id.is_empty())
+                        .map_or(LiveAnswer::None, |id| LiveAnswer::Writing(id.to_owned())))
+                }
+                TurnEvent::TextSnapshot { kind: crate::session::TextKind::Text, text, .. }
+                    if !text.is_empty() => match &self.answer {
+                        LiveAnswer::Writing(id) if data["assistantMessageID"] == *id =>
+                            Some(LiveAnswer::Saved(id.clone())),
+                        _ => None,
+                    },
+                TurnEvent::StepEnded { finish, error, .. } => Some(match &self.answer {
+                    LiveAnswer::Saved(id) if data["assistantMessageID"] == *id
+                        && finish.as_deref() == Some("stop") && error.is_none() => LiveAnswer::Complete,
+                    _ => LiveAnswer::None,
+                }),
+                _ => None,
+            };
             self.sink.event(envelope(event)).await?;
+            if let Some(next) = next { self.answer = next; }
         }
         Ok(None)
     }
@@ -2243,7 +2283,7 @@ impl Listener {
     }
 
     async fn settled(&mut self) -> Option<Outcome> {
-        self.hint();
+        if self.owed.is_none() { self.hint(); }
         match self.full_look().await {
             Some(Progress::Finished(outcome)) => {
                 self.owed = None;
@@ -2253,10 +2293,16 @@ impl Listener {
                 self.owed = None;
                 None
             }
-            None => {
+            pending @ (None | Some(Progress::Undelivered)) => {
                 let read = self.owed.as_mut()?;
                 if Instant::now() >= read.until {
                     self.owed = None;
+                    if pending.is_some() {
+                        return Some(Outcome::Failed(TurnError {
+                            kind: "delivery".into(), status: None, limit: None,
+                            message: "OpenCode accepted a message but didn’t confirm reading it.".into(),
+                        }));
+                    }
                     return Some(Outcome::Failed(TurnError {
                         kind: "engine".into(), status: None, limit: None,
                         message: "Kuvo couldn’t tell whether OpenCode finished. You can send another message.".into(),
@@ -2345,6 +2391,22 @@ impl Listener {
 
     /// The same read for restart, missing events and a possible end.
     async fn full_look(&mut self) -> Option<Progress> {
+        // A complete live answer doesn't depend on reading older pages again.
+        // A gap, another delivery or a conflicting end clears this evidence.
+        // check_feed still drains events that arrived during the activity read.
+        if matches!(self.answer, LiveAnswer::Succeeded) && !self.stopping && !self.compact
+            && self.delivered.contains(&self.first) && self.submitting.is_empty()
+            && self.sent.iter().all(|id| self.delivered.contains(id))
+            && self.children.is_empty() && self.pending_children.is_empty()
+            && self.saved_children.is_empty() && self.background_waiting.is_empty()
+        {
+            return Some(if self.native_busy().await? {
+                self.answer = LiveAnswer::None;
+                Progress::Working
+            } else {
+                Progress::Finished(Outcome::Succeeded)
+            });
+        }
         let page = replay_rows(&self.turn.caller, &self.turn.directory, &self.native, &self.first).await.ok()?;
         if page.queued { self.admitted.insert(self.first.clone()); }
         for child in self.saved_children.clone() {
@@ -2373,10 +2435,14 @@ impl Listener {
         // The first POST may never have happened. The native inbox can
         // still own later steers, which finish() leaves for the next turn.
         if self.waiting_for_first() {
-            return (!self.admitted.contains(&self.first)).then_some(Progress::Finished(Outcome::Interrupted));
+            return Some(if self.admitted.contains(&self.first) {
+                Progress::Undelivered
+            } else {
+                Progress::Finished(Outcome::Interrupted)
+            });
         }
-        if !self.submitting.is_empty() || !self.background_waiting.is_empty()
-            || !self.admitted.is_subset(&self.delivered) { return None; }
+        if !self.submitting.is_empty() || !self.background_waiting.is_empty() { return None; }
+        if !self.admitted.is_subset(&self.delivered) { return Some(Progress::Undelivered); }
         let expected = if self.compact { None } else {
             // Use native delivery order when available. A newer exact
             // receipt outside the page still rules out an older answer.
@@ -3712,6 +3778,7 @@ mod tests {
 
     #[derive(Default)]
     struct Snapshot {
+        busy: std::sync::atomic::AtomicBool,
         child: std::sync::atomic::AtomicBool,
         paged: std::sync::atomic::AtomicBool,
         older_page_read: std::sync::atomic::AtomicBool,
@@ -3743,6 +3810,7 @@ mod tests {
                                 tokio::time::resume();
                             }
                             let (status, body) = match request.uri().path() {
+                                "/api/session/active" if state.busy.load(Ordering::SeqCst) => (200, json!(["ses_run"])),
                                 "/api/session/active" if state.child.load(Ordering::SeqCst) => (200, json!(["ses_child"])),
                                 "/api/session/ses_child/message" if state.child.load(Ordering::SeqCst) =>
                                     (200, json!([{"type":"user","id":"msg_child"}])),
@@ -3794,6 +3862,51 @@ mod tests {
         reader.delivered.insert(reader.first.clone());
         reader.hint();
         (reader, sink)
+    }
+
+    #[tokio::test]
+    async fn a_saved_final_answer_and_idle_settle_the_live_turn_even_if_history_is_unreadable() {
+        let (state, port, http) = snapshot().await;
+        let scratch = tempfile::tempdir().unwrap();
+        for case in ["complete", "missing", "later", "gap", "busy", "tools"] {
+            let (mut reader, sink) = replay_listener(scratch.path(), port);
+            reader.sent = vec![reader.first.clone(), "wake".into()];
+            reader.admitted.extend(reader.sent.iter().cloned());
+            let mut feed = vec![
+                (Kind::InboxDelivered, json!({"inboxID":"msg_first"})),
+                (Kind::InboxDelivered, json!({"inboxID":"wake"})),
+                (Kind::StepStarted, json!({})),
+                (Kind::TextEnded, json!({"text":"the report"})),
+                (Kind::StepEnded, json!({"finish":if case == "tools" { "tool-calls" } else { "stop" }})),
+                (Kind::Succeeded, json!({})),
+            ];
+            if case == "missing" || case == "later" {
+                let wake = feed.remove(1);
+                if case == "later" { feed.push(wake); }
+            }
+            if case == "gap" { feed.push((Kind::Reconnected, json!({}))); }
+            for (kind, mut data) in feed {
+                data["sessionID"] = json!("ses_run");
+                data["assistantMessageID"] = json!("last");
+                reader.on(&Event { kind, data, name: String::new() }).await.unwrap();
+            }
+            assert_eq!(&*sink.text.lock().unwrap(), "the report");
+            *state.rows.lock().unwrap() = final_rows();
+            state.fail.store(case != "missing", Ordering::SeqCst);
+            state.busy.store(case == "busy", Ordering::SeqCst);
+            reader.owed.as_mut().unwrap().until = Instant::now();
+            let result = reader.settled().await;
+            match case {
+                "complete" => assert!(matches!(result, Some(Outcome::Succeeded)), "{result:?}"),
+                "missing" => {
+                    assert!(matches!(&result, Some(Outcome::Failed(error)) if error.kind == "delivery"), "{result:?}");
+                    reader.finish(result.unwrap()).await;
+                    assert_eq!(&*sink.kept.lock().unwrap(), &["wake"]);
+                }
+                _ => assert!(!matches!(result, Some(Outcome::Succeeded)), "{case}"),
+            }
+        }
+        http.abort();
     }
 
     #[tokio::test]
