@@ -455,7 +455,7 @@ export function agentsOn(home, env) {
     },
     // A real turn on the stand-in agent, held at a tool call until the test releases it.
     // Use the resident's public transcript to wait for the tool before invoking its route.
-    async holdTurn(id, tool) {
+    async holdTurn(id, tool, { metadata, beforeEnd = [] } = {}) {
       await agents.finishTurn(id);
       const token = "fixture-turn-" + String(++turnNumber).padStart(6, "0");
       const gate = token + "-done";
@@ -468,8 +468,8 @@ export function agentsOn(home, env) {
       }] : [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working." } } }];
       steps.push({ until: gate });
       if (tool) steps.push({ update: { sessionUpdate: "tool_call_update", toolCallId: callId, status: "completed", rawOutput: tool.output } });
-      agents.script(token, steps);
-      const response = await request(listener, "POST", route + "/prompt", { id: "msg_" + token, text: token }, headers, 45000);
+      agents.script(token, [...steps, ...beforeEnd]);
+      const response = await request(listener, "POST", route + "/prompt", { id: "msg_" + token, text: token, metadata }, headers, 45000);
       assert.equal(response.status, 200, response.text);
       turns.set(id, { gate, token });
       await until(async () => {

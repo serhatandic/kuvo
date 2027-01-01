@@ -6,6 +6,7 @@ plain words about what they'll see, as part of the change itself. A release rena
 version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
+- When you ask a bot to do something in the browser, its last page stays open for an hour. While the bot waits for your answer, all its pages stay open.
 - An agent’s first call to a connected service no longer fails when the service has been idle for a while.
 - A sandbox can still update after its disk removes the updater’s old file, and can sleep if both updaters lose contact with the release feed.
 - When a sandbox’s disk moves open files, a single updater stays in charge and agents finish their turns before the switch.

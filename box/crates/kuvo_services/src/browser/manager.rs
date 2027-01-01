@@ -78,6 +78,14 @@ struct Page {
 struct Claim {
     session: String,
     used: Instant,
+    inherited: bool,
+}
+impl Claim {
+    // A popup gets its opener's owner and clock, but isn't the selected
+    // page until the conversation actually uses it.
+    fn recency(&self) -> (Instant, bool) {
+        (self.used, !self.inherited)
+    }
 }
 #[derive(Clone)]
 struct PanelTab {
@@ -115,7 +123,7 @@ struct Tabs {
     borrowed: HashMap<String, String>,
     // Viewer connection -> (conversation shown alongside the tab, target).
     sharing: HashMap<String, (String, String)>,
-    tasks: HashSet<String>,
+    tasks: HashMap<String, tabs::Task>,
     // Personal panel pages, by target and conversation (empty for the landing panel).
     panel_tabs: HashMap<String, PanelTab>,
     closed_panel_tabs: HashSet<String>,
@@ -986,19 +994,11 @@ impl Living {
         let _gate = self.panel_gate.lock().await;
         let targets = self.refresh_targets().await?;
         let state = self.tabs.lock().await;
-        let own = session.and_then(|session| {
-            state
-                .claims
-                .iter()
-                .filter(|(_, c)| c.session == session)
-                .max_by_key(|(_, c)| c.used)
-                .map(|(id, _)| id.clone())
-        });
         let chosen = session
             .and_then(|session| state.borrowed.get(session))
             .filter(|id| state.open(id) && state.available_to(id, session))
             .cloned()
-            .or(own)
+            .or_else(|| tabs::last_page(&state.claims, session?))
             .or_else(|| state.shared_page(session?).map(str::to_owned))
             .or_else(|| state.active.clone());
         Ok(chosen.filter(|id| {
@@ -2061,7 +2061,7 @@ impl Living {
                 {
                     continue;
                 }
-                self.tabs.lock().await.tasks.insert(session.into());
+                self.tabs.lock().await.tasks.entry(session.into()).or_default();
             }
             let opening = if first_page {
                 first_page = false;
@@ -2119,11 +2119,12 @@ impl Living {
         let tabs = self.tabs.lock().await;
         let eligible = |target: &str, claim: &Claim, tabs: &Tabs| {
             claim.used.elapsed() >= age
-                && !tabs.panel_tabs.contains_key(target)
-                && tabs.active.as_deref() != Some(target)
-                && !tabs.seen.contains(target)
-                && !tabs.held.contains_key(target)
-                && !tabs.working.contains_key(target)
+                && !tabs.in_use(target)
+                && if tabs.tasks.contains_key(&claim.session) {
+                    !self.keep_for_user(tabs, target, &claim.session, Some(age))
+                } else {
+                    tabs.targets.len() > 1 && tabs.active.as_deref() != Some(target) && !tabs.seen.contains(target)
+                }
         };
         let candidates: Vec<_> = tabs
             .claims
@@ -2135,7 +2136,7 @@ impl Living {
         if candidates.is_empty() {
             return;
         }
-        let Ok(busy) = self.engine.work_queue_active_sessions().await else {
+        let Some(running) = self.engine.agent_source().and_then(|source| source.running_changes()) else {
             return;
         };
         let finder = self.engine.work_engine();
@@ -2147,19 +2148,15 @@ impl Living {
             .filter_map(|(data, _)| data["id"].as_str().map(str::to_owned))
             .collect();
         for (target, claim) in candidates {
-            if busy.contains(&claim.session) || agent_busy.contains(&claim.session) {
+            if agent_busy.contains(&claim.session) {
                 continue;
             }
-            let tabs = self.tabs.lock().await;
-            let close = tabs.targets.len() > 1
-                && tabs
-                    .claims
-                    .get(&target)
-                    .is_some_and(|now| now.used == claim.used && eligible(&target, now, &tabs));
-            drop(tabs);
-            if close {
-                let _ = self.close_page(&target).await;
-            }
+            let _ = self.close_page_if(&target, |tabs| {
+                !running.borrow().contains(&claim.session)
+                    && tabs.claims.get(&target).is_some_and(|now| {
+                        now.used == claim.used && now.session == claim.session && eligible(&target, now, tabs)
+                    })
+            }).await;
         }
     }
     async fn stop(&self) {

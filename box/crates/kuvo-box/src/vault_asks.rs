@@ -156,6 +156,15 @@ impl ExternalAsks for VaultAsks {
         self.waiting.clone()
     }
 
+    fn waiting_in(&self, session: &str) -> bool {
+        // The joined feed may still be delivering a card when the turn ends.
+        self.vault.session_waiting().borrow().iter().any(|ask| ask.session == session)
+            || self.work.waiting().borrow().iter().any(|ask| ask.session == session)
+            || self.proposals.waiting().borrow().iter().any(|ask| ask.session == session)
+            || self.mac.waiting().borrow().iter().any(|ask| ask.session == session)
+            || self.browser.waiting_in(session)
+    }
+
     fn withdraw_mac_request<'a>(&'a self, session: &'a str) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(self.mac.forget_session(session))
     }
